@@ -20,9 +20,9 @@ async function world({ on = true } = {}) {
   const { rows: [{ id: botId }] } = await db.query("INSERT INTO bots (user_id, name, ready_at, guest_reminders) VALUES ($1, 'scout', now(), $2) RETURNING id", [userId, on]);
   const appId = String(222222222222222222n + BigInt(n));
   await db.query("INSERT INTO bot_discord_apps (bot_id, user_id, app_id, bot_user_id, app_name, version, guests) VALUES ($1, $2, $3, $3, 'App', 1, true)", [botId, userId, appId]);
-  const w = { botId, said: [], plans: [], given: [], bot: '[reminder]', plan: NONE, during: async () => {} };
+  const w = { botId, said: [], plans: [], given: [], bot: '[reminder]', plan: NONE, during: async () => {}, before: async () => {} };
   const worker = asService(db, 'worker');
-  const rows = async (sql, params) => (await worker.query(sql, params)).rows;
+  const rows = async (sql, params) => { await w.before(sql); return (await worker.query(sql, params)).rows; };
   const guests = createGuests({ rows, talk: createTalk({ rows }), invited: async () => true, LEASE: "now() + interval '1 minute'", log: () => {},
     surfaceOf: async () => ({ reply: async (to, text, { last }) => { await last(); w.said.push(text); } }),
     provisioner: { guestReply: async (u, b, o) => {
@@ -42,6 +42,7 @@ async function world({ on = true } = {}) {
   w.kept = async () => (await db.query('SELECT guest, words, due_at AS due FROM guest_reminders WHERE bot_id = $1 ORDER BY due_at, created_at', [botId])).rows;
   return w;
 }
+const OFF_AND_ON = [false, true].map((on) => `UPDATE bot_discord_apps SET guests = ${on} WHERE bot_id = $1`);
 const soon = (words, minutes = 20) => ({ add: { in_minutes: minutes, words } });
 
 test('the line is taken out of the reply, and only a line of its own counts', () => {
@@ -94,7 +95,7 @@ test('they see and cancel their own of that channel, never anybody else\'s, and 
   const list = await w.ask('what do I have?', { list: true });
   assert.match(list, /^Your reminders here:\n• .* \(UTC\): “mine”\nYou have 1 more in other channels\. /);
   assert.deepEqual(w.plans.at(-1).waiting.map((r) => [r.number, r.words]), [[1, 'mine']]);
-  for (const cancel of [[2], [0], ['x'], [1, 3]]) assert.match(await w.ask('cancel', { cancel }), /don't know which one/);
+  for (const cancel of [[2], [0], ['x'], [1, 3], [true], [[1]], ['1'], [1.5], [null]]) assert.match(await w.ask('cancel', { cancel }), /don't know which one/);
   assert.equal((await w.kept()).length, 3);
   assert.equal(await w.ask('cancel that', { cancel: [1, 1] }), 'Cancelled: “mine”');
   assert.deepEqual((await w.kept()).map((r) => r.words), ['THEIRS', 'elsewhere']);
@@ -142,4 +143,40 @@ test('switched off while it is worked out: nothing is set', async () => {
   v.during = () => db.query('UPDATE bot_discord_apps SET guests = false WHERE bot_id = $1', [v.botId]);
   assert.equal(await v.ask('x', soon('tea')), undefined, 'nobody is let in any more: nothing is said either');
   assert.deepEqual([await w.kept(), await v.kept()], [[], []]);
+});
+
+test('access or the claim lost right before it is cancelled: it stays', async () => {
+  for (const lose of ['UPDATE bot_discord_apps SET guests = false WHERE bot_id = $1', OFF_AND_ON,
+    "UPDATE guest_messages SET claim_id = gen_random_uuid() WHERE bot_id = $1 AND status = 'running'", "UPDATE guest_messages SET lease_until = now() - interval '1 second' WHERE bot_id = $1 AND status = 'running'"]) {
+    const w = await world();
+    await w.ask('a', soon('tea'));
+    let lost = 0;
+    w.before = async (sql) => { if (/DELETE FROM guest_reminders/.test(sql)) { lost++; for (const sql of [lose].flat()) await db.query(sql, [w.botId]); } };
+    await w.ask('cancel', { cancel: [1] });
+    assert.deepEqual([lost, (await w.kept()).map((r) => r.words), w.said.some((s) => /Cancelled/.test(s))], [1, ['tea'], false], lose);
+  }
+});
+
+test('others off and on again: what was asked before is not shown and can\'t be cancelled, as it won\'t be sent', async () => {
+  const w = await world();
+  await w.ask('a', soon('old'));
+  for (const sql of OFF_AND_ON) await db.query(sql, [w.botId]);
+  assert.equal(await w.ask('what do I have?', { list: true }), 'You have no reminders here.');
+  assert.deepEqual(w.plans.at(-1).waiting, []);
+  assert.match(await w.ask('cancel', { cancel: [1] }), /don't know which one/);
+});
+
+test('a change is made whole or not at all, and a list that can\'t be read doesn\'t hide what was done', async () => {
+  const w = await world();
+  await w.ask('a', soon('old'));
+  await db.query("CREATE FUNCTION no_delete() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'no'; END $$");
+  await db.query('CREATE TRIGGER no_delete BEFORE DELETE ON guest_reminders FOR EACH ROW EXECUTE FUNCTION no_delete()');
+  try { assert.match(await w.ask('tea instead', { ...soon('tea'), cancel: [1] }), /nothing has changed/); } finally {
+    await db.query('DROP TRIGGER no_delete ON guest_reminders');
+    await db.query('DROP FUNCTION no_delete()');
+  }
+  assert.deepEqual((await w.kept()).map((r) => r.words), ['old']);
+  let lists = 0;
+  w.before = async (sql) => { if (/^SELECT id, words/.test(sql) && ++lists === 2) throw new Error('down'); };
+  assert.match(await w.ask('tea too, and list', { ...soon('tea'), list: true }), /: “tea”\nI couldn't get your list just now\.$/);
 });

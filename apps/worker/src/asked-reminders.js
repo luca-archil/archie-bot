@@ -5,6 +5,7 @@
 import { dbError, REMINDER_LIMITS } from '@archie/db';
 import { clockAt, momentOf, zoneOf } from '@archie/triggers';
 import { dayAndTime, short } from './asked-wakes.js';
+import { SAME } from './steps/guest-reminders.js';
 import { channelOf } from './talk.js';
 
 const LINE = /^ {0,3}\[reminder\]\s*$/i;
@@ -60,13 +61,24 @@ function until(minutes) {
   return `in ${n} ${unit}${n === 1 ? '' : 's'}`;
 }
 
+/**
+ * Sets the new one, if there is one ($3 when, $4 what), and cancels those in $5: both or neither. When the new one can't be set, what they had stays.
+ * Like setting, cancelling is only for the message being answered right now ($1, $2), with the switch on and through the same installation since.
+ */
+const CHANGE = `WITH made AS MATERIALIZED (SELECT CASE WHEN $4::text IS NULL THEN 'set' ELSE guest_reminder_set($1::uuid, $2::uuid, $3::timestamptz, $4::text) END AS came),
+  ended AS (DELETE FROM guest_reminders r USING guest_messages m, bots b, made WHERE made.came = 'set' AND r.id = ANY($5::uuid[]) AND NOT r.sent
+    AND m.id = $1::uuid AND m.claim_id = $2::uuid AND m.status = 'running' AND m.lease_until > now() AND b.id = m.bot_id AND b.deleted_at IS NULL AND b.guest_reminders
+    AND r.bot_id = m.bot_id AND r.guest = m.guest AND r.gen = m.gen AND r.guests_rev = m.guests_rev AND ${SAME} RETURNING r.id)
+  SELECT came, ARRAY(SELECT id::text FROM ended) AS ended FROM made`;
+
 /** @param {object} o   rows, provisioner and log as for createGuests */
 export function createAskedReminders({ rows, provisioner, log, clock = Date.now }) {
   async function carryOut(g, { check, signal, earlier }) {
     // Everybody in this channel reads the answer, so of those they asked for elsewhere it only says how many there are.
     const place = channelOf(g.reply_to);
+    // Only those that will be sent: not what was asked before others were let in again.
     const waiting = async () => {
-      const all = await rows('SELECT id, words, due_at AS due, reply_to FROM guest_reminders WHERE bot_id = $1 AND guest = $2 AND NOT sent ORDER BY due_at, id', [g.bot_id, g.guest]);
+      const all = await rows(`SELECT id, words, due_at AS due, reply_to FROM guest_reminders r WHERE bot_id = $1 AND guest = $2 AND NOT sent AND ${SAME} ORDER BY due_at, id`, [g.bot_id, g.guest]);
       const here = all.filter((r) => place && channelOf(r.reply_to) === place);
       return { here, more: all.length - here.length };
     };
@@ -85,15 +97,17 @@ export function createAskedReminders({ rows, provisioner, log, clock = Date.now 
     const plan = out.ok ? readPlan(out.reply) : null;
     if (!plan) { log('reminder not understood', { id: g.id, reason: out.ok ? 'not a plan' : out.reason }); return SAY.failed; }
 
+    // Numbers only: true and [1] would count as the first one.
+    const gone = [...new Set(plan.cancel.map((n) => (Number.isSafeInteger(n) ? here[n - 1] : undefined)))];
+    if (gone.includes(undefined)) return plan.ask ?? "I don't know which one you want to cancel. Nothing has changed.";
     const zone = plan.zone === null ? before : zoneOf(plan.zone);
     if (plan.zone !== null && !zone) return SAY.bad_zone;
     if (zone && zone !== before) {
       await check();
       await rows("UPDATE guest_messages SET reply_to = jsonb_set(reply_to, '{zone}', to_jsonb($3::text)) WHERE id = $1 AND claim_id = $2", [g.id, g.claim_id, zone]); // before it is set: that goes with it
     }
-    const gone = [...new Set(plan.cancel.map((n) => here[n - 1]))];
-    if (gone.includes(undefined)) return plan.ask ?? "I don't know which one you want to cancel. Nothing has changed.";
     const said = [];
+    let add = null;
     if (plan.add) {
       const { words, in_minutes: minutes, at: wall } = plan.add;
       const text = typeof words === 'string' ? words.replaceAll('\0', '').trim() : '';
@@ -103,20 +117,21 @@ export function createAskedReminders({ rows, provisioner, log, clock = Date.now 
       if (!from && !zone) return SAY.zone;
       const due = from ? new Date(now + minutes * 60_000) : momentOf(wall, zone);
       if (!due) return plan.ask ?? SAY.time;
-      await check();
-      const [{ came }] = await rows('SELECT guest_reminder_set($1, $2, $3, $4) AS came', [g.id, g.claim_id, due, text]);
-      if (came !== 'set') return SAY[came] ?? SAY.off;
-      said.push(`I'll remind you ${zone ? `on ${when({ due }, zone)}` : until(minutes)}: “${short(text, 120)}”`);
+      add = { due, text };
     }
-    // After the new one, so that what they had stays when that can't be set.
-    if (gone.length) {
+    if (add || gone.length) {
       await check();
-      const ended = await rows('DELETE FROM guest_reminders WHERE id = ANY($1::uuid[]) AND bot_id = $2 AND guest = $3 AND NOT sent RETURNING id', [gone.map((r) => r.id), g.bot_id, g.guest]);
-      for (const r of gone) said.push(`${ended.some((e) => e.id === r.id) ? 'Cancelled' : 'Too late to cancel'}: “${short(r.words, 120)}”`);
+      const [{ came, ended }] = await rows(CHANGE, [g.id, g.claim_id, add?.due ?? null, add?.text ?? null, gone.map((r) => r.id)]);
+      if (came !== 'set') return SAY[came] ?? SAY.off;
+      if (add) said.push(`I'll remind you ${zone ? `on ${when(add, zone)}` : until(plan.add.in_minutes)}: “${short(add.text, 120)}”`);
+      for (const r of gone) said.push(`${ended.includes(r.id) ? 'Cancelled' : 'Too late to cancel'}: “${short(r.words, 120)}”`);
     }
     if (plan.ask) said.push(plan.ask);
     if (plan.list) {
-      const { here: left, more } = await waiting(); // as it is after what was just done
+      // As it is after what was just done. That stands, also when this can't be read.
+      const still = await waiting().catch((err) => { if (!said.length) throw err; log('reminders not listed', { id: g.id, ...dbError(err) }); return null; });
+      if (!still) return [...said, "I couldn't get your list just now."].join('\n');
+      const { here: left, more } = still;
       said.push([left.length ? 'Your reminders here:' : 'You have no reminders here.', ...left.map((r) => `• ${when(r, zone)}: “${short(r.words, 120)}”`), ...(more ? [`You have ${more} more in other channels. Ask me there to see or cancel them.`] : [])].join('\n'));
     }
     return said.join('\n') || SAY.nothing;
