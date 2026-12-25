@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { migrateDown, migrateUp } from '../src/index.js';
 import { openTestDb } from './helpers.js';
 
-test('0048 turns off for every bot what the relay did not carry, keeps the rest, and leaves the tools connected', async () => {
+test('0048 marks the tools the relay did not carry, and takes no tool from any bot', async () => {
   const db = await openTestDb();
   try {
     await migrateUp(db);
@@ -17,11 +17,12 @@ test('0048 turns off for every bot what the relay did not carry, keeps the rest,
       const { rows: [c] } = await db.query("INSERT INTO connections (user_id, provider, name, url, host, auth, status) VALUES ($1, 'mcp:' || $2, $2, 'https://' || $3, $3, 'none', 'active') RETURNING id", [user.id, name, host]);
       if (name !== 'unused') for (const bot of bots) await db.query('INSERT INTO bot_connections (user_id, bot_id, connection_id) VALUES ($1, $2, $3)', [user.id, bot, c.id]);
     }
-    const seen = async () => (await db.query('SELECT c.name, c.status, c.taken_off_at IS NOT NULL AS taken, (SELECT count(*)::int FROM bot_connections WHERE connection_id = c.id) AS bots FROM connections c ORDER BY c.name')).rows.map((r) => [r.name, r.status, r.taken, r.bots]);
+    const on = async () => (await db.query('SELECT c.name, c.status, c.taken_off_at, (SELECT count(*)::int FROM bot_connections WHERE connection_id = c.id) AS bots FROM connections c ORDER BY c.name')).rows;
+    const before = await on();
     await migrateUp(db);
-    const after = [['exa', 'active', true, 0], ['github', 'active', false, 2], ['linear', 'active', false, 2], ['mine', 'active', true, 0], ['notion', 'active', false, 2], ['unused', 'active', false, 0]];
-    assert.deepEqual(await seen(), after);
+    assert.deepEqual((await db.query('SELECT name FROM connections WHERE ask_again ORDER BY name')).rows.map((r) => r.name), ['exa', 'mine', 'unused']);
+    assert.deepEqual(await on(), before);
     await migrateDown(db, { steps: 1 });
-    assert.deepEqual(await seen(), after, 'and back changes nothing');
+    assert.deepEqual(await on(), before);
   } finally { await db.close(); }
 });
