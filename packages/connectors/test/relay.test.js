@@ -1081,14 +1081,18 @@ test('Notion: a bot is told of searching and opening pages only, and any other c
 test('Notion: what isn\'t a page of Notion\'s, people, connected apps and fields we don\'t know are refused before the owner is asked', async (t) => {
   const w = await withNotion(t);
   const bare = PAGE_ID.replaceAll('-', '');
+  const all = { created_date_range: { start_date: '2000-01-01' } }; // with it, only what each line is about is wrong
   const no = [
     ...[undefined, null, 7, [PAGE_ID], '', 'memory', 'self', 'notion://docs/notion-flavored-markdown-spec', 'https://archil.slack.com/archives/C1/p1', `https://docs.google.com/document/d/${bare}`,
       `https://notion.so.evil.dev/${bare}`, `https://evil.dev/notion.so/${bare}`, `https://x@evil.dev/${bare}`, `https://notion.so@evil.dev/${bare}`, `http://www.notion.so/${bare}`, `https://someone.notion.site/${bare}`,
       `https://www.notion.so/?u=${bare}`, 'https://www.notion.so/login', ` ${PAGE_ID}`, `${PAGE_ID}\n`, `${PAGE_ID} memory`, `slack://${PAGE_ID}`].map((id) => ['notion-fetch', { id }]),
-    ['notion-fetch', { id: PAGE_ID, source: 'slack' }],
-    ['notion-search', { query: 'sam@example.com', query_type: 'user' }], ['notion-search', { query: 'plans', content_search_mode: 'ai_search' }],
-    ['notion-search', { query: 'plans', data_source_url: 'slack://C1' }], ['notion-search', { query: 'plans', page_url: 'https://evil.dev/' }],
-    ['notion-search', { query: 'plans', filters: { sources: ['slack'] } }], ['notion-search', { query: 'plans', filters: null }],
+    ['notion-fetch', { id: PAGE_ID, source: 'slack' }], ['notion-fetch', { id: PAGE_ID, include_discussions: true }], ['notion-fetch', { id: PAGE_ID, include_transcript: true }], ['notion-fetch', { id: PAGE_ID, include_transcript: 'true' }],
+    // A plain search covers connected apps on a connection an admin set up; only an exact filter keeps it in Notion.
+    ...[undefined, null, {}, { title_only: false }, { created_date_range: {} }, { created_date_range: null }, { created_date_range: { end_date: '2026-01-01' } }, { created_date_range: { start_date: '' } }, { created_date_range: { start_date: ['2000-01-01'] } }]
+      .map((filters) => ['notion-search', { query: 'plans', filters }]),
+    ['notion-search', { query: 'sam@example.com', query_type: 'user', filters: all }], ['notion-search', { query: 'plans', content_search_mode: 'ai_search', filters: all }],
+    ['notion-search', { query: 'plans', data_source_url: 'slack://C1', filters: all }], ['notion-search', { query: 'plans', page_url: 'https://evil.dev/', filters: all }],
+    ['notion-search', { query: 'plans', filters: { ...all, sources: ['slack'] } }],
   ];
   for (const [tool, args] of no) assert.equal((await w.use(tool, args)).json.result?.isError, true, JSON.stringify([tool, args]));
   assert.deepEqual([w.server.calls.length, (await w.db.query('SELECT 1 FROM tool_approvals')).rows.length], [0, 0]);
@@ -1098,9 +1102,10 @@ test('Notion: a search or a page goes, as it is, once the owner allows it, and o
   const w = await withNotion(t);
   const bare = PAGE_ID.replaceAll('-', '');
   const yes = [
-    ['notion-search', { query: 'Q3 plan' }], ['notion-search', { query: '', query_type: 'internal', page_size: 5, sort: 'last_edited', page_url: PAGE_ID, data_source_url: `collection://${PAGE_ID}`, filters: { title_only: true } }],
+    ['notion-search', { query: 'Q3 plan', filters: { created_date_range: { start_date: '2000-01-01' } } }], ['notion-search', { query: '', query_type: 'internal', page_size: 5, sort: 'last_edited', page_url: PAGE_ID, data_source_url: `collection://${PAGE_ID}`, filters: { title_only: true, created_date_range: { start_date: '2026-01-01', end_date: '2026-02-01' } } }],
     ...[PAGE_ID, bare, `collection://${PAGE_ID}`, `view://${bare}`, `https://www.notion.so/${bare}`, `https://www.notion.so/sams-space/Q3-plan-${bare}?pvs=4#top`, `https://app.notion.com/p/Q3-plan-${bare}`]
       .map((id) => ['notion-fetch', { id }]),
+    ['notion-fetch', { id: PAGE_ID, include_discussions: false, include_transcript: false }],
   ];
   for (const [tool, args] of yes) {
     const done = w.use(tool, args);

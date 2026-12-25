@@ -7,6 +7,7 @@ const PAGE = '[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}';
 const IN_NOTION = new RegExp(`^(?:(?:(?:collection|view)://)?${PAGE}|https://(?:(?:www\\.)?notion\\.(?:so|com)|app\\.notion\\.com)/(?:[\\w%.~-]+/)*(?:[\\w%.~-]*-)?${PAGE}(?:[?#][\\x21-\\x7e]*)?)$`, 'i');
 const inNotion = (x) => typeof x === 'string' && IN_NOTION.test(x);
 const isObject = (x) => x !== null && typeof x === 'object' && !Array.isArray(x);
+const isDay = (x) => typeof x === 'string' && /^\d{4}-\d\d-\d\d$/.test(x);
 const only = (args, names) => Object.keys(args).every((k) => names.includes(k));
 
 /**
@@ -26,14 +27,18 @@ const LIMITS = Object.freeze({
   'mcp.notion.com': Object.freeze({
     calls: Object.freeze(['notion-search', 'notion-fetch']),
     asks: Object.freeze({
-      // Not people (query_type "user"), and not connected apps, which an older field of it could turn on.
+      // Not people (query_type "user"). And only with a day the pages were made after: on a connection an admin set up, a plain search covers
+      // connected apps too, and one with an exact filter never does (tools-search-reference#search-notion there). This filter is on every plan.
       'notion-search': (a) => only(a, ['query', 'query_type', 'page_size', 'page_url', 'data_source_url', 'teamspace_id', 'filters', 'sort', 'max_highlight_length', 'workspace'])
         && [undefined, 'internal'].includes(a.query_type) && [a.page_url, a.data_source_url].every((x) => x === undefined || inNotion(x))
-        && (a.filters === undefined || (isObject(a.filters) && only(a.filters, ['content_status', 'created_by_user_ids', 'created_date_range', 'edited_by_user_ids', 'last_edited_date_range', 'teamspace_ids', 'title_only']))),
-      'notion-fetch': (a) => only(a, ['id', 'include_discussions', 'include_transcript', 'include_file_urls', 'workspace']) && inNotion(a.id),
+        && isObject(a.filters) && only(a.filters, ['content_status', 'created_by_user_ids', 'created_date_range', 'edited_by_user_ids', 'last_edited_date_range', 'teamspace_ids', 'title_only'])
+        && isObject(a.filters.created_date_range) && only(a.filters.created_date_range, ['start_date', 'end_date']) && isDay(a.filters.created_date_range.start_date),
+      // The page itself, without its comments or a meeting's transcript.
+      'notion-fetch': (a) => only(a, ['id', 'include_discussions', 'include_transcript', 'include_file_urls', 'workspace']) && inNotion(a.id)
+        && [a.include_discussions, a.include_transcript, a.include_file_urls].every((x) => x === undefined || x === false),
     }),
     headers: Object.freeze({}),
-    no: "archie only lets bots search Notion's pages and open one by its id or notion.so address, with the fields Notion describes. Nothing was sent.",
+    no: "archie only lets bots search Notion's pages and open one by its id or notion.so address, without comments or transcripts. A search needs filters.created_date_range.start_date (2000-01-01 covers every page), so that it stays in Notion. Nothing was sent.",
   }),
 });
 

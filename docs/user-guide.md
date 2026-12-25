@@ -194,7 +194,7 @@ archie sends a private link as a reply only you can see (a private reply to the 
 fine-grained personal access token with read-only access to Issues and Pull requests, for only the repositories you want. GitHub is offered only once
 your operator has turned approvals on. Other people can't have your bots use it for them; what a bot says in a channel can be read by everyone there.
 
-**Notion is read-only too.** You sign in with your own Notion account, and your bots can search its pages and open the ones you can see, and nothing else: no changes or comments, no looking up people,
+**Notion is read-only too.** You sign in with your own Notion account, and your bots can search its pages and open the ones you can see, and nothing else: no changes, no comments or meeting transcripts, no looking up people,
 and nothing from apps connected to Notion, such as Slack. Notion's own sign-in page may ask for more than that, because it has no read-only choice. Like GitHub, it is offered only once your
 operator has turned approvals on, and your bots can't use it for other people.
 
