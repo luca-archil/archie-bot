@@ -179,6 +179,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
   async function takeRun() {
     // The oldest message of each bot first, also when that one has to wait: an answer may build on the one before. A run
     // nobody is waiting for doesn't hold up others while it has to. The database allows one running run per bot.
+    // One whose personality or instructions were just changed starts once that is in its AGENTS.md, or it would answer as it was before.
     // A verified credential change invalidates only quota-related holds.
     const due = (r) => `(${r}.not_before IS NULL OR ${r}.not_before <= now() OR ${r}.quota_hold_epoch <> u.quota_epoch)`;
     const taken = await rows(
@@ -188,6 +189,8 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
          WHERE r.status = 'queued' AND (r.reply_to IS NOT NULL OR b.home_channel IS NOT NULL) AND ${due('r')}
            AND NOT EXISTS (SELECT 1 FROM runs o WHERE o.bot_id = r.bot_id AND (o.status = 'running' OR (o.status = 'queued' AND (o.created_at, o.id) < (r.created_at, r.id)
              AND (o.reply_to IS NOT NULL OR (b.home_channel IS NOT NULL AND ${due('o')})))))
+           AND NOT EXISTS (SELECT 1 FROM chores c WHERE c.user_id = r.user_id AND c.kind = 'edit_bot' AND c.status IN ('queued', 'running')
+             AND CASE WHEN c.args ? 'saved' THEN c.args->>'saved' = b.id::text ELSE c.args->>'name' = b.name END)
          ORDER BY r.created_at, r.id LIMIT 1 FOR UPDATE OF r SKIP LOCKED)
        RETURNING ${RUN}`, [randomUUID()]).catch((err) => { if (err.code === '23505') return []; throw err; });
     return taken[0] ?? null;
