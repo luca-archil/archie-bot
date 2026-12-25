@@ -10,7 +10,7 @@ const AT_ONCE = 20;
 const HELD = "now() + interval '10 minutes'";
 /** What can't be sent for this long is dropped: the app is gone or something is switched off, and nobody expects it any more. */
 const LATE = "interval '1 day'";
-const MAY = `EXISTS (SELECT 1 FROM bots b JOIN users u ON u.id = b.user_id AND u.deleting_at IS NULL WHERE b.id = r.bot_id AND b.deleted_at IS NULL AND b.guest_reminders)
+const MAY = `r.due_at > now() - ${LATE} AND EXISTS (SELECT 1 FROM bots b JOIN users u ON u.id = b.user_id AND u.deleting_at IS NULL WHERE b.id = r.bot_id AND b.deleted_at IS NULL AND b.guest_reminders)
   AND (EXISTS (SELECT 1 FROM bot_discord_apps a WHERE a.bot_id = r.bot_id AND 'discord:' || a.app_id = r.reply_to->>'via' AND a.version = r.gen AND a.status = 'ok' AND a.guests)
     OR EXISTS (SELECT 1 FROM bot_slack_apps a WHERE a.bot_id = r.bot_id AND 'slack:' || a.app_id = r.reply_to->>'via' AND a.version = r.gen AND a.status = 'ok' AND a.channels AND a.guests))`;
 
@@ -29,9 +29,10 @@ export default function createGuestRemindersStep({ db, surfaceOf, log, allowed }
     const mine = [r.id, r.claim_id];
     let begun = false;
     // Right before every request: still theirs to have, and marked first. Whatever happens to this worker then, nobody is reminded twice.
+    // In one transaction: taking the owner off the list waits for it, so that comes either before the mark or after it.
     const last = async () => {
-      const may = await isInvited(db, r.user_id, allowed)
-        && (await rows(`UPDATE guest_reminders r SET sent = true WHERE r.id = $1 AND r.claim_id = $2 AND r.lease_until > now() AND ${MAY} RETURNING 1`, mine)).length;
+      const may = await db.transaction(async (tx) => await isInvited(tx, r.user_id, allowed)
+        && (await tx.query(`UPDATE guest_reminders r SET sent = true WHERE r.id = $1 AND r.claim_id = $2 AND r.lease_until > now() AND ${MAY} RETURNING 1`, mine)).rows.length > 0);
       if (!may) throw Object.assign(new Error('not to be sent now'), { refused: true });
       begun = true;
     };

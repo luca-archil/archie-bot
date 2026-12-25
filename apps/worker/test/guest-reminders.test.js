@@ -76,6 +76,27 @@ test('switched off, or the owner is off the list, right before it goes out: not 
   assert.deepEqual([off.said, await off.left()], [[], [false]]);
 });
 
+test('whether the owner is still invited is asked in the transaction that marks it, so taking them off the list cannot come in between', async () => {
+  const [asked, marked] = [[], []];
+  const w = await world({
+    allowed: async (who, tx) => { asked.push((await tx.query('SELECT txid_current()::text AS id')).rows[0].id); return true; },
+    reply: async (post) => { await post(); marked.push((await db.query('SELECT xmin::text AS id FROM guest_reminders WHERE sent')).rows[0].id); },
+  });
+  await w.wait();
+  await w.look();
+  assert.deepEqual([w.said, asked.length, marked], [SENT, 1, asked]);
+});
+
+test('a day late by the time it is its turn: dropped, not sent', async () => {
+  const w = await world({ reply: async (post) => { await db.query("UPDATE guest_reminders SET due_at = now() - interval '25 hours'"); await post(); } });
+  await w.wait();
+  await w.wait({ guest: 'g2' });
+  await w.look();
+  await w.later();
+  await w.look();
+  assert.deepEqual([w.said, await w.left()], [[], []]);
+});
+
 test('surely not posted: tried again later. Maybe posted, or its worker is lost: never twice', async () => {
   let refuse = true;
   const w = await world({ reply: async (post) => { if (refuse) { await post(); w.said.pop(); throw Object.assign(new Error('no'), { refused: true }); } await post(); } });

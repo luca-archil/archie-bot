@@ -5,10 +5,14 @@
 /** perPerson, perBot: how many can wait at once. days: how far ahead. text: in characters. */
 export const REMINDER_LIMITS = Object.freeze({ perPerson: 5, perBot: 20, days: 366, text: 500 });
 
+const same = (service) => `a.bot_id = g.bot_id AND a.user_id = g.user_id AND '${service}:' || a.app_id = g.via AND a.version = g.gen AND a.guests_rev = g.guests_rev AND a.status = 'ok'`;
+
 /** Migration 0045. */
 export function guestRemindersSql() {
   return `-- May other people have this bot remind them of something? Only where they may talk to it at all.
 ALTER TABLE bots ADD COLUMN guest_reminders boolean NOT NULL DEFAULT false;
+-- This message has had its one reminder. Kept here, because the reminder itself goes once it is sent.
+ALTER TABLE guest_messages ADD COLUMN reminded boolean NOT NULL DEFAULT false;
 
 -- guest and reply_to: who asked, and where, as in the message they asked in (guest_messages). sent: it is being posted, or was, so it isn't posted again.
 CREATE TABLE guest_reminders (
@@ -31,22 +35,27 @@ CREATE INDEX guest_reminders_bot_idx ON guest_reminders (bot_id, guest);
 CREATE INDEX guest_reminders_due_idx ON guest_reminders (due_at);
 
 -- The one way to a new one: from a message of somebody else's that is being answered right now, for the person who wrote it, where they wrote it.
--- 'set', 'past', 'far' (over a year), 'yours_full', 'bot_full', or null: no such message, or the owner doesn't let others.
+-- 'set', 'past', 'far' (over a year), 'yours_full', 'bot_full', or null: no such message, or the owner doesn't let others, through the installation it
+-- came in by and without a break since. The app's row is held, so switching that off comes either before this or after it.
 CREATE FUNCTION guest_reminder_set(p_message uuid, p_claim uuid, p_due timestamptz, p_words text) RETURNS text LANGUAGE plpgsql SECURITY DEFINER AS $f$
 DECLARE g record;
 BEGIN
-  SELECT m.user_id, m.bot_id, m.gen, m.guest, m.reply_to - 'answered' - 'follows' AS place INTO g FROM guest_messages m
+  SELECT m.user_id, m.bot_id, m.gen, m.guests_rev, m.guest, m.reminded, m.reply_to->>'via' AS via, m.reply_to - 'answered' - 'follows' AS place INTO g FROM guest_messages m
     JOIN bots b ON b.id = m.bot_id AND b.user_id = m.user_id AND b.deleted_at IS NULL AND b.guest_reminders
     JOIN users u ON u.id = m.user_id AND u.deleting_at IS NULL
-    WHERE m.id = p_message AND m.claim_id = p_claim AND m.status = 'running' AND m.lease_until > now() FOR SHARE OF m, b;
+    WHERE m.id = p_message AND m.claim_id = p_claim AND m.status = 'running' AND m.lease_until > now() FOR NO KEY UPDATE OF m FOR SHARE OF b;
   IF NOT FOUND OR p_due IS NULL OR p_words IS NULL THEN RETURN NULL; END IF;
+  IF g.via LIKE 'slack:%' THEN PERFORM 1 FROM bot_slack_apps a WHERE ${same('slack')} AND a.channels AND a.guests FOR SHARE;
+  ELSE PERFORM 1 FROM bot_discord_apps a WHERE ${same('discord')} AND a.guests FOR SHARE; END IF;
+  IF NOT FOUND THEN RETURN NULL; END IF;
+  IF g.reminded THEN RETURN 'set'; END IF;
   IF p_due <= now() THEN RETURN 'past'; END IF;
   IF p_due > now() + interval '${REMINDER_LIMITS.days} days' THEN RETURN 'far'; END IF;
   PERFORM pg_advisory_xact_lock(hashtextextended('guest_reminders:' || g.bot_id::text, 0));
-  IF EXISTS (SELECT 1 FROM guest_reminders r WHERE r.message_id = p_message) THEN RETURN 'set'; END IF;
   IF (SELECT count(*) FROM guest_reminders r WHERE r.bot_id = g.bot_id AND r.guest = g.guest AND NOT r.sent) >= ${REMINDER_LIMITS.perPerson} THEN RETURN 'yours_full'; END IF;
   IF (SELECT count(*) FROM guest_reminders r WHERE r.bot_id = g.bot_id AND NOT r.sent) >= ${REMINDER_LIMITS.perBot} THEN RETURN 'bot_full'; END IF;
   INSERT INTO guest_reminders (user_id, bot_id, gen, message_id, guest, reply_to, words, due_at) VALUES (g.user_id, g.bot_id, g.gen, p_message, g.guest, g.place, p_words, p_due);
+  UPDATE guest_messages SET reminded = true WHERE id = p_message;
   RETURN 'set';
 END
 $f$;
