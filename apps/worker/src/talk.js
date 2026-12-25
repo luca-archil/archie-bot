@@ -47,11 +47,11 @@ export function createTalk({ rows }) {
     },
     /**
      * The latest of a place, oldest first. since: a thread whose session goes on. Then only what was said elsewhere in that place since the last time there.
-     * @returns {Promise<{ who: string|null, said: string|null, answer: string, tools: boolean, at: Date }[]>}
+     * @returns {Promise<{ id: string|number, who: string|null, said: string|null, answer: string, tools: boolean, at: Date }[]>}
      */
     async recall({ botId, place, since = null }, { exchanges, chars }) {
       if (!place) return [];
-      const found = await rows(`SELECT who, said, answer, tools, created_at AS at FROM talk WHERE bot_id = $1 AND place = $2 AND created_at > now() - interval '${TALK_LIMITS.days} days'
+      const found = await rows(`SELECT id, who, said, answer, tools, created_at AS at FROM talk WHERE bot_id = $1 AND place = $2 AND created_at > now() - interval '${TALK_LIMITS.days} days'
           AND ($3::text IS NULL OR (thread IS DISTINCT FROM $3 AND id > coalesce((SELECT max(id) FROM talk WHERE bot_id = $1 AND place = $2 AND thread = $3), 0)))
         ORDER BY id DESC LIMIT $4`, [botId, place, since, exchanges]);
       let left = chars;

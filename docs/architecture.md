@@ -159,6 +159,16 @@ message started. Nothing is saved yet: the owner gets a card with every change i
 once, or nothing (`asked_changes_press`, which only the gateway may call). The card then says what was saved. A list needs no card.
 That call also knows the owner's time zone, so what it asks back is only passed on in a direct message; in a channel archie says something fixed.
 
+### What is remembered, by asking
+
+"What do you remember about me?" and "forget that" work the same way with the line `[memory]` (`apps/worker/src/asked-memory.js`), only for a
+message of the owner. archie looks only in their direct message (`reply_to.private`); anywhere else it reads nothing and says to ask there. A second
+Claude call with no tools gets that message and, numbered, the facts all their bots share, every line of the bot's own notes and what was said lately
+in their direct messages. It answers with numbers only. archie writes the list itself, and removes exactly the picked lines: at most 20 notes and
+facts at once, never everything (that stays on the settings page). There is no Allow for it, since the answer says word for word what went.
+Forgetting also ends the bot's running conversations, which could hold it. Neither the list nor a message that had something forgotten
+is kept in `talk`. Work files and logs of earlier runs are not touched, and the answer says so.
+
 ### Watches (cheap, no wake unless something changed)
 
 A watch is `{source, check, interval}`: an MCP tool call (e.g. `/mcp/gmail/tools/search --query 'from:boss'`),
