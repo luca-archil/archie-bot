@@ -89,6 +89,9 @@ also change these on the web page: press **Settings** on the bot's card. **Look 
 greetings and jobs to pick from, or you write your own. Every bot comes with one of archie's own
 drawings as its picture. There you pick another, on a background you choose, or a file of yours. archie never replaces one you chose.
 
+A way of talking you want everywhere belongs in **personality**. If you only ask for it in a chat, the bot keeps to it there and
+may note it down, but in channels, with other people and when it joins in it only has what is saved here.
+
 On Slack the picture is next to what the bot says, once archie may set it there. A bot's own Discord app gets the
 bot's name and picture when you connect it, and again when you change them here. To stop that, choose **Stop setting its name and picture** under
 **Connections**, in the bot's Discord **App settings**. Apps connected before this was the default stay as they were until you turn it on there.

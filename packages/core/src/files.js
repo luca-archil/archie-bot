@@ -23,9 +23,13 @@ export const sentFiles = (list) => list.slice(0, LISTED).map(({ id, name, type, 
  * at: the message. Call add() once the line is used.
  */
 export function fileMarks(files, into, at) {
-  const room = into ? Math.max(0, FILE_LIMITS.count - into.length) : 0;
-  const text = files.map((f, i) => (i < room ? ` (file ${into.length + i + 1}: ${f.name})` : ` (a file you weren't given: ${f.name})`)).join('');
-  return { text, add: () => { into?.push(...files.slice(0, room).map((f) => ({ ...f, at }))); } };
+  const fresh = [];
+  const text = files.map((f) => {
+    let n = into ? into.findIndex((x) => x.id === f.id && x.at === at) + 1 : 0; // the same message can be shown twice
+    if (!n && into && into.length + fresh.length < FILE_LIMITS.count) n = into.length + fresh.push({ ...f, at });
+    return n ? ` (file ${n}: ${f.name})` : ` (a file you weren't given: ${f.name})`;
+  }).join('');
+  return { text, add: () => { into?.push(...fresh); } };
 }
 
 /** Why a file can't be given. tell: for the bot, to go on with "…: ". */

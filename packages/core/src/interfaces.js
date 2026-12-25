@@ -22,6 +22,9 @@
  *   reply, a Slack thread reply). Leave it out for a fresh message. The router lets a fresh channel message that names no
  *   bot go to the bot used there in the last ten minutes, and never does that for a reply, so an adapter that cannot tell
  *   must set it rather than leave it out
+ * @property {boolean} [follows]          messages only: threadId is not the conversation itself but a message in it, the one that the bot's answer they reply to
+ *   was for (Discord, in a channel). Whoever takes the message in looks up which conversation that message was in
+ * @property {string} [answers]           messages only: the message this one is a reply to, for recent()
  * @property {boolean} [guest]            messages only: true when it isn't from the bot's owner but from somebody else in a
  *   server, on a bot's own app. Never routed: it can only get a reply without tools (apps/worker/src/guests.js)
  * @property {{ channelId: string, messageId: string }} [react]   messages only: where this very message is, for react()

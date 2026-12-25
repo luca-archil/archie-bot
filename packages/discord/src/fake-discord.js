@@ -189,6 +189,7 @@ export function createFakeDiscord({ appId = '100', self = '200', botToken = rand
       }
       if (body.content?.length > 2000 || (body.components?.[0]?.components ?? []).some((b) => !b.custom_id || b.custom_id.length > 100)) return no(50035);
       if (!body.content) return no(50006);
+      if (body.message_reference && fake.noHistory) return no(160002);
       const shown = { text: body.content, flags: body.flags ?? 0, pings: body.allowed_mentions ?? 'all' };
       if (init.method === 'PATCH') {
         const m = messages.find((x) => x.channel === channel && x.id === message);

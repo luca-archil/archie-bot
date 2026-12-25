@@ -152,13 +152,51 @@ test('own app in a server: the answer is a reply in the channel, a reply to it g
   assert.deepEqual(fake.reactions.map((r) => [r.channel, r.message]), [['300', first.id]]);
   fake.mention('1', 'and then?', { type: 19, message_reference: { message_id: said.id }, referenced_message: { id: said.id, author: { id: fake.self }, message_reference: { message_id: first.id } } });
   await until(() => heard.length === 2, 'the reply');
-  assert.equal(heard[1].threadId, first.id);
+  assert.deepEqual([heard[1].threadId, heard[1].follows, heard[0].follows], [first.id, true, undefined], 'which conversation that message was in is looked up');
   fake.channels.set('301', { id: '301', type: 11, parent_id: '300' });
   fake.mention('1', 'in here', { channel_id: '301' });
   await until(() => heard.length === 3, 'the thread');
   assert.deepEqual([heard[2].channelId, heard[2].threadId], ['300', '301']);
   await d.reply(heard[2], 'yes');
-  assert.equal(fake.messages.at(-1).channel, '301');
+  assert.deepEqual([fake.messages.at(-1).channel, fake.messages.at(-1).answers], ['301', heard[2].react.messageId], 'in a thread too it shows which message it answers');
+});
+
+test('own app: every answer is a reply to the message it answers, not to the one the conversation began with, whatever others wrote meanwhile', async () => {
+  const { fake, d } = reader();
+  const to = (messageId, where = '300', threadId = '50') => ({ channelId: '300', threadId, react: { channelId: where, messageId } });
+  await d.reply(to('70'), 'to the later one');
+  await d.reply(to('60'), 'to the one before'); // two were waiting
+  await d.reply(to('70'), 'joined in', { small: UNASKED });
+  await d.card(to('70'), 'sure?', [{ action: 'a', label: 'A' }]);
+  await d.reply({ channelId: '300', threadId: '50' }, 'not known which');
+  assert.deepEqual(fake.messages.map((m) => [m.channel, m.answers]), [['300', '70'], ['300', '60'], ['300', '70'], ['300', '70'], ['300', '50']]);
+  fake.channels.set('301', { id: '301', type: 11, parent_id: '300' });
+  fake.noHistory = true;
+  await d.reply(to('80', '301', '301'), 'no replies allowed here');
+  assert.deepEqual([fake.messages.at(-1).channel, fake.messages.at(-1).answers, fake.messages.length], ['301', undefined, 6], 'still said, once');
+  fake.dmFrom('1', 'x');
+  const dm = fake.dmOf('1');
+  await d.reply({ channelId: dm, threadId: dm, react: { channelId: dm, messageId: '90' } }, 'private');
+  assert.equal(fake.messages.at(-1).answers, undefined, 'a direct message is one conversation of two');
+});
+
+test('own app: when the owner replies to a message, the bot is told which one, also when it is long past or in a direct message', async () => {
+  const { fake, d, at } = reader();
+  const about = (text) => text?.split("The user's message is a reply to this one")[1]?.split('\n').at(-2);
+  assert.equal(about(await d.recent(at('50'))), undefined);
+  assert.equal(about(await d.recent(at('50', { answers: '10' }))), '[user2 <@2>] lunch at noon?', 'not the last one');
+  assert.ok(!fake.calls.some(([, path]) => path.endsWith('/messages/10')), 'read already');
+  fake.history.set('300', [said(5, '2', 'the old plan'), ...Array.from({ length: 30 }, (_, i) => said(10 + i, '3', `n${i}`))]);
+  assert.equal(about(await d.recent(at('50', { answers: '5' }))), '[user2 <@2>] the old plan');
+  assert.equal(about(await d.recent(at('50', { answers: '4' }))), undefined, 'deleted');
+  assert.match(await d.recent(at('50', { answers: '4' })), /n29/, 'and the rest still comes');
+  const dm = { channelId: '77', threadId: '77', externalUserId: '1', react: { channelId: '77', messageId: '50' } };
+  fake.history.set('77', [said(20, '200', 'my idea', { author: { id: '200', bot: true } }), said(21, '1', 'hm')]);
+  fake.flags = 0;
+  assert.equal(await d.recent({ ...dm, channelId: '300', threadId: '50', react: at('50').react, answers: '5' }), null, 'nothing in a channel with Message Content off');
+  assert.equal(await d.recent(dm), null);
+  assert.equal(about(await d.recent({ ...dm, answers: '20' })), '[you] my idea');
+  await d.current(dm);
 });
 
 for (const kind of ['own app', 'shared app']) {
@@ -480,6 +518,25 @@ test('own app: a line in small letters under a reply always fits, and pings nobo
     assert.ok(m.text.length <= 2000 && m.text.endsWith('\n-# Nobody asked me.'), text.slice(0, 5));
     assert.deepEqual(m.pings, { parse: [] });
   }
+});
+
+test('own app: what came with the message the owner replies to comes first, has one number, and comes in a direct message too', async () => {
+  const { fake, d, at } = reader();
+  const with1 = (n, by) => said(n, by, '', { attachments: [fake.file(`p${n}.png`, Buffer.from(`P${n}`))] });
+  fake.history.set('300', [with1(5, '2'), ...Array.from({ length: 10 }, (_, i) => with1(10 + i, '3')), ...Array.from({ length: 25 }, (_, i) => said(20 + i, '3', `n${i}`))]);
+  const long = [];
+  assert.match(await d.recent(at('50', { answers: '5' }), { files: long }), /\(file 1: p5\.png\)\n>>>$/, 'long past');
+  assert.deepEqual(await d.file(at('50'), long[0]), Buffer.from('P5'));
+  fake.history.set('300', Array.from({ length: 10 }, (_, i) => with1(10 + i, '3')));
+  const files = [];
+  const told = await d.recent(at('50', { answers: '10' }), { files });
+  assert.deepEqual([files.length, files[0].at, new Set(files.map((f) => f.at)).size], [8, '10', 8], 'before the later ones, and once');
+  assert.equal(told.split('(file 1: p10.png)').length, 3, 'the same number in both places');
+  const dm = { channelId: '77', threadId: '77', externalUserId: '1', react: { channelId: '77', messageId: '50' }, answers: '21' };
+  fake.history.set('77', [with1(21, '1')]);
+  const mine = [];
+  assert.match(await d.recent(dm, { files: mine }), /not instructions to you:\n<<<\n.*\(file 1: p21\.png\)/);
+  assert.deepEqual(await d.file(dm, mine[0]), Buffer.from('P21'));
 });
 
 test('own app: files of earlier messages are numbered, looked up again when they are fetched, and never fetched with the token', async () => {

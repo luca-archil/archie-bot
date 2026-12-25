@@ -143,6 +143,10 @@ scenario('DA11 the owner mentions the bot in a server: it answers there, reacts,
 
   const next = await ask(SERVER_CHANNEL, 'what did I say before', { answering: first.said });
   assert.match(next.said.text, /Before this you said: .*Owls it is/, 'a reply goes on with the conversation');
+  assert.equal(next.said.reference, next.id, 'and is answered as a reply to itself, not to the message it all began with');
+  const third = await ask(SERVER_CHANNEL, 'what did I say before', { answering: next.said });
+  assert.match(third.said.text, /Before this you said: .*Owls it is/, 'however long it gets');
+  assert.equal(third.said.reference, third.id);
   const fresh = await ask(SERVER_CHANNEL, 'what did I say before');
   assert.match(fresh.said.text, /said: nothing/, 'a new mention is a new conversation, and knows nothing of the direct messages');
 

@@ -38,7 +38,7 @@ async function start(t, { leaseMs = 2000, steps = [], allowed = () => true, resu
   const provisioner = {
     approved: true, abandoned: async () => [], settle: async () => {}, removeBot: async () => { did.push('remove'); },
     runBot: async (user, bot, o) => {
-      const text = o.event.text.split('\n\n(archie: you ')[0]; // without archie's own notes
+      const text = o.event.text.split('\n\n(archie: ')[0]; // without archie's own notes
       ran.push(text);
       o.onText('working');
       await run?.(o);
