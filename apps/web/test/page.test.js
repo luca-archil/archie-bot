@@ -743,10 +743,10 @@ test('the settings page has a part for each thing that says how it stands, and s
   const inSight = () => parts().map((el, i) => (el.hidden ? null : heads()[i][0])).filter(Boolean);
   const holds = (el, text) => within(el).some((x) => x.textContent === text);
   assert.deepEqual(groups().map((el) => [el.children[0].textContent, el.children.length - 1]), [['The bot itself', 3], ['Where it talks', 2], ['What it may do', 3]]);
-  assert.deepEqual(heads(), [['Look and personality', 'Name, picture and how it talks'], ['Memory', 'Its notes and latest conversations'], ['Activity', 'What it does, and why it’s quiet'],
+  assert.deepEqual(heads(), [['Look and personality', 'Name, picture and how it talks'], ['Memory', 'Its notes and latest conversations'], ['Activity', 'What it does, and who uses it'],
     ['Discord', 'Its own app, others can talk to it, joins in'], ['Slack', 'Its own app'], ['Everything in one list', 'Others can talk to it, it joins in'], ['What others can use', 'Web search'], ['Other channels', 'Off']]);
   assert.deepEqual(inSight(), ['Look and personality']);
-  for (const [i, text] of [[1, 'See what it remembers'], [2, 'See what it does on its own'], [2, 'Why has it been quiet?']]) assert.ok(holds(parts()[i], text), text);
+  for (const [i, text] of [[1, 'See what it remembers'], [2, 'See what it does on its own'], [2, 'See how much it’s used'], [2, 'Why has it been quiet?']]) assert.ok(holds(parts()[i], text), text);
 
   list()[3].onclick();
   assert.deepEqual(inSight(), ['Discord']);
@@ -906,6 +906,31 @@ test('what others can use through a bot has its own switch, shown once they can 
   assert.match(textOf(page.$('bot-parts')), /It can search the web when others ask/);
   await button(page, 'Stop searching the web for others').onclick();
   assert.deepEqual(asked, [true, false].map((on) => ({ id: 'b1', tool: 'web_search', on })));
+});
+
+test('how much a bot is used: numbers for its owner, itself and each other person, only when asked', async () => {
+  const none = { week: 0, month: 0 };
+  const asked = [];
+  let use = { you: { week: 3, month: 12 }, itself: none, others: { week: 4, month: 9, people: 3 }, people: [{ surface: 'discord', guest: '42', week: 4, month: 6 }, { surface: 'slack', guest: 'U<b>7', week: 0, month: 3 }] };
+  const page = await open({ state: () => { const s = stateOf('Sam'); s.body.bots = [{ id: 'b1', name: 'owl', job: 'x', ready: true }]; return s; }, other: (path, body) => { if (path !== '/api/bots/use') return {}; asked.push(body); return { body: use }; } });
+  await settle();
+  openSettings(page);
+  const all = (el) => (typeof el === 'string' ? [] : [el, ...el.children.flatMap(all)]);
+  const button = (text) => all(page.$('bot-parts')).find((el) => el.textContent === text);
+  const shown = () => textOf(page.$('bot-parts'));
+  page.$('bot-parts').querySelectorAll = (which) => all(page.$('bot-parts')).filter((el) => `.${el.className}` === which);
+  assert.deepEqual(asked, []);
+  await button('See how much it’s used').onclick();
+  assert.deepEqual(asked, [{ id: 'b1' }]);
+  assert.match(shown(), /You[^]*3 in 7 days, 12 in 30 days[^]*On its own[^]*0 in 7 days, 0 in 30 days[^]*Other people \(3\)[^]*4 in 7 days, 9 in 30 days[^]*Discord user 42[^]*4 in 7 days, 6 in 30 days[^]*Slack user U<b>7[^]*0 in 7 days, 3 in 30 days[^]*the 2 who used it most/);
+  assert.deepEqual(all(page.$('bot-parts')).filter((el) => el.textContent === 'Open their profile').map((el) => el.href), ['https://discord.com/users/42']);
+  button('Close').onclick();
+  assert.doesNotMatch(shown(), /user 42/);
+  use = { you: none, itself: none, others: { ...none, people: 0 }, people: [] };
+  await button('See how much it’s used').onclick();
+  assert.doesNotMatch(shown(), /Who else|used it most/);
+  page.show(false);
+  assert.doesNotMatch(shown(), /in 30 days/, 'out of sight, somebody else may sign in');
 });
 
 test('reminders for others: a switch, and while it is on the list of what is waiting, cancelled after a second press', async () => {

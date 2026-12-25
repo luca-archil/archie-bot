@@ -222,6 +222,22 @@ test('the owner must still be on the list, with the switch on', async () => {
   assert.equal(await gone.guests.wanted(await gone.guests.take()), false);
 });
 
+test('each answer adds to that person\'s number of the day, and nothing else does; after 30 days the number is gone', async () => {
+  let reply = { ok: true, reply: 'hello you' };
+  const w = await world({ reply: async () => reply });
+  const counted = async () => (await db.query("SELECT surface, guest, answers, (now() AT TIME ZONE 'UTC')::date - day AS ago FROM guest_days WHERE bot_id = $1 ORDER BY ago, surface, guest", [w.botId])).rows.map(Object.values);
+  for (const guest of ['g1', 'g2', 'g1']) { await w.say('a secret', { guest }); await w.go(); }
+  assert.deepEqual(await counted(), [['discord', 'g1', 2, 0], ['discord', 'g2', 1, 0]]);
+  reply = { ok: false, reason: 'throttled' };
+  const id = await w.say('again');
+  await w.go();
+  assert.equal(await w.status(id), 'failed');
+  await w.say('too late', { age: '6 minutes' });
+  for (const ago of [29, 30]) await db.query("INSERT INTO guest_days (user_id, bot_id, day, surface, guest) VALUES ($1, $2, (now() AT TIME ZONE 'UTC')::date - $3::int, 'slack', 'U1')", [w.userId, w.botId, ago]);
+  await w.guests.tidy();
+  assert.deepEqual(await counted(), [['discord', 'g1', 2, 0], ['discord', 'g2', 1, 0], ['slack', 'U1', 1, 29]]);
+});
+
 test('one at a time for each owner; what waited too long or lost its worker gets no answer, and a day later it is gone', async () => {
   const w = await world();
   const [a, b] = [await w.say('one', { age: '1 second' }), await w.say('two')];

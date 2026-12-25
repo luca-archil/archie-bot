@@ -2,7 +2,7 @@
 // no run, no thread, no session, no steps and none of the owner's notices. Each message gets one answer made without tools, but those the owner lets others use (bots.guest_tools)
 // (provisioner.guestReply), or nothing: whatever goes wrong, nobody else is told about the owner's sign-in, plan or machine.
 import { randomUUID } from 'node:crypto';
-import { dbError, GUEST_TOOL_HOSTS, whyOf } from '@archie/db';
+import { dbError, GUEST_TOOL_HOSTS, USE_LIMITS, whyOf } from '@archie/db';
 import { botSince, channelOf, keep, RECALL, threadOf } from './talk.js';
 import { answerWithChannels, channelReader } from './channels.js';
 import { createAskedReminders, takeReminder } from './asked-reminders.js';
@@ -117,7 +117,9 @@ export function createGuests({ rows, provisioner, surfaceOf, invited, talk, gran
       await stop?.().catch(() => {});
       // What it was told of another channel stays out of what is remembered here, and the answer is marked for the next ones in this conversation.
       await rows(`WITH done AS (UPDATE guest_messages SET status = $3, answer = $4, why = $5, from_tools = $10 OR ${ASKED}, claim_id = NULL, lease_until = NULL WHERE id = $1 AND claim_id = $2 AND status = 'running'
-          RETURNING user_id, bot_id, guest, from_tools), since AS (${botSince('(SELECT bot_id FROM done)', '$11')})
+          RETURNING user_id, bot_id, guest, reply_to, status, from_tools), since AS (${botSince('(SELECT bot_id FROM done)', '$11')}),
+        counted AS (INSERT INTO guest_days AS d (user_id, bot_id, day, surface, guest) SELECT user_id, bot_id, (now() AT TIME ZONE 'UTC')::date, CASE WHEN reply_to->>'via' LIKE 'slack:%' THEN 'slack' ELSE 'discord' END, guest FROM done WHERE status = 'done'
+          ON CONFLICT (bot_id, day, surface, guest) DO UPDATE SET answers = d.answers + 1)
         INSERT INTO talk (user_id, bot_id, place, thread, who, said, answer, tools)
           SELECT user_id, bot_id, $6, $7, guest, $8, $9, from_tools FROM done JOIN since ON since.id = done.bot_id WHERE $9::text IS NOT NULL AND $6::text IS NOT NULL`,
       [g.id, claim.id, status, said, why, channelOf(g.reply_to), threadOf(g.reply_to), keep(g.text), reader?.looked ? null : keep(said), derived || !!reader?.looked, era]);
@@ -142,6 +144,7 @@ export function createGuests({ rows, provisioner, surfaceOf, invited, talk, gran
       if (Date.now() < sweptAt) return;
       sweptAt = Date.now() + 10 * 60_000;
       await rows("DELETE FROM guest_messages WHERE status <> 'running' AND created_at < now() - interval '1 day'"); // the limits count one day back
+      await rows(`DELETE FROM guest_days WHERE day <= (now() AT TIME ZONE 'UTC')::date - ${USE_LIMITS.days}`);
     },
   };
 }
