@@ -305,7 +305,7 @@ test('a new bot starts from a ready-made personality that can be changed, and an
   page.$('bot-first').onclick();
   const parts = () => within(page.$('bot-voice'));
   const pick = () => parts().find((el) => el.onchange);
-  const field = () => parts().find((el) => el.ariaLabel === 'Personality');
+  const field = () => parts().find((el) => el.id === 'bot-personality');
   const choose = (name) => { pick().value = pick().children.find((o) => o.textContent === name).value; pick().onchange(); };
   assert.deepEqual([field().value, field().hidden], ['', false]);
   choose('Playful');
@@ -326,6 +326,13 @@ test('a new bot starts from a ready-made personality that can be changed, and an
   choose('Curious');
   choose('Nothing special');
   assert.equal(field().value, '');
+  page.$('bot-form').onsubmit({ preventDefault() {} });
+  await settle();
+  assert.equal(sent[1], '', 'picking "Nothing special" says so');
+  page.$('ready-more').onclick();
+  page.$('bot-form').onsubmit({ preventDefault() {} });
+  await settle();
+  assert.equal(sent[2], undefined, 'a form left alone says nothing: another tab may have saved one');
 
   bots = [{ id: 'b-owl', name: 'owl', job: 'x', ready: false, personality: 'Hoots.' }];
   page.clock();
@@ -335,7 +342,13 @@ test('a new bot starts from a ready-made personality that can be changed, and an
   assert.deepEqual([field().value, pick().value], ['Hoots.', 'own']);
   page.$('bot-form').onsubmit({ preventDefault() {} });
   await settle();
-  assert.equal(sent[1], 'Hoots.');
+  assert.equal(sent[3], undefined, 'nor does what it was filled in with');
+  page.$('to-home').onclick();
+  within(page.$('bots')).find((el) => el.textContent === 'Finish owl').onclick();
+  choose('Nothing special');
+  page.$('bot-form').onsubmit({ preventDefault() {} });
+  await settle();
+  assert.equal(sent[4], '', 'its own can be cleared');
 
   // What one person typed there doesn't stay for the next.
   page.$('ready-more').onclick();
