@@ -777,7 +777,7 @@ test('the settings page has a part for each thing that says how it stands, and s
 
 test('one list says everything a bot may do, for its owner and for others, and calls on only what works', async () => {
   const YOU = ['Answer you in Discord servers', 'Answer you in Slack channels', 'Read other channels', 'Use tools you connected'];
-  const OTHERS = ['Talk to it on Discord', 'Hear from it unasked on Discord', 'Talk to it on Slack', 'Hear from it unasked on Slack', 'Get answers with web search', 'Get answers with Linear'];
+  const OTHERS = ['Talk to it on Discord', 'Hear from it unasked on Discord', 'Talk to it on Slack', 'Hear from it unasked on Slack', 'Get reminders from it', 'Get answers with web search', 'Get answers with Linear'];
   const app = (permissions) => ({ id: 'b1', version: 1, name: 'Owl', status: 'ok', permissions });
   const everything = { guests: true, joins: true };
   const look = async (discord, slack, more = {}, tools = [], may = true) => {
@@ -806,6 +806,8 @@ test('one list says everything a bot may do, for its owner and for others, and c
     [{}, {}, { readChannels: true }, [own, 'Read other channels']],
     [{}, {}, { guestTools: ['web_search', 'linear'] }, [own]], // waits for others to talk to it
     [{ guests: true }, {}, { guestTools: ['web_search'] }, [own, 'Talk to it on Discord', 'Get answers with web search']],
+    [{}, {}, { guestReminders: true }, [own]], // the same
+    [{ guests: true }, {}, { guestReminders: true }, [own, 'Talk to it on Discord', 'Get reminders from it']],
     [{ guests: true }, {}, { guestTools: ['linear'] }, [own, 'Talk to it on Discord', 'Get answers with Linear']],
     [{ guests: true }, {}, { guestTools: ['web_search', 'linear'] }, [own, 'Talk to it on Discord', 'Get answers with Linear']], // Linear goes instead of the web
     [{ guests: true }, {}, { guestTools: ['web_search', 'linear'], guestToolsConnected: undefined }, [own, 'Talk to it on Discord', 'Get answers with web search']], // no Linear to use
@@ -849,9 +851,12 @@ test('one list says everything a bot may do, for its owner and for others, and c
   assert.match(broken.read()[0].about, /new token/);
   assert.match(broken.page.$('bot-parts').children.map(textOf).join(' '), /people may get those out of it/, 'no promise that others learn nothing');
 
+  const late = await look(undefined, undefined, { guestReminders: true, discordApp: { ...app({ guests: true }), status: 'broken' } });
+  assert.deepEqual(late.read().filter((x) => x.what === 'Get reminders from it').map((x) => [x.state, x.about]), [['Not now', 'Nobody else can talk to it until its own app works again.']]);
+
   const { page, read } = await look({ guests: true }, {});
   const inSight = () => page.$('bot-parts').children.find((el) => !el.hidden).children[0].textContent;
-  for (const [what, part] of [['Talk to it on Slack', 'Slack'], ['Hear from it unasked on Discord', 'Discord'], ['Read other channels', 'Other channels'], ['Get answers with web search', 'What others can use']]) {
+  for (const [what, part] of [['Talk to it on Slack', 'Slack'], ['Hear from it unasked on Discord', 'Discord'], ['Read other channels', 'Other channels'], ['Get answers with web search', 'What others can use'], ['Get reminders from it', 'What others can use']]) {
     read().find((x) => x.what === what).change.onclick();
     assert.equal(inSight(), part, `Change: ${what}`);
   }
@@ -901,6 +906,49 @@ test('what others can use through a bot has its own switch, shown once they can 
   assert.match(textOf(page.$('bot-parts')), /It can search the web when others ask/);
   await button(page, 'Stop searching the web for others').onclick();
   assert.deepEqual(asked, [true, false].map((on) => ({ id: 'b1', tool: 'web_search', on })));
+});
+
+test('reminders for others: a switch, and while it is on the list of what is waiting, cancelled after a second press', async () => {
+  const bot = { id: 'b1', name: 'owl', job: 'x', ready: true, guestTools: ['web_search'], guestReminders: false, discordApp: { id: 'b1', version: 7, name: 'Owl app', status: 'ok', permissions: { guests: true } } };
+  const asked = [];
+  let list = [{ id: 'r1', guest: '42', words: 'Send <b>it</b>', due: '2027-03-01T09:00:00Z', surface: 'discord', workspaceId: '', channelId: 'c1' }, { id: 'r2', guest: 'U7', words: 'tea', due: '2027-03-02T09:00:00Z', surface: 'slack', workspaceId: 'T1', channelId: 'C/9' }];
+  let fail = true;
+  const page = await open({ state: () => { const s = stateOf('Sam'); Object.assign(s.body, { ownApps: true, bots: [structuredClone(bot)] }); return s; }, other: (path, body) => {
+    if (!path.startsWith('/api/bots/guest-reminders')) return {};
+    asked.push([path.slice('/api/bots/guest-reminders'.length), body]);
+    if (path.endsWith('/cancel')) { if (fail) return { status: 500, body: { error: 'failed' } }; list = list.filter((r) => r.id !== body.reminder); }
+    if ('on' in body) { bot.guestReminders = body.on; return { body: { ok: true } }; }
+    return { body: { reminders: list } };
+  } });
+  await settle();
+  openSettings(page);
+  const all = (el) => (typeof el === 'string' ? [] : [el, ...el.children.flatMap(all)]);
+  const button = (text) => all(page.$('bot-parts')).find((el) => el.textContent === text || el.ariaLabel?.endsWith(text));
+  const shown = () => textOf(page.$('bot-parts'));
+  page.$('bot-parts').querySelectorAll = (which) => all(page.$('bot-parts')).filter((el) => `.${el.className}` === which);
+  assert.match(shown(), /can’t remind others of anything[^]*Turning this off deletes the reminders that are waiting/);
+  assert.equal(button('See what’s waiting'), undefined);
+  await button('Let others ask for reminders').onclick();
+  await settle();
+  assert.match(textOf(page.$('part-list')), /Web search, Reminders/);
+  assert.equal(asked.length, 1, 'the list only when asked');
+  await button('See what’s waiting').onclick();
+  assert.match(shown(), /2027[^]*For Discord user 42[^]*Send <b>it<\/b>[^]*For Slack user U7[^]*tea/);
+  assert.deepEqual(all(page.$('bot-parts')).filter((el) => /^Open the(ir profile| channel)$/.test(el.textContent)).map((el) => el.href), ['https://discord.com/users/42', 'https://app.slack.com/client/T1/C%2F9']);
+  all(page.$('bot-parts')).find((el) => /^Cancel this: .*, Send <b>it/.test(el.ariaLabel)).onclick();
+  assert.equal(asked.length, 2, 'nothing yet');
+  await button('Yes, cancel it').onclick();
+  assert.match(shown(), /Send <b>it[^]*Something went wrong/);
+  fail = false;
+  await button('Yes, cancel it').onclick();
+  assert.doesNotMatch(shown(), /Send <b>it/);
+  assert.match(shown(), /tea/);
+  page.show(false);
+  assert.doesNotMatch(shown(), /tea/, 'out of sight, somebody else may sign in');
+  page.show(true);
+  await settle();
+  await button('Stop reminding others').onclick();
+  assert.deepEqual(asked, [['', { id: 'b1', on: true }], ['/list', { id: 'b1' }], ['/cancel', { id: 'b1', reminder: 'r1' }], ['/cancel', { id: 'b1', reminder: 'r1' }], ['', { id: 'b1', on: false }]]);
 });
 
 test('using Linear for others has a switch of its own, offered only where it can work, and says the owner is asked each time', async () => {
