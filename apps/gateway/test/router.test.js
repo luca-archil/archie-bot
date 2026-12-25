@@ -93,7 +93,7 @@ test('a second chat service works with no change to the gateway or the router', 
   const m = { kind: 'message', dedupeKey: `d:${who}:1`, externalUserId: who, channelId: 'c', threadId: 't', private: true, text: 'hello' };
   await Promise.all([w.toDiscord(m), w.toDiscord(m)]);
   const { rows } = await db.query('SELECT event, reply_to FROM runs WHERE user_id = $1', [user]);
-  assert.deepEqual(rows, [{ event: { kind: 'message', text: 'hello' }, reply_to: { surface: 'discord', workspaceId: '', channelId: 'c', threadId: 't', externalUserId: who } }]);
+  assert.deepEqual(rows, [{ event: { kind: 'message', text: 'hello' }, reply_to: { surface: 'discord', workspaceId: '', channelId: 'c', threadId: 't', externalUserId: who, private: true } }]);
   assert.deepEqual(await w.toDiscord({ kind: 'command', dedupeKey: `d:${who}:2`, externalUserId: who, text: 'list' }), [200, { type: 4, data: 'notes: be notes' }]);
 });
 

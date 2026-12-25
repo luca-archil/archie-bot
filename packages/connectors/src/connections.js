@@ -201,7 +201,8 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
       if (!bot) throw new ToolError('no_such_bot', "You don't have a bot with that name.");
       if (on) {
         await onlyIfOpen(userId);
-        await db.query('INSERT INTO bot_connections (user_id, bot_id, connection_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING', [userId, bot.id, t.id]);
+        // had_tools stays, also once it is off again: what it said since then may come from there (packages/db/src/talk.js).
+        await db.query('WITH had AS (UPDATE bots SET had_tools = true WHERE id = $2 AND user_id = $1 AND NOT had_tools) INSERT INTO bot_connections (user_id, bot_id, connection_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING', [userId, bot.id, t.id]);
         return; // the bot's next run gets it
       }
       await db.query(`WITH off AS (DELETE FROM bot_connections WHERE user_id = $1 AND bot_id = $2 AND connection_id = $3)

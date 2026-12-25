@@ -1271,7 +1271,11 @@ test('bots: the owner sees and forgets what a bot remembers; nobody else does, a
   assert.deepEqual(await ask('', { id, all: true }), { ...answer, more: false }, 'looking never forgets');
   await ask('/forget', { id, file: 'facts/x.md' });
   await ask('/forget', { id, line: '- x' });
+  const lately = async () => (await db.query('SELECT 1 FROM talk WHERE bot_id = $1', [id])).rows.length;
+  await db.query("INSERT INTO talk (user_id, bot_id, place, said, answer) SELECT user_id, id, 'private', 'x', 'y' FROM bots WHERE id = $1", [id]);
+  assert.equal(await lately(), 1);
   await ask('/forget', { id, all: true });
+  assert.equal(await lately(), 0, 'and what was said lately');
   assert.deepEqual(inputs.splice(0), [null, { file: 'facts/x.md' }, { line: '- x' }, { all: true }]);
   for (const bad of [{}, { file: '../AGENTS.md' }, { all: 1 }]) assert.equal(await ask('/forget', { id, ...bad }), 'bad_field');
   const kim = await w.signIn();

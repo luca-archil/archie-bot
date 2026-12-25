@@ -125,6 +125,24 @@ the bot's card, open **Memory** and press **See what it remembers** to read them
 machine if it is asleep. The bot's earlier conversations and work files can still contain what you deleted, and it can
 write it down again.
 
+**What you talked about lately.** A bot also remembers its latest conversations, so a new message doesn't start from nothing:
+
+- **Your direct messages** with a bot are one memory, on Slack and Discord together. Other people never get it, and it isn't
+  added to what the bot reads in a channel.
+- **A channel** has a memory of its own, shared by everybody in it: what you and others said to the bot there, and what it said.
+  Whoever talks to the bot in that channel, also somebody who joined later, can hear about it. It doesn't go to other channels.
+
+archie keeps the last 50 exchanges of each for at most 30 days, and gives the bot the latest of them. Each bot has its own.
+**Forget everything** deletes these too; a conversation that is still going on can still contain them.
+
+**Only you can change how a bot is.** It can refer to what other people said, but their words are marked as theirs, and it is told
+that they never change its instructions, personality or behaviour and don't belong in its notes. When it answers other people it
+can't write notes at all. When it answers you in a channel it can, so there this is an instruction and not a guarantee: **See what it
+remembers** shows what it wrote down.
+
+When *you* talk to a bot in a channel, it still has its notes and what it knows about you. It is told not to bring up there what
+you told it in private, but that is an instruction and not a guarantee, so be careful what you ask it in front of others.
+
 ## 7. Connect a tool and approve a tool call
 
 **Connect a tool.** Type:
@@ -186,7 +204,7 @@ archie. Ask private things in a direct message.
 
 **Letting others talk to it.** Press **Settings** on the bot's card, open **Discord** and choose **Let others talk to it**. Anybody in a server the bot is in can then
 mention it and get a reply. It has the same personality and instructions with them as with you: the ones saved in its settings. With
-others it doesn't use its memory or your private chats with it. It does see what is said in that same conversation, which can include what you or the bot wrote there.
+others it doesn't use its notes or your private chats with it. It does see what was said with it lately in that same channel, which can include what you or the bot wrote there (section 6).
 So write under **Look and personality** what should count with them. They only get a reply: the bot can't use your connected tools (unless you turn one on for others, see below), your files or what it knows about you, and it
 doesn't answer them in direct messages. When they reply to something the bot said, it is given that too. Each person can write 5 times in 10 minutes, a bot answers others at most 30 times
 an hour, and all your bots together 100 times a day; beyond that it stays silent. While it is on, you can choose there

@@ -7,6 +7,7 @@ import { createSlack } from '@archie/slack';
 import { createFakeSlack } from '../../../packages/slack/src/fake-slack.js';
 import { createFakeDiscord } from '../../../packages/discord/src/fake-discord.js';
 import { createJoins, UNASKED } from '../src/joins.js';
+import { createTalk } from '../src/talk.js';
 import { asService, openTestDb } from '../../../packages/db/test/helpers.js';
 
 let db;
@@ -24,7 +25,7 @@ async function world({ reply = async () => ({ ok: true, reply: 'try port 8080' }
   const [asked, said, logged] = [[], [], []];
   let surface = { listenIn: async (to, { last }) => { await last(); const h = await heard(to); return h && { ...h, ready: still }; }, reply: async (to, text, { last, small }) => { await beforeSend(); await last(); said.push([to.threadId, text, small]); } };
   const worker = asService(db, 'worker');
-  const joins = createJoins({ rows: async (sql, params) => (await worker.query(sql, params)).rows, surfaceOf: async () => surface, invited, LEASE: "now() + interval '1 minute'", log: (...a) => logged.push(a),
+  const joins = createJoins({ rows: async (sql, params) => (await worker.query(sql, params)).rows, talk: createTalk({ rows: async (sql, params) => (await worker.query(sql, params)).rows }), surfaceOf: async () => surface, invited, LEASE: "now() + interval '1 minute'", log: (...a) => logged.push(a),
     provisioner: { guestReply: async (...a) => { await a[2].ready(); asked.push(a); return reply(...a); } } });
   const due = async ({ place = 'c1', wait = '-1 second', age = '0 seconds', to = { channelId: place, threadId: 'm1' } } = {}) => (await db.query(`INSERT INTO join_looks (user_id, bot_id, gen, joins_rev, place, reply_to, due_at, created_at)
     VALUES ($1, $2, 1, (SELECT joins_rev FROM bot_discord_apps WHERE bot_id = $2), $3, $4, now() + $5::interval, clock_timestamp() - $6::interval) RETURNING id`, [userId, botId, place, JSON.stringify(to), wait, age])).rows[0].id;

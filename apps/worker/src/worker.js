@@ -16,6 +16,7 @@ import { createGuests } from './guests.js';
 import { createJoins } from './joins.js';
 import { ownSurfaces } from './own-surfaces.js';
 import { createDeleteAccount } from './steps/delete-account.js';
+import { botSince, createTalk, keep as forTalk, placeOf, RECALL, talkContext, threadOf } from './talk.js';
 import { STEPS } from './steps/index.js';
 import { quotaReset } from './steps/limits.js';
 
@@ -102,7 +103,8 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     return null;
   }
   const others = { rows, provisioner, surfaceOf, invited: (userId) => isInvited(db, userId, allowed), LEASE, log };
-  const [guests, joins] = [createGuests({ ...others, grants }), createJoins(others)];
+  const talk = createTalk({ rows });
+  const [guests, joins] = [createGuests({ ...others, talk, grants }), createJoins({ ...others, talk })];
   const busy = new Set();
   let running = false;
   let timer = null;
@@ -323,16 +325,23 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       // Waking the machine takes a while. A bot's own app that was unlinked or changed meanwhile: Claude isn't started for it at all.
       if (asked) await surface.fence?.();
       // One that may not read there any more: Claude gets nothing of what it read.
-      if (event.context && surface.current) await surface.current(to).catch(() => { throw new ContextOver(); });
+      if (readThere && surface.current) await surface.current(to).catch(() => { throw new ContextOver(); });
     };
     // The message that started the run can be reacted to, where the surface can.
     const reactable = !!(asked && to.react && surface.react && run.event?.kind === 'message' && typeof run.event.text === 'string');
+    const era = await talk.era(run.bot_id); // before anything is read for it
     // Where the bot was mentioned in a channel or thread, what was said there before (surfaces with recent(): Slack). Read
     // now, for this run only, and never stored; if it can't be read (no scope yet), the bot answers without it.
     // Not even read for a sandbox image that can't take it.
     const context = asked && surface.recent && provisioner.takesContext && run.event?.kind === 'message' && typeof run.event.text === 'string' ? await aside(() => surface.recent(to, claim)) : null;
     const said = reactable ? { ...run.event, text: `${run.event.text}${reactionNote()}` } : run.event;
-    let event = typeof context === 'string' && context ? { ...said, context } : said;
+    // And what was said with the bot there lately: every message starts from that, a new conversation too. In one that goes on, only what its session doesn't have.
+    const place = placeOf(to);
+    const remembers = asked && provisioner.takesContext && run.event?.kind === 'message' && place;
+    const lately = remembers ? talkContext(place, await talk.recall({ botId: run.bot_id, place, since: thread?.session_id ? threadOf(to) : null }, RECALL.owner), to.surface) : '';
+    const withContext = (...parts) => { const all = parts.filter((p) => typeof p === 'string' && p).join('\n\n'); return all ? { ...said, context: all } : said; };
+    let readThere = typeof context === 'string' && !!context;
+    let event = withContext(lately, context);
     const launch = () => provisioner.runBot(run.user_id, run.bot_id, { event, runId: run.id, approvedOnly: true, waited, onText: show, claim: claim.check, ready, signal: claim.signal, ...(own ? { grants: own } : {}), ...(thread?.session_id ? { resumeSessionId: thread.session_id } : {}) });
     // For tools at the relay (grants: it is on): good for this run, this bot and one tool, only while we hold this claim.
     const own = grants && {
@@ -343,7 +352,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     try {
       for (let i = 1; !out; i++) {
         try { out = await launch(); } catch (err) {
-          if (err instanceof ContextOver) { event = said; i -= 1; continue; } // once: there is no context after this
+          if (err instanceof ContextOver) { readThere = false; event = withContext(lately); i -= 1; continue; } // once: nothing read there is left after this
           if (!(err instanceof NotReady)) throw err;
           await claim.check();
           const held = await err.step.beforeRun?.(run);
@@ -417,10 +426,14 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
         WHERE id = $9 AND claim_id = $10 AND status = 'running' AND lease_until > now()
           AND EXISTS (SELECT 1 FROM owner) RETURNING id, user_id, bot_id, started_at),
       t AS (UPDATE threads SET session_id = $6, updated_at = now() FROM mine WHERE ${THREAD} AND threads.bot_id = mine.bot_id),
+      since AS (${botSince('(SELECT bot_id FROM mine)', '$21')}),
+      k AS (INSERT INTO talk (user_id, bot_id, place, thread, said, answer, tools) SELECT user_id, bot_id, $17, $18, $19, $20, since.tooled
+          FROM mine JOIN since ON since.id = mine.bot_id WHERE $17::text IS NOT NULL AND $20::text <> ''),
       n AS (INSERT INTO usage_events (user_id, bot_id, run_id, kind, quantity) SELECT user_id, bot_id, id, 'model_tokens', $12::bigint FROM mine WHERE $12::bigint > 0)
       SELECT save_claude_outcome(user_id, started_at, $13, $11, $14, $15, $16) FROM mine`,
     [...key, keep, ok ? 'succeeded' : 'failed', ok ? undelivered : result?.reason ?? 'no result', run.id, claim.id,
-      signedOut, tokens, now, quota?.until ?? null, quota?.known ?? false, ok]);
+      signedOut, tokens, now, quota?.until ?? null, quota?.known ?? false, ok,
+      ok && !undelivered ? place : null, asked ? threadOf(to) : null, asked && run.event?.kind === 'message' ? forTalk(run.event.text) : null, forTalk(words), era]);
     if (!saved.length) throw new ClaimLost();
     await each('afterRun', run, result ?? { status: 'failed', reason: 'no result' });
   }
@@ -587,6 +600,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     // Then conversations nobody asked a bot into.
     await guests.tidy(); // whatever is switched off: what others wrote is kept for a day only
     await joins.tidy();
+    await talk.tidy();
     for (const [take, table, work] of botsOn && ownApps ? [[guests.take, 'guest_messages', guests.answer], [joins.take, 'join_looks', joins.look]] : []) {
       while (running && busy.size < slots - 1) {
         const from = Date.now();

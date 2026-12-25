@@ -172,9 +172,9 @@ scenario('DA12 a thread that is deleted while the bot works: its answer is not s
 
 scenario('DA13 with Message Content on, a mentioned bot is given what was said before it, there and only there; off, nothing', { needs }, async () => {
   const channel = '5000000000000003';
-  const ask = async (where) => {
+  const ask = async (where, text = 'what was said here') => {
     const had = owl.messages.length;
-    owl.inChannel(where, OWNER, 'what was said here');
+    owl.inChannel(where, OWNER, text);
     return (await until(() => owl.messages.slice(had).find((m) => m.channel === where && m.text), 'an answer')).text;
   };
   owl.inChannel('5000000000000004', STRANGER, 'elsewhere entirely', { mention: false });
@@ -193,6 +193,9 @@ scenario('DA13 with Message Content on, a mentioned bot is given what was said b
   assert.equal((await w.db.query("SELECT count(*)::int AS n FROM runs WHERE event::text LIKE '%picnic%' OR event::text LIKE '%the cake%'")).rows[0].n, 0, 'not in the database');
   owl.readsText = false;
   assert.equal(await ask(channel), 'Here: nothing', 'off again at once');
+  // What was said with the bot itself in that channel, it remembers in a new conversation, and only there.
+  assert.match(await ask(channel, 'what was said lately'), /^Lately: .*"from":"the user","text":"what was said here"/);
+  assert.equal(await ask('5000000000000005', 'what was said lately'), 'Lately: nothing', 'another channel');
 });
 
 scenario('DA4 the channel routes and tables are gone', { needs }, async () => {

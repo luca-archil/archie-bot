@@ -25,7 +25,7 @@ const GRANTS = {
     usage_events: 'I', bots: 'IU', runs: 'IU', threads: 'U', surface_events: 'D', connect_links: 'ID',
     relay_grants: 'IUD', connection_secrets: 'UD', machine_slots: 'IUD', run_launches: 'ID',
     user_locks: 'IU', triggers: 'U', background_run_days: 'IU', profile_facts: 'IUD', profiles: 'IU', tool_approvals: 'IUD',
-    owner_dms: 'ID', connections: 'UD', guest_messages: 'UD', join_looks: 'UD',
+    owner_dms: 'ID', connections: 'UD', guest_messages: 'UD', join_looks: 'UD', talk: 'ID',
   },
 };
 // What the gateway, the program that listens to the outside, can read: these tables, and of most only the columns its own statements name.
@@ -55,7 +55,7 @@ const READS = {
 };
 // The other two read everything but these: tables whose rows they have no business seeing. (Secrets tables only hold vault names, never tokens.)
 const NO_READ = {
-  web: ['guest_messages', 'join_looks', 'people', 'people_changes', 'people_policy', 'people_proposals'],
+  web: ['guest_messages', 'join_looks', 'talk', 'people', 'people_changes', 'people_policy', 'people_proposals'],
   worker: ['web_sessions', 'oauth_states', 'people', 'people_changes', 'people_policy', 'people_proposals'],
 };
 // UPDATE on named columns only. The gateway locks the owner row (FOR NO KEY UPDATE, FOR SHARE) to serialise admissions and keep the
@@ -121,6 +121,7 @@ export const RUNTIME_ROUTINES = Object.freeze({
   'discord_app_level(uuid, uuid, integer, text, text)': ['web'], // migration 0036
   'bot_quiet(uuid, uuid)': ['web'], // migration 0037: all the page can see of join_looks and guest_messages
   'guest_grant_live(uuid)': ['web', 'worker'], // migration 0039: yes or no, for the grant of a message from somebody else
+  'bot_talk_forget(uuid, uuid)': ['web'], // migration 0040: deletes, and tells nothing
   'discord_app_mark_broken(uuid, integer)': ['gateway'],
   'discord_app_mark_told(uuid, integer)': ['gateway'],
   'discord_app_synced_avatar(uuid, integer, text)': ['gateway'],

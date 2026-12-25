@@ -137,7 +137,7 @@ export function createRouter({ db, surfaces, origin, botsOn, allowed = () => fal
              session_id = CASE WHEN threads.bot_id = excluded.bot_id THEN threads.session_id END)
          SELECT (SELECT count(*)::int FROM run) AS runs FROM event`,
         [user.id, bot.id, JSON.stringify({ kind: 'message', text }),
-          JSON.stringify({ surface: m.surface, workspaceId: m.workspaceId, channelId: m.channelId, threadId: m.threadId, externalUserId: m.externalUserId, ...(m.react ? { react: m.react } : {}), ...(m.via ? { via: m.via, botId: m.botId, gen: m.gen, userId: m.userId } : {}) }), m.dedupeKey, MAX_QUEUED,
+          JSON.stringify({ surface: m.surface, workspaceId: m.workspaceId, channelId: m.channelId, threadId: m.threadId, externalUserId: m.externalUserId, ...(m.private === true ? { private: true } : {}), ...(m.react ? { react: m.react } : {}), ...(m.via ? { via: m.via, botId: m.botId, gen: m.gen, userId: m.userId } : {}) }), m.dedupeKey, MAX_QUEUED,
           m.surface, here(m), m.channelId, m.threadId])).rows;
     });
     if (!made.length || made[0].runs) return {}; // another delivery decided, or it is queued

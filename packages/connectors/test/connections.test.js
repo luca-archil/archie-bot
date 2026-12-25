@@ -73,6 +73,17 @@ test('a tool that needs no key', async (t) => {
   await assert.rejects(w.c.add(w.sam.id, { ...KEYED, key: '' }, back), refused('needs_key'));
 });
 
+test('that a bot ever had a tool stays known after it is off again or gone, for that bot only', async (t) => {
+  const w = await setup(t);
+  const had = async () => (await w.db.query('SELECT name FROM bots WHERE had_tools ORDER BY name')).rows.map((r) => r.name);
+  await w.c.add(w.sam.id, KEYED, back);
+  assert.deepEqual(await had(), []);
+  await w.c.allow(w.sam.id, 'keyed', 'scout', true);
+  await w.c.allow(w.sam.id, 'keyed', 'scout', false);
+  await w.c.remove(w.sam.id, 'keyed');
+  assert.deepEqual(await had(), ['scout']);
+});
+
 test('a sign-in is for the person who started it, once, within ten minutes', async (t) => {
   const w = await setup(t);
   const start = async () => w.tool.signIn((await w.c.add(w.sam.id, NOTES, back)).signIn);
