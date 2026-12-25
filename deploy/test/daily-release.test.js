@@ -391,3 +391,16 @@ test('no package of ours needs an install script, which the release skips', asyn
   const { packages } = JSON.parse(await readFile(new URL('../../package-lock.json', import.meta.url), 'utf8'));
   assert.deepEqual(Object.keys(packages).filter((name) => packages[name].hasInstallScript), []);
 });
+
+test('every check the release waits for is a job on pushes, and a pull request has no publishing job', async () => {
+  const read = (path) => readFile(new URL(`../../${path}`, import.meta.url), 'utf8');
+  const [release, tests, image, publish] = await Promise.all(['deploy/daily-release.js', '.github/workflows/ci.yml', '.github/workflows/archil-image.yml', '.github/workflows/archil-publish.yml'].map(read));
+  const jobs = (workflow) => [...workflow.split(/^jobs:$/m)[1].matchAll(/^ {2}([a-z0-9-]+):$/gm)].map(([, name]) => name);
+  const events = (workflow) => [...workflow.split(/^on:$/m)[1].split(/^\S/m)[0].matchAll(/^ {2}([a-z_]+):/gm)].map(([, name]) => name);
+  const waits = JSON.parse(/^const CHECKS = (\[.*?\])/m.exec(release)[1].replaceAll('\'', '"'));
+  // A job that calls another workflow gives that one's checks a longer name, so it doesn't count.
+  const onPush = [tests, publish].flatMap(jobs).filter((name) => name !== 'build');
+  assert.deepEqual(waits.filter((name) => !onPush.includes(name)), []);
+  assert.deepEqual([events(publish), events(image)], [['push'], ['pull_request', 'workflow_call']]);
+  assert.deepEqual(jobs(image), ['image']);
+});
