@@ -180,6 +180,7 @@ form .row, #key-form button { margin-top: 24px; }
 #tool-list .at { font-size: 16px; overflow-wrap: anywhere; }
 #tool-list .how { font-weight: 700; margin: 8px 0 14px; }
 #tool-list fieldset { margin-bottom: 16px; }
+#tool-list .hint { margin-bottom: 16px; }
 #tool-list input:disabled { cursor: default; }
 #tool-list label:has(:disabled) { opacity: .5; }
 .pick label:has([type=checkbox]:checked)::before { content: ""; display: inline-block; width: 7px; height: 13px; border: solid currentColor; border-width: 0 3px 3px 0; transform: translateY(-1px) rotate(42deg); margin: 0 10px 0 3px; }
