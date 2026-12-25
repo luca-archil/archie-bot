@@ -122,6 +122,8 @@ export const RUNTIME_ROUTINES = Object.freeze({
   'bot_quiet(uuid, uuid)': ['web'], // migration 0037: all the page can see of join_looks and guest_messages
   'guest_grant_live(uuid)': ['web', 'worker'], // migration 0039: yes or no, for the grant of a message from somebody else
   'bot_talk_forget(uuid, uuid)': ['web'], // migration 0040: deletes, and tells nothing
+  'bot_talk_list(uuid, uuid)': ['web'], // migration 0046: the owner's own exchanges, and of others' only where and when
+  'bot_talk_remove(uuid, uuid, text, bigint)': ['web'],
   'asked_changes_propose(uuid, uuid, jsonb, text, integer)': ['worker'], // what the owner asked a bot in chat to set or cancel
   'asked_changes_press(uuid, uuid, boolean, text, text, text, text, text)': ['gateway'], // and their Allow, which does it
   'guest_reminder_set(uuid, uuid, timestamp with time zone, text)': ['worker'], // migration 0045: the one way to a reminder for somebody else
@@ -234,9 +236,20 @@ $layout$;
 `;
 }
 
-function routineLines() {
+/** Only the rights on these routines, for a migration that adds them and changes nothing else. */
+export const routineGrantsSql = (signatures) => `DO $grants$
+DECLARE
+  s text := current_schema();
+BEGIN
+${routineLines(signatures).join('\n')}
+END
+$grants$;
+`;
+
+function routineLines(signatures = Object.keys(RUNTIME_ROUTINES)) {
   const out = [];
-  for (const [signature, services] of Object.entries(RUNTIME_ROUTINES)) {
+  for (const signature of signatures) {
+    const services = RUNTIME_ROUTINES[signature];
     const name = signature.slice(0, signature.indexOf('('));
     const args = signature.slice(signature.indexOf('(') + 1, -1);
     out.push(`  EXECUTE format('ALTER FUNCTION %I.${name}(${args}) SET search_path = pg_catalog, %I, pg_temp', s, s);`);

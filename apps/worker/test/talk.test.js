@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { listMigrations, migrateDown, migrateUp, TALK_LIMITS } from '@archie/db';
 import { createGuests } from '../src/guests.js';
 import { createJoins } from '../src/joins.js';
-import { botSince, channelOf, createTalk, keep, placeOf, PRIVATE, RECALL, talkContext, threadOf } from '../src/talk.js';
+import { botSince, channelOf, createTalk, keep, placeOf, PRIVATE, RECALL, sessionSince, talkContext, threadOf } from '../src/talk.js';
 import { asService, openTestDb } from '../../../packages/db/test/helpers.js';
 
 let db;
@@ -73,6 +73,40 @@ test('only the worker reads it; the page can only have it all forgotten, and onl
   assert.equal((await w.kept()).length, 1);
   await asService(db, 'web').query('SELECT bot_talk_forget($1, $2)', [w.userId, w.botId]);
   assert.equal((await w.kept()).length, 0);
+});
+
+test('the page gets the owner\'s own exchanges, of all others only where and when, and can remove any of them for its own owner', async () => {
+  const [w, other] = [await world(), await world()];
+  await w.add(PRIVATE, 'too old', { age: `${TALK_LIMITS.days + 1} days` });
+  await w.add(PRIVATE, 'dm');
+  await w.add(PRIVATE, null, { answer: 'your morning list' });
+  await w.add(HERE, 'mine');
+  await w.add(HERE, 'THEIRS', { who: 'g1' });
+  await w.add(HERE, null, { answer: 'JOINED IN' });
+  const web = asService(db, 'web');
+  const list = async (user = w.userId) => (await web.query('SELECT * FROM bot_talk_list($1, $2)', [user, w.botId])).rows;
+  const seen = async () => (await list()).map((r) => [r.place, r.said, r.answer, !!r.id]);
+  const [none, dm, morning, mine] = [[HERE, null, null, false], [PRIVATE, 'dm', 're: dm', true], [PRIVATE, null, 'your morning list', true], [HERE, 'mine', 're: mine', true]];
+  assert.deepEqual(await seen(), [none, none, mine, morning, dm]);
+  assert.deepEqual(await list(other.userId), []);
+  const ids = Object.fromEntries((await db.query('SELECT said, id::text FROM talk WHERE bot_id = $1 AND said IS NOT NULL', [w.botId])).rows.map((r) => [r.said, r.id]));
+  const remove = (place, id, user = w.userId) => web.query('SELECT bot_talk_remove($1, $2, $3, $4)', [user, w.botId, place, id]);
+  await remove(HERE, null, other.userId);
+  await remove(HERE, ids.dm); // of another place
+  await remove(HERE, ids.THEIRS); // not one the page was given
+  assert.equal((await list()).length, 5);
+  const era = await w.talk.era(w.botId);
+  await remove(PRIVATE, ids.dm);
+  assert.deepEqual(await seen(), [none, none, mine, morning]);
+  assert.notEqual(await w.talk.era(w.botId), era, 'an answer begun before that is not kept');
+  const marked = await w.talk.era(w.botId);
+  await remove(PRIVATE, ids.dm);
+  assert.equal(await w.talk.era(w.botId), marked, 'one that is gone already changes nothing');
+  await remove(HERE, null);
+  assert.deepEqual(await seen(), [morning], 'a whole channel, with what others said');
+  for (const service of ['gateway', 'worker']) for (const call of ['bot_talk_list($1, $2)', "bot_talk_remove($1, $2, 'private', NULL)"]) {
+    await assert.rejects(asService(db, service).query(`SELECT ${call}`, [w.userId, w.botId]), /permission denied/, `${service}: ${call}`);
+  }
 });
 
 test('what goes to the owner\'s run is background, line by line, and a channel always comes with a word about private things', () => {
@@ -241,20 +275,25 @@ test('forgetting at the very moment an answer is kept: whichever is first, nothi
   const schema = (await db.query('SELECT current_schema() AS s')).rows[0].s;
   const open = async () => { const c = new pg.Client({ connectionString: process.env.TEST_DATABASE_URL }); await c.connect(); await c.query(`SET search_path = "${schema}"`); return c; };
   const [a, b] = [await open(), await open()];
-  const save = (c, w, era) => c.query(`WITH since AS (${botSince('$1', '$2')}) INSERT INTO talk (user_id, bot_id, place, answer) SELECT $3, id, 'x', 'late' FROM since`, [w.botId, era, w.userId]);
+  const save = (c, w, era) => c.query(`WITH since AS (${botSince('$1', '$2')}), t AS (UPDATE threads SET session_id = ${sessionSince('$4')} WHERE bot_id = $1)
+    INSERT INTO talk (user_id, bot_id, place, answer) SELECT $3, id, 'x', 'late' FROM since`, [w.botId, era, w.userId, randomUUID()]);
   const waits = async (c) => { for (let i = 0; i < 200; i++) { if ((await db.query("SELECT 1 FROM pg_locks WHERE pid = $1 AND NOT granted", [c.processID])).rows.length) return; await new Promise((r) => { setTimeout(r, 10); }); } assert.fail('it did not wait'); };
   try {
-    for (const first of ['save', 'forget']) {
+    for (const first of ['save', 'forget', 'forget, only begun']) {
       const w = await world();
       const era = await w.talk.era(w.botId);
-      const drop = (c) => c.query('SELECT bot_talk_forget($1, $2)', [w.userId, w.botId]);
+      await db.query("INSERT INTO threads (surface, workspace_id, channel_id, thread_id, user_id, bot_id, session_id) VALUES ('discord', '', 'c1', $1, $2, $3, gen_random_uuid())", [w.botId, w.userId, w.botId]);
+      const drop = (c) => c.query('SELECT bot_talk_remove($1, $2, NULL, NULL)', [w.userId, w.botId]);
       await a.query('BEGIN');
-      await (first === 'save' ? save(a, w, era) : drop(a));
+      if (first === 'save') await save(a, w, era);
+      else if (first === 'forget') await drop(a);
+      else await a.query('SELECT 1 FROM bots WHERE id = $1 FOR NO KEY UPDATE', [w.botId]); // all it holds at first
       const second = first === 'save' ? drop(b) : save(b, w, era);
       await waits(b);
+      if (first === 'forget, only begun') await drop(a); // the thread is free: the other one waits for the bot before it takes that
       await a.query('COMMIT');
       await second;
-      assert.deepEqual(await w.kept(), [], `${first} first`);
+      assert.deepEqual([await w.kept(), (await db.query('SELECT session_id FROM threads WHERE bot_id = $1', [w.botId])).rows], [[], [{ session_id: null }]], `${first} first`);
     }
   } finally { await a.end(); await b.end(); }
 });

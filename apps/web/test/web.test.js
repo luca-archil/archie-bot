@@ -1299,6 +1299,43 @@ test('bots: the page changes a persona, checks every field, and rewrites AGENTS.
   assert.equal((await fetch(`${w.origin}/api/bots/persona`, { method: 'POST', headers: { 'content-type': 'application/json', origin: w.origin }, body: JSON.stringify({ bot: 'a', displayName: 'x' }) })).status, 401);
 });
 
+test('bots: the owner sees what was said with a bot lately and removes any of it, without its machine; nobody else can', async (t) => {
+  const w = await start(t);
+  const [me, kim] = [await w.signIn(), await w.signIn()];
+  for (const who of [me, kim]) {
+    await w.machine(who);
+    assert.equal((await w.post('/api/bots', { name: 'a', job: 'Keep lists.' }, who)).status, 200);
+  }
+  const { id } = (await w.state(me)).bots.find((b) => b.name === 'a');
+  const add = async (place, said, who = null, answer = `re: ${said}`) => (await db.query('INSERT INTO talk (user_id, bot_id, place, who, said, answer) SELECT user_id, id, $2, $3, $4, $5 FROM bots WHERE id = $1 RETURNING id::text', [id, place, who, said, answer])).rows[0].id;
+  const HERE = 'slack:T1:C9';
+  const [one, two] = [await add('private', 'one'), await add('private', 'two')];
+  await add(HERE, 'mine');
+  await add(HERE, 'THEIRS', 'g1');
+  await add(HERE, null, null, 'JOINED IN');
+  await db.query("INSERT INTO threads (surface, workspace_id, channel_id, thread_id, user_id, bot_id, session_id) SELECT 'slack', 'T1', 'C9', id::text, user_id, id, gen_random_uuid() FROM bots WHERE id = $1", [id]);
+  w.archil.run = async () => { throw new Error('the machine must not be needed'); };
+  const ask = async (path, body, who = me) => { const r = await w.post(`/api/bots/talk${path}`, body, who); const b = await r.json(); return r.status === 200 ? b : b.error; };
+  const brief = ({ places, more }) => [places.map((p) => [p.place, p.surface, p.channel, p.own.map((e) => e.said), p.others?.count ?? 0]), more];
+  const got = await ask('', { id, place: HERE });
+  assert.deepEqual(brief(got), [[[HERE, 'slack', 'C9', ['mine'], 2], ['private', null, null, ['two', 'one'], 0]], false], 'looking never forgets');
+  assert.doesNotMatch(JSON.stringify(got), /THEIRS|JOINED|g1/);
+  for (const [path, body] of [['', { id }], ['/forget', { bot: id, place: 'private', all: true }]]) {
+    assert.equal(await ask(path, body, kim), 'no_such_bot');
+    assert.equal((await fetch(`${w.origin}/api/bots/talk${path}`, { method: 'POST', headers: { 'content-type': 'application/json', origin: w.origin }, body: JSON.stringify(body) })).status, 401);
+  }
+  for (const bad of [{}, { all: true }, { place: 'private' }, { place: 'private', id: null }, { place: 'private', id: one, all: true }, { place: 'a\0', all: true }, { place: 'private', id: 5 }, { place: 'private', id: '1 OR 1' }]) assert.equal(await ask('/forget', { bot: id, ...bad }), 'bad_field');
+  const session = async () => (await db.query('SELECT session_id AS s FROM threads WHERE bot_id = $1', [id])).rows[0].s;
+  assert.ok(await session());
+  assert.deepEqual(brief(await ask('/forget', { bot: id, place: 'private', id: one }))[0][1][3], ['two']);
+  assert.equal(await session(), null, 'the next message starts a new session');
+  assert.deepEqual(brief(await ask('/forget', { bot: id, place: HERE, all: true })), [[['private', null, null, ['two'], 0]], false]);
+  assert.deepEqual(await ask('/forget', { bot: id, place: 'private', id: two }), { places: [], more: false });
+  for (let i = 0; i < 301; i++) await add('private', `m${i}`);
+  const many = await ask('', { id });
+  assert.deepEqual([many.places[0].own.length, many.places[0].own[0].said, many.more], [300, 'm300', true]);
+});
+
 test('bots: the owner sees and forgets what a bot remembers; nobody else does, and none of it is logged', async (t) => {
   const w = await start(t);
   const me = await w.signIn();
@@ -1321,9 +1358,11 @@ test('bots: the owner sees and forgets what a bot remembers; nobody else does, a
   await ask('/forget', { id, line: '- x' });
   const lately = async () => (await db.query('SELECT 1 FROM talk WHERE bot_id = $1', [id])).rows.length;
   await db.query("INSERT INTO talk (user_id, bot_id, place, said, answer) SELECT user_id, id, 'private', 'x', 'y' FROM bots WHERE id = $1", [id]);
+  await db.query("INSERT INTO threads (surface, workspace_id, channel_id, thread_id, user_id, bot_id, session_id) SELECT 'slack', 'T1', 'C9', id::text, user_id, id, gen_random_uuid() FROM bots WHERE id = $1", [id]);
   assert.equal(await lately(), 1);
   await ask('/forget', { id, all: true });
   assert.equal(await lately(), 0, 'and what was said lately');
+  assert.deepEqual((await db.query('SELECT session_id AS s FROM threads WHERE bot_id = $1', [id])).rows, [{ s: null }], 'and the next message starts a new session');
   assert.deepEqual(inputs.splice(0), [null, { file: 'facts/x.md' }, { line: '- x' }, { all: true }]);
   for (const bad of [{}, { file: '../AGENTS.md' }, { all: 1 }]) assert.equal(await ask('/forget', { id, ...bad }), 'bad_field');
   const kim = await w.signIn();

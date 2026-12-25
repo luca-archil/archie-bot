@@ -1,6 +1,7 @@
 // What a bot and the people who talk to it said to each other lately, so that a new message doesn't start from nothing. Each row is one exchange, and
 // belongs to one place: the owner's direct messages with the bot, on whatever service ('private'), or one channel. apps/worker/src/talk.js says which,
-// and only the worker reads and writes it. The gateway and the page have no right on it: other people's messages are in it.
+// and only the worker reads and writes it. The gateway and the page have no right on it: other people's messages are in it. The page reaches the
+// owner's own exchanges through the routines at the end.
 
 /** days: how long an exchange is kept. perPlace: the newest ones kept of each place. text: of each side, in characters. */
 export const TALK_LIMITS = Object.freeze({ days: 30, perPlace: 50, text: 2000 });
@@ -42,3 +43,33 @@ CREATE FUNCTION bot_talk_forget(p_user uuid, p_bot uuid) RETURNS void LANGUAGE s
 $f$;
 `;
 }
+
+/** SHOWN: the most rows the page is given of one bot, the newest first. */
+export const TALK_SHOWN = 300;
+
+/** Migration 0046, before its grants (routineGrantsSql in runtime.js): the owner sees what a bot remembers of their conversations and removes any of it. */
+export function talkPageSql() {
+  return `-- What the owner said to this bot and got back, with id. Of what somebody else said, or the bot wrote by itself in a channel (it can be about what
+-- others said there), only where and when: no id and no text.
+CREATE FUNCTION bot_talk_list(p_user uuid, p_bot uuid) RETURNS TABLE (place text, id text, said text, answer text, at timestamptz) LANGUAGE sql STABLE SECURITY DEFINER AS $f$
+  SELECT t.place, CASE WHEN o.own THEN t.id::text END, CASE WHEN o.own THEN t.said END, CASE WHEN o.own THEN t.answer END, t.created_at
+  FROM talk t, LATERAL (SELECT t.place = 'private' OR (t.who IS NULL AND t.said IS NOT NULL) AS own) o
+  WHERE t.user_id = p_user AND t.bot_id = p_bot AND t.created_at > now() - interval '${TALK_LIMITS.days} days' ORDER BY t.id DESC LIMIT ${TALK_SHOWN + 1};
+$f$;
+
+-- Removes one of the owner's own exchanges; with no id everything of a place; with no place either, all of it. The bot is locked first: that waits
+-- for a run that is being saved right now. Then the mark: what is still being answered can have been told what goes, so neither that answer nor its
+-- session is kept (botSince in apps/worker/src/talk.js). For the same reason every conversation with the bot starts a new session at its next
+-- message, all in one step. One exchange that isn't there (any more) changes nothing.
+CREATE FUNCTION bot_talk_remove(p_user uuid, p_bot uuid, p_place text, p_id bigint) RETURNS void LANGUAGE sql SECURITY DEFINER AS $f$
+  SELECT 1 FROM bots WHERE user_id = p_user AND id = p_bot FOR NO KEY UPDATE;
+  WITH gone AS (
+    DELETE FROM talk t WHERE t.user_id = p_user AND t.bot_id = p_bot AND (t.place = p_place OR (p_place IS NULL AND p_id IS NULL))
+      AND (p_id IS NULL OR (t.id = p_id AND (t.place = 'private' OR (t.who IS NULL AND t.said IS NOT NULL)))) RETURNING 1
+  ), marked AS (
+    UPDATE bots SET forgot_at = clock_timestamp() WHERE user_id = p_user AND id = p_bot AND (p_id IS NULL OR EXISTS (SELECT 1 FROM gone)) RETURNING id)
+  UPDATE threads SET session_id = NULL FROM marked WHERE threads.user_id = p_user AND threads.bot_id = marked.id AND threads.session_id IS NOT NULL;
+$f$;
+`;
+}
+export const TALK_PAGE_ROUTINES = Object.freeze(['bot_talk_list(uuid, uuid)', 'bot_talk_remove(uuid, uuid, text, bigint)']);

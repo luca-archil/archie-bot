@@ -78,6 +78,9 @@ export const setup = {
   // What the bot has written down for itself. Forgetting takes a file, a line of its index or all, and answers with what is left.
   'POST /api/bots/memory': async (user, { id }, { onboarding, claim }) => onboarding.botMemory(user.id, id, null, { claim }),
   'POST /api/bots/memory/forget': async (user, { id, file, line, all }, { onboarding, claim }) => onboarding.botMemory(user.id, id, { file, line, all }, { claim }),
+  // What was said with the bot lately, by its owner; id: one exchange; all: everything of that place.
+  'POST /api/bots/talk': async (user, { id }, { onboarding, claim }) => onboarding.botTalk(user.id, id, null, { claim }),
+  'POST /api/bots/talk/forget': async (user, { bot, place, id, all }, { onboarding, claim }) => onboarding.botTalk(user.id, bot, { place, id, all }, { claim }),
   // The picture comes as base64 of the file, or as the name of one of archie's own drawings; what is kept is a 512x512 PNG made from it.
   'POST /api/bots/avatar': async (user, { bot, image, figure, background }, { onboarding, claim }) => {
     if (image === undefined && figure !== undefined) { await onboarding.setAvatar(user.id, bot, { figure, background }, { claim }); return { ok: true }; }

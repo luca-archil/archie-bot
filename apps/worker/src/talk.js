@@ -33,6 +33,8 @@ export function keep(text) {
  */
 export const botSince = (id, era) => `SELECT b.id, b.had_tools OR EXISTS (SELECT 1 FROM bot_connections c WHERE c.bot_id = b.id) AS tooled
   FROM bots b WHERE b.id = ${id} AND b.forgot_at IS NOT DISTINCT FROM ${era}::timestamptz FOR SHARE OF b`;
+/** The session a run leaves behind, in a statement that has botSince as `since`: none if something was forgotten meanwhile, as it can hold that. Read before the thread is locked: a removal locks them in that order too. */
+export const sessionSince = (session) => `CASE WHEN EXISTS (SELECT 1 FROM since) THEN ${session}::uuid END`;
 
 /** @param {{ rows: (sql: string, params?: unknown[]) => Promise<object[]> }} o */
 export function createTalk({ rows }) {
