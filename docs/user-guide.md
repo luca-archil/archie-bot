@@ -258,14 +258,14 @@ wrong. It shows times and reasons only, never what anybody wrote, where or who. 
 **Letting it join in on its own (off unless you turn it on).** In the bot's settings, open **Discord**, choose **Let it join in on its own**, and
 switch on Message Content Intent as above. When people talk in a server channel the bot can see, it takes a look about 20
 seconds later: Claude reads the channel's last 20 messages and either adds one message or stays quiet. It answers
-open questions and joins in when the group is chatting, in its own voice. It is told to stay out of private matters, arguments
+open questions it can help with, in its own voice, and stays quiet otherwise. It is told to stay out of private matters, arguments
 and messages meant for one person. Under each such
 message it says that nobody asked it. It can't use tools, your files or what it knows about you, and archie doesn't save
 what it read. It never answers another bot, never speaks twice in a row, and leaves messages that mention a bot alone.
 Each look uses your Claude plan, also when it then stays quiet: at most one per channel in 3 minutes (10 after it spoke
 there), 12 per bot an hour and 60 a day for all your bots. While it is on, **How chatty it is** changes that.
-**Quiet** mostly answers questions and leaves the chatting to others: one look per channel in 10 minutes (30 after it spoke),
-6 an hour, 30 a day. **Chatty** joins in readily: one in a minute (3 after it spoke), 30 an hour, 120 a day, so it uses more
+**Quiet** answers only when it is sure: one look per channel in 10 minutes (30 after it spoke),
+6 an hour, 30 a day. **Chatty** also joins in when the group is just chatting: one in a minute (3 after it spoke), 30 an hour, 120 a day, so it uses more
 of your plan. If your bots have different settings, each stops when all of them together reach its own limit for the day. To keep it out of a channel, take away its permission to view
 that channel in Discord. Only use it where people are fine with a bot reading along, and keep private things out of its
 personality, greeting and instructions.

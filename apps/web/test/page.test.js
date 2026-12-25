@@ -991,7 +991,7 @@ test('how chatty a bot is and how much others can talk to it are chosen on the c
     const picks = () => levels(page);
     const options = (pick) => pick.children.map((o) => [o.value, o.textContent]);
     assert.deepEqual(picks().map((p) => p.value), ['normal'], 'only for what is on');
-    for (const [value, text] of options(picks()[0])) { const l = JOIN_LEVELS[value]; assert.ok(text.endsWith(` ${l.perBotHour} looks an hour, ${l.perOwnerDay} a day`), text); }
+    for (const [value, text] of options(picks()[0])) { const l = JOIN_LEVELS[value]; assert.ok(text.endsWith(` ${l.perBotHour} looks/hour, ${l.perOwnerDay}/day`), text); }
     assert.deepEqual(options(picks()[0]).map(([value]) => value), Object.keys(JOIN_LEVELS));
     picks()[0].value = 'chatty';
     await picks()[0].onchange();
