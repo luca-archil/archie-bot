@@ -45,7 +45,7 @@ const SAY = {
   failed: "I couldn't look at what I remember just now, so nothing has changed. Ask me again, or see your settings page.",
   halfway: "I couldn't finish that: some of it may be forgotten and some not. Ask me what I remember to see what is left, or see your settings page.",
   nothing: "I didn't find anything kept about that, so there was nothing to forget.",
-  everything: 'To make me forget everything, use the button on your settings page, under what I remember. Nothing has changed.',
+  everything: 'To make me forget everything, go to my settings on your archie page, open Memory, press “See what it remembers” and then “Forget everything”. Nothing has changed.',
   many: `That is more than ${FORGET_MAX} notes at once, so nothing has changed. Tell me a part of it, or do it on your settings page.`,
 };
 
@@ -92,7 +92,7 @@ export function createAskedMemory({ rows, provisioner, talk, log }) {
     return [
       ...(parts.length ? fit : ['I have no facts or notes about you.']),
       ...(fit.length < parts.length || more ? ['There is more: your settings page shows all of it.'] : []),
-      ...(said.length ? [`I also still have what we last said to each other here, for up to ${TALK_LIMITS.days} days.`] : []),
+      ...(said.length ? [`I also still have what we last said to each other here, for up to ${TALK_LIMITS.days} days. Your settings page shows it.`] : []),
       ...(parts.length ? ['To remove something, tell me what to forget.'] : []),
     ].join('\n');
   }

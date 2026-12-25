@@ -73,7 +73,7 @@ test('"what do you remember about me?": facts and notes as they are, once each, 
   await w.said('CHANNEL', 'talk', { place: 'slack:T1:C1' });
   const { says, forgot } = await w.say('what do you remember about me?', { ...NONE, show: true });
   assert.equal(says, ['All your bots know:', '• Works at night', 'In my own notes:', '• a cat, Miso', '• allergic to dogs', '• Lives in Oslo',
-    'I also still have what we last said to each other here, for up to 7 days.', 'To remove something, tell me what to forget.'].join('\n').replace('7 days', /up to (\d+ days)/.exec(says)[1]));
+    'I also still have what we last said to each other here, for up to 7 days. Your settings page shows it.', 'To remove something, tell me what to forget.'].join('\n').replace('7 days', /up to (\d+ days)/.exec(says)[1]));
   assert.equal(forgot, false);
   assert.ok(!JSON.stringify(w.given).match(/SECRET|CHANNEL/));
   assert.deepEqual(w.looked.map((l) => l.forget), [null]);
@@ -120,7 +120,7 @@ test('nothing goes when it is not clear, not found, everything, too much or no a
   const w = await world({ lines: Array.from({ length: 30 }, (_, i) => `- line ${i}`) });
   await w.fact('Works at night');
   const all = ({ kept }) => ({ ...NONE, forget: kept.map((k) => k.number) });
-  for (const [pick, says] of [[{ ...NONE, ask: 'Which  one?' }, /^Which one\?$/], [NONE, /^I didn't find anything/], [{ ...NONE, everything: true }, /use the button on your settings page/], [all, /more than 20 notes/],
+  for (const [pick, says] of [[{ ...NONE, ask: 'Which  one?' }, /^Which one\?$/], [NONE, /^I didn't find anything/], [{ ...NONE, everything: true }, /open Memory, press “See what it remembers” and then “Forget everything”/], [all, /more than 20 notes/],
     [{ ...NONE, forget: [999] }, /nothing has changed/], [{ ...NONE, forget: ['1'] }, /nothing has changed/], [{ ok: true, reply: 'Sure!' }, /nothing has changed/], [{ ok: false, reason: 'error' }, /nothing has changed/]]) {
     const out = await w.say('forget it', pick);
     assert.match(out.says, says);

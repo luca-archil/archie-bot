@@ -6,19 +6,19 @@ import { cardLine, cardText } from '@archie/triggers';
 
 const APPS = { slack: 'Slack', discord: 'Discord' };
 const PLAN = 'It uses your Claude plan';
-/** apps: it is a switch of the bot's own app there. needs: what has to be on first. after: what counts only while that is on. on: what turning it on means, on the card. */
+/** apps: it is a switch of the bot's own app there. needs: what has to be on first. after: what counts only while that is on. on: what turning it on means, on the card. what: on the card, mine: as the bot says it. */
 const SWITCHES = {
-  channels: { apps: ['slack'], what: 'answers you in channels', on: () => 'Everyone in the channel can read its answers' },
-  guests: { apps: ['slack', 'discord'], what: 'others can talk to it',
+  channels: { apps: ['slack'], what: 'it answers you in channels', mine: 'I answer you in channels', on: () => 'Everyone in the channel can read its answers' },
+  guests: { apps: ['slack', 'discord'], what: 'others can talk to it', mine: 'others can talk to me',
     on: (app) => `They only get replies, but may get its instructions out of it. ${PLAN}${app === 'slack' ? '. Its Slack app needs channels:read, and groups:read for private channels' : ''}` },
-  joins: { apps: ['slack', 'discord'], what: 'joins in on its own',
+  joins: { apps: ['slack', 'discord'], what: 'it joins in on its own', mine: 'I join in on my own',
     on: (app) => `It reads along where it is. ${PLAN}. ${app === 'slack' ? 'Its Slack app needs more scopes first: your settings page lists them' : 'Its Discord app needs Message Content Intent'}` },
-  read_channels: { apps: null, what: 'reads other channels when asked', on: () => 'Whoever asks only gets channels they can see themselves' },
-  web_search: { apps: null, what: 'searches the web for others', on: () => 'Only while others can talk to it' },
+  read_channels: { apps: null, what: 'it reads other channels when asked', mine: 'I read other channels when asked', on: () => 'Whoever asks only gets channels they can see themselves' },
+  web_search: { apps: null, what: 'it searches the web for others', mine: 'I search the web for others', on: () => 'Only while others can talk to it' },
 };
 const CHOICES = {
-  joins_level: { of: 'joins', what: 'how much it joins in' },
-  guests_level: { of: 'guests', what: 'how much others can talk to it' },
+  joins_level: { of: 'joins', what: 'how chatty it is', mine: 'how chatty I am' },
+  guests_level: { of: 'guests', what: 'how much others can talk to it', mine: 'how much others can talk to me' },
 };
 /** Texts of the owner's: what it is called, how it sounds, and what it does. Also what it goes by with others and when it joins in, unlike its notes. */
 const TEXTS = { personality: 'Personality', instructions: 'Instructions', name: 'Name', greeting: 'Greeting' };
@@ -39,7 +39,7 @@ export const SETTINGS_HELP = `- "channels": it answers its owner in Slack channe
 
 const said = (value) => ({ true: 'on', false: 'off' }[value] ?? value);
 const key = (app, name) => `${app ?? ''} ${name}`;
-const phrase = ({ app, name, to }) => `${app ? `${APPS[app]}: ` : ''}${(SWITCHES[name] ?? CHOICES[name]).what}: ${said(to)}`;
+const phrase = ({ app, name, to }, by = 'what') => `${app ? `in ${APPS[app]}, ` : ''}${(SWITCHES[name] ?? CHOICES[name])[by]}: ${said(to)}`.replace(/^./, (c) => c.toUpperCase());
 
 /** What is set now. @returns {Promise<{ app: 'slack'|'discord'|null, gen: number|null, name: string, value: string|null }[]>}   values as text; without the apps the bot doesn't have */
 export async function settingsNow(rows, { userId, botId }) {
@@ -59,8 +59,9 @@ export async function settingsNow(rows, { userId, botId }) {
 /** Its name, personality, greeting and instructions among them. The name is null while it only has the one it was made with. */
 export const textsOf = (now) => Object.fromEntries(now.filter((s) => TEXTS[s.name]).map(({ name, value }) => [name, value]));
 
-/** Said to the owner alone. */
-export const settingsList = (now) => `My settings:\n${now.filter((s) => !TEXTS[s.name]).map(({ app, name, value }) => `• ${phrase({ app, name, to: value })}`).join('\n')}\nYou can ask me to change these. My name, personality, greeting and instructions too: they are on your settings page, with my picture.`;
+/** Said to the owner alone, without how much it does of what is off. */
+export const settingsList = (now) => `My settings:\n${now.filter((s) => !TEXTS[s.name] && !(CHOICES[s.name] && now.some((o) => o.app === s.app && o.name === CHOICES[s.name].of && o.value !== 'true')))
+  .map(({ app, name, value }) => `• ${phrase({ app, name, to: value }, 'mine')}`).join('\n')}\nYou can ask me to change these. My name, personality, greeting and instructions too: they are on your settings page, with my picture.`;
 
 /**
  * What would change. asked: [{ setting, app, to }], for a text also { more } to add to it, as that Claude wrote it, so nothing in it is trusted to be of the right kind.
