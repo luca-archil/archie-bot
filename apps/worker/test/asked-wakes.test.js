@@ -299,6 +299,22 @@ test('where others read along: something new can be set, and nothing that was se
   assert.ok(w.given.every(([, , o]) => o.plan.input.set === null) && !JSON.stringify(w.given).includes('Pills'));
 });
 
+test("where others read along, a question is asked in archie's words only: that Claude knows the owner's time zone and may repeat it", async () => {
+  const w = await world({ zone: LA });
+  const there = { surface: 'slack', workspaceId: 'T1', channelId: 'C1', threadId: '5' };
+  const ask = `At 9 in ${LA}, where it is 1 pm now?`;
+  const one = { add: 'schedule', when: 'daily 09:00', prompt: 'Stand-up.' };
+  for (const [plan, lines] of [[{ ask }, 1], [{ ask, do: [one] }, 2]]) {
+    const said = await w.say('daily', { ...none, ...plan }, { to: there });
+    assert.match(said, /Others can read this here, so ask me in a direct message and I'll say what\.$/);
+    assert.equal(said.split('\n').length, lines);
+    assert.doesNotMatch(said, /Los_Angeles|1 pm/);
+  }
+  const nowhere = Object.fromEntries(Object.entries(DM).filter(([k]) => k !== 'private')); // not known to be a direct message
+  assert.doesNotMatch(await w.say('daily', { ...none, ask }, { to: nowhere }), /Los_Angeles/);
+  assert.equal(await w.say('daily', { ...none, ask }), ask, 'alone with them it asks what it wants to know');
+});
+
 test('a time zone is kept only when all the rest can be done, and then every bot of theirs goes by it', async () => {
   const w = await world({ zone: null });
   const other = await w.bot('other');
