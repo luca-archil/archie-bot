@@ -1191,7 +1191,7 @@ function ownWorkBox(card, b) {
   card.append(box);
 }
 /** What a bot has written down for itself, looked at only when its owner asks: that wakes the machine. The bot wrote all of it, so it is only ever set as text. */
-function botMemoryBox(card, b) {
+function botMemoryBox(card, b, forgotAll) {
   const add = (to, tag, className, textContent, more = {}) => to.appendChild(Object.assign(document.createElement(tag), { className, textContent, ...more }));
   const box = Object.assign(document.createElement('div'), { className: 'bot-memory' });
   const name = b.displayName || b.name;
@@ -1210,6 +1210,7 @@ function botMemoryBox(card, b) {
     const waiting = add(place, 'p', 'job', 'Looking… This can take a moment if its machine is asleep.', { role: 'status' });
     try {
       const now = await call(path, { id: b.id, ...what });
+      if (what.all) forgotAll();
       if (mine === looks) draw(now).focus({ preventScroll: true }); // the button that had the focus is gone
     } catch (err) {
       if (mine !== looks) return;
@@ -1238,17 +1239,81 @@ function botMemoryBox(card, b) {
     if (some || more) {
       const all = add(box, 'button', 'quiet small', 'Forget everything', { onclick: () => {
         all.remove();
-        const sure = add(box, 'p', 'job', `Delete everything ${name} has written down? This can’t be undone. `);
+        const sure = add(box, 'p', 'job', `Delete everything ${name} has written down, and everything it remembers of its latest conversations? This can’t be undone. `);
         add(sure, 'button', 'small', 'Yes, forget everything', { onclick: () => forget({ all: true }) });
         add(sure, 'button', 'quiet small', 'Keep it', { onclick: () => draw({ files, lines, more }) });
       } });
     }
-    add(box, 'p', 'job', 'These are its own notes. Its earlier conversations and work files can still contain something you forget here, and it can write it down again. If it is working right now, it may still use it.');
+    add(box, 'p', 'job', 'These are its own notes. Its latest conversations are below. Those and its work files can still contain something you forget here, and it can write it down again. If it is working right now, it may still use it.');
     add(box, 'button', 'quiet small', 'Close', { onclick: shut });
     return title;
   }
   shut();
   card.append(box);
+}
+/** What a bot remembers of its latest conversations: its owner's in full, of what others said only how many. All of it was typed in a chat or came from the bot, so it is only ever set as text. Returns what closes it. */
+function talkBox(card, b) {
+  const add = (to, tag, className, textContent, more = {}) => to.appendChild(Object.assign(document.createElement(tag), { className, textContent, ...more }));
+  const box = Object.assign(document.createElement('div'), { className: 'bot-memory' });
+  const name = b.displayName || b.name;
+  const at = (time) => new Date(time).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+  const long = new Set(); // the places shown in full
+  let looks = 0;
+  let failed = null;
+  const shut = () => { looks++; closeNotes.delete(shut); box.replaceChildren(); return add(box, 'button', 'quiet small', 'See your latest conversations', { onclick: () => ask('/api/bots/talk', { id: b.id }) }); };
+  /** Asks the server, with every button here waiting, and shows what is left. place: where it says what went wrong. */
+  async function ask(path, what, place = box) {
+    const buttons = [...box.querySelectorAll('button')];
+    for (const button of buttons) button.disabled = true;
+    const mine = ++looks;
+    closeNotes.add(shut);
+    failed?.remove();
+    failed = null;
+    try {
+      const now = await call(path, what);
+      if (mine === looks) draw(now).focus({ preventScroll: true }); // the button that had the focus is gone
+    } catch (err) {
+      if (mine !== looks) return;
+      for (const button of buttons) button.disabled = false;
+      if (err.code !== 'signed_out') failed = add(place, 'p', 'job', PROBLEMS[err.code] ?? PROBLEMS.failed, { role: 'alert' });
+    }
+  }
+  const forget = (what, place) => ask('/api/bots/talk/forget', { bot: b.id, ...what }, place);
+  function draw(now) {
+    const { places, more } = now;
+    box.replaceChildren();
+    const title = add(box, 'h3', '', `What you and ${name} said lately`, { tabIndex: -1 });
+    if (!places.length) add(box, 'p', 'job', 'Nothing yet.');
+    for (const { place, surface, channel, own, others } of places) {
+      const where = surface ? `${{ slack: 'Slack', discord: 'Discord' }[surface] ?? 'Chat'} channel ${channel}` : 'Your direct messages';
+      const part = add(box, 'section', '', '');
+      add(part, 'h4', '', where);
+      if (others) add(part, 'p', 'job', `${others.count === 1 ? 'One message' : `${others.count} messages`} from other people, or written by ${name} on its own, last on ${at(others.to)}. You can’t read those here.`);
+      const list = add(part, 'ul', '', '');
+      for (const e of long.has(place) ? own : own.slice(0, 5)) {
+        const li = add(list, 'li', '', '');
+        add(li, 'p', 'from', at(e.at));
+        if (e.said) add(li, 'p', 'fact', `You: ${e.said}`);
+        add(li, 'p', 'fact', `${name}: ${e.answer}`);
+        add(li, 'button', 'quiet small', 'Forget', { ariaLabel: `Forget what was said on ${at(e.at)}: ${(e.said ?? e.answer).slice(0, 60)}`, onclick: () => forget({ place, id: e.id }, li) });
+      }
+      if (own.length > 5 && !long.has(place)) add(part, 'button', 'quiet small', `Show all ${own.length}`, { ariaLabel: `Show all ${own.length}: ${where}`, onclick: () => { long.add(place); draw(now).focus({ preventScroll: true }); } });
+      const all = add(part, 'button', 'quiet small', surface ? 'Forget this channel' : 'Forget all of these', { ariaLabel: `Forget everything said in: ${where}`, onclick: () => {
+        all.remove();
+        const sure = add(part, 'p', 'job', `Delete everything ${name} remembers from ${surface ? 'this channel, also what others said' : 'your direct messages'}? This can’t be undone. `);
+        const yes = add(sure, 'button', 'small', 'Yes, forget it', { onclick: () => forget({ place, all: true }, part) });
+        add(sure, 'button', 'quiet small', 'Keep it', { onclick: () => draw(now).focus({ preventScroll: true }) });
+        yes.focus({ preventScroll: true });
+      } });
+    }
+    if (more) add(box, 'p', 'job', 'There is more here than this page can show. Forget everything, above, deletes that too.');
+    add(box, 'p', 'job', 'Its own notes and work files can still contain something you forget here. If it is working right now, it may still use it. The messages in Slack and Discord stay where they are.');
+    add(box, 'button', 'quiet small', 'Close', { onclick: () => shut().focus({ preventScroll: true }) });
+    return title;
+  }
+  shut();
+  card.append(box);
+  return shut;
 }
 /** Ready-made answers for a bot's persona. Picking one fills in the text, which can be changed. */
 const PERSONALITIES = [
@@ -1514,7 +1579,10 @@ function renderSettings() {
   const groups = [
     ['The bot itself', [
       ['look', 'Look and personality', 'Name, picture and how it talks', (to) => editBot(to, b)],
-      ['memory', 'Memory', 'What it wrote down for itself', (to) => botMemoryBox(panel(to, 'Its own notes', undefined, 'What this bot wrote down for itself. Looking at them wakes its machine.'), b)],
+      ['memory', 'Memory', 'Its notes and latest conversations', (to) => {
+        const notes = panel(to, 'Its own notes', undefined, 'What this bot wrote down for itself. Looking at them wakes its machine.');
+        botMemoryBox(notes, b, talkBox(panel(to, 'Your latest conversations', undefined, 'What it remembers of what you said to each other: up to 50 exchanges in your direct messages and in each channel, for at most 30 days.'), b));
+      }],
       ['activity', 'Activity', 'What it does, and why it’s quiet', (to) => { ownWorkBox(panel(to, 'What it does on its own', undefined, 'Its schedules, tasks and watches, each with a way to cancel it.'), b); quietBox(panel(to, 'When it’s quiet', undefined, 'What holds it back right now, and what it did in the last day.'), b); }],
     ]],
     ['Where it talks', [
