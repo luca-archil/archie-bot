@@ -128,6 +128,10 @@ schedule runs next, and **Cancel this** next to one to delete it. Work the bot h
 
 ## 6. What archie remembers about you
 
+Just ask the bot in a direct message: "what do you remember about me?", or "forget that I have a cat". It shows what all your
+bots know and its own notes, or removes what you named and says word for word what that was. Where others can read along it
+shows and removes nothing. The commands do the same for what all your bots know:
+
 ```
 /archie memory                       what all your bots know about you
 /archie forget <code or fact>        remove one of those facts
