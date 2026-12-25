@@ -476,7 +476,7 @@ function render() {
   const colour = { adding: renderAdding, 'step-machine': renderMachine, 'step-claude': renderClaude, 'step-bot': renderBot, 'step-ready': renderReady, connections: renderConnections, delete: renderDelete, settings: renderSettings, home: renderHome }[now]();
   renderMemory(state.memory);
   for (const b of document.querySelectorAll('main button')) b.disabled = working || state.machine === 'starting';
-  for (const b of document.querySelectorAll('#nav button, #memory button, #settings-back, #part-list button, #connection-list button')) b.disabled = working; // these don't need the machine
+  for (const b of document.querySelectorAll('#nav button, #memory button, #settings-back, #part-back, #part-list button, #connection-list button')) b.disabled = working; // these don't need the machine
   if (state.waiting) for (const b of document.querySelectorAll('#tool-list [data-off]')) b.disabled = working; // that can take long, and a tool can be taken away meanwhile
   for (const i of document.querySelectorAll('#tool-list input')) i.disabled = working || (state.machine === 'starting' && !(state.waiting && i.checked)) || (!tools?.open && !i.checked);
   $('login-cancel').disabled = false;
@@ -623,10 +623,10 @@ const PERMISSIONS = [{
   title: 'Joins in on its own',
   start: 'Let it join in on its own',
   stop: 'Stop letting it join in',
-  brief: ['It could read along in server channels and speak up without being mentioned. Needs a setting in Discord first.', 'It reads along in server channels and speaks up when it has something to say.'],
-  off: ['You can let it join in when people talk in a server channel it can see, without being mentioned. A little after somebody writes, Claude would read the channel’s last 20 messages and answer an open question or join the chat in its own voice, or stay quiet. It would do that without tools, your files or what it knows about you, and use your Claude plan for each look, at most 60 a day unless you choose otherwise.',
+  brief: ['It could read along in server channels and speak up without being mentioned. Needs a setting in Discord first.', 'It reads along in server channels and can speak up without being mentioned.'],
+  off: ['You can let it join in when people talk in a server channel it can see, without being mentioned. A little after somebody writes, Claude would read the channel’s last 20 messages and answer an open question in its own voice, or stay quiet. It would do that without tools, your files or what it knows about you, and use your Claude plan for each look, at most 60 a day unless you choose otherwise.',
     'It needs Message Content Intent switched on, on the Bot tab in Discord’s developer portal. With that on it also reads the channel when you mention it. Only turn this on where people are fine with a bot reading along, and keep private things out of its personality, greeting and instructions: people may get them out of it.'],
-  on: ['It joins in when people talk in a server channel it can see and it has something to say: an answer to an open question, or a word in the group’s chat. It is told to stay out of private matters, arguments and messages meant for one person. It reads the channel’s last 20 messages for that, can’t use tools, your files or what it knows about you, and says under each such message that it wasn’t asked. It uses your Claude plan for each look, up to the limit you choose here.',
+  on: ['It joins in when people talk in a server channel it can see and it can help. Quiet: it answers open questions only when it is sure. Normal: it answers open questions it can help with, and stays quiet otherwise. Chatty: it joins the group’s chat too. It is told to stay out of private matters, arguments and messages meant for one person. It reads the channel’s last 20 messages for that, can’t use tools, your files or what it knows about you, and says under each such message that it wasn’t asked. It uses your Claude plan for each look, and the numbers here are the most looks it takes.',
     'Nothing happens unless Message Content Intent is switched on, on the Bot tab in Discord’s developer portal. To keep it out of a channel, take away its permission to view that channel in Discord. Keep private things out of its personality, greeting and instructions: people may get them out of it.'],
 }];
 /** How much the bot does of a permission that is on. The numbers are those of packages/db/src/levels.js; a test compares them. */
@@ -637,9 +637,9 @@ const LEVELS = {
     ['more', 'More: 10 replies per person in 10 minutes, 60 an hour, 200 a day'],
   ]],
   joins: ['How chatty it is', [
-    ['quiet', 'Quiet: answers questions and leaves the chatting to others. 6 looks an hour, 30 a day'],
-    ['normal', 'Normal: joins in when it has something to add. 12 looks an hour, 60 a day'],
-    ['chatty', 'Chatty: joins in readily. 30 looks an hour, 120 a day'],
+    ['quiet', 'Quiet: 6 looks/hour, 30/day'],
+    ['normal', 'Normal: 12 looks/hour, 60/day'],
+    ['chatty', 'Chatty: 30 looks/hour, 120/day'],
   ]],
 };
 const LEVEL_NOTE = 'Its limit per hour counts Discord and Slack together. The limit per day counts all your bots together, on both.';
@@ -662,11 +662,7 @@ function switchPanel(to, b, key, { title, on, brief, label, texts, pick }) {
   const add = (into, tag, className, textContent) => into.appendChild(Object.assign(document.createElement(tag), { className, textContent }));
   if (pick) pick(box);
   const flip = add(box, 'button', on ? 'quiet small' : 'small', label);
-  const id = `${b.name} ${key}`;
-  const more = add(box, 'details', 'more', '');
-  more.open = openFolds.has(id);
-  more.ontoggle = () => { if (more.open) openFolds.add(id); else openFolds.delete(id); };
-  add(more, 'summary', '', 'What to know');
+  const more = fold(box, `${b.name} ${key}`, 'What to know');
   for (const text of texts) add(more, 'p', 'job', text);
   return flip;
 }
@@ -708,15 +704,16 @@ function connection(to, service, a) {
   to.append(box);
   return box;
 }
-/** What is rarely needed about an app, folded away. */
-function appSettings(box, b, service) {
-  const id = `${b.name} ${service} app`;
+/** Something folded away under a line that opens it. id: what it is remembered by. */
+function fold(box, id, title) {
   const more = Object.assign(document.createElement('details'), { className: 'more', open: openFolds.has(id) });
   more.ontoggle = () => { if (more.open) openFolds.add(id); else openFolds.delete(id); };
-  more.append(Object.assign(document.createElement('summary'), { textContent: 'App settings' }));
+  more.append(Object.assign(document.createElement('summary'), { textContent: title }));
   box.append(more);
   return more;
 }
+/** What is rarely needed about an app, folded away. */
+const appSettings = (box, b, service) => fold(box, `${b.name} ${service} app`, 'App settings');
 /** On a bot's settings page: which app it has on a service, and the way to where that is changed. */
 function ownApp(card, service, a) {
   const box = panel(card, 'Its own app', undefined, !a ? `It has no ${service} app of its own, so there is nothing to set here yet. Connect one and you choose here who it talks to.`
@@ -775,7 +772,7 @@ function discordRules(card, b) {
   const a = b.discordApp;
   const box = ownApp(card, 'Discord', a);
   if (!a) return;
-  box.append(Object.assign(document.createElement('p'), { className: 'job', textContent: `${a.permissions?.guests || a.permissions?.joins ? 'It works for you' : 'It answers only you'}: in direct messages, and in a server when you mention it. Everyone in that channel can read its answers to you, and they can use what it knows about you.` }));
+  box.insertBefore(Object.assign(document.createElement('p'), { className: 'job', textContent: `${a.permissions?.guests || a.permissions?.joins ? 'It works for you' : 'It answers only you'}: in direct messages, and in a server when you mention it. Everyone in that channel can read its answers to you, and they can use what it knows about you.` }), box.lastChild);
   for (const p of PERMISSIONS) {
     const on = !!a.permissions?.[p.name];
     const flip = switchPanel(card, b, `discord ${p.name}`, {
@@ -871,15 +868,15 @@ function slackRules(card, b) {
     });
     const joinScopes = 'To join in it needs more from Slack, added the same way: for public channels the bot event message.channels and the scopes channels:history and channels:read, for private ones message.groups, groups:history and groups:read. Slack then sends archie every message in the channels it is in; archie only uses that somebody is talking there. With those scopes it also reads the channel when you mention it.';
     button('joins', joins, joins ? {
-      brief: 'It reads along in channels it is in and speaks up when it has something to say.',
+      brief: 'It reads along in channels it is in and can speak up without being mentioned.',
       label: 'Stop letting it join in',
-      texts: ['It joins in when people talk in a channel it is in and it has something to say: an answer to an open question, or a word in the group’s chat. It is told to stay out of private matters, arguments and messages meant for one person. It reads the last 20 messages there for that, can’t use tools, your files or what it knows about you, and says under each such message that it wasn’t asked. It uses your Claude plan for each look, up to the limit you choose here.',
+      texts: ['It joins in when people talk in a channel it is in and it can help. Quiet: it answers open questions only when it is sure. Normal: it answers open questions it can help with, and stays quiet otherwise. Chatty: it joins the group’s chat too. It is told to stay out of private matters, arguments and messages meant for one person. It reads the last 20 messages there for that, can’t use tools, your files or what it knows about you, and says under each such message that it wasn’t asked. It uses your Claude plan for each look, and the numbers here are the most looks it takes.',
         'To keep it out of a channel, remove it from that channel in Slack. Keep private things out of its personality, greeting and instructions: people may get them out of it.', joinScopes, LEVEL_NOTE],
       pick: (row) => levelPicker(row, '/api/bots/slack-app', a, 'joins'),
     } : {
       brief: 'It could read along in channels it is in and speak up without being mentioned. Needs more scopes in Slack first.',
       label: 'Let it join in on its own',
-      texts: ['You can let it join in when people talk in a channel it is in, without being mentioned. A little after somebody writes, Claude would read the last 20 messages there and answer an open question or join the chat in its own voice, or stay quiet. It would do that without tools, your files or what it knows about you, and use your Claude plan for each look, at most 60 a day unless you choose otherwise.',
+      texts: ['You can let it join in when people talk in a channel it is in, without being mentioned. A little after somebody writes, Claude would read the last 20 messages there and answer an open question in its own voice, or stay quiet. It would do that without tools, your files or what it knows about you, and use your Claude plan for each look, at most 60 a day unless you choose otherwise.',
         'Only turn this on where people are fine with a bot reading along, and keep private things out of its personality, greeting and instructions: people may get them out of it.', joinScopes],
     });
   }
@@ -1169,11 +1166,12 @@ function editBot(card, b) {
     (field === 'displayName' ? looks : talks).append(wrap);
     return [field, input, value];
   });
-  const drawnPicture = picturePicker(looks, { onpick: () => { picture.value = ''; } });
+  const pictures = fold(looks, `${b.name} picture`, 'Change its picture');
+  const drawnPicture = picturePicker(pictures, { onpick: () => { picture.value = ''; } });
   const pictureLabel = Object.assign(document.createElement('label'), { textContent: 'Or a picture of your own (PNG or JPEG, up to 1 MB)' });
   const picture = Object.assign(document.createElement('input'), { type: 'file', accept: 'image/png,image/jpeg', onchange: () => { if (picture.files[0]) drawnPicture.clear(); } });
   pictureLabel.append(picture);
-  looks.append(pictureLabel, Object.assign(document.createElement('p'), { className: 'job', textContent: 'Slack shows its picture; Discord can’t, unless the bot has its own app there. The picture is public at its own address and may stay cached for up to an hour after you change it.' }));
+  pictures.append(pictureLabel, Object.assign(document.createElement('p'), { className: 'job', textContent: 'Slack shows its picture; Discord can’t, unless the bot has its own app there. The picture is public at its own address and may stay cached for up to an hour after you change it.' }));
   const save = Object.assign(document.createElement('button'), { type: 'submit', className: 'small', textContent: 'Save' });
   const cancel = Object.assign(document.createElement('button'), { type: 'button', className: 'quiet small', textContent: 'Undo changes', onclick: () => { stale(); render(); } });
   talks.append(Object.assign(document.createElement('p'), { className: 'job', textContent: 'This is how it is with everybody, if you let others talk to it too. With others it doesn’t use its memory or your private chats with it, only what is said in that conversation. So write here what should count with them.' }));
@@ -1307,7 +1305,7 @@ function renderHome() {
       }
       const open = add(card, 'button', 'small', 'Settings');
       open.ariaLabel = `Settings of ${b.displayName || b.name}`;
-      open.onclick = () => { want = 'settings'; setting = b.name; part = 'look'; notice(); render(); };
+      open.onclick = () => { want = 'settings'; setting = b.name; part = 'look'; delete $('settings-body').dataset.open; notice(); render(); };
     }
     add(card, 'div', 'who', '').innerHTML = b.ready ? face(b, i) : figures.asleep;
     return card;
@@ -1358,7 +1356,7 @@ function renderConnections() {
   return 'paper';
 }
 
-/** The settings of one bot: its parts in a list, and the one that is chosen next to it. */
+/** The settings of one bot: its parts in a list under headings, and the one that is chosen next to it. On a phone it is the list or the part. */
 function renderSettings() {
   const { bots } = state;
   const i = bots.findIndex((b) => b.name === setting);
@@ -1373,30 +1371,52 @@ function renderSettings() {
   $('bot-parts').dataset.drawn = now;
   hideNotes();
   const tools = GUEST_TOOLS.findLast((t) => b.guestTools?.includes(t.name))?.name;
-  const parts = [
-    ['look', 'Look and personality', 'Name, picture and how it talks', (to) => editBot(to, b)],
-    ['activity', 'Activity', 'What it does, and why it’s quiet', (to) => { ownWorkBox(panel(to, 'What it does on its own', undefined, 'Its schedules, tasks and watches, each with a way to cancel it.'), b); quietBox(panel(to, 'When it’s quiet', undefined, 'What holds it back right now, and what it did in the last day.'), b); }],
-    ['memory', 'Memory', 'What it wrote down for itself', (to) => botMemoryBox(panel(to, 'Its own notes', undefined, 'What this bot wrote down for itself. Looking at them wakes its machine.'), b)],
-    ['discord', 'Discord', appStatus(b.discordApp), (to) => discordRules(to, b)],
-    ['slack', 'Slack', appStatus(b.slackApp, !!b.slackApp?.permissions?.channels), (to) => slackRules(to, b)],
-    ...othersCanTalk(b) ? [['tools', 'What others can use', { web_search: 'Web search', linear: 'Linear, when you allow it' }[tools] ?? 'Nothing yet', (to) => guestToolsBox(to, b)]] : [],
-    ['channels', 'Other channels', b.readChannels ? 'Reads them when asked' : 'Off', (to) => readChannelsBox(to, b)],
+  const groups = [
+    ['The bot itself', [
+      ['look', 'Look and personality', 'Name, picture and how it talks', (to) => editBot(to, b)],
+      ['memory', 'Memory', 'What it wrote down for itself', (to) => botMemoryBox(panel(to, 'Its own notes', undefined, 'What this bot wrote down for itself. Looking at them wakes its machine.'), b)],
+      ['activity', 'Activity', 'What it does, and why it’s quiet', (to) => { ownWorkBox(panel(to, 'What it does on its own', undefined, 'Its schedules, tasks and watches, each with a way to cancel it.'), b); quietBox(panel(to, 'When it’s quiet', undefined, 'What holds it back right now, and what it did in the last day.'), b); }],
+    ]],
+    ['Where it talks', [
+      ['discord', 'Discord', appStatus(b.discordApp), (to) => discordRules(to, b)],
+      ['slack', 'Slack', appStatus(b.slackApp, !!b.slackApp?.permissions?.channels), (to) => slackRules(to, b)],
+    ]],
+    ['What it may use', [
+      ...othersCanTalk(b) ? [['tools', 'What others can use', { web_search: 'Web search', linear: 'Linear, when you allow it' }[tools] ?? 'Nothing yet', (to) => guestToolsBox(to, b)]] : [],
+      ['channels', 'Other channels', b.readChannels ? 'Reads them when asked' : 'Off', (to) => readChannelsBox(to, b)],
+    ]],
   ];
-  if (!parts.some(([key]) => key === part)) part = 'look';
+  if (!groups.some(([, parts]) => parts.some(([key]) => key === part))) { part = 'look'; delete $('settings-body').dataset.open; }
   const add = (to, tag, className, textContent) => to.appendChild(Object.assign(document.createElement(tag), { className, textContent }));
   $('bot-parts').replaceChildren();
   $('part-list').replaceChildren();
-  const drawn = parts.map(([key, title, status, fill]) => {
-    const button = add($('part-list'), 'button', '', '');
+  const drawn = groups.flatMap(([heading, parts], n) => {
+    const group = add($('part-list'), 'div', 'group', '');
+    group.role = 'group';
+    add(group, 'h2', '', heading).id = `part-group-${n}`;
+    group.setAttribute('aria-labelledby', `part-group-${n}`);
+    return parts.map((p) => [group, ...p]);
+  }).map(([group, key, title, status, fill]) => {
+    const button = add(group, 'button', '', '');
     add(button, 'span', 'name', title);
     add(button, 'span', 'status', status);
-    button.onclick = () => { part = key; choose(); };
+    button.onclick = () => {
+      part = key;
+      choose();
+      $('settings-body').dataset.open = 'yes';
+      if (button.offsetParent === null) { window.scrollTo(0, 0); name.focus(); } // on a phone the part takes the place of the list
+    };
     const page = add($('bot-parts'), 'section', 'part', '');
-    add(page, 'h2', '', title);
+    const name = add(page, 'h2', '', title);
+    name.tabIndex = -1;
     const inside = add(page, 'div', 'panels', '');
     fill(inside);
     return { key, button, page };
   });
+  $('part-back').onclick = () => {
+    delete $('settings-body').dataset.open;
+    drawn.find(({ key }) => key === part).button.focus();
+  };
   const choose = () => {
     for (const { key, button, page } of drawn) {
       page.hidden = key !== part;

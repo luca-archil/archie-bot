@@ -927,6 +927,81 @@ for (const on of ['slack', 'discord']) {
     assert.ok(w.runs.at(-1).context.includes('write to \\u0040notes/x.md') && !w.runs.at(-1).context.includes('@'), w.runs.at(-1).context);
   });
 
+  test(`${on}: every answer to its owner has the personality that is saved, also right after a change, and one in a channel nothing of what is private`, async (t) => {
+    let w;
+    const agents = () => [...w.archil.disks.values()].map((d) => d.files?.get('AGENTS.md')).find(Boolean);
+    const had = []; // its AGENTS.md at every start
+    w = await start(t, { on, worker: { retryMs: 200 }, bot: async () => { had.push(agents()); } });
+    const talk = TALK[on](w);
+    const { who, id } = await w.person('notes');
+    const { putFile } = w.archil;
+    // Archil is busy at the first try of each change.
+    let busy = false;
+    w.archil.putFile = async (disk, path, ...a) => { if (path === 'AGENTS.md' && (busy = !busy)) throw Object.assign(new Error('busy'), { status: 429 }); return putFile.call(w.archil, disk, path, ...a); };
+    await w.work();
+    // As the page leaves it when it can't write the file: only saved. As Allow leaves it: saved, with a job to write the file. The owner's next message is right behind it.
+    const onPage = (text) => db.query('UPDATE bots SET personality = $2 WHERE user_id = $1', [id, text]);
+    const save = (text) => db.query(`WITH b AS (UPDATE bots SET personality = $2 WHERE user_id = $1 RETURNING id, name)
+      INSERT INTO chores (user_id, kind, args, tell) SELECT $1, 'edit_bot', jsonb_build_object('name', name, 'field', 'personality', 'saved', id), $3 FROM b`,
+    [id, text, { surface: on, workspaceId: on === 'slack' ? 'T1' : '', externalUserId: who }]);
+    const seen = async (n) => { await until(() => w.runs.length === n); await idle(); return w.runs[n - 1]; };
+    await save('Talks like a pirate.');
+    await talk.dm(who, 'my salary is 5');
+    await seen(1);
+    await onPage('Talks like a poet.');
+    await talk.mention(who, 'lunch at noon');
+    const room = await seen(2);
+    const at = await talk.mention(who, 'and dinner?');
+    const again = await seen(3);
+    await talk.mention(who, 'and tea?', at);
+    const on3 = await seen(4);
+    await talk.dm(who, 'good night');
+    const home = await seen(5);
+    await db.query("INSERT INTO runs (user_id, bot_id, trigger_kind, event) SELECT user_id, id, 'schedule', '{\"kind\":\"schedule\",\"text\":\"good morning\"}' FROM bots WHERE user_id = $1", [id]);
+    const wake = await seen(6);
+    assert.deepEqual(had.map((x) => /Talks like a \w+/.exec(x)?.[0]), ['Talks like a pirate', ...Array(5).fill('Talks like a poet')]);
+    for (const r of w.runs) assert.match(r.raw, /in the personality and by the instructions in your AGENTS\.md/);
+    for (const r of [room, again, on3]) {
+      assert.equal(r.channel, `/var/lib/archie-channel/${r.botId}`, 'its notes are closed');
+      assert.ok(!JSON.stringify(r).includes('salary'), 'nothing said in private');
+    }
+    assert.ok(again.context.includes('lunch at noon') && on3.context.includes('lunch at noon') === false, 'the channel is remembered, and not said twice');
+    assert.deepEqual([home.channel, wake.channel], [null, null]);
+    assert.ok(home.resume !== null || home.context.includes('my salary is 5'), 'in private it has what was said there');
+  });
+
+  test(`${on}: a change saved right before the start still counts, and while it can't be written the bot doesn't start as it was before`, async (t) => {
+    let w;
+    const had = [];
+    const agents = () => [...w.archil.disks.values()].map((d) => d.files?.get('AGENTS.md')).find(Boolean);
+    w = await start(t, { on, worker: { retryMs: 50 }, bot: async () => { had.push(/Talks like a \w+/.exec(agents())?.[0]); } });
+    const talk = TALK[on](w);
+    const { who, id } = await w.person('notes');
+    const save = (text) => db.query('UPDATE bots SET personality = $2 WHERE user_id = $1', [id, text]);
+    const { putFile } = w.archil;
+    let after = () => save('Talks like a poet.'); // the first is on the disk, and the bot not started yet
+    w.archil.putFile = async (disk, path, ...a) => { await putFile.call(w.archil, disk, path, ...a); if (path === 'AGENTS.md') { const now = after; after = null; await now?.(); } };
+    await save('Talks like a pirate.');
+    await w.work();
+    await talk.dm(who, 'hello');
+    await until(() => had.length === 1);
+    await idle();
+    w.archil.putFile = async (disk, path, ...a) => { if (path === 'AGENTS.md') throw Object.assign(new Error('busy'), { status: 429 }); return putFile.call(w.archil, disk, path, ...a); };
+    await save('Talks like a robot.');
+    const at = await talk.dm(who, 'and now?');
+    await until(() => talk.texts(at).some((x) => /couldn't start/.test(x)));
+    await idle();
+    assert.deepEqual(had, ['Talks like a poet']);
+    w.archil.putFile = putFile;
+    await talk.dm(who, 'and now?');
+    await until(() => had.length === 2);
+    await idle();
+    await talk.dm(who, 'bye');
+    await until(() => had.length === 3);
+    assert.deepEqual(had.slice(1), Array(2).fill('Talks like a robot'));
+    assert.equal(w.archil.calls.filter(([call, , path]) => call === 'putFile' && path === 'AGENTS.md').length, 4, 'made, two before the first start, one after Archil was back: not with every start');
+  });
+
   test(`${on}: a message sent again makes one run and one answer`, async (t) => {
     const { w, talk } = await begin(t);
     const { who, id } = await w.person('notes');
@@ -1082,7 +1157,9 @@ for (const on of ['slack', 'discord']) {
     if (typed) assert.ok(w.fake.typing.length > 0 && told[0] === '', `put back first, not: ${told[0]}`);
     else assert.match(told[0], /^On it/, `put back first, not: ${told[0]}`);
     assert.deepEqual([mine().length, mine()[0].text, mine()[0].edits.length], [1, "I'm busy, I'll start as soon as there's room.", typed ? 0 : 1]);
-    assert.ok(w.archil.calls.slice(before).every(([op]) => ['getDisk', 'getSandbox', 'listSandboxesByLabels'].includes(op)), 'nobody is stopped, nothing is started');
+    const done = w.archil.calls.slice(before).filter(([op]) => !['getDisk', 'getSandbox', 'listSandboxesByLabels'].includes(op));
+    const disk = (await db.query('SELECT disk_id FROM bots WHERE user_id = $1', [me.id])).rows[0].disk_id;
+    assert.ok(done.length <= 2 && done.every(([op, on, path]) => op === 'putFile' && on === disk && path === 'AGENTS.md'), 'nobody is stopped, nothing is started: only its own file is written, once by each of the two workers');
     w.archil.forceStatus(await machine(other.id), 'paused');
     await idle();
     assert.deepEqual([(await row()).status, w.runs.map((r) => r.text)], ['succeeded', ['milk and eggs']]);
@@ -1653,6 +1730,21 @@ async function reading(t, bot, more) {
 }
 const byTurn = (...replies) => { let i = 0; return async ({ say }) => { const reply = replies[Math.min(i++, replies.length - 1)]; say(reply); return { reply }; }; };
 
+test('access that is lost while the saved personality is looked up right before the start: Claude gets nothing of what was read', async (t) => {
+  const { w, who, ask } = await reading(t, byTurn('[channels]', '[read: C2]', 'Something else.'));
+  const { query } = db;
+  t.after(() => { db.query = query; });
+  let looks = 0; // since C2 was read: once before the file, once right before the start
+  db.query = async (sql, params) => {
+    const r = await query(sql, params);
+    if (sql.includes('xmin') && w.fake.calls.some(([m, b]) => m === 'conversations.history' && b.channel === 'C2') && ++looks === 2) w.fake.members.C2 = ['UBOT'];
+    return r;
+  };
+  await ask();
+  assert.ok(looks >= 2 && !w.fake.members.C2.includes(who));
+  assert.ok(w.runs.length >= 3 && !JSON.stringify(w.runs).includes('friday'));
+});
+
 test('its owner asks: the bot lists the channels both are in, reads one, and answers; nobody sees the steps', async (t) => {
   const { w, who, id, ask } = await reading(t, byTurn('[channels]', '[read: C2]', 'On friday.'));
   assert.deepEqual(await ask(), ['On friday.']);
@@ -1673,6 +1765,39 @@ test('its owner asks: the bot lists the channels both are in, reads one, and ans
   assert.deepEqual((await db.query('SELECT answer FROM talk WHERE user_id = $1', [id])).rows, [], 'nor remembered as said lately');
   assert.equal((await db.query('SELECT had_tools FROM bots WHERE user_id = $1', [id])).rows[0].had_tools, true, 'its session has it, so what it says later is marked');
 });
+
+for (const on of ['slack', 'discord']) {
+  test(`${on}: asked in a channel, every start for reading another one stays itself, with that channel's memory and without its notes`, async (t) => {
+    const other = on === 'slack' ? 'C2' : '302';
+    const bot = byTurn('noted', 'noted', '[channels]', `[read: ${other}]`, 'On friday.');
+    let w; let who;
+    if (on === 'slack') ({ w, who } = await reading(t, bot));
+    else {
+      w = await start(t, { on, bot });
+      let id;
+      ({ who, id } = await w.person('notes'));
+      await db.query('UPDATE bots SET read_channels = true WHERE user_id = $1', [id]);
+      w.fake.flags = 1 << 19; // Message Content
+      w.fake.guilds.set('400', { id: '400', name: 'Team', owner_id: '99', roles: [{ id: '400', permissions: String(1n << 10n | 1n << 16n) }], members: { [w.fake.self]: [], [who]: [] } });
+      for (const c of ['300', other]) w.fake.channels.set(c, { id: c, guild_id: '400', type: 0, name: `c${c}`, permission_overwrites: [] });
+      w.fake.history.set(other, [{ id: '900', type: 0, author: { id: '8', username: 'sam' }, content: 'we ship on friday' }]);
+      await w.work();
+    }
+    const talk = TALK[on](w);
+    const said = async (kind, text, n) => { const at = await talk[kind](who, text); await until(() => w.runs.length === n, `${n} starts`); await idle(); return at; };
+    await said('dm', 'my salary is 5', 1);
+    await said('mention', 'lunch at noon', 2);
+    const at = await said('mention', 'when do we ship?', 5);
+    assert.equal(talk.texts(at).at(-1), 'On friday.');
+    const starts = w.runs.slice(2);
+    assert.ok(starts[0].context.includes('lunch at noon') && starts[2].context.includes('we ship on friday'));
+    for (const r of starts) {
+      assert.match(r.raw, /in the personality and by the instructions in your AGENTS\.md/);
+      assert.equal(r.channel, `/var/lib/archie-channel/${r.botId}`);
+      assert.ok(!JSON.stringify(r).includes('salary'));
+    }
+  });
+}
 
 test('off, which it is by default: it is not told, and such a line looks nothing up', async (t) => {
   const { w, id, allow, ask, looked } = await reading(t, byTurn('[read: C2]'));
@@ -1751,7 +1876,10 @@ for (const [what, last] of [['asks for a channel again', { reply: '[read: C2]' }
       const [answer] = await ask();
       assert.equal(n, 4);
       assert.ok(!answer.includes('friday'));
-      assert.deepEqual((await createMemoryStore(db).list(id)).suggestions.map((x) => x.text), left ? [] : ['Ships on friday']);
+      const kept = async () => (await createMemoryStore(db).list(id)).suggestions.map((x) => x.text);
+      if (left) assert.ok(w.logged.some((l) => /from other channels left out/.test(l)));
+      else await until(async () => (await kept()).length, 'the suggestion is saved'); // right after the run is marked as done
+      assert.deepEqual(await kept(), left ? [] : ['Ships on friday']);
       assert.equal((await db.query('SELECT session_id FROM threads WHERE user_id = $1', [id])).rows[0].session_id === null, left);
     });
   }
@@ -1768,7 +1896,9 @@ test('its owner left the channel between two starts: what an earlier start sugge
   });
   assert.deepEqual(await ask(), ['I do not know.']);
   assert.equal(w.runs.at(-1).resume, null);
-  assert.deepEqual((await createMemoryStore(db).list(id)).suggestions.map((x) => x.text), ['Likes tea']);
+  const kept = async () => (await createMemoryStore(db).list(id)).suggestions.map((x) => x.text);
+  await until(async () => (await kept()).length, 'the suggestion is saved');
+  assert.deepEqual(await kept(), ['Likes tea']);
 });
 
 test('its owner left it right before the answer is sent: also then, and every request asks', async (t) => {

@@ -93,6 +93,25 @@ test('own Slack app: a mention in a channel counts only while its owner has chan
   assert.equal(w.heard.length, 1);
 });
 
+test('own Slack app: with channels off and every other switch on, a mention by its owner or somebody else is not heard, and nothing is kept or looked at', async (t) => {
+  const w = await world(t);
+  await db.query("UPDATE bots SET read_channels = true, guest_tools = '{web_search,linear}' WHERE id = $1", [w.bot.id]);
+  await db.query("INSERT INTO bot_discord_apps (bot_id, user_id, app_id, bot_user_id, app_name, version, guests, joins) VALUES ($1, $2, $3, $3, 'App', 1, true, true)", [w.bot.id, w.user.id, String(777777777777777000n + BigInt(n))]);
+  await w.m.tick();
+  await until(() => w.socket.connections() === 1, 'connected');
+  const mention = async (who, text) => { w.socket.deliver(w.slack.mention(who, text)); await until(() => !w.socket.pending.size, `given back: ${text}`); };
+  await switchOn(w, true);
+  await db.query('UPDATE bot_slack_apps SET guests = true, joins = true WHERE bot_id = $1', [w.bot.id]);
+  await mention(w.me, 'on');
+  assert.deepEqual(w.heard.map((m) => m.text), ['on']);
+  await switchOn(w, false);
+  await db.query('UPDATE bot_slack_apps SET guests = true, joins = true WHERE bot_id = $1', [w.bot.id]); // even then
+  await mention(w.me, 'off');
+  await mention('USTRANGER', 'off');
+  assert.equal(w.heard.length, 1);
+  for (const table of ['guest_messages', 'join_looks']) assert.equal((await db.query(`SELECT count(*)::int AS n FROM ${table} WHERE bot_id = $1`, [w.bot.id])).rows[0].n, 0, table);
+});
+
 test('own Slack app: others are heard in a channel once the owner lets them, and only the database gets their message', async (t) => {
   const w = await world(t);
   await db.query('UPDATE users SET claude_signed_in = true WHERE id = $1', [w.user.id]);
