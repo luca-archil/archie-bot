@@ -1,1 +1,1 @@
-ALTER TABLE connections DROP COLUMN ask_again;
+ALTER TABLE bot_connections DROP COLUMN with_approval;

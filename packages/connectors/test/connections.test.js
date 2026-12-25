@@ -484,7 +484,9 @@ test('at the relay a sandbox gets its address, never a key or a tool\'s own; onl
   await w.c.add(w.sam.id, { name: 'linear', url: 'https://mcp.linear.app/mcp', key: 'linear-key-of-sam' }, back);
   for (const n of ['keyed', 'linear']) await w.c.allow(w.sam.id, n, 'scout', true);
   const at = (relay) => createConnections({ db: w.db, vault: { get: async () => { throw new Error('a key was read'); } }, open: async () => true, relay }).forSandbox(w.sam.id);
-  const on = await at({ url: 'https://archie.test/relay/v1' });
+  const RELAY = { url: 'https://archie.test/relay/v1' };
+  await createConnections({ db: w.db, vault: {}, open: async () => true, relay: RELAY }).allow(w.sam.id, 'keyed', 'scout', true); // the yes the relay needs
+  const on = await at(RELAY);
   assert.equal(on.relay, true);
   assert.deepEqual(on.rules, [{ host: 'archie.test', headers: null }]);
   const at1 = async (name) => ({ name, url: 'https://archie.test/relay/v1', connectionId: (await w.db.query('SELECT id FROM connections WHERE name = $1', [name])).rows[0].id });
@@ -514,28 +516,39 @@ test('at the relay every well-known tool is offered, each off for every bot unti
   assert.deepEqual([(await c.forSandbox(w.sam.id)).bots[w.sam.bots.scout], (await c.list(w.sam.id)).map((x) => [x.name, x.state, x.asks])], [undefined, [['exa', 'ready', true], ['honeycomb', 'ready', true], ['mine', 'address', true]]]);
   await w.c.allow(w.sam.id, 'mine', 'scout', true);
   const now = await c.forSandbox(w.sam.id);
-  assert.deepEqual([now.bots[w.sam.bots.scout], now.failed[w.sam.bots.scout]], [undefined, [{ name: 'mine', why: 'address' }]]);
+  assert.deepEqual([now.bots[w.sam.bots.scout], now.failed, now.idle.find((x) => x.name === 'mine')], [undefined, {}, { name: 'mine', bots: [], why: 'address' }], 'turned on without the relay: off here');
+  await w.db.query('UPDATE bot_connections SET with_approval = true');
+  assert.deepEqual((await c.forSandbox(w.sam.id)).failed, { [w.sam.bots.scout]: [{ name: 'mine', why: 'address' }] }, 'and even with a yes on record no bot gets it');
   await c.allow(w.sam.id, 'mine', 'scout', false);
 });
 
-test('a tool from before every tool went through the relay: off there for every bot until turned on again, and as it was without the relay', async (t) => {
+test('at the relay only a yes given there counts, for each bot by itself; without the relay every yes does', async (t) => {
   const w = await setup(t);
   const at = createConnections({ db: w.db, vault: w.vault, open: async () => true, relay: { url: 'https://archie.test/relay/v1' } });
   await w.c.add(w.sam.id, { name: 'mine', url: 'https://mcp.mine.dev/mcp', key: 'key-of-mine' }, back);
-  for (const bot of ['scout', 'writer']) await w.c.allow(w.sam.id, 'mine', bot, true);
-  await w.db.query("UPDATE connections SET ask_again = true WHERE name = 'mine'");
   const { scout, writer } = w.sam.bots;
-  const seen = async (c) => { const x = await c.forSandbox(w.sam.id); return [Object.keys(x.bots).sort(), x.failed, (await c.list(w.sam.id))[0].bots]; };
-  const direct = [[scout, writer].sort(), {}, ['scout', 'writer']];
-  assert.deepEqual([await seen(at), await seen(w.c)], [[[], {}, []], direct]);
-  await at.allow(w.sam.id, 'mine', 'scout', false); // off is off, and says nothing about the others
-  assert.deepEqual(await seen(at), [[], {}, []]);
-  await w.c.allow(w.sam.id, 'mine', 'scout', true); // without the relay: not the yes the relay needs
-  assert.deepEqual([await seen(at), await seen(w.c)], [[[], {}, []], direct]);
+  const seen = async (c) => { const x = await c.forSandbox(w.sam.id); return [Object.keys(x.bots).sort(), x.failed, (await c.list(w.sam.id)).find((r) => r.name === 'mine').bots]; };
+  const [none, both] = [[[], {}, []], [[scout, writer].sort(), {}, ['scout', 'writer']]];
+  for (const bot of ['scout', 'writer']) await w.c.allow(w.sam.id, 'mine', bot, true); // connected and turned on while there is no relay
+  assert.deepEqual([await seen(at), await seen(w.c)], [none, both]);
   await at.allow(w.sam.id, 'mine', 'scout', true);
-  assert.deepEqual(await seen(at), [[scout], {}, ['scout']], 'for that bot only');
+  assert.deepEqual([await seen(at), await seen(w.c)], [[[scout], {}, ['scout']], both], 'for that bot only, and nothing is taken away without the relay');
+  await w.c.allow(w.sam.id, 'mine', 'scout', true); // said once more without the relay: the yes given there stays
+  await w.c.allow(w.sam.id, 'mine', 'writer', true);
+  assert.deepEqual(await seen(at), [[scout], {}, ['scout']], 'a yes without the relay is none there');
   await at.allow(w.sam.id, 'mine', 'writer', true);
-  assert.deepEqual(await seen(at), direct, 'the next one adds to it');
+  assert.deepEqual(await seen(at), both);
+  await at.allow(w.sam.id, 'mine', 'scout', false);
+  await w.c.allow(w.sam.id, 'mine', 'scout', true); // off, and then on without the relay
+  assert.deepEqual([await seen(at), await seen(w.c)], [[[writer], {}, ['writer']], both], 'off ends the yes');
+});
+
+test('Linear goes on as it was: turned on without the relay, it is on at the relay', async (t) => {
+  const w = await setup(t);
+  const at = createConnections({ db: w.db, vault: w.vault, open: async () => true, relay: { url: 'https://archie.test/relay/v1' } });
+  await w.c.add(w.sam.id, { name: 'linear', url: 'https://mcp.linear.app/mcp', key: 'key-of-linear' }, back);
+  await w.c.allow(w.sam.id, 'linear', 'scout', true);
+  assert.deepEqual([Object.keys((await at.forSandbox(w.sam.id)).bots), (await at.list(w.sam.id))[0].bots], [[w.sam.bots.scout], ['scout']]);
 });
 
 test('GitHub works only at the relay: without it, it can\'t be connected, and one connected before gets no key into a sandbox', async (t) => {

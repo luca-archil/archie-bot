@@ -413,6 +413,7 @@ async function atRelay(t, o = {}) {
   w.vaultReads = [];
   const vault = { get: async (k) => { w.vaultReads.push(k); return w.sealed.get(k) ?? null; } };
   w.tools = createConnections({ db: w.db, vault, open: async () => true, fetch: w.tool.fetch, relay: { url: 'https://archie.test/relay/v1' }, ...o });
+  await createConnections({ db: w.db, vault, open: async () => true, relay: { url: 'https://archie.test/relay/v1' } }).allow(w.user, 'notes', 'scout', true); // their own server: a yes from before the relay is none there
   w.prov = w.make(o.make);
   w.minted = [];
   w.revoked = 0;

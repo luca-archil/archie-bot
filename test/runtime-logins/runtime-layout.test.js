@@ -69,7 +69,7 @@ test('the migrations leave exactly the routines and the layout that runtime.js b
     await db.exec(runtimeLayoutSql());
     assert.deepEqual([await routines(db), await rights(db)], [latest, latestRights], 'the few rights 0045 to 0047 give are those of the whole layout');
     await migrateDown(db, { steps: 1 });
-    assert.deepEqual([await routines(db), await rights(db)], [latest, latestRights], 'undoing 0048 takes only its column, which has no rights of its own');
+    assert.deepEqual([await routines(db), await rights(db)], [latest, latestRights], 'undoing 0048 takes only its column');
     await migrateDown(db, { steps: 1 });
     const rights46 = await rights(db);
     assert.deepEqual([await routines(db), rights46], [latest, latestRights.filter((r) => r.name !== 'guest_days')], 'undoing 0047 takes only its table');

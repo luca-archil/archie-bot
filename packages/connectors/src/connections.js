@@ -33,10 +33,12 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
   const unshown = (url) => !!relay?.url && !!new URL(url).search;
   const EXTRA = ['address_extra', "Leave out the ? and what comes after it in the address. archie can't ask you to approve calls to an address like that."];
 
-  /** Turned on for a bot before it could go through the relay (migration 0048): there it is off for every bot until its owner turns it on again. */
-  const askAgain = (r) => !!relay?.url && r.ask_again;
-  const AGAIN = `again AS (UPDATE connections SET ask_again = false WHERE id = $3 AND user_id = $1 AND ask_again RETURNING id),
-    others AS (DELETE FROM bot_connections WHERE connection_id IN (SELECT id FROM again) AND bot_id <> $2), `;
+  /**
+   * At the relay only a yes that was given there counts (bot_connections.with_approval, migration 0048): the page says what it allows.
+   * Any other, from before every tool went through it or from a time without it, is off there until the owner turns it on again.
+   * These three went through it from the start, and stay as they were. $2: is there a relay. The rows: bc and c.
+   */
+  const YES = "(NOT $2 OR bc.with_approval OR c.host IN ('mcp.linear.app', 'api.githubcopilot.com', 'mcp.notion.com'))";
 
   function needVault() { if (!vault) throw new ToolError('not_configured', "Tools can't be connected here yet."); }
   async function tool(userId, name) {
@@ -159,10 +161,10 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
 
     /** For the page and for /archie: no key, no vault entry. off: connected, but no bot can use any tool now (as in forSandbox). asks: each call waits for the owner. */
     async list(userId) {
-      const { rows } = await db.query(`SELECT c.name, c.url, c.host, c.auth, c.status, c.ask_again,
-          coalesce((SELECT json_agg(b.name ORDER BY b.name) FROM bot_connections bc JOIN bots b ON b.id = bc.bot_id AND b.deleted_at IS NULL WHERE bc.connection_id = c.id), '[]') AS bots
-        FROM connections c WHERE c.user_id = $1 AND c.provider LIKE 'mcp:%' ORDER BY c.name`, [userId]);
-      return rows.map((r) => ({ name: r.name, url: r.url, auth: r.auth, bots: askAgain(r) ? [] : r.bots,
+      const { rows } = await db.query(`SELECT c.name, c.url, c.host, c.auth, c.status,
+          coalesce((SELECT json_agg(b.name ORDER BY b.name) FROM bot_connections bc JOIN bots b ON b.id = bc.bot_id AND b.deleted_at IS NULL WHERE bc.connection_id = c.id AND ${YES}), '[]') AS bots
+        FROM connections c WHERE c.user_id = $1 AND c.provider LIKE 'mcp:%' ORDER BY c.name`, [userId, !!relay?.url]);
+      return rows.map((r) => ({ name: r.name, url: r.url, auth: r.auth, bots: r.bots,
         state: r.status !== 'revoked' && offHere(r.host) ? 'off' : r.status !== 'revoked' && unshown(r.url) ? 'address' : { active: 'ready', error: r.auth === 'sign_in' ? 'sign_in_again' : 'failed', revoked: 'removing' }[r.status],
         ...(relay && !relay.url && { off: true }), ...(relay?.url && { asks: true }) }));
     },
@@ -221,8 +223,9 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
         await onlyIfOpen(userId);
         if (unshown(t.url)) throw new ToolError(...EXTRA);
         // had_tools stays, also once it is off again: what it said since then may come from there (packages/db/src/talk.js).
-        // At the relay, a tool from before it could go there: this is its owner turning it on, for this bot only.
-        await db.query(`WITH ${relay?.url ? AGAIN : ''}had AS (UPDATE bots SET had_tools = true WHERE id = $2 AND user_id = $1 AND NOT had_tools) INSERT INTO bot_connections (user_id, bot_id, connection_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`, [userId, bot.id, t.id]);
+        // A yes given at the relay is kept as one, also over an older yes for the same bot.
+        await db.query(`WITH had AS (UPDATE bots SET had_tools = true WHERE id = $2 AND user_id = $1 AND NOT had_tools) INSERT INTO bot_connections (user_id, bot_id, connection_id, with_approval) VALUES ($1, $2, $3, $4)
+          ON CONFLICT (bot_id, connection_id) DO UPDATE SET with_approval = true WHERE EXCLUDED.with_approval AND NOT bot_connections.with_approval`, [userId, bot.id, t.id, !!relay?.url]);
         return; // the bot's next run gets it
       }
       await db.query(`WITH off AS (DELETE FROM bot_connections WHERE user_id = $1 AND bot_id = $2 AND connection_id = $3)
@@ -246,15 +249,14 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
      *   failed: Record<string, { name: string, why: string }[]>, idle: { name: string, bots: string[], why: string|null }[], gone: string[], taken: string[][], any: boolean, may?: boolean, relay: boolean }>}  relay: the tools are at the relay and need a grant (bots then also has each connectionId). any: they have tools, used or not. may: they can connect some. failed: tools a bot can't use, and why (WHY in provision/tool-trouble.js); idle: every tool, the bots that may use it, and why none can; gone, taken: for settled()
      */
     async forSandbox(userId) {
-      const { rows } = await db.query(`SELECT c.id, c.name, c.url, c.host, c.auth, c.secret_ref, c.status, c.expires_at, c.ask_again, c.taken_off_at::text AS taken,
-          array(SELECT b.id::text FROM bot_connections bc JOIN bots b ON b.id = bc.bot_id AND b.deleted_at IS NULL WHERE bc.connection_id = c.id) AS bots
-        FROM connections c WHERE c.user_id = $1 AND c.provider LIKE 'mcp:%' ORDER BY c.name`, [userId]);
+      const { rows } = await db.query(`SELECT c.id, c.name, c.url, c.host, c.auth, c.secret_ref, c.status, c.expires_at, c.taken_off_at::text AS taken,
+          array(SELECT b.id::text FROM bot_connections bc JOIN bots b ON b.id = bc.bot_id AND b.deleted_at IS NULL WHERE bc.connection_id = c.id AND ${YES}) AS bots
+        FROM connections c WHERE c.user_id = $1 AND c.provider LIKE 'mcp:%' ORDER BY c.name`, [userId, !!relay?.url]);
       const out = { any: rows.length > 0, ...(relay ? { relay: true } : {}), rules: [], bots: {}, failed: {}, idle: [], gone: rows.filter((r) => r.status === 'revoked').map((r) => r.id), taken: rows.filter((r) => r.taken).map((r) => [r.id, r.taken]) };
       if (!await open(userId)) return out; // no keys, no tools; what's there is taken away
       out.may = true;
       for (const r of rows) {
         if (r.status === 'revoked') continue;
-        if (askAgain(r)) r.bots = [];
         const why = relay && !relay.url ? 'off' : offHere(r.host) ? 'approvals' : unshown(r.url) ? 'address'
           : r.status === 'active' ? null : r.auth === 'sign_in' ? 'sign_in' : 'unfinished';
         out.idle.push({ name: r.name, bots: r.bots, why });

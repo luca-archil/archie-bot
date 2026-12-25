@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { migrateDown, migrateUp } from '../src/index.js';
 import { openTestDb } from './helpers.js';
 
-test('0048 marks the tools the relay did not carry, and takes no tool from any bot', async () => {
+test('0048 counts nothing that is on already as a yes given at the relay, and takes no tool from any bot', async () => {
   const db = await openTestDb();
   try {
     await migrateUp(db);
@@ -20,7 +20,7 @@ test('0048 marks the tools the relay did not carry, and takes no tool from any b
     const on = async () => (await db.query('SELECT c.name, c.status, c.taken_off_at, (SELECT count(*)::int FROM bot_connections WHERE connection_id = c.id) AS bots FROM connections c ORDER BY c.name')).rows;
     const before = await on();
     await migrateUp(db);
-    assert.deepEqual((await db.query('SELECT name FROM connections WHERE ask_again ORDER BY name')).rows.map((r) => r.name), ['exa', 'mine', 'unused']);
+    assert.deepEqual((await db.query('SELECT with_approval, count(*)::int AS n FROM bot_connections GROUP BY 1')).rows, [{ with_approval: false, n: 10 }]);
     assert.deepEqual(await on(), before);
     await migrateDown(db, { steps: 1 });
     assert.deepEqual(await on(), before);
