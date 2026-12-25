@@ -146,6 +146,31 @@ test('a bot answers under its own name and icon, from "On it" to the answer', as
   await assert.rejects(db.query("UPDATE bots SET icon = ':x: hi' WHERE user_id = $1", [id]), /check/);
 });
 
+test('a text saved by asking for it: the job writes the file from what is saved by then, of that very bot, and changes no setting', async (t) => {
+  const w = await start(t, {});
+  const { who, id } = await w.person('notes');
+  await w.work();
+  await w.send(w.fake.dmFrom(who, 'hello', { ts: '3.1' }));
+  await idle();
+  await until(() => w.fake.texts(`D${who}`, '3.1').includes('did: hello'));
+  const before = w.fake.messages.length;
+  const { rows: [{ id: botId }] } = await db.query("UPDATE bots SET personality = 'Cheerful.' WHERE user_id = $1 RETURNING id", [id]);
+  const job = (saved) => db.query("INSERT INTO chores (user_id, kind, args, tell) VALUES ($1, 'edit_bot', $2, $3)",
+    [id, { name: 'notes', field: 'personality', saved }, { surface: 'slack', workspaceId: 'T1', externalUserId: who }]);
+  await w.onboarding.editBot(id, 'notes', { personality: 'Formal.' }); // on the page, before the job runs
+  const files = () => [...w.archil.disks.values()].map((d) => d.files?.get('AGENTS.md')).filter(Boolean);
+  for (const d of w.archil.disks.values()) if (d.files?.has('AGENTS.md')) d.files.set('AGENTS.md', 'old');
+  await job(botId);
+  await idle();
+  assert.equal((await db.query('SELECT personality FROM bots WHERE id = $1', [botId])).rows[0].personality, 'Formal.');
+  assert.ok(files().length && files().every((f) => f.includes('Formal.') && !f.includes('Cheerful.')));
+  await job(randomUUID()); // a bot that was replaced by one of the same name
+  await idle();
+  const told = () => w.fake.messages.slice(before).map((m) => m.text);
+  await until(() => told().length === 2);
+  assert.deepEqual(told(), ["Done: notes's personality is changed.", "I can't find notes any more."]);
+});
+
 // Slack's "is thinking…" and Discord's typing show while the bot works, and go however the run ends.
 for (const [how, bot, said] of [
   ['an answer', async () => {}, /^did: x$/],

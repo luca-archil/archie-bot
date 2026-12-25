@@ -609,7 +609,9 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
         await onboarding.createBot(c.user_id, c.args, { claim: claim.check, home: { surface: c.tell.surface, workspaceId: c.tell.workspaceId, externalUserId: c.tell.externalUserId } });
         text = `${name} is ready. Write "${name}" and then what you need.`;
       } else if (c.kind === 'edit_bot') {
-        await onboarding.editBot(c.user_id, name, { [c.args.field]: c.args.value }, { claim: claim.check });
+        // saved: the id of a bot whose text is saved already (asked_changes_press), so only its file is left to write.
+        if (c.args.saved) await onboarding.syncBot(c.user_id, c.args.saved, { claim: claim.check });
+        else await onboarding.editBot(c.user_id, name, { [c.args.field]: c.args.value }, { claim: claim.check });
         text = `Done: ${name}'s ${c.args.field === 'displayName' ? 'name' : c.args.field} is changed.`;
       } else {
         await claim.check();

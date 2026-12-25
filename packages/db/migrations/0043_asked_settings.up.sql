@@ -36,7 +36,9 @@ BEGIN
           END IF;
           IF was IS NOT DISTINCT FROM c->>'was' THEN
             CASE concat_ws(' ', c->>'app', c->>'name')
-              WHEN 'slack channels' THEN n := slack_app_channels(a.user_id, a.bot_id, (c->>'gen')::int, (c->>'to')::boolean);
+              -- Off, it takes the other two with it. The card named those that were on, and they are off by now: one that is still on was turned on since.
+              WHEN 'slack channels' THEN IF (c->>'to')::boolean OR NOT EXISTS (SELECT 1 FROM bot_slack_apps s WHERE s.bot_id = a.bot_id AND (s.guests OR s.joins)) THEN
+                n := slack_app_channels(a.user_id, a.bot_id, (c->>'gen')::int, (c->>'to')::boolean); END IF;
               WHEN 'slack guests' THEN n := slack_app_guests(a.user_id, a.bot_id, (c->>'gen')::int, (c->>'to')::boolean);
               WHEN 'slack joins' THEN n := slack_app_joins(a.user_id, a.bot_id, (c->>'gen')::int, (c->>'to')::boolean);
               WHEN 'slack guests_level' THEN n := slack_app_level(a.user_id, a.bot_id, (c->>'gen')::int, 'guests', c->>'to');
@@ -51,9 +53,9 @@ BEGIN
               WHEN 'personality' THEN UPDATE bots SET personality = c->>'to' WHERE id = a.bot_id; n := 1;
               WHEN 'instructions' THEN UPDATE bots SET job = c->>'to' WHERE id = a.bot_id; n := 1;
             END CASE;
-            -- Its file is written from what is saved by the same job as after /archie edit, which also tells the owner when it is done.
+            -- Its file is written by a job, which also tells the owner when it is done. It gets no text: what is saved by then is what counts.
             IF n = 1 AND c->>'name' IN ('personality', 'instructions') THEN
-              INSERT INTO chores (user_id, kind, args, tell) SELECT a.user_id, 'edit_bot', jsonb_build_object('name', b.name, 'field', c->>'name', 'value', coalesce(c->>'to', '')),
+              INSERT INTO chores (user_id, kind, args, tell) SELECT a.user_id, 'edit_bot', jsonb_build_object('name', b.name, 'field', c->>'name', 'saved', b.id),
                 jsonb_build_object('surface', a.card_surface, 'workspaceId', a.card_workspace, 'externalUserId', a.card_actor) FROM bots b WHERE b.id = a.bot_id;
             END IF;
           END IF;

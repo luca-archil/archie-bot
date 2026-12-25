@@ -432,7 +432,7 @@ test('what is no setting, has no app to be on, contradicts itself or is so alrea
   assert.deepEqual(await w.waiting(), []);
 });
 
-test('how its settings are is told to the owner alone; a change can be asked for anywhere, and is only shown on the card', async () => {
+test('how its settings are, and whether they are that way already, is told to the owner alone: where others read along every change gets the same answer', async () => {
   const w = await world();
   await apps(w, { slack: { channels: true, joins: true } });
   const list = await w.say('what are your settings?', { do: [], settings: true });
@@ -441,10 +441,34 @@ test('how its settings are is told to the owner alone; a change can be asked for
   const channel = { ...DM, channelId: 'C1', private: undefined };
   assert.match(await w.say('what are your settings?', { do: [], settings: true }, { to: channel }), /ask me in a direct message/);
   assert.equal(w.given.at(-1)[2].plan.input.settings, null);
-  assert.match(await w.say('be quieter', change(['joins_level', 'quiet']), { to: channel }), ASKED);
-  await w.tick();
-  assert.match(w.cards.at(-1).text, /Setting: Slack: how much it joins in: quiet\n/);
-  assert.equal(w.cards.at(-1).to.channelId, `D${w.actor}`);
+  const said = new Set();
+  for (const guests of [true, false]) {
+    await db.query('UPDATE bot_slack_apps SET guests = $2 WHERE bot_id = $1', [w.botId, guests]);
+    for (const one of [['guests', 'on'], ['guests', 'off'], ['joins_level', 'quiet'], ['joins', 'on', 'discord'], ['mood', 'x'], ['personality', '']]) said.add(await w.say('x', change(one), { to: channel }));
+  }
+  said.add(await w.say('x', { do: [{ add: 'schedule', when: 'daily 09:00', prompt: 'Hi' }, ...change(['guests', 'on']).do] }, { to: channel }));
+  assert.equal(said.size, 1);
+  assert.match([...said][0], /ask me in a direct message/);
+  assert.equal(w.given.at(-1)[2].plan.input.texts, null, 'nor is its personality given to that Claude, which may repeat it');
+  assert.deepEqual(await w.waiting(), []);
+});
+
+test('no longer answering in Slack channels turns off what needs it: the card names all of it, asked for or not, and what was turned on since stays', async () => {
+  const w = await world();
+  await apps(w, { slack: { channels: true, guests: true, joins: true } });
+  const switches = async () => { const { channels, guests, joins } = await appNow(w, 'bot_slack_apps'); return [channels, guests, joins]; };
+  const all = /Setting: Slack: joins in on its own: off\nSetting: Slack: others can talk to it: off\nSetting: Slack: answers you in channels: off\n/;
+  assert.match(await w.allow('stop answering in channels', change(['channels', 'off'])), all);
+  assert.deepEqual([(await w.waiting()).at(-1).status, await switches()], ['done', [false, false, false]]);
+  await db.query('UPDATE bot_slack_apps SET channels = true, guests = true, joins = true WHERE bot_id = $1', [w.botId]);
+  assert.match(await w.allow('all of them off', change(['channels', 'off'], ['guests', 'off'], ['joins', 'off'])), all);
+  assert.deepEqual([(await w.waiting()).at(-1).status, await switches()], ['done', [false, false, false]]);
+  await db.query('UPDATE bot_slack_apps SET channels = true, joins = true WHERE bot_id = $1', [w.botId]);
+  await w.say('stop answering in channels', change(['channels', 'off'])); await w.tick();
+  assert.ok(!w.cards.at(-1).text.includes('others can talk'));
+  await db.query('UPDATE bot_slack_apps SET guests = true WHERE bot_id = $1', [w.botId]);
+  await w.press(true);
+  assert.deepEqual([(await w.waiting()).at(-1).status, await switches()], ['stale', [true, true, true]], 'the card did not say that one goes too');
 });
 
 test('a level of something that is off: the card says it only counts later', async () => {
@@ -454,19 +478,19 @@ test('a level of something that is off: the card says it only counts later', asy
   assert.match(w.cards[0].text, /how much it joins in: chatty\. Counts once “joins in on its own” is on\./);
 });
 
-test('"from now on talk like a pirate": the card shows the very words, Allow saves them and has its file written, in a channel too', async () => {
+test('"from now on talk like a pirate": the card shows the very words, Allow saves them and has its file written', async () => {
   const w = await world();
   await db.query("UPDATE bots SET personality = 'Dry.\nNever uses emoji.', job = 'Watch the news.' WHERE id = $1", [w.botId]);
   const texts = async () => (await db.query('SELECT personality, job FROM bots WHERE id = $1', [w.botId])).rows[0];
   const chores = async () => (await db.query('SELECT kind, args, tell FROM chores WHERE user_id = $1 ORDER BY created_at, id', [w.userId])).rows;
-  assert.match(await w.say('from now on talk like a pirate', { do: [{ setting: 'personality', app: null, more: 'Talk like a pirate.' }] }, { to: { ...DM, channelId: 'C1', private: undefined } }), ASKED);
+  assert.match(await w.say('from now on talk like a pirate', { do: [{ setting: 'personality', app: null, more: 'Talk like a pirate.' }] }), ASKED);
   assert.deepEqual(w.given.at(-1)[2].plan.input.texts, { personality: 'Dry.\nNever uses emoji.', instructions: 'Watch the news.' });
   await w.tick();
   assert.match(w.cards[0].text, /\nPersonality, added to what is there:\n\| Talk like a pirate\.\n/);
   assert.deepEqual([(await texts()).personality, await chores()], ['Dry.\nNever uses emoji.', []]);
   await w.press(true); await w.press(true);
   assert.equal((await texts()).personality, 'Dry.\nNever uses emoji.\nTalk like a pirate.');
-  assert.deepEqual(await chores(), [{ kind: 'edit_bot', args: { name: 'scout', field: 'personality', value: 'Dry.\nNever uses emoji.\nTalk like a pirate.' }, tell: { surface: 'slack', workspaceId: 'T1', externalUserId: w.actor } }]);
+  assert.deepEqual(await chores(), [{ kind: 'edit_bot', args: { name: 'scout', field: 'personality', saved: w.botId }, tell: { surface: 'slack', workspaceId: 'T1', externalUserId: w.actor } }]);
 
   await w.say('use emoji, and also watch the weather', { do: [{ setting: 'personality', to: 'Dry.\nSetting: Slack: x' }, { setting: 'instructions', more: 'Watch the weather.' }] });
   await w.tick();
@@ -474,7 +498,7 @@ test('"from now on talk like a pirate": the card shows the very words, Allow sav
   await w.press(true);
   assert.deepEqual(await texts(), { personality: 'Dry.\nSetting: Slack: x', job: 'Watch the news.\nWatch the weather.' });
   await w.allow('no personality', change(['personality', '']));
-  assert.deepEqual([(await texts()).personality, (await chores()).at(-1).args.value], [null, '']);
+  assert.deepEqual([(await texts()).personality, (await chores()).length], [null, 4]);
 
   await w.say('pirate', { do: [{ setting: 'personality', more: 'Pirate.' }] }); await w.tick();
   await db.query("UPDATE bots SET personality = 'Written on the page.' WHERE id = $1", [w.botId]);

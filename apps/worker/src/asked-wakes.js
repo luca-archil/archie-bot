@@ -35,7 +35,7 @@ The input is JSON:
 - "message" is what they just wrote. Only this asks for anything.
 - "earlier" is what they wrote before it, oldest first. It was dealt with then. Use it only to understand the message: "make that 10", or a message that only gives the time or the time zone for something they asked for before.
 - "set" is what is set now. The numbers are for you: the person has never seen them. It is null where other people can read along.
-- "settings" is how its settings are now, or null where other people can read along. "texts" is its personality and instructions as they are now. "here" is the service they wrote in.
+- "settings" is how its settings are now, or null where other people can read along. "texts" is its personality and instructions as they are now, or null there too. "here" is the service they wrote in.
 - "now" is the date and time where they are, "weekday" the day, and "time_zone" is null when it is not known. Then "now" is in UTC.
 
 Write {"do": [...], "list": true or false, "settings": true or false, "time_zone": "..." or null, "ask": "..." or null}.
@@ -134,12 +134,12 @@ export function createAskedWakes({ rows, provisioner, log, clock = Date.now }) {
         AND created_at <= (SELECT created_at FROM runs WHERE id = $3) AND reply_to->>'surface' = $4 AND reply_to->>'workspaceId' IS NOT DISTINCT FROM $5 AND reply_to->>'channelId' = $6
         AND reply_to->>'via' IS NOT DISTINCT FROM $7 AND reply_to->>'gen' IS NOT DISTINCT FROM $8 AND ($9 OR reply_to->>'threadId' = $10)
       ORDER BY created_at DESC, id DESC LIMIT ${EARLIER}`, [run.user_id, run.bot_id, run.id, to.surface, to.workspaceId ?? null, to.channelId ?? null, to.via ?? null, to.gen === undefined ? null : String(to.gen), alone, to.threadId ?? null])).reverse().map((r) => r.text).filter(Boolean);
-    const settings = await settingsNow(rows, { userId: run.user_id, botId: run.bot_id });
+    const settings = alone ? await settingsNow(rows, { userId: run.user_id, botId: run.bot_id }) : [];
     const now = clock();
     const here = clockAt(now, owner.zone);
     const out = await provisioner.guestReply(run.user_id, run.bot_id, {
       id: run.id, claim: claim.check, signal: claim.signal, plan: { system: SYSTEM, input: { message: run.event.text, earlier, set: alone ? before.map((w, i) => ({ number: i + 1, what: inWords(w, owner.zone, 300) })) : null,
-        texts: textsOf(settings), settings: alone ? settings.filter((s) => !(s.name in textsOf(settings))).map(({ app, name, value }) => ({ setting: name, app, now: { true: 'on', false: 'off' }[value] ?? value })) : null, here: to.surface, now: here,
+        texts: alone ? textsOf(settings) : null, settings: alone ? settings.filter((s) => !(s.name in textsOf(settings))).map(({ app, name, value }) => ({ setting: name, app, now: { true: 'on', false: 'off' }[value] ?? value })) : null, here: to.surface, now: here,
         weekday: DAYS[Object.keys(DAYS)[new Date(`${here}Z`).getUTCDay()]], time_zone: owner.zone ?? null } },
     });
     const plan = out.ok ? readPlan(out.reply) : null;
@@ -148,7 +148,8 @@ export function createAskedWakes({ rows, provisioner, log, clock = Date.now }) {
     // All of it is looked at before any of it is done, the time zone too.
     const adds = plan.do.filter((d) => d.add !== undefined);
     const asked = plan.do.filter((d) => d.add === undefined && d.setting !== undefined);
-    if (!alone && (plan.list || plan.settings || adds.length + asked.length < plan.do.length)) return SAY.not_here;
+    // A setting too: whether it is that way already, or can be, would be read off the answer.
+    if (!alone && (asked.length || plan.list || plan.settings || adds.length + asked.length < plan.do.length)) return SAY.not_here;
     const { no, changes: switched } = settingChanges(asked, settings, to.surface);
     if (no) return { no_app: SAY.no_app, clash: SAY.clash, text: SAY.text, unknown: SAY.bad_setting }[no];
     if (adds.length && !owner.home) return SAY.no_home;

@@ -99,8 +99,11 @@ export function settingChanges(asked, now, here) {
     if (to.get(key('slack', 'channels')) === 'false') return { no: 'clash' };
     to.set(key('slack', 'channels'), 'true');
   }
+  // And they go off with it: the card says that as well, and they are turned off before it.
+  if (to.get(key('slack', 'channels')) === 'false') for (const name of ['guests', 'joins']) if (at.has(key('slack', name))) to.set(key('slack', name), 'false');
+  const order = (c) => SETTING_NAMES.indexOf(c.name) * (to.get(key(c.app, c.name)) === 'false' ? -1 : 1);
   return { changes: now.filter((s) => to.has(key(s.app, s.name)) && to.get(key(s.app, s.name)) !== s.value)
-    .sort((a, b) => SETTING_NAMES.indexOf(a.name) - SETTING_NAMES.indexOf(b.name))
+    .sort((a, b) => order(a) - order(b))
     .map(({ app, gen, name, value }) => ({ app, gen, name, was: value, to: to.get(key(app, name)), ...(more.has(key(app, name)) && { more: more.get(key(app, name)) }) })) };
 }
 
