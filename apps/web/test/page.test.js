@@ -1575,10 +1575,11 @@ test('forgetting something hands the focus to what comes next, never to its butt
   let own = [8, 7, 6, 5, 4, 3, 2, 1].map(e);
   let lines = ['- one', '- two'];
   let fails = false;
+  let moved = null;
   let page = null;
   page = await open({ state: () => stateOf('Sam'), other: async (path, body) => {
     if (!/^\/api\/bots\/(talk|memory)/.test(path)) return {};
-    page.document.activeElement = page.document.body; // the pressed button waits, so it lost the focus
+    page.document.activeElement = moved ?? page.document.body; // the pressed button waits, so it lost the focus
     if (fails) return { status: 500, body: { error: 'failed' } };
     own = own.filter((x) => x.id !== body.id);
     lines = body.all ? [] : lines.filter((l) => l !== body.line);
@@ -1601,19 +1602,26 @@ test('forgetting something hands the focus to what comes next, never to its butt
   await press('Forget', 6);
   assert.match(focused(), /You: dm 2/, 'after the last one, the one before it');
   await press('Forget all of these');
-  assert.equal(focused().trim(), 'Yes, forget it');
+  assert.match(focused(), /can’t be undone/);
+  assert.equal(document.activeElement.onclick, undefined, 'the question, not its button: a key held down would answer it');
   await press('Keep it');
   assert.equal(focused().trim(), 'Forget all of these');
   fails = true;
   const pressed = await press('Forget', 2);
   assert.equal(document.activeElement, pressed);
   fails = false;
+  const elsewhere = element();
+  moved = elsewhere;
+  await press('Forget');
+  assert.equal(document.activeElement, elsewhere, 'who went on to something else meanwhile stays there');
+  moved = null;
 
   await press('See what it remembers');
   await press('Forget');
   assert.match(focused(), /- two/);
   await press('Forget everything');
-  assert.equal(focused().trim(), 'Yes, forget everything');
+  assert.match(focused(), /can’t be undone/);
+  assert.equal(document.activeElement.onclick, undefined);
   await press('Keep it');
   assert.equal(focused().trim(), 'Forget everything');
   await press('Forget everything');

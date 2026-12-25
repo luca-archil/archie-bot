@@ -1269,7 +1269,9 @@ function botMemoryBox(card, b, forgotAll) {
     try {
       const now = await call(path, { id: b.id, ...what });
       if (what.all) forgotAll();
-      if (mine === looks) draw(now, row).focus(); // the button that had the focus is gone
+      if (mine !== looks) return;
+      const next = draw(now, row);
+      if (document.activeElement === document.body) next.focus(); // the button that had the focus is gone, and the person went nowhere else
     } catch (err) {
       if (mine !== looks) return;
       waiting.remove();
@@ -1300,10 +1302,10 @@ function botMemoryBox(card, b, forgotAll) {
     // Also without any notes: its conversations go with it, and there can be more of those than their list shows.
     const all = add(box, 'button', 'quiet small', 'Forget everything', { onclick: () => {
       all.remove();
-      const sure = add(box, 'p', 'job', `Delete everything ${name} has written down, and everything it remembers of its latest conversations? This can’t be undone. `);
-      const yes = add(sure, 'button', 'small', 'Yes, forget everything', { onclick: () => forget({ all: true }) });
+      const sure = add(box, 'p', 'job', `Delete everything ${name} has written down, and everything it remembers of its latest conversations? This can’t be undone. `, { tabIndex: -1 });
+      add(sure, 'button', 'small', 'Yes, forget everything', { onclick: () => forget({ all: true }) });
       add(sure, 'button', 'quiet small', 'Keep it', { onclick: () => { draw({ files, lines, more }); [...box.children].find((el) => el.textContent === 'Forget everything').focus(); } });
-      yes.focus();
+      sure.focus(); // the question, not its button: a key held down would answer it
     } });
     add(box, 'p', 'job', 'These are its own notes. Its latest conversations are below. Those and its work files can still contain something you forget here, and it can write it down again. If it is working right now, it may still use it.');
     add(box, 'button', 'quiet small', 'Close', { onclick: () => shut().focus({ preventScroll: true }) });
@@ -1333,7 +1335,9 @@ function talkBox(card, b) {
     failed = null;
     try {
       const now = await call(path, what);
-      if (mine === looks) draw(now, spot).focus(); // the button that had the focus is gone
+      if (mine !== looks) return;
+      const next = draw(now, spot);
+      if (document.activeElement === document.body) next.focus(); // the button that had the focus is gone, and the person went nowhere else
     } catch (err) {
       if (mine !== looks) return;
       for (const button of buttons) button.disabled = false;
@@ -1366,10 +1370,10 @@ function talkBox(card, b) {
       if (own.length > 5 && !long.has(place)) add(part, 'button', 'quiet small', `Show all ${own.length}`, { ariaLabel: `Show all ${own.length}: ${where}`, onclick: () => { long.add(place); draw(now, { place, row: 5 }).focus(); } });
       const all = add(part, 'button', 'quiet small', surface ? 'Forget this channel' : 'Forget all of these', { ariaLabel: `Forget everything said in: ${where}`, onclick: () => {
         all.remove();
-        const sure = add(part, 'p', 'job', `Delete everything ${name} remembers from ${surface ? 'this channel, also what others said' : 'your direct messages'}? This can’t be undone. `);
-        const yes = add(sure, 'button', 'small', 'Yes, forget it', { onclick: () => forget({ place, all: true }, part) });
+        const sure = add(part, 'p', 'job', `Delete everything ${name} remembers from ${surface ? 'this channel, also what others said' : 'your direct messages'}? This can’t be undone. `, { tabIndex: -1 });
+        add(sure, 'button', 'small', 'Yes, forget it', { onclick: () => forget({ place, all: true }, part) });
         add(sure, 'button', 'quiet small', 'Keep it', { onclick: () => draw(now, { place }).focus() });
-        yes.focus();
+        sure.focus(); // as above
       } });
       if (spot.place === place && spot.row === undefined) next = all;
     }
