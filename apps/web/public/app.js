@@ -997,11 +997,14 @@ function mayBox(card, b, goTo) {
     const there = (t) => !t.connected || (!shut && !!b.guestToolsConnected?.includes(t.name));
     const allowed = (t) => !!b.guestTools?.includes(t.name);
     const instead = GUEST_TOOLS.some((t) => t.connected && allowed(t) && there(t)); // Linear, which goes before the web
+    const unknown = !tools?.list && instead && talksNow; // whether they may still use their own tools comes with the list, and the web waits for that too
     for (const [t, row] of rows) {
       const stuck = !there(t) ? (shut ? `It can’t reach your ${t.title}: connecting your own tools isn’t open to you now.` : `It can’t reach your ${t.title}. Connect it again under Connections.`)
         : !talksNow ? 'Nobody else can talk to it until its own app works again.' : !t.connected && instead ? 'With Linear on for others, it doesn’t search the web for them.' : '';
       row.say(talk && allowed(t), talk ? t.brief[+allowed(t)] : 'Let others talk to it first.',
         talk ? (there(t) ? () => goTo('tools') : toConnection('tools')) : apps.length ? () => goTo(apps[0][0]) : toConnection('apps'), stuck);
+      row.state.hidden = unknown && allowed(t);
+      if (row.state.hidden) row.about.textContent = tools?.failed ? 'You allowed this, but archie couldn’t look up whether it works right now.' : 'Looking it up…';
     }
   };
   tellTools();
