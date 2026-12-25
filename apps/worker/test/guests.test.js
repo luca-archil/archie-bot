@@ -2,7 +2,7 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { migrateUp } from '@archie/db';
+import { GUEST_TOOLS, migrateUp } from '@archie/db';
 import { createGuests } from '../src/guests.js';
 import { createTalk } from '../src/talk.js';
 import { asService, openTestDb } from '../../../packages/db/test/helpers.js';
@@ -344,6 +344,20 @@ test('off, which it is by default, others get no channel either', async () => {
   await w.go();
   assert.deepEqual([w.asked.length, 'channels' in w.asked[0][2], r.asked], [1, false, []]);
 });
+
+for (const off of ['read_channels', ...GUEST_TOOLS]) {
+  test(`${off} is off and everything else on: the question goes with all but that, whatever Claude asks for`, async () => {
+    const r = rooms();
+    const w = await world({ channels: r.channels, reply: inTurn('[read: c2]', 'On friday.'), grants: { revokeGuest: async () => {}, guestWaitedMs: async () => 0 } });
+    await db.query('UPDATE bot_discord_apps SET joins = true WHERE bot_id = $1', [w.botId]);
+    await mayRead(w, off !== 'read_channels', GUEST_TOOLS.filter((t) => t !== off));
+    await w.say('when?');
+    await w.go();
+    const [, , given] = w.asked[0];
+    assert.deepEqual([given.bot.tools, 'channels' in given], [GUEST_TOOLS.filter((t) => t !== off), off !== 'read_channels']);
+    assert.equal(r.asked.some(([what]) => what === 'read'), off !== 'read_channels');
+  });
+}
 
 for (const when of ['before Claude gets it', 'while Claude writes']) {
   for (const end of ['switched off', 'left the channel']) {
