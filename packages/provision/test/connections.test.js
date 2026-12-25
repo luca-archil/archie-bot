@@ -13,6 +13,12 @@ import { standIn } from '../sandbox/check-tools';
 
 const back = { redirectUri: 'https://archie.test/tools/back' };
 const event = { kind: 'message', text: 'hi' };
+const ALONE = { othersRead: false };
+
+/** What a started bot was told of its tools after its message, as "name: why" in short. */
+const WHYS = [['sign in', /needs the user to sign in/], ['approvals', /doesn't work with archie's approvals yet/], ['off', /is off for now for everybody/], ['no answer', /couldn't be used when this run started/], ['not on', /not turned on for you/], ['key', /key can't be used/], ['unfinished', /isn't connected properly/]];
+const noteOf = (argv) => JSON.parse(argv[argv.indexOf('--event') + 1]).text.slice(event.text.length);
+const troubleOf = (argv) => noteOf(argv).split('\n- ').slice(1, -1).map((l) => `${l.split(':')[0]}: ${WHYS.find(([, re]) => re.test(l))?.[0]}`).sort();
 
 async function setup(t) {
   const db = await openTestDb();
@@ -54,12 +60,13 @@ async function setup(t) {
   for (const id of Object.values(w.bot)) await w.prov.addBot(w.user, id);
   w.sandbox = (await w.store.getUser(w.user)).sandboxId;
   w.rules = () => w.api.specOf(w.sandbox).network.egress.allow.slice(DEFAULT_NETWORK.egress.allow.length);
-  w.run = async (name) => {
+  w.run = async (name, { note = false, ...o } = {}) => {
     const from = w.api.calls.length;
-    await w.prov.runBot(w.user, w.bot[name], { event });
+    await w.prov.runBot(w.user, w.bot[name], { event, ...o });
     const argv = w.api.calls.slice(from).find(([m, , a]) => m === 'run' && a[1] === 'start')[2];
     const at = argv.indexOf('--tools-dir');
-    return at < 0 ? null : { dir: argv[at + 1], down: argv[at + 3] };
+    if (note) return noteOf(argv);
+    return at < 0 ? null : { dir: argv[at + 1], trouble: troubleOf(argv) };
   };
   w.connect = async () => {
     await w.tools.add(w.user, { name: 'keyed', url: 'https://keyed.docs.dev/mcp', key: 'key-of-sam' }, back);
@@ -73,25 +80,25 @@ const rule = (target, token) => ({ target, transform: { headers: { authorization
 
 test('each bot gets its own tools, with the key only in the network rules', async (t) => {
   const w = await setup(t);
-  assert.equal(await w.run('scout'), null);
+  assert.equal(await w.run('scout', ALONE), null);
   assert.ok(!w.api.calls.some(([m]) => m === 'updateNetwork'), 'nothing extra for someone without tools');
   await w.connect();
-  assert.deepEqual(await w.run('scout'), { dir: `/mcp/${w.bot.scout}`, down: '' });
+  assert.deepEqual(await w.run('scout', ALONE), { dir: `/mcp/${w.bot.scout}`, trouble: ['notes: not on'] });
   assert.deepEqual(w.mounts, [`/mcp/${w.bot.scout}/keyed`]);
   assert.deepEqual(w.rules(), [rule('keyed.docs.dev', 'key-of-sam'), rule('mcp.notes.dev', 'access-1')]);
-  assert.deepEqual(await w.run('writer'), { dir: `/mcp/${w.bot.writer}`, down: '' });
+  assert.deepEqual(await w.run('writer', ALONE), { dir: `/mcp/${w.bot.writer}`, trouble: ['keyed: not on'] });
   assert.deepEqual(w.mounts, [`/mcp/${w.bot.scout}/keyed`, `/mcp/${w.bot.writer}/notes`]);
   // Not in a command line, a disk, or anything else that went to Archil.
   assert.ok(!/key-of-sam|access-|refresh-/.test(JSON.stringify(w.api.calls)));
   await w.tools.allow(w.user, 'keyed', 'scout', false);
   assert.deepEqual(w.mounts, [`/mcp/${w.bot.writer}/notes`], 'taken from the bot at once');
-  assert.deepEqual(await w.run('scout'), { dir: `/mcp/${w.bot.scout}`, down: '' }, "still told its folder, so that the others' are closed");
+  assert.deepEqual(await w.run('scout', ALONE), { dir: `/mcp/${w.bot.scout}`, trouble: ['keyed: not on', 'notes: not on'] }, "still told its folder, so that the others' are closed");
 });
 
 test('taken away while as many machines run as may: the machine stays asleep, and its next run starts without the tool', async (t) => {
   const w = await setup(t);
   await w.connect();
-  await w.run('scout');
+  await w.run('scout', ALONE);
   await w.prov.pauseUser(w.user);
   let free = false;
   w.prov = w.make({ room: { take: async () => free, creating: async () => async () => {} } });
@@ -100,7 +107,7 @@ test('taken away while as many machines run as may: the machine stays asleep, an
   assert.ok([...w.api.sandboxes.values()].every((s) => s.status === 'paused'));
   free = true;
   w.during = async () => { w.seen = [...w.mounts]; w.net = JSON.stringify([...w.api.sandboxes.values()]); };
-  await w.run('scout');
+  await w.run('scout', ALONE);
   assert.ok(!w.seen.some((m) => m.endsWith('/keyed')));
   assert.ok(!w.net.includes('key-of-sam'));
 });
@@ -110,7 +117,7 @@ for (const how of ['disconnected', 'taken from its bot']) {
     const w = await setup(t);
     await w.connect();
     const off = () => (how === 'disconnected' ? w.tools.remove(w.user, 'keyed') : w.tools.allow(w.user, 'keyed', 'scout', false));
-    await w.run('scout');
+    await w.run('scout', ALONE);
     await w.prov.pauseUser(w.user);
     w.prov = w.make({ room: { take: async () => false, creating: async () => async () => {} } });
     await assert.rejects(off(), MachineLimitError);
@@ -138,8 +145,8 @@ for (const how of ['disconnected', 'taken from its bot']) {
 test('a second tool disconnected while the machine wakes for the first: both are gone', async (t) => {
   const w = await setup(t);
   await w.connect();
-  await w.run('scout');
-  await w.run('writer');
+  await w.run('scout', ALONE);
+  await w.run('writer', ALONE);
   await w.prov.pauseUser(w.user);
   const update = w.api.updateNetwork;
   let second;
@@ -171,8 +178,8 @@ const disconnectIn = (w, call, name) => {
 test('a second tool disconnected while the first is being taken out: Claude is only asked once both are gone', async (t) => {
   const w = await setup(t);
   await w.connect();
-  await w.run('scout');
-  await w.run('writer');
+  await w.run('scout', ALONE);
+  await w.run('writer', ALONE);
   await w.prov.pauseUser(w.user);
   let free = false;
   w.prov = w.make({ room: { take: async () => free, creating: async () => async () => {} } });
@@ -196,7 +203,7 @@ test('a second tool disconnected while the first is being taken out: Claude is o
 test('a tool disconnected while the machine is already waking for a Claude check: gone before Claude is asked', async (t) => {
   const w = await setup(t);
   await w.connect();
-  await w.run('scout');
+  await w.run('scout', ALONE);
   await w.prov.pauseUser(w.user);
   w.during = async () => { w.seen = [w.rules().map((r) => r.target), [...w.mounts]]; };
   const off = disconnectIn(w, 'resumeSandbox', 'keyed');
@@ -213,7 +220,7 @@ for (const [what, change] of [
   test(`a tool disconnected just before the machine wakes, while ${what}: it doesn't come back`, async (t) => {
     const w = await setup(t);
     await w.connect();
-    await w.run('scout');
+    await w.run('scout', ALONE);
     await w.prov.pauseUser(w.user);
     w.during = async () => { w.seen = JSON.stringify(w.api.specOf(w.sandbox).network); };
     const off = disconnectIn(w, 'getSandbox', 'keyed');
@@ -228,7 +235,7 @@ for (const [what, change] of [
 test("a tool disconnected while another Claude key is tried and not kept: gone right after, with the old rules put back", async (t) => {
   const w = await setup(t);
   await w.connect();
-  await w.run('scout');
+  await w.run('scout', ALONE);
   let off;
   w.during = async () => {
     off = w.tools.remove(w.user, 'keyed');
@@ -243,8 +250,8 @@ test('a tool taken from one bot and left to another: gone from the first, also i
   const w = await setup(t);
   await w.connect();
   await w.tools.allow(w.user, 'keyed', 'writer', true);
-  await w.run('scout');
-  await w.run('writer');
+  await w.run('scout', ALONE);
+  await w.run('writer', ALONE);
   w.broken = true;
   await assert.rejects(w.tools.allow(w.user, 'keyed', 'scout', false), /couldn't be set up/);
   assert.ok(w.mounts.includes(`/mcp/${w.bot.scout}/keyed`));
@@ -257,9 +264,9 @@ test('a tool taken from one bot and left to another: gone from the first, also i
 test('taken off the list: the next run has no tools, rules or keys', async (t) => {
   const w = await setup(t);
   await w.connect();
-  await w.run('scout');
+  await w.run('scout', ALONE);
   w.closed = true;
-  await w.run('scout');
+  await w.run('scout', ALONE);
   assert.deepEqual([w.rules(), w.mounts], [[], []]);
 });
 
@@ -284,7 +291,7 @@ test('a tool that repeats the key it was sent: the key goes no further than the 
 test('changing the Claude key keeps the tools, and the other way round', async (t) => {
   const w = await setup(t);
   await w.connect();
-  await w.run('scout');
+  await w.run('scout', ALONE);
   const claude = () => w.api.specOf(w.sandbox).network.egress.allow[0];
   const tools = w.rules();
   await w.prov.tryClaudeKey(w.user, 'claude-key', async () => { w.claude = 'claude-key'; return true; });
@@ -301,32 +308,57 @@ test('changing the Claude key keeps the tools, and the other way round', async (
 test('an expiring sign-in is renewed before the run; one that is over is reported to the bot', async (t) => {
   const w = await setup(t);
   await w.connect();
-  await w.run('writer');
+  await w.run('writer', ALONE);
   w.time += 50 * 60_000;
-  await w.run('writer');
+  await w.run('writer', ALONE);
   assert.deepEqual(w.rules()[1], rule('mcp.notes.dev', 'access-2'));
   w.time += 50 * 60_000;
   w.tool.refuse = { status: 400, error: 'invalid_grant' };
-  assert.deepEqual(await w.run('writer'), { dir: `/mcp/${w.bot.writer}`, down: 'notes' });
+  assert.deepEqual(await w.run('writer', ALONE), { dir: `/mcp/${w.bot.writer}`, trouble: ['keyed: not on', 'notes: sign in'] });
   assert.deepEqual([w.rules().length, w.mounts], [1, []]);
   w.cannot.add('keyed');
-  assert.deepEqual(await w.run('scout'), { dir: `/mcp/${w.bot.scout}`, down: 'keyed' }, "one that can't be mounted doesn't stop the run");
+  assert.deepEqual(await w.run('scout', ALONE), { dir: `/mcp/${w.bot.scout}`, trouble: ['keyed: no answer'] }, "one that can't be mounted doesn't stop the run");
+});
+
+test('a tool that can\'t be used: the owner alone is told which, why and where; where others read, neither its name nor the reason', async (t) => {
+  const w = await setup(t);
+  const PLACE = /Connections > Tools on archie's web page/;
+  assert.match(await w.run('scout', { note: true, othersRead: false }), PLACE, 'nothing connected yet: where to do it');
+  assert.equal(await w.run('scout', { note: true }), '', 'told nothing unless the caller says only the owner reads it');
+  await w.connect();
+  await w.tools.allow(w.user, 'notes', 'scout', true);
+  assert.deepEqual((await w.run('writer', { othersRead: false })).trouble, ['keyed: not on']);
+  assert.equal(await w.run('writer', { note: true, othersRead: true }), '', 'nothing of the bot\'s own is wrong');
+  await w.db.query("UPDATE connections SET status = 'error' WHERE name = 'notes'");
+  w.cannot.add('keyed');
+  assert.deepEqual((await w.run('scout', { othersRead: false })).trouble, ['keyed: no answer', 'notes: sign in']);
+  for (const o of [{ othersRead: true }, { inChannel: true }, {}]) {
+    const from = w.api.calls.length;
+    const note = await w.run('scout', { note: true, ...o });
+    assert.match(note, /ask you in a direct message/);
+    const argv = w.api.calls.slice(from).find(([m, , a]) => m === 'run' && a[1] === 'start')[2].join(' ');
+    assert.doesNotMatch(argv, /keyed|notes|sign in|Connections/, JSON.stringify(o));
+  }
+  w.sealed.clear();
+  assert.deepEqual((await w.run('scout', { othersRead: false })).trouble, ['keyed: key', 'notes: sign in']);
+  w.closed = true; // not on the list for tools: there is no such page for them
+  assert.equal(await w.run('scout', { note: true, othersRead: false }), '');
 });
 
 test('disconnecting takes away key, rule and mount, also during a run, asleep, and after a failure', async (t) => {
   const w = await setup(t);
   await w.connect();
   w.during = async () => { w.during = null; await w.tools.remove(w.user, 'keyed'); };
-  await w.run('scout');
+  await w.run('scout', ALONE);
   assert.deepEqual([w.rules(), w.mounts, (await w.tools.list(w.user)).map((x) => x.name)], [[rule('mcp.notes.dev', 'access-1')], [], ['notes']]);
-  await w.run('writer');
+  await w.run('writer', ALONE);
   await w.prov.pauseUser(w.user);
   w.broken = true;
   await assert.rejects(w.tools.remove(w.user, 'notes'), /couldn't be set up/);
   assert.deepEqual([w.sealed.size, w.rules(), (await w.tools.list(w.user))[0].state], [0, [], 'removing']);
-  await assert.rejects(w.run('writer'), /couldn't be set up/, 'no run while an old tool may still be there');
+  await assert.rejects(w.run('writer', ALONE), /couldn't be set up/, 'no run while an old tool may still be there');
   w.broken = false;
-  assert.equal(await w.run('writer'), null, 'waking it took the last one out');
+  assert.equal(await w.run('writer', ALONE), null, 'waking it took the last one out');
   assert.deepEqual([w.mounts, await w.tools.list(w.user)], [[], []]);
 });
 
@@ -334,7 +366,7 @@ test("no tool's key goes into a sandbox that hasn't passed the gate", async (t) 
   const w = await setup(t);
   await w.connect();
   w.prov = w.make({ approvedImageId: null });
-  await w.run('scout');
+  await w.run('scout', ALONE);
   assert.deepEqual([w.rules(), w.mounts], [[], []]);
 });
 
@@ -383,7 +415,7 @@ async function atRelay(t, o = {}) {
   w.grants = { mint: async (connectionId) => { const token = String(w.minted.length).padStart(43, 'G'); w.minted.push({ connectionId, token }); return token; }, revoke: async () => { w.revoked += 1; w.api.calls.push(['revoked']); } };
   w.go = async (name, more = {}) => {
     const from = w.api.calls.length;
-    const out = await w.prov.runBot(w.user, w.bot[name], { event, grants: w.grants, ...more }).catch((err) => err);
+    const out = await w.prov.runBot(w.user, w.bot[name], { event, grants: w.grants, ...ALONE, ...more }).catch((err) => err);
     const calls = w.api.calls.slice(from);
     return { out, calls, start: calls.find(([m, , a]) => m === 'run' && a[1] === 'start')?.[2],
       mounting: calls.filter(([m, , a]) => m === 'run' && a[0].endsWith('/mount-tools')).map(([, , a, opts]) => ({ ...JSON.parse(a[1]), input: opts?.input })) };
@@ -398,7 +430,7 @@ test('at the relay: a run gets a grant for each tool the relay is on for, on sta
   const { out, calls, start, mounting } = await w.go('scout');
   assert.equal(out.result.status, 'succeeded');
   assert.deepEqual(w.seen, [`/mcp/${w.bot.scout}/linear`]);
-  assert.deepEqual([flag(start, '--tools-down'), start.includes('--tools-ask')], ['notes', true], 'the tool without approvals is off, and named');
+  assert.deepEqual([troubleOf(start), start.includes('--tools-ask')], [['notes: approvals'], true], 'the tool without approvals is off, and named');
   assert.deepEqual(w.rules(), ['archie.test'], 'the relay, without a header: no tool, no key');
   assert.deepEqual(w.vaultReads, [], 'the keys were not even read');
   const linear = (await w.db.query("SELECT id FROM connections WHERE name = 'linear'")).rows[0].id;
@@ -445,9 +477,9 @@ test('at the relay: grants and mounts also end when the run fails, isn\'t starte
 
 test('at the relay: no grant, no tool; a refused or failed one is never replaced by the key', async (t) => {
   const w = await atRelay(t);
-  const run = async (grants) => { const r = await w.go('scout', { grants }); return r.start && flag(r.start, '--tools-down').split(',').sort().join(); };
-  assert.equal(await run({ ...w.grants, mint: async () => null }), 'linear,notes');
-  assert.equal(await run(undefined), 'linear,notes', 'a caller that brings none');
+  const run = async (grants) => { const r = await w.go('scout', { grants }); return r.start && troubleOf(r.start).join(); };
+  assert.equal(await run({ ...w.grants, mint: async () => null }), 'linear: no answer,notes: approvals');
+  assert.equal(await run(undefined), 'linear: no answer,notes: approvals', 'a caller that brings none');
   assert.equal(await run({ ...w.grants, mint: async () => { throw new Error('database away'); } }), undefined, 'not started');
   assert.ok(!JSON.stringify([w.api.calls, [...w.api.sandboxes.values()]]).includes('of-sam'));
 });
@@ -455,14 +487,14 @@ test('at the relay: no grant, no tool; a refused or failed one is never replaced
 test('at the relay: an image from before it, or no https address for it, means no tools rather than keys', async (t) => {
   const none = await atRelay(t, { relay: { url: null } });
   const { start } = await none.go('scout');
-  assert.deepEqual([flag(start, '--tools-down').split(',').sort(), none.rules(), none.minted, none.mounts], [['linear', 'notes'], [], [], []]);
+  assert.deepEqual([troubleOf(start), none.rules(), none.minted, none.mounts], [['linear: off', 'notes: off'], [], [], []]);
   const w = await atRelay(t);
   const old = IMAGES_WITHOUT_RELAY[0];
   w.store.getUser = ((get) => async (id) => ({ ...await get(id), sandboxImageId: old }))(w.store.getUser);
   w.prov = w.make({ imageId: old, approvedImageId: old });
   const before = await w.go('scout');
   assert.ok(before.start, String(before.out));
-  assert.deepEqual([flag(before.start, '--tools-down').split(',').sort(), before.start.includes('--tools-ask'), w.rules(), w.minted], [['linear', 'notes'], false, [], []]);
+  assert.deepEqual([troubleOf(before.start), before.start.includes('--tools-ask'), w.rules(), w.minted], [['linear: off', 'notes: approvals'], false, [], []]);
 });
 
 test('switching the relay on takes the keys and the direct mounts out with the next run; off puts them back', async (t) => {
@@ -518,7 +550,7 @@ for (const state of ['running', 'paused', 'stopped']) {
     assert.ok(!w.did().some((op) => op.startsWith('delete')), 'nothing is deleted');
     const { out, start } = await w.go('scout');
     assert.equal(out.result.status, 'succeeded');
-    assert.deepEqual([flag(start, '--tools-down'), w.rules(), w.vaultReads], ['linear,notes', [], []], 'the next run works, without tools, and no key was read');
+    assert.deepEqual([troubleOf(start), w.rules(), w.vaultReads], [['linear: off', 'notes: off'], [], []], 'the next run works, without tools, and no key was read');
     assert.equal(await w.prov.clearTools(w.user), w.sandbox, 'twice does no harm');
   });
 

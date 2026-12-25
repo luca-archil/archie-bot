@@ -189,9 +189,10 @@ test('what the tool sends back that we did not ask for is dropped', async (t) =>
 
 test('a tool that refuses the key, fails, or lost the session is reported plainly; a list is retried once, a call never', async (t) => {
   const w = await setup(t);
+  await w.db.query('UPDATE runs SET reply_to = \'{"surface":"slack","channelId":"D1","private":true}\' WHERE id = $1', [w.runId]);
   w.server.status = 401;
   const r = await w.say(w.token, rpc('tools/list', {}));
-  assert.match(r.json.error.message, /sign in/);
+  assert.match(r.json.error.message, /keyed refused archie.* connect it again/);
   assert.ok(!JSON.stringify(r).includes('key-of-sam'));
   w.server.status = 500;
   assert.match((await w.say(w.token, rpc('tools/list', {}))).json.error.message, /failed|did not/);
@@ -309,6 +310,27 @@ test('the Exa preset shows its complete endpoint for approval before calling the
   assert.equal(await w.approvals.decide({ userId: w.sam.id, id: row.id, yes: true, message: msg, surface: 'slack', workspaceId: 'T1', actor: 'USAM' }), 'approved');
   assert.equal((await done).status, 200);
   assert.deepEqual(sent(w).map((c) => c.url), [exa.url]);
+});
+
+test('a tool in trouble is named, with where to fix it, only in a run whose answer its owner alone reads', async (t) => {
+  const w = await setup(t);
+  const said = async (replyTo) => {
+    await w.db.query('UPDATE runs SET reply_to = $2 WHERE id = $1', [w.runId, replyTo && JSON.stringify(replyTo)]);
+    return (await w.say(w.token, rpc('tools/list', {}))).json.error.message;
+  };
+  const DM = { surface: 'slack', channelId: 'D1', private: true };
+  for (const [status, re] of [[401, /^keyed refused archie.*Connections > Tools/], [403, /^keyed refused/], [500, /^keyed failed/]]) {
+    w.server.status = status;
+    assert.match(await said(DM), re);
+    assert.match(await said({ surface: 'slack', externalUserId: 'U1' }), re, 'just a person: a direct message');
+    for (const to of [null, { surface: 'slack', channelId: 'C1' }, { surface: 'slack', channelId: 'C1', externalUserId: 'U1' }, { surface: 'slack', channelId: 'C1', private: false }, { surface: 'slack', channelId: 'C1', private: 'true' }]) {
+      assert.doesNotMatch(await said(to), /keyed|refused|failed|sign|Connections/i, JSON.stringify(to));
+    }
+  }
+  w.server.status = null;
+  w.sealed.clear();
+  assert.match(await said(DM), /^keyed can't be used until the user connects it again.*Connections > Tools/);
+  assert.doesNotMatch(await said({ surface: 'slack', channelId: 'C1' }), /keyed|connect/i);
 });
 
 test('declined, unanswered, or ended by the run: nothing is sent', async (t) => {
@@ -894,6 +916,18 @@ async function forOthers(t) {
   w.ask = (token) => w.say(token, rpc('tools/call', { name: 'get_issue', arguments: { id: 'ABC-1' } }, 7));
   return w;
 }
+
+test('for somebody else\'s question a tool in trouble is not named, nor why', async (t) => {
+  const w = await forOthers(t);
+  const token = await w.mintGuest();
+  assert.equal((await w.grants.check(token)).alone, false);
+  for (const status of [401, 500]) {
+    w.server.status = status;
+    const { message } = (await w.say(token, rpc('tools/list', {}))).json.error;
+    assert.match(message, /isn't working/);
+    assert.doesNotMatch(message, /linear|sign|refused|failed|Connections/i);
+  }
+});
 
 test('for somebody else\'s question the owner sees who it is for and each request exactly; Allow sends that one, Decline nothing', async (t) => {
   const w = await forOthers(t);

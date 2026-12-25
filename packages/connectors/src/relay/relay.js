@@ -7,6 +7,20 @@ import { post as defaultPost } from './upstream.js';
 import { readAnswer, readRequest, Refused, withoutKey } from './protocol.js';
 
 const VERSION = '2025-03-26';
+/**
+ * What the bot is told when the tool can't be used: which and where to fix it, but only if the owner alone reads the answer (grants.js: alone).
+ * Otherwise neither the tool nor the reason, so that the bot has nothing to tell.
+ */
+const FIX = "the user can do that under Connections > Tools on archie's web page.";
+const TROUBLE = {
+  key: (c) => `${c.name} can't be used until the user ${c.auth === 'sign_in' ? 'signs in to it' : 'connects it'} again: ${FIX}`,
+  refused: (c) => `${c.name} refused archie: it may not allow this, or the user has to ${c.auth === 'sign_in' ? 'sign in to it' : 'connect it'} again: ${FIX}`,
+  silent: (c) => `${c.name} did not answer: it may be down for a while.`,
+  failed: (c) => `${c.name} failed: that is a problem on its side, and it may pass.`,
+  odd: (c) => `${c.name} answered in a way archie does not use.`,
+};
+const OPENLY = "Something needed for this isn't working. Others may be able to read your reply: say only that, and that your owner can ask you in a direct message.";
+const trouble = (row, what) => new Refused(what === 'key' || what === 'refused' ? -32002 : -32003, row.alone === true ? TROUBLE[what](row.connection) : OPENLY);
 const clip = (s, n) => String(s ?? '').slice(0, n);
 
 /** In this first step nothing that changes anything goes through: a call waits for the approval step. */
@@ -54,7 +68,7 @@ export function createRelay({ grants, key, post = defaultPost, approve = refuseC
     await live(row);
     const c = row.connection;
     const k = c.auth === 'none' ? null : await key(c);
-    if (c.auth !== 'none' && !k) throw new Refused(-32002, 'The tool needs the person to sign in again.');
+    if (c.auth !== 'none' && !k) throw trouble(row, 'key');
     await live(row);
     // The last thing before the request leaves: whether it may still go (the client, the approval's deadline, once only). Nothing awaited after it.
     if (message.gate && !await message.gate()) throw new Refused(-32004, 'It was not sent: the request ended or ran out of time.');
@@ -62,11 +76,11 @@ export function createRelay({ grants, key, post = defaultPost, approve = refuseC
     const body = JSON.stringify({ jsonrpc: '2.0', ...(message.notification ? {} : { id: upId }), method: message.method, params: message.params });
     const res = await post(c.url, { headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream',
       ...limitOf(c.host)?.headers, ...(k ? { authorization: `Bearer ${k}` } : {}), ...(session?.id ? { 'mcp-session-id': session.id } : {}), ...(session?.id || message.method !== 'initialize' ? { 'mcp-protocol-version': VERSION } : {}) }, body })
-      .catch(() => { throw new Refused(-32003, 'The tool did not answer.'); });
+      .catch(() => { throw trouble(row, 'silent'); });
     await live(row); // ended while we waited: nothing of the answer is used
-    if (res.status === 401 || res.status === 403) throw new Refused(-32002, 'The tool needs the person to sign in again.');
-    if (res.status === 404 && session?.id) throw Object.assign(new Refused(-32003, 'The tool ended the session.'), { again: true });
-    if (res.status < 200 || res.status >= 300) throw new Refused(-32003, 'The tool failed.');
+    if (res.status === 401 || res.status === 403) throw trouble(row, 'refused');
+    if (res.status === 404 && session?.id) throw Object.assign(trouble(row, 'failed'), { again: true });
+    if (res.status < 200 || res.status >= 300) throw trouble(row, 'failed');
     if (message.notification) return { headers: res.headers };
     for (const text of res.messages) {
       let parsed;
@@ -74,7 +88,7 @@ export function createRelay({ grants, key, post = defaultPost, approve = refuseC
       const answer = readAnswer(parsed, upId); // a request of the tool's to us, or someone else's answer, is dropped
       if (answer) return { answer, headers: res.headers };
     }
-    throw new Refused(-32003, 'The tool answered in a way we do not use.');
+    throw trouble(row, 'odd');
   }
 
   function session(row) {
@@ -83,9 +97,9 @@ export function createRelay({ grants, key, post = defaultPost, approve = refuseC
       while (sessions.size >= MAX_SESSIONS) drop(sessions.keys().next().value);
       s = (async () => {
         const first = await send(row, { method: 'initialize', params: { protocolVersion: VERSION, capabilities: {}, clientInfo: { name: 'archie', version: '1' } } }, null);
-        if (first.answer.error) throw new Refused(-32003, 'The tool failed.');
+        if (first.answer.error) throw trouble(row, 'failed');
         const sid = first.headers['mcp-session-id'];
-        if (sid !== undefined && !(typeof sid === 'string' && /^[\x21-\x7e]{1,128}$/.test(sid))) throw new Refused(-32003, 'The tool answered in a way we do not use.');
+        if (sid !== undefined && !(typeof sid === 'string' && /^[\x21-\x7e]{1,128}$/.test(sid))) throw trouble(row, 'odd');
         const next = { id: sid ?? null };
         await send(row, { method: 'notifications/initialized', notification: true }, next);
         return next;
@@ -109,8 +123,8 @@ export function createRelay({ grants, key, post = defaultPost, approve = refuseC
   const schema = (x) => (x && typeof x === 'object' && !Array.isArray(x) && JSON.stringify(x).length <= 16 * 1024 ? x : { type: 'object' }); // too big: no detail
 
   /** Only what the model needs from a tool list. The tool's own labels about itself ("read only", ...) are not passed on: nothing here trusts them. */
-  function tools(result, limit) {
-    if (!Array.isArray(result.tools) || result.tools.length > 500) throw new Refused(-32003, 'The tool answered in a way we do not use.');
+  function tools(row, result, limit) {
+    if (!Array.isArray(result.tools) || result.tools.length > 500) throw trouble(row, 'odd');
     const out = { tools: result.tools.filter((t) => t && typeof t.name === 'string' && t.name.length <= 128 && (!limit || limit.calls.includes(t.name))).map((t) => ({
       name: t.name, description: clip(t.description, 2000), inputSchema: schema(t.inputSchema) })) };
     return out;
@@ -139,7 +153,7 @@ export function createRelay({ grants, key, post = defaultPost, approve = refuseC
         // First page only: a cursor from the bot would be an argument we did not choose, sent under the person's key.
         if (Object.keys(m.params).length) throw new Refused(-32602, 'bad params', id);
         const a = await forward(row, { method: 'tools/list', params: {} });
-        return a.error ? { status: 200, json: { jsonrpc: '2.0', id, error: { code: -32003, message: 'The tool could not list its tools.' } } } : reply(tools(a.result, limitOf(row.connection.host)));
+        return a.error ? { status: 200, json: { jsonrpc: '2.0', id, error: { code: -32003, message: trouble(row, 'failed').message } } } : reply(tools(row, a.result, limitOf(row.connection.host)));
       }
       // tools/call: the name and the arguments, and nothing else, go on, and only if the person said yes to exactly this.
       const { name, arguments: args = {} } = m.params;

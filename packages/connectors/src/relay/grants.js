@@ -12,6 +12,10 @@ export const TOKEN = /^[A-Za-z0-9_-]{43}$/;
 export const GOING = `(CASE WHEN g.run_id IS NULL THEN guest_grant_live(g.id) ELSE EXISTS (SELECT 1 FROM runs r
             WHERE r.id = g.run_id AND r.user_id = g.user_id AND r.bot_id = g.bot_id AND r.status = 'running' AND r.claim_id = g.claim_id AND r.lease_until > now()) END)`;
 
+/** Does the owner alone read what this grant's run answers: a direct message (placeOf in the worker's talk.js)? False for somebody else's message and whenever it isn't known. */
+const ALONE = `coalesce((SELECT r.reply_to->'private' = 'true'::jsonb OR (coalesce(r.reply_to->>'externalUserId', '') <> '' AND coalesce(r.reply_to->>'channelId', '') = '')
+            FROM runs r WHERE r.id = g.run_id), false)`;
+
 /** @param {{ db: { query: Function } }} o */
 /**
  * @param {{ db: { query: Function }, ttlMs?: number, eligible?: (userId: string) => Promise<boolean> }} o
@@ -82,10 +86,10 @@ export function createGrants({ db, ttlMs = GRANT_MS, eligible = async () => true
       return rows[0] ? { token, id: rows[0].id } : null;
     },
 
-    /** @returns {Promise<{ grantId: string, userId: string, botId: string, runId: string|null, guestId: string|null, connection: object }|null>} for a run or for a message from somebody else, never both; null for every reason alike */
+    /** @returns {Promise<{ grantId: string, userId: string, botId: string, runId: string|null, guestId: string|null, alone: boolean, connection: object }|null>} for a run or for a message from somebody else, never both; null for every reason alike */
     async check(token) {
       if (typeof token !== 'string' || !TOKEN.test(token)) return null;
-      const { rows: [r] } = await db.query(`SELECT g.id AS grant_id, g.user_id, g.bot_id, g.run_id, g.guest_id, g.access_gen, c.conn_gen, c.id, c.name, c.url, c.host, c.auth, c.secret_ref, c.expires_at
+      const { rows: [r] } = await db.query(`SELECT g.id AS grant_id, g.user_id, g.bot_id, g.run_id, g.guest_id, g.access_gen, c.conn_gen, ${ALONE} AS alone, c.id, c.name, c.url, c.host, c.auth, c.secret_ref, c.expires_at
         FROM relay_grants g
           JOIN bots b ON b.id = g.bot_id AND b.user_id = g.user_id AND b.deleted_at IS NULL
           JOIN users u ON u.id = g.user_id AND u.deleting_at IS NULL
@@ -94,7 +98,7 @@ export function createGrants({ db, ttlMs = GRANT_MS, eligible = async () => true
             AND c.secret_ref IS NOT DISTINCT FROM g.secret_ref AND c.url = g.url AND c.conn_gen = g.conn_gen
         WHERE g.token_hash = $1 AND g.revoked_at IS NULL AND g.expires_at > now() AND ${GOING}`, [hash(token)]);
       if (!r || !await eligible(r.user_id)) return null;
-      return { grantId: r.grant_id, userId: r.user_id, botId: r.bot_id, runId: r.run_id, guestId: r.guest_id, accessGen: r.access_gen,
+      return { grantId: r.grant_id, userId: r.user_id, botId: r.bot_id, runId: r.run_id, guestId: r.guest_id, alone: r.alone === true, accessGen: r.access_gen,
         connection: { id: r.id, conn_gen: r.conn_gen, name: r.name, url: r.url, host: r.host, auth: r.auth, secret_ref: r.secret_ref, expires_at: r.expires_at } };
     },
 
