@@ -2,6 +2,7 @@ import { Terminal } from '/xterm.js';
 import { FitAddon } from '/xterm-fit.js';
 import { WebLinksAddon } from '/xterm-links.js';
 import * as figures from '/figures.js';
+import { PERSONALITIES } from '/personalities.js';
 
 const $ = (id) => document.getElementById(id);
 const show = (id, on) => { $(id).hidden = !on; };
@@ -1448,16 +1449,6 @@ function talkBox(card, b) {
   return shut;
 }
 /** Ready-made answers for a bot's persona. Picking one fills in the text, which can be changed. */
-const PERSONALITIES = [
-  ['Warm and friendly', 'Warm, friendly and patient. Short answers in plain words.'],
-  ['Straight to the point', 'Direct and brief. The answer first, no small talk, no filler.'],
-  ['Playful', 'Playful and a little funny, but the answer always comes first. Never makes fun of people.'],
-  ['Calm and careful', 'Calm and careful. Says what it is sure of and what it isn’t, and asks before guessing.'],
-  ['Upbeat coach', 'Upbeat and encouraging. Notices progress and always suggests one next step.'],
-  ['Polite and formal', 'Polite and professional. Full sentences, no slang, no jokes.'],
-  ['Curious', 'Curious. Asks one good question back when it helps, and likes to share a surprising detail.'],
-  ['Dry wit', 'Dry and deadpan. Few words, the odd understated joke, never unkind.'],
-];
 const GREETINGS = ['Hi! What shall we do?', 'Hello! How can I help?', 'Hey, good to see you. What’s on your mind?', 'Good to hear from you. Where shall we start?', 'Ready when you are.'].map((text) => [text, text]);
 const OWN = 'own';
 /** A dropdown of ready-made texts for a field. "Write my own" shows the field, with what was in it before. none: what an empty field is called. always: the field is in sight for every choice, and changing a ready-made text there makes it their own. onset: told when the owner picks or, with always, types. */

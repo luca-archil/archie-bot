@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { split } from '@archie/core';
 import { dbError, whyOf } from '@archie/db';
 import { UNASKED } from '@archie/discord';
+import { EXAMPLES } from './examples.js';
 import { botSince, channelOf, keep, RECALL, threadOf } from './talk.js';
 
 const MAX_WORDS = 1800; // one message
@@ -20,7 +21,7 @@ export function createJoins({ rows, provisioner, surfaceOf, invited, talk, LEASE
   const botOf = async (j) => {
     const [table, on] = SWITCH[j.reply_to.via?.startsWith('slack:') ? 'slack' : 'discord'];
     return (await rows(
-    `SELECT b.name, b.display_name AS "displayName", b.personality, b.greeting, b.job, a.joins_level AS "joinsLevel" FROM ${table} a
+    `SELECT b.name, b.display_name AS "displayName", b.personality, b.greeting, b.job, a.joins_level AS "joinsLevel", ${EXAMPLES} FROM ${table} a
        JOIN bots b ON b.id = a.bot_id AND b.deleted_at IS NULL JOIN users u ON u.id = a.user_id AND u.deleting_at IS NULL
      WHERE a.bot_id = $1 AND a.user_id = $2 AND a.version = $3 AND a.status = 'ok' AND ${on} AND a.joins_rev = $4
        AND u.claude_signed_in AND u.login_expired_at IS NULL AND (u.limited_until IS NULL OR u.limited_until <= now())`, [j.bot_id, j.user_id, j.gen, j.joins_rev]))[0] ?? null;

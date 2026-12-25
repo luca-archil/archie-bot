@@ -147,8 +147,11 @@ scenario('E4b Discord shows the persona name in the message text, and no picture
   await until(async () => (await dis.state()).machine === 'ready', 'a machine');
   assert.equal((await dis.signInToClaude(CODE)).check.ok, true);
   const said = w.discord.messages.length;
-  await fetch(`${w.origin}/discord/interactions`, w.discord.command(DIS, 'new diver "Answer about the sea"'));
+  await fetch(`${w.origin}/discord/interactions`, w.discord.command(DIS, 'new diver Dry wit "Answer about the sea"'));
   await until(() => w.discord.messages.slice(said).find((m) => /diver is ready/.test(m.text)), 'the bot');
+  const diver = (await dis.state()).bots.find((b) => b.name === 'diver');
+  assert.equal(diver.job, 'Answer about the sea');
+  assert.match(diver.personality, /^Dry and deadpan/, 'the ready-made one of that name');
   assert.equal(code(await edit(dis, 'diver', { displayName: 'Dive' })), 'ok');
   const at = w.discord.messages.length;
   w.discord.dmFrom(DIS, 'diver say something');

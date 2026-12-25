@@ -6,6 +6,7 @@
   "exports": {
     ".": "./src/index.js",
     "./access": "./src/access.js",
+    "./personalities": "./public/personalities.js",
     "./projection": "./src/projection.js"
   },
   "dependencies": {

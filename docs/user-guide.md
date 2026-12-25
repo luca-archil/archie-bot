@@ -35,10 +35,13 @@ for it in a browser that is signed in already. The page names the account and as
 Make a bot with a name and a job:
 
 ```
-/archie new <name> "<what it should do>"
+/archie new <name> [personality] "<what it should do>"
 ```
 
 For example `/archie new shopper "Keep my shopping list."`. archie tells you in a direct message when it is ready.
+
+You can name one of the ready-made personalities before the job, which then needs its quotes: `/archie new shopper Playful "Keep my shopping list."`.
+They are the same as on the web page, and archie lists them if you leave it out. Later, `/archie edit shopper personality Playful` does the same; what you put in quotes is saved word for word.
 
 On the web page the form for a new bot also has a picture and a **Personality**: pick one of the ready-made ones, change its words as you like, or write your own.
 
@@ -98,6 +101,10 @@ drawings as its picture. Under **Change its picture** you pick another, on a bac
 A way of talking you want everywhere belongs in **personality**. You can also ask the bot for it in a direct message, "talk like a pirate from
 now on": you get a card, and it is saved once you press **Allow**. Until then it may talk that way in that chat, but in channels, with other people and when
 it joins in it only has what is saved here.
+
+You can also teach it by example, in a direct message: "when someone asks when we ship, answer: every Friday, wind permitting". The card shows the
+question and the answer, and once you press **Allow** they are part of its **instructions**, for channels and other people too. So don't teach it an
+answer that others shouldn't read. Only an answer you allowed like this is for everybody: what you write into the instructions yourself it keeps to itself. Teach the same question again to replace the answer; to remove one, ask the bot or take it out on the web page.
 
 On Slack the picture is next to what the bot says, once archie may set it there. A bot's own Discord app gets the
 bot's name and picture when you connect it, and again when you change them here. To stop that, choose **Stop setting its name and picture** under
