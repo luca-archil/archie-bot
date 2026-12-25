@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { listMigrations, migrateDown, migrateUp, TALK_LIMITS } from '@archie/db';
 import { createGuests } from '../src/guests.js';
 import { createJoins } from '../src/joins.js';
-import { botSince, channelOf, createTalk, keep, placeOf, PRIVATE, RECALL, talkContext, threadOf } from '../src/talk.js';
+import { botSince, channelOf, createTalk, keep, placeOf, PRIVATE, RECALL, sessionSince, talkContext, threadOf } from '../src/talk.js';
 import { asService, openTestDb } from '../../../packages/db/test/helpers.js';
 
 let db;
@@ -275,20 +275,25 @@ test('forgetting at the very moment an answer is kept: whichever is first, nothi
   const schema = (await db.query('SELECT current_schema() AS s')).rows[0].s;
   const open = async () => { const c = new pg.Client({ connectionString: process.env.TEST_DATABASE_URL }); await c.connect(); await c.query(`SET search_path = "${schema}"`); return c; };
   const [a, b] = [await open(), await open()];
-  const save = (c, w, era) => c.query(`WITH since AS (${botSince('$1', '$2')}) INSERT INTO talk (user_id, bot_id, place, answer) SELECT $3, id, 'x', 'late' FROM since`, [w.botId, era, w.userId]);
+  const save = (c, w, era) => c.query(`WITH since AS (${botSince('$1', '$2')}), t AS (UPDATE threads SET session_id = ${sessionSince('$4')} WHERE bot_id = $1)
+    INSERT INTO talk (user_id, bot_id, place, answer) SELECT $3, id, 'x', 'late' FROM since`, [w.botId, era, w.userId, randomUUID()]);
   const waits = async (c) => { for (let i = 0; i < 200; i++) { if ((await db.query("SELECT 1 FROM pg_locks WHERE pid = $1 AND NOT granted", [c.processID])).rows.length) return; await new Promise((r) => { setTimeout(r, 10); }); } assert.fail('it did not wait'); };
   try {
-    for (const first of ['save', 'forget']) {
+    for (const first of ['save', 'forget', 'forget, only begun']) {
       const w = await world();
       const era = await w.talk.era(w.botId);
-      const drop = (c) => c.query('SELECT bot_talk_forget($1, $2)', [w.userId, w.botId]);
+      await db.query("INSERT INTO threads (surface, workspace_id, channel_id, thread_id, user_id, bot_id, session_id) VALUES ('discord', '', 'c1', $1, $2, $3, gen_random_uuid())", [w.botId, w.userId, w.botId]);
+      const drop = (c) => c.query('SELECT bot_talk_remove($1, $2, NULL, NULL)', [w.userId, w.botId]);
       await a.query('BEGIN');
-      await (first === 'save' ? save(a, w, era) : drop(a));
+      if (first === 'save') await save(a, w, era);
+      else if (first === 'forget') await drop(a);
+      else await a.query('SELECT 1 FROM bots WHERE id = $1 FOR NO KEY UPDATE', [w.botId]); // all it holds at first
       const second = first === 'save' ? drop(b) : save(b, w, era);
       await waits(b);
+      if (first === 'forget, only begun') await drop(a); // the thread is free: the other one waits for the bot before it takes that
       await a.query('COMMIT');
       await second;
-      assert.deepEqual(await w.kept(), [], `${first} first`);
+      assert.deepEqual([await w.kept(), (await db.query('SELECT session_id FROM threads WHERE bot_id = $1', [w.botId])).rows], [[], [{ session_id: null }]], `${first} first`);
     }
   } finally { await a.end(); await b.end(); }
 });

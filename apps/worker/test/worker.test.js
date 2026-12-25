@@ -910,7 +910,7 @@ for (const on of ['slack', 'discord']) {
   test(`${on}: an answer to the owner that was begun before they had the bot forget everything is given, but not kept; one of a bot that ever had a tool is marked`, async (t) => {
     let id;
     const { w, talk } = await begin(t, { bot: async ({ text }) => {
-      if (text === 'late') await db.query('SELECT bot_talk_forget(user_id, id) FROM bots WHERE user_id = $1', [id]);
+      if (text === 'late') await db.query('SELECT bot_talk_remove(user_id, id, NULL, NULL) FROM bots WHERE user_id = $1', [id]);
       if (text === 'later') await db.query("SELECT bot_talk_remove(user_id, bot_id, 'private', id) FROM talk WHERE user_id = $1 AND said = 'secret'", [id]);
       return {};
     } });
@@ -930,6 +930,7 @@ for (const on of ['slack', 'discord']) {
     await ask('later');
     assert.equal(goesOn(), on === 'discord');
     assert.deepEqual(await kept(), []);
+    assert.deepEqual((await db.query('SELECT session_id FROM threads WHERE user_id = $1 AND session_id IS NOT NULL', [id])).rows, [], 'none is left for a release from before this one either');
     await ask('so?');
     assert.equal(goesOn(), false, 'nor after one exchange was removed');
     assert.ok(!(w.runs.at(-1).context ?? '').includes('secret'));

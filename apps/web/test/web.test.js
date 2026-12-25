@@ -1325,7 +1325,7 @@ test('bots: the owner sees what was said with a bot lately and removes any of it
     assert.equal((await fetch(`${w.origin}/api/bots/talk${path}`, { method: 'POST', headers: { 'content-type': 'application/json', origin: w.origin }, body: JSON.stringify(body) })).status, 401);
   }
   for (const bad of [{}, { all: true }, { place: 'private' }, { place: 'private', id: null }, { place: 'private', id: one, all: true }, { place: 'a\0', all: true }, { place: 'private', id: 5 }, { place: 'private', id: '1 OR 1' }]) assert.equal(await ask('/forget', { bot: id, ...bad }), 'bad_field');
-  const session = async () => (await db.query('SELECT t.session_id AS s FROM threads t JOIN bots b ON b.id = t.bot_id AND b.forgot_at IS NOT DISTINCT FROM t.session_forgot WHERE t.bot_id = $1', [id])).rows[0]?.s ?? null; // as the worker reads it
+  const session = async () => (await db.query('SELECT session_id AS s FROM threads WHERE bot_id = $1', [id])).rows[0].s;
   assert.ok(await session());
   assert.deepEqual(brief(await ask('/forget', { bot: id, place: 'private', id: one }))[0][1][3], ['two']);
   assert.equal(await session(), null, 'the next message starts a new session');
@@ -1362,7 +1362,7 @@ test('bots: the owner sees and forgets what a bot remembers; nobody else does, a
   assert.equal(await lately(), 1);
   await ask('/forget', { id, all: true });
   assert.equal(await lately(), 0, 'and what was said lately');
-  assert.deepEqual((await db.query('SELECT t.session_id AS s FROM threads t JOIN bots b ON b.id = t.bot_id AND b.forgot_at IS NOT DISTINCT FROM t.session_forgot WHERE t.bot_id = $1', [id])).rows, [], 'and the next message starts a new session');
+  assert.deepEqual((await db.query('SELECT session_id AS s FROM threads WHERE bot_id = $1', [id])).rows, [{ s: null }], 'and the next message starts a new session');
   assert.deepEqual(inputs.splice(0), [null, { file: 'facts/x.md' }, { line: '- x' }, { all: true }]);
   for (const bad of [{}, { file: '../AGENTS.md' }, { all: 1 }]) assert.equal(await ask('/forget', { id, ...bad }), 'bad_field');
   const kim = await w.signIn();

@@ -399,7 +399,7 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, relay
       if (!bot) throw new Refused('no_such_bot');
       await needMachine(userId);
       const now = await provisioner.botMemory(userId, bot.id, forget, { claim });
-      if (asked?.all === true) await rows('SELECT bot_talk_forget($1, $2)', [userId, bot.id]); // and what was said lately (packages/db/src/talk.js)
+      if (asked?.all === true) await rows('SELECT bot_talk_remove($1, $2, NULL, NULL)', [userId, bot.id]); // and what was said lately (packages/db/src/talk.js)
       await claim?.(); // that can take a minute: nothing is shown to a session that ended meanwhile. What it had begun to forget stays forgotten.
       return now;
     }),
