@@ -1614,7 +1614,10 @@ for (const [what, last] of [['asks for a channel again', { reply: '[read: C2]' }
       const [answer] = await ask();
       assert.equal(n, 4);
       assert.ok(!answer.includes('friday'));
-      assert.deepEqual((await createMemoryStore(db).list(id)).suggestions.map((x) => x.text), left ? [] : ['Ships on friday']);
+      const kept = async () => (await createMemoryStore(db).list(id)).suggestions.map((x) => x.text);
+      if (left) assert.ok(w.logged.some((l) => /from other channels left out/.test(l)));
+      else await until(async () => (await kept()).length, 'the suggestion is saved'); // right after the run is marked as done
+      assert.deepEqual(await kept(), left ? [] : ['Ships on friday']);
       assert.equal((await db.query('SELECT session_id FROM threads WHERE user_id = $1', [id])).rows[0].session_id === null, left);
     });
   }
@@ -1631,7 +1634,9 @@ test('its owner left the channel between two starts: what an earlier start sugge
   });
   assert.deepEqual(await ask(), ['I do not know.']);
   assert.equal(w.runs.at(-1).resume, null);
-  assert.deepEqual((await createMemoryStore(db).list(id)).suggestions.map((x) => x.text), ['Likes tea']);
+  const kept = async () => (await createMemoryStore(db).list(id)).suggestions.map((x) => x.text);
+  await until(async () => (await kept()).length, 'the suggestion is saved');
+  assert.deepEqual(await kept(), ['Likes tea']);
 });
 
 test('its owner left it right before the answer is sent: also then, and every request asks', async (t) => {
