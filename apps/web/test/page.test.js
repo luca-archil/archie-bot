@@ -1823,6 +1823,14 @@ test('where a key can end up is in sight above Connect, not folded away', async 
   for (const text of [/may get your key or sign-in/, /added to everything any of your bots sends to that exact site/, /could send it back to them/, /can try to steer them/]) assert.match(inSight, text);
 });
 
+test('the delete page calls a bot what the rest of the page calls it', async () => {
+  const page = await open({ state: () => { const s = stateOf('Sam'); s.body.bots = [{ id: 'b1', name: 'notes', displayName: 'Nora', job: 'x', ready: true }, { id: 'b2', name: 'news', job: 'x', ready: true }]; return s; } });
+  await settle();
+  page.$('to-delete').onclick();
+  await settle();
+  assert.match(page.$('delete-bots').textContent, /^Nora and news: their jobs/);
+});
+
 test('the message for a text that is too long says how long each one may be', async () => {
   const { JOB_MAX, PERSONA_LIMITS } = await import('@archie/core');
   const said = /too_long: '([^']+)'/.exec(script)[1];
