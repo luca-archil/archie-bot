@@ -40,6 +40,8 @@ Make a bot with a name and a job:
 
 For example `/archie new shopper "Keep my shopping list."`. archie tells you in a direct message when it is ready.
 
+On the web page the form for a new bot also has a picture and a **Personality**: pick one of the ready-made ones, change its words as you like, or write your own.
+
 Talk to a bot:
 
 - **Direct message archie** and start with the bot's name: `shopper add milk`.

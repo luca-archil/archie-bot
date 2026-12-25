@@ -6,7 +6,7 @@ export const setup = {
     onboarding.startMachine(user.id, { claim }).catch(() => {}); // logged there; the page sees it in the state
     return { ok: true };
   },
-  'POST /api/bots': async (user, { name, template, job }, { onboarding, claim }) => { await onboarding.createBot(user.id, { name, template, job }, { claim }); return { ok: true }; },
+  'POST /api/bots': async (user, { name, template, job, personality }, { onboarding, claim }) => { await onboarding.createBot(user.id, { name, template, job, personality }, { claim }); return { ok: true }; },
   // The bot is its name. Fields left out stay as they are; "" clears personality and greeting.
   'POST /api/bots/persona': async (user, { bot, ...changes }, { onboarding, claim }) => {
     await onboarding.editBot(user.id, bot, changes, { claim });

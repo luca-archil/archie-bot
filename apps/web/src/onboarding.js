@@ -516,26 +516,29 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, relay
       await db.query('UPDATE bots SET avatar_png = $3, avatar_id = $4 WHERE id = $1 AND user_id = $2', [bot.id, userId, png, randomBytes(16).toString('hex')]);
     }),
 
-    /** Make a bot from a template or a described job. Calling it again with the name finishes one that broke off. */
+    /** Make a bot from a template or a described job. Calling it again with the name finishes one that broke off; without a personality that one keeps its own. */
     /** home: where it posts when it runs unasked; without it, a private message to the account the person has had longest. */
-    createBot: (userId, { name, template, job }, { claim, home = null } = {}) => only(userId, 'bot', async () => {
+    createBot: (userId, { name, template, job, personality }, { claim, home = null } = {}) => only(userId, 'bot', async () => {
       await claim?.();
       await needMachine(userId);
       if (typeof name !== 'string' || !NAME_RE.test(name)) throw new Refused('bad_name');
       const text = (typeof job === 'string' && job.trim()) || (Object.hasOwn(TEMPLATES, String(template)) ? TEMPLATES[template].job : '');
       if (!text || text.length > JOB_MAX) throw new Refused('bad_job');
-      let bot = await one('SELECT id, ready_at FROM bots WHERE user_id = $1 AND name = $2 AND deleted_at IS NULL', [userId, name]);
+      const problem = personality === undefined ? null : personaProblem('personality', personality);
+      if (problem) throw new Refused(problem);
+      let bot = await one('SELECT id, ready_at, personality FROM bots WHERE user_id = $1 AND name = $2 AND deleted_at IS NULL', [userId, name]);
       if (bot?.ready_at) throw new Refused('name_taken');
-      if (bot) await db.query('UPDATE bots SET job = $2 WHERE id = $1', [bot.id, text]);
+      const voice = personality === undefined ? bot?.personality ?? null : personaValue(personality);
+      if (bot) await db.query('UPDATE bots SET job = $2, personality = $3 WHERE id = $1', [bot.id, text, voice]);
       else {
         const { n: place } = await one('SELECT count(*)::int AS n FROM bots WHERE user_id = $1 AND deleted_at IS NULL', [userId]);
-        bot = await one(`INSERT INTO bots (user_id, name, job, avatar_png, avatar_id, home_channel) SELECT $1, $2, $3, $6, $7, coalesce($5::jsonb, (
+        bot = await one(`INSERT INTO bots (user_id, name, job, personality, avatar_png, avatar_id, home_channel) SELECT $1, $2, $3, $8, $6, $7, coalesce($5::jsonb, (
             SELECT jsonb_build_object('surface', surface, 'workspaceId', workspace_id, 'externalUserId', external_user_id)
             FROM identities WHERE user_id = $1 ORDER BY created_at, id LIMIT 1))
-          WHERE (SELECT count(*) FROM bots WHERE user_id = $1 AND deleted_at IS NULL) < $4 RETURNING id`, [userId, name, text, MAX_BOTS, home && JSON.stringify(home), defaultAvatar(place), defaultPictureId()]);
+          WHERE (SELECT count(*) FROM bots WHERE user_id = $1 AND deleted_at IS NULL) < $4 RETURNING id`, [userId, name, text, MAX_BOTS, home && JSON.stringify(home), defaultAvatar(place), defaultPictureId(), voice]);
         if (!bot) throw new Refused('too_many_bots');
       }
-      await provisioner.addBot(userId, bot.id, { agents: renderAgents({ name, job: text }), claim });
+      await provisioner.addBot(userId, bot.id, { agents: renderAgents({ name, personality: voice, job: text }), claim });
       await db.query('UPDATE bots SET ready_at = now() WHERE id = $1', [bot.id]);
     }),
   };

@@ -30,7 +30,7 @@ async function open(answers, browser = new Set()) {
   const AbortSignal = { timeout: () => ({ ended: new Promise((_, no) => { giveUp = () => no(new Error('timed out')); }) }) };
   const fetch = async (path, { signal, body: sent } = {}) => {
     signal?.ended.catch(() => {}); // only the wait that is raced below may fail
-    const { status = 200, body = {} } = path === '/api/bots' ? await answers.bots() : path === '/api/adding' ? await answers.adding() : path.startsWith('/api/people') ? await answers.people(path) : path === '/api/logout' ? await answers.logout?.() ?? {} : path === '/api/state' ? await Promise.race([answers.state(), ...(signal ? [signal.ended] : [])])  : path === '/api/connections/list' ? await answers.tools?.() ?? { body: { open: false, tools: [] } } : path.startsWith('/api/connections') ? await answers.change(path) : await Promise.race([answers.other?.(path, sent && JSON.parse(sent)), ...(signal ? [signal.ended] : [])]) ?? {};
+    const { status = 200, body = {} } = path === '/api/bots' ? await answers.bots(sent && JSON.parse(sent)) : path === '/api/adding' ? await answers.adding() : path.startsWith('/api/people') ? await answers.people(path) : path === '/api/logout' ? await answers.logout?.() ?? {} : path === '/api/state' ? await Promise.race([answers.state(), ...(signal ? [signal.ended] : [])])  : path === '/api/connections/list' ? await answers.tools?.() ?? { body: { open: false, tools: [] } } : path.startsWith('/api/connections') ? await answers.change(path) : await Promise.race([answers.other?.(path, sent && JSON.parse(sent)), ...(signal ? [signal.ended] : [])]) ?? {};
     return { ok: status === 200, status, json: async () => body };
   };
   const on = {};
@@ -293,6 +293,69 @@ test('an answer on its way when another tab changes the session is not shown, al
   await settle();
   assert.match(page.shown(), /Kim is tall/);
   assert.doesNotMatch(page.shown(), /Sam/);
+});
+
+test('a new bot starts from a ready-made personality that can be changed, and an unfinished one from its own', async () => {
+  const sent = [];
+  let bots = [];
+  const browser = new Set();
+  const answers = { state: () => { const s = stateOf('Sam'); s.body.bots = bots; return s; }, bots: (body) => { sent.push(body.personality); return {}; } };
+  const page = await open(answers, browser);
+  await settle();
+  page.$('bot-first').onclick();
+  const parts = () => within(page.$('bot-voice'));
+  const pick = () => parts().find((el) => el.onchange);
+  const field = () => parts().find((el) => el.id === 'bot-personality');
+  const choose = (name) => { pick().value = pick().children.find((o) => o.textContent === name).value; pick().onchange(); };
+  assert.deepEqual([field().value, field().hidden], ['', false]);
+  choose('Playful');
+  assert.match(field().value, /^Playful and a little funny/);
+  field().value += ' Loves owls.';
+  field().oninput();
+  assert.equal(pick().value, 'own', 'no longer the ready-made one');
+  choose('Dry wit');
+  assert.match(field().value, /^Dry and deadpan/);
+  choose('Its own text');
+  assert.match(field().value, /^Playful.* Loves owls\.$/, 'what was changed is not lost');
+  page.$('bot-form').onsubmit({ preventDefault() {} });
+  await settle();
+  assert.match(sent[0], /^Playful.* Loves owls\.$/);
+
+  page.$('ready-more').onclick();
+  assert.equal(field().value, '', 'the next one starts afresh');
+  choose('Curious');
+  choose('Nothing special');
+  assert.equal(field().value, '');
+  page.$('bot-form').onsubmit({ preventDefault() {} });
+  await settle();
+  assert.equal(sent[1], '', 'picking "Nothing special" says so');
+  page.$('ready-more').onclick();
+  page.$('bot-form').onsubmit({ preventDefault() {} });
+  await settle();
+  assert.equal(sent[2], undefined, 'a form left alone says nothing: another tab may have saved one');
+
+  bots = [{ id: 'b-owl', name: 'owl', job: 'x', ready: false, personality: 'Hoots.' }];
+  page.clock();
+  await settle();
+  page.$('to-home').onclick();
+  within(page.$('bots')).find((el) => el.textContent === 'Finish owl').onclick();
+  assert.deepEqual([field().value, pick().value], ['Hoots.', 'own']);
+  page.$('bot-form').onsubmit({ preventDefault() {} });
+  await settle();
+  assert.equal(sent[3], undefined, 'nor does what it was filled in with');
+  page.$('to-home').onclick();
+  within(page.$('bots')).find((el) => el.textContent === 'Finish owl').onclick();
+  choose('Nothing special');
+  page.$('bot-form').onsubmit({ preventDefault() {} });
+  await settle();
+  assert.equal(sent[4], '', 'its own can be cleared');
+
+  // What one person typed there doesn't stay for the next.
+  page.$('ready-more').onclick();
+  field().value = 'Only for Sam.';
+  answers.state = () => new Promise(() => {});
+  for (const other of browser) other.onmessage?.({ data: 'session' });
+  assert.equal(field(), undefined);
 });
 
 test('a bot that is made late, after someone else signed in, leaves no name for the next person', async () => {
