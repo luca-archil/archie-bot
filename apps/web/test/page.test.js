@@ -1658,6 +1658,44 @@ test('a bot without notes can still be told to forget everything, and conversati
   assert.match(shown(), /LATE/, 'one that is still wanted is');
 });
 
+test('cancelling and turning off reminders asks first, with the focus on the question; meanwhile no button works, not even after a look at the server, and a failure gives the focus back', async () => {
+  const bot = { id: 'b1', name: 'owl', job: 'x', ready: true, guestTools: [], guestReminders: true, discordApp: { id: 'b1', version: 7, name: 'Owl app', status: 'ok', permissions: { guests: true } } };
+  let page = null;
+  let waiting = null;
+  let looks = 0;
+  page = await open({ state: () => { looks++; const s = stateOf('Sam'); Object.assign(s.body, { ownApps: true, bots: [structuredClone(bot)] }); return s; }, other: async (path) => {
+    if (!path.startsWith('/api/bots/guest-reminders')) return {};
+    if (path.endsWith('/list')) return { body: { reminders: [{ id: 'r1', guest: '42', words: 'tea', due: '2027-03-01T09:00:00Z', surface: 'discord', workspaceId: '', channelId: 'c1' }] } };
+    page.document.activeElement = page.document.body; // the pressed button waits, so it lost the focus
+    const looked = looks;
+    page.clock(); // the page looks at the server by itself meanwhile, and sets every button anew
+    await settle();
+    assert.ok(looks > looked);
+    waiting = buttons().filter((b) => /^(Yes, |Keep it)/.test(b.textContent)).map((b) => !!b.disabled);
+    assert.equal(buttons().find((b) => b.textContent === 'Close').disabled, path.endsWith('/cancel'), 'the others were set anew');
+    return { status: 500, body: { error: 'failed' } };
+  } });
+  const { document } = page;
+  document.createElement = () => { const el = element(); return Object.assign(el, { focus() { document.activeElement = el; }, querySelectorAll: () => within(el).filter((b) => b.onclick) }); };
+  const buttons = () => within(page.$('bot-parts')).filter((el) => el.onclick);
+  document.querySelectorAll = (q) => (q === 'main button' ? buttons() : []);
+  await settle();
+  openSettings(page);
+  const press = async (text) => { const b = buttons().find((el) => el.textContent === text); b.focus(); await b.onclick({ target: b }); return b; };
+  await press('See what’s waiting');
+  for (const [first, question, yes] of [['Cancel this', /^Cancel it for good/, 'Yes, cancel it'], ['Stop reminding others', /^\s*This deletes every reminder/, 'Yes, stop and delete them']]) {
+    await press(first);
+    assert.match(textOf(document.activeElement), question);
+    assert.equal(document.activeElement.onclick, undefined, 'the question, not its button: a key held down would answer it');
+    assert.equal(document.activeElement.tabIndex, -1);
+    const pressed = await press(yes);
+    assert.deepEqual([...new Set(waiting)], [true], 'nobody can take it back while it is being done');
+    assert.equal(document.activeElement, pressed);
+    assert.equal(pressed.disabled, false);
+    await press(first === 'Cancel this' ? 'Keep it' : 'Keep it on');
+  }
+});
+
 test('forgetting something hands the focus to what comes next, never to its button, and a failure gives it back', async () => {
   const e = (id) => ({ id: String(id), said: `dm ${id}`, answer: 'ok', at: '2026-12-24T10:00:00Z' });
   let own = [8, 7, 6, 5, 4, 3, 2, 1].map(e);
