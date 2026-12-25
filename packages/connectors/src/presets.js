@@ -26,7 +26,7 @@ export const PRESETS = Object.freeze([
   { name: 'exa', label: 'Exa', url: 'https://mcp.exa.ai/mcp/oauth', how: 'sign_in' },
   // https://docs.github.com/en/copilot/how-tos/provide-context/use-mcp/set-up-the-github-mcp-server
   { name: 'github', label: 'GitHub', url: 'https://api.githubcopilot.com/mcp/', how: 'key',
-    key: 'A personal access token: on GitHub, Settings, Developer settings, Personal access tokens. A fine-grained one, for only the repositories your bots need.' },
+    key: 'A personal access token: on GitHub, Settings, Developer settings, Personal access tokens. Make a fine-grained one for only the repositories your bots need, with read-only access to Issues and Pull requests. Your bots can only read those two, whatever the token allows.' },
   // https://docs.stripe.com/mcp
   { name: 'stripe', label: 'Stripe', url: 'https://mcp.stripe.com', how: 'key',
     key: 'A restricted API key made for agents, in the Stripe Dashboard under Developers, API keys. Not your secret key: Stripe refuses those here.' },
