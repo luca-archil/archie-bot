@@ -728,6 +728,35 @@ test('a preset fills in the form and says how it connects, and one already conne
   assert.deepEqual([page.$('tool-name').value, page.$('tool-url').value], ['', ''], 'one to type in starts empty');
 });
 
+test('a tool no bot can use here yet is not called connected and ready, and what was said about a key goes once it is connected', async () => {
+  const github = { name: 'github', label: 'GitHub', url: 'https://api.githubcopilot.com/mcp/', how: 'key', key: 'A token.' };
+  for (const off of [false, true]) {
+    const server = { tools: [] };
+    const answers = {};
+    const { page, find } = await openTools(server, answers);
+    answers.tools = () => ({ body: { open: true, tools: structuredClone(server.tools), presets: [github] } });
+    page.$('tools-retry').onclick();
+    await settle();
+    page.$('tool-preset-list').value = 'github';
+    page.$('tool-preset-list').onchange();
+    page.$('tool-key').value = 'a-long-enough-key';
+    assert.equal(page.$('tool-key-where').hidden, false);
+    answers.change = () => { server.tools = [{ name: 'github', url: github.url, auth: 'key', state: 'ready', bots: [], ...(off && { off }) }]; return { body: {} }; };
+    page.$('tool-form').onsubmit({ preventDefault() {} });
+    await settle();
+    assert.equal(page.$('tool-key-where').hidden, true);
+    assert.match(page.$('notice').textContent, off ? /^github is connected, but your bots can’t use it here yet\.$/ : /Choose which bots may use it\. We haven’t tried your key\.$/);
+    assert.match(find((el) => el.className === 'how').textContent, off ? /^Off for now/ : /^Connected with your key/);
+  }
+  // The same after signing in on the tool's own page.
+  for (const off of [false, true]) {
+    const tool = { name: 'notion', url: 'https://mcp.notion.com/mcp', auth: 'sign_in', state: 'ready', bots: [], ...(off && { off }) };
+    const page = await open({ hash: '#tools', kept: { 'at-tool': 'notion' }, state: () => stateOf('Sam'), tools: () => ({ body: { open: true, tools: [structuredClone(tool)] } }) });
+    await settle();
+    assert.match(page.$('notice').textContent, off ? /^notion is connected, but your bots can’t use it here yet\.$/ : /^notion is connected\. Choose which bots may use it\.$/);
+  }
+});
+
 test('the owner sees the change and the list after signing in for it, and it counts only when they press the button', async () => {
   const LIST = [{ person: 'slack:UANN', tools: true }, { person: 'discord:5', tools: false }];
   for (const [action, held, title, text, button] of [
