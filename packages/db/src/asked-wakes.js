@@ -49,7 +49,25 @@ const SETTINGS = `    IF came = 'done' THEN
     END IF;
 `;
 
-const pressSql = ({ settings = false } = {}) => `${settings ? 'CREATE OR REPLACE' : 'CREATE'} FUNCTION asked_changes_press(p_user uuid, p_id uuid, p_yes boolean, p_surface text, p_workspace text, p_actor text, p_channel text, p_message text)
+// With the bot's name and greeting. A name was looked at next to those of the owner's other bots ('others'): one that is new among them since might be the same.
+const swap = (text, pairs) => pairs.reduce((all, [from, to]) => { if (!all.includes(from)) throw new Error('the press has changed'); return all.replace(from, () => to); }, text);
+/** One name of an owner's bots is changed at a time, until the transaction ends: two at once wouldn't see each other's. Taken before any row of bots. user: SQL for the owner's id */
+export const botNamesLock = (user) => `pg_advisory_xact_lock(hashtextextended('bot_names:' || ${user}::text, 0))`;
+const PERSONA = swap(SETTINGS, [
+  ["    IF came = 'done' THEN\n", `    IF came = 'done' THEN
+      IF a.changes->'settings' @> '[{"name": "name"}]' THEN PERFORM ${botNamesLock('a.user_id')}; END IF;
+`],
+  ["ELSIF c->>'name' IN ('personality', 'instructions') THEN", "ELSIF c->>'name' IN ('personality', 'instructions', 'name', 'greeting') THEN"],
+  ["WHEN 'personality' THEN b.personality ELSE b.job END", "WHEN 'personality' THEN b.personality WHEN 'name' THEN b.display_name WHEN 'greeting' THEN b.greeting ELSE b.job END"],
+  ["            END CASE;", `              WHEN 'greeting' THEN UPDATE bots SET greeting = c->>'to' WHERE id = a.bot_id; n := 1;
+              WHEN 'name' THEN IF NOT EXISTS (SELECT 1 FROM bots o WHERE o.user_id = a.user_id AND o.id <> a.bot_id AND o.deleted_at IS NULL
+                AND (c->'others' @> to_jsonb(array_remove(ARRAY[o.name, o.display_name], NULL))) IS NOT TRUE) THEN
+                UPDATE bots SET display_name = c->>'to' WHERE id = a.bot_id; n := 1; END IF;
+            END CASE;`],
+  ["IF n = 1 AND c->>'name' IN ('personality', 'instructions') THEN", "IF n = 1 AND c->>'name' IN ('personality', 'instructions', 'name', 'greeting') THEN"],
+]);
+
+const pressSql = ({ settings = '' } = {}) => `${settings ? 'CREATE OR REPLACE' : 'CREATE'} FUNCTION asked_changes_press(p_user uuid, p_id uuid, p_yes boolean, p_surface text, p_workspace text, p_actor text, p_channel text, p_message text)
 RETURNS TABLE (status text, says text, bot text) LANGUAGE plpgsql SECURITY DEFINER AS $f$
 DECLARE a record; c jsonb; came text; ok boolean;${settings ? ' was text; n int;' : ''}
 BEGIN
@@ -71,7 +89,7 @@ BEGIN
       END LOOP;
       came := CASE WHEN ok THEN 'done' ELSE 'stale' END;
     END IF;
-${settings ? SETTINGS : ''}    IF came = 'done' THEN
+${settings}    IF came = 'done' THEN
       IF a.changes->>'zone' IS NOT NULL THEN
         UPDATE users SET time_zone = a.changes->>'zone' WHERE id = a.user_id;
         -- What goes by the clock follows. Not where the next time has moved since: then it was just due.
@@ -95,8 +113,17 @@ $f$;
 /** Migration 0043: Allow can change settings of the bot too. changes gets settings: [{ app: 'slack'|'discord'|null, gen, name, was, to }], all but gen as text, null for no personality. */
 export function askedSettingsSql() {
   return `-- The owner can also ask their bot to change its settings (apps/worker/src/asked-settings.js). The press does those too, with the same Allow.
-${pressSql({ settings: true })}`;
+${pressSql({ settings: SETTINGS })}`;
 }
+// A routine that is replaced keeps its owner and who may call it, but not its search path: that is set again, as runtimeLayoutSql() does for all of them.
+const PIN = `DO $pin$ BEGIN
+  EXECUTE format('ALTER FUNCTION %I.asked_changes_press(uuid, uuid, boolean, text, text, text, text, text) SET search_path = pg_catalog, %I, pg_temp', current_schema(), current_schema());
+END $pin$;
+`;
+/** Migration 0044: the bot's name and greeting too. A name's change also has others: the names of the owner's other bots it was looked at next to. */
+export const askedPersonaSql = () => `-- The owner can also ask their bot to change its name and greeting. The press does those too, with the same Allow.\n${pressSql({ settings: PERSONA })}\n${PIN}`;
+/** What undoing 0044 puts back: the press of 0043. */
+export const askedPersonaUndoSql = () => `-- Allow no longer saves a name or a greeting, as 0043 made it. What was saved stays saved.\n${pressSql({ settings: SETTINGS })}\n${PIN}`;
 /** What undoing 0043 puts back: the press of 0041. */
 export const askedPressBeforeSettingsSql = () => pressSql().replace('CREATE FUNCTION', 'CREATE OR REPLACE FUNCTION');
 

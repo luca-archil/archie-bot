@@ -2,12 +2,14 @@
 // sealed in the vault; they leave it only for the network rules of the person's own sandbox (forSandbox).
 import { randomUUID } from 'node:crypto';
 import { notInAddress, toolKey, toolName, ToolError, toolUrl } from './address.js';
+import { limitOf } from './limits.js';
+import { PRESETS } from './presets.js';
 import { safeFetch } from './safe-fetch.js';
 import { createSignIn } from './sign-in.js';
 
 export const MAX_TOOLS = 8;
 /** The tools a bot may use through the relay so far, by address. The others are off while the relay is on: their keys never go to a sandbox then. */
-export const RELAY_HOSTS = Object.freeze(['mcp.linear.app']);
+export const RELAY_HOSTS = Object.freeze(['mcp.linear.app', 'api.githubcopilot.com']);
 const PENDING_MS = 10 * 60_000;
 // A run lasts up to 10 minutes; its token should outlive it.
 const FRESH_MS = 15 * 60_000;
@@ -25,6 +27,9 @@ const FRESH_MS = 15 * 60_000;
 export function createConnections({ db, vault, reserved = [], fetch = safeFetch, now = Date.now, apply = async () => {}, open = async () => false, relay = null }) {
   const signIn = createSignIn({ fetch, now });
   const pending = new Map(); // state -> a sign-in under way. Lost on a restart: they start again.
+
+  /** Held to a list of calls, and no relay here that could hold it: it can't be connected, and no bot gets it. */
+  const offHere = (host) => !relay?.url && !!limitOf(host);
 
   function needVault() { if (!vault) throw new ToolError('not_configured', "Tools can't be connected here yet."); }
   async function tool(userId, name) {
@@ -142,13 +147,16 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
     /** May they connect tools? Someone who may not any more can still turn off and disconnect what they have. */
     open,
 
+    /** The well-known tools that can be connected here. */
+    presets: () => PRESETS.filter((p) => !offHere(new URL(p.url).hostname)),
+
     /** For the page and for /archie: no key, no vault entry. off: connected, but no bot can use it while tools go through the relay (as in forSandbox). */
     async list(userId) {
       const { rows } = await db.query(`SELECT c.name, c.url, c.host, c.auth, c.status,
           coalesce((SELECT json_agg(b.name ORDER BY b.name) FROM bot_connections bc JOIN bots b ON b.id = bc.bot_id AND b.deleted_at IS NULL WHERE bc.connection_id = c.id), '[]') AS bots
         FROM connections c WHERE c.user_id = $1 AND c.provider LIKE 'mcp:%' ORDER BY c.name`, [userId]);
       return rows.map((r) => ({ name: r.name, url: r.url, auth: r.auth, bots: r.bots,
-        state: { active: 'ready', error: r.auth === 'sign_in' ? 'sign_in_again' : 'failed', revoked: 'removing' }[r.status],
+        state: r.status !== 'revoked' && offHere(r.host) ? 'off' : { active: 'ready', error: r.auth === 'sign_in' ? 'sign_in_again' : 'failed', revoked: 'removing' }[r.status],
         ...(relay && !(relay.url && (relay.hosts ?? RELAY_HOSTS).includes(r.host)) && { off: true }) }));
     },
 
@@ -162,6 +170,7 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
       needVault();
       const name = toolName(n);
       const url = toolUrl(u, { reserved });
+      if (offHere(url.hostname)) throw new ToolError('not_yet', "That tool can't be connected here yet.");
       await check(userId, name, url);
       if (key) {
         const access = toolKey(key);
@@ -239,6 +248,10 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
           const ok = relay.url && r.status === 'active' && (relay.hosts ?? RELAY_HOSTS).includes(r.host);
           for (const b of r.bots) ((ok ? out.bots : out.failed)[b] ??= []).push(ok ? { name: r.name, url: relay.url, connectionId: r.id } : r.name);
           if (ok && !out.rules.length) out.rules.push({ host: new URL(relay.url).hostname, headers: null });
+          continue;
+        }
+        if (offHere(r.host)) { // its key isn't read, and goes nowhere
+          for (const b of r.bots) (out.failed[b] ??= []).push(r.name);
           continue;
         }
         // A key the vault can't give back (damaged entry, wrong key, unreadable file) is that one tool failing for its

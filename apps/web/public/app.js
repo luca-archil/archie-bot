@@ -63,6 +63,7 @@ const PROBLEMS = {
   tool_bad_name: 'Give the tool one short word as its name, like docs: lowercase letters, numbers and dashes, starting with a letter.',
   tool_bad_address: "That address can't be used. It has to be a public web address that starts with https://.",
   tool_not_https: 'The address has to start with https://.',
+  tool_not_yet: 'That tool can’t be connected here yet.',
   tool_reserved_address: "That address is one archie uses itself, so it can't be a tool.",
   tool_key_in_address: 'Put the key in the key field, not in the name or the address.',
   tool_bad_key: "That doesn't look like a key. It has at least 8 characters and no spaces.",
@@ -964,13 +965,13 @@ function mayBox(card, b, goTo) {
     const its = tools?.list?.filter((t) => t.bots.includes(b.name)) ?? [];
     const named = (fits) => its.filter(fits).map((t) => t.name);
     const works = named((t) => t.state === 'ready' && !t.off);
-    const off = named((t) => t.state === 'ready' && t.off);
-    const again = named((t) => !['ready', 'removing'].includes(t.state));
+    const off = named((t) => t.state === 'off' || (t.state === 'ready' && t.off));
+    const again = named((t) => !['ready', 'removing', 'off'].includes(t.state));
     const going = named((t) => t.state === 'removing');
     tell(row.state, its.length, !works.length).hidden = !tools?.list;
     row.about.textContent = !tools ? 'Looking them up…' : tools.failed ? 'Couldn’t look them up.' : !its.length ? 'None yet.' : [
       works.length && `${all(works)}, in channels too.`,
-      off.length && `${all(off)} can’t be used for now: archie doesn’t support ${off.length > 1 ? 'them' : 'it'} yet where it asks you before each call.`,
+      off.length && `${all(off)} can’t be used here for now. You don’t need to connect ${off.length > 1 ? 'them' : 'it'} again.`,
       again.length && `${all(again)} can’t be used until you connect ${again.length > 1 ? 'them' : 'it'} again.`,
       going.length && `${all(going)} ${going.length > 1 ? 'are' : 'is'} being removed.`].filter(Boolean).join(' ');
   };
@@ -1563,7 +1564,7 @@ async function lookAtTools() {
 }
 
 const HOW = { key: 'Connected with your key.', sign_in: 'Connected with your sign-in.', none: 'Connected. It needs no key.' };
-const STATES = { sign_in_again: 'Your bots can’t use it until you sign in again.', failed: 'Connecting it didn’t finish. Connect it again.', removing: 'Not fully off yet. A bot that’s already running may still use it. We finish before your bots next start.' };
+const STATES = { off: 'Off for now: your bots can’t use it here yet. Your key stays saved until you disconnect it.', sign_in_again: 'Your bots can’t use it until you sign in again.', failed: 'Connecting it didn’t finish. Connect it again.', removing: 'Not fully off yet. A bot that’s already running may still use it. We finish before your bots next start.' };
 /** A new list only when something else than its switches changed: that keeps the place of someone tabbing through it. */
 function drawTools() {
   const { open = false, list = [] } = tools ?? {};

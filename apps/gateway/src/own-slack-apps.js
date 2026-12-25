@@ -1,6 +1,7 @@
 // Bots with their own Slack app: one live connection each (Socket Mode), started and stopped as tokens are added, changed or removed,
 // without restarting the gateway. Like own-apps.js for Discord, with less to do: Slack lets nobody set an app's
 // name or picture, and a connection has nothing to resume. Each app's surface is put in `surfaces` under slack:<app id>.
+import { botIdentity } from '@archie/core';
 import { dbError, GUEST_LIMITS } from '@archie/db';
 import { createSlack, ownTokenName, unpackTokens } from '@archie/slack';
 import { appChannels, appFence } from '@archie/web';
@@ -18,10 +19,11 @@ const MAX_APPS = 200; // at most this many connections from one gateway
  * @param {Record<string, object>} o.surfaces   shared with the router: apps are added and removed here
  * @param {(incoming: object) => Promise<object>} o.route
  * @param {(event: string, fields?: object) => void} o.log
+ * @param {string} [o.origin]   where bots' pictures are served
  * @param {typeof createSlack} [o.make]
  * @returns {{ tick: () => Promise<void>, stop: () => Promise<void> }}   tick: look now; stop: close everything and stop looking
  */
-export function manageOwnSlackApps({ db, vault, surfaces, route, log, pollMs = 15_000, make = createSlack, now = Date.now, fetch, live = {} }) {
+export function manageOwnSlackApps({ db, vault, surfaces, route, log, origin, pollMs = 15_000, make = createSlack, now = Date.now, fetch, live = {} }) {
   const running = new Map(); // bot id -> { version, appId, fence, surface, stop }
   const failed = new Map(); // bot id -> { n, at }: apps that would not start, so they are not tried at every look
   const hear = listener(route, log);
@@ -91,7 +93,10 @@ export function manageOwnSlackApps({ db, vault, surfaces, route, log, pollMs = 1
     running.set(row.bot_id, entry);
     const surface = make({
       appId: row.app_id, teamId: row.team_id, ...tokens, log, fetch,
-      own: { botId: row.bot_id, userId: row.user_id, gen: row.version, botUserId: row.bot_user_id, fence, hears: async (externalUserId) => {
+      own: { botId: row.bot_id, userId: row.user_id, gen: row.version, botUserId: row.bot_user_id, fence,
+        // For what the gateway says through it itself (sign in again, not ready yet). Asked each time: the picture may change.
+        face: async () => { const [bot] = (await db.query('SELECT name, avatar_id AS "avatarId" FROM bots WHERE id = $1 AND deleted_at IS NULL', [row.bot_id])).rows; return bot && botIdentity(bot, origin); },
+        hears: async (externalUserId) => {
         if (await isOwner(row, externalUserId)) return 'owner';
         const rev = await guestsRev(row);
         return rev !== null && { rev };

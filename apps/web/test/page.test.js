@@ -811,7 +811,7 @@ test('one list says everything a bot may do, for its owner and for others, and c
   assert.match(row.about, /^notion, /, 'only the tools this bot has');
   const again = await look({}, {}, {}, [{ name: 'notion', url: 'https://x.test', auth: 'sign_in', state: 'sign_in_again', bots: ['owl'] }]);
   assert.deepEqual([again.on(), again.read().find((x) => x.what === 'Use tools you connected').state], [[own], 'Not now'], 'a sign-in that is over');
-  for (const [tool, says] of [[{ state: 'ready', off: true }, /can’t be used for now/], [{ state: 'removing' }, /is being removed/]]) {
+  for (const [tool, says] of [[{ state: 'ready', off: true }, /can’t be used here for now/], [{ state: 'off' }, /can’t be used here for now/], [{ state: 'removing' }, /is being removed/]]) {
     const r = (await look({}, {}, {}, [{ name: 'notion', url: 'https://x.test', auth: 'key', bots: ['owl'], ...tool }])).read().find((x) => x.what === 'Use tools you connected');
     assert.equal(r.state, 'Not now');
     assert.match(r.about, says);
