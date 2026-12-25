@@ -1408,7 +1408,7 @@ test('what a bot remembers is asked for by its owner, forgotten piece by piece o
   now = { files: [], lines: [], more: false };
   await button('Yes, forget everything').onclick();
   assert.match(shown(), /Nothing yet\./);
-  assert.equal(button('Forget everything'), undefined);
+  assert.ok(button('Forget everything'), 'still there without notes: its conversations go with it');
   assert.deepEqual(asked, [['/api/bots/memory', { id: 'b-notes' }], ['/api/bots/memory/forget', { id: 'b-notes', file: 'facts/cat.md' }], ['/api/bots/memory/forget', { id: 'b-notes', line: '- Lives in Oslo' }],
     ['/api/bots/memory/forget', { id: 'b-notes', all: true }], ['/api/bots/memory/forget', { id: 'b-notes', line: '- Lives in Oslo' }], ['/api/bots/memory/forget', { id: 'b-notes', all: true }]]);
 
@@ -1449,7 +1449,7 @@ test('the latest conversations are asked for by the owner and forgotten one by o
   const shown = () => textOf(page.$('bot-parts'));
   assert.deepEqual(asked, [], 'only when asked');
   await button('See your latest conversations').onclick();
-  assert.match(shown(), /Your direct messages[^]*<b>re 7<\/b>[^]*You: dm 6[^]*Slack channel C9[^]*2 messages from other people, or written by notes on its own[^]*more here than this page can show/);
+  assert.match(shown(), /Your direct messages[^]*<b>re 7<\/b>[^]*You: dm 6[^]*Slack channel C9[^]*2 messages from other people, or written by notes on its own[^]*more here than this page can show[^]*See what it remembers above/);
   assert.doesNotMatch(shown(), /dm 2|You: null/);
   button('Show all 7').onclick();
   assert.match(shown(), /You: dm 1/);
@@ -1483,6 +1483,36 @@ test('the latest conversations are asked for by the owner and forgotten one by o
   assert.match(shown(), /dm 1/);
   page.show(false);
   assert.doesNotMatch(shown(), /dm 1/);
+});
+
+test('a bot without notes can still be told to forget everything, and conversations that arrive after that, or after closing, are not shown', async () => {
+  const at = '2026-12-24T10:00:00Z';
+  const talk = { body: { places: [{ place: 'private', surface: null, channel: null, own: [{ id: '1', said: 'LATE', answer: 'ok', at }], others: null }], more: true } };
+  const asked = [];
+  let held = null;
+  const page = await open({ state: () => stateOf('Sam'), other: async (path, body) => {
+    if (path.startsWith('/api/bots/memory')) { asked.push([path, body]); return { body: { files: [], lines: [], more: false } }; }
+    if (!path.startsWith('/api/bots/talk')) return {};
+    return new Promise((r) => { held = () => r(talk); });
+  } });
+  await settle();
+  openSettings(page);
+  const all = (el) => (typeof el === 'string' ? [] : [el, ...el.children.flatMap(all)]);
+  const button = (text) => all(page.$('bot-parts')).find((el) => el.textContent === text);
+  const shown = () => textOf(page.$('bot-parts'));
+  /** Asks for the conversations, does something else, and only then lets the answer come. */
+  const during = async (what) => { const looking = button('See your latest conversations').onclick(); await settle(); await what(); held(); await looking; await settle(); assert.doesNotMatch(shown(), /LATE/); };
+  await button('See what it remembers').onclick();
+  assert.match(shown(), /Nothing yet\./);
+  await during(async () => { button('Forget everything').onclick(); await button('Yes, forget everything').onclick(); });
+  assert.deepEqual(asked.at(-1), ['/api/bots/memory/forget', { id: 'b-notes', all: true }]);
+  await during(() => page.show(false));
+  page.show(true);
+  const looking = button('See your latest conversations').onclick();
+  await settle();
+  held();
+  await looking;
+  assert.match(shown(), /LATE/, 'one that is still wanted is');
 });
 
 test('what a bot remembers leaves the page, and stays off it when still on its way, once the clock finds another person or no answer', async () => {

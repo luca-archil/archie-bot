@@ -1236,14 +1236,13 @@ function botMemoryBox(card, b, forgotAll) {
     }
     for (const line of lines) row([['fact', line]], line, { line });
     if (more) add(box, 'p', 'job', 'There is more here than this page can show.');
-    if (some || more) {
-      const all = add(box, 'button', 'quiet small', 'Forget everything', { onclick: () => {
-        all.remove();
-        const sure = add(box, 'p', 'job', `Delete everything ${name} has written down, and everything it remembers of its latest conversations? This can’t be undone. `);
-        add(sure, 'button', 'small', 'Yes, forget everything', { onclick: () => forget({ all: true }) });
-        add(sure, 'button', 'quiet small', 'Keep it', { onclick: () => draw({ files, lines, more }) });
-      } });
-    }
+    // Also without any notes: its conversations go with it, and there can be more of those than their list shows.
+    const all = add(box, 'button', 'quiet small', 'Forget everything', { onclick: () => {
+      all.remove();
+      const sure = add(box, 'p', 'job', `Delete everything ${name} has written down, and everything it remembers of its latest conversations? This can’t be undone. `);
+      add(sure, 'button', 'small', 'Yes, forget everything', { onclick: () => forget({ all: true }) });
+      add(sure, 'button', 'quiet small', 'Keep it', { onclick: () => draw({ files, lines, more }) });
+    } });
     add(box, 'p', 'job', 'These are its own notes. Its latest conversations are below. Those and its work files can still contain something you forget here, and it can write it down again. If it is working right now, it may still use it.');
     add(box, 'button', 'quiet small', 'Close', { onclick: shut });
     return title;
@@ -1306,7 +1305,7 @@ function talkBox(card, b) {
         yes.focus({ preventScroll: true });
       } });
     }
-    if (more) add(box, 'p', 'job', 'There is more here than this page can show. Forget everything, above, deletes that too.');
+    if (more) add(box, 'p', 'job', 'There is more here than this page can show. To delete all of it, press See what it remembers above, then Forget everything.');
     add(box, 'p', 'job', 'Its own notes and work files can still contain something you forget here. If it is working right now, it may still use it. The messages in Slack and Discord stay where they are.');
     add(box, 'button', 'quiet small', 'Close', { onclick: () => shut().focus({ preventScroll: true }) });
     return title;
