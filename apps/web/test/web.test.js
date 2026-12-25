@@ -1108,6 +1108,29 @@ test('bots: at most three, names are checked, and one that broke off is finished
   assert.deepEqual([await make({ name: 'b', template: 'writing' }), await make({ name: 'c', job: 'x' }), await make({ name: 'd', job: 'x' })], ['ok', 'ok', 'too_many_bots']);
 });
 
+test('bots: a new one can start with a personality, checked as in its settings, and one that broke off keeps it', async (t) => {
+  const w = await start(t);
+  const me = await w.signIn();
+  await w.machine(me);
+  const make = async (body) => { const r = await w.post('/api/bots', body, me); return r.status === 200 ? 'ok' : (await r.json()).error; };
+  const texts = () => [...w.archil.disks.values()].map((d) => d.files?.get('AGENTS.md')).filter(Boolean).map(String);
+  const saved = async (name) => (await w.state(me)).bots.find((b) => b.name === name)?.personality;
+  assert.equal(await make({ name: 'a', job: 'x', personality: 'y'.repeat(4001) }), 'too_long');
+  assert.equal(await make({ name: 'a', job: 'x', personality: 'a\u200bb' }), 'bad_value');
+  assert.equal(await make({ name: 'a', job: 'x', personality: ['Dry.'] }), 'bad_value');
+  assert.equal(await saved('a'), undefined, 'nothing is made then');
+  const { putFile } = w.archil;
+  w.archil.putFile = async () => { throw new Error('storage is down'); };
+  assert.equal(await make({ name: 'a', job: 'x', personality: ' Dry.\nFew words. ' }), 'failed');
+  w.archil.putFile = putFile;
+  assert.equal(await saved('a'), 'Dry.\nFew words.');
+  assert.equal(await make({ name: 'a', job: 'x' }), 'ok');
+  assert.equal(await saved('a'), 'Dry.\nFew words.');
+  assert.equal(texts().filter((text) => text.includes('> Dry.\n> Few words.')).length, 1, 'and it reads it');
+  assert.equal(await make({ name: 'b', job: 'x', personality: ' ' }), 'ok');
+  assert.equal(await saved('b'), null);
+});
+
 test('bots: reading other channels is off until its owner turns it on, for that bot only', async (t) => {
   const w = await start(t);
   const me = await w.signIn();

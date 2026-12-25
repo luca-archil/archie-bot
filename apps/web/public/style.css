@@ -254,6 +254,7 @@ main .persona input, main .persona textarea { width: 100%; box-sizing: border-bo
 #bot-parts .why-quiet ul { list-style: none; padding: 0; margin: 0 0 12px; display: grid; gap: 6px; }
 #bot-parts .why-quiet .problem:empty { display: none; }
 #bot-parts .why-quiet button { margin: 4px 10px 4px 0; }
+#bot-voice select { margin: 8px 0 12px; }
 #bot-parts .bot-memory { width: 100%; max-width: 34em; margin-top: 10px; }
 #bot-parts .bot-memory h3 { font-size: 18px; margin: 14px 0 10px; }
 #bot-parts .bot-memory h4 { font-size: 16px; margin: 18px 0 8px; overflow-wrap: anywhere; }

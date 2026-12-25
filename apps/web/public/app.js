@@ -340,7 +340,8 @@ function dropTyped() {
   if (want === 'ready') want = null;
   for (const id of ['key', 'bot-name', 'bot-job', 'tool-name', 'tool-url', 'tool-key']) $(id).value = '';
   $('bot-templates').replaceChildren(); // the form starts afresh when it is next shown
-  newPicture = null;
+  newPicture = newVoice = null;
+  $('bot-voice').replaceChildren();
   for (const id of ['doing', 'adding-text', 'bot-title', 'bot-unfinished', 'bot-tag', 'ready-title', 'ready-say']) $(id).textContent = '';
   drawTools();
 }
@@ -377,12 +378,12 @@ function forget() {
   unasked ||= !!offer; // should the session turn out to live on, it is asked again
   state = wakes = tools = want = offer = failure = made = finishing = placed = null;
   working = offline = looking = unsure = false;
-  held = null;
+  held = newPicture = newVoice = null;
   unfolded.clear();
   openFolds.clear();
   closeNotes.clear();
   for (const id of ['key', 'bot-name', 'bot-job', 'tool-name', 'tool-url', 'tool-key', 'delete-words']) $(id).value = '';
-  for (const id of ['bot-templates', 'bots', 'part-list', 'bot-parts', 'bot-apps', 'terminal', 'delete-chats']) $(id).replaceChildren();
+  for (const id of ['bot-templates', 'bot-voice', 'bots', 'part-list', 'bot-parts', 'bot-apps', 'terminal', 'delete-chats']) $(id).replaceChildren();
   for (const id of ['doing', 'settings-title', 'settings-wakes', 'adding-text', 'claude-text', 'bot-title', 'bot-unfinished', 'bot-tag', 'ready-title', 'ready-text', 'ready-say', 'delete-bots', 'delete-posts', 'delete-claude', 'delete-tools']) $(id).textContent = '';
   $('ready-open').removeAttribute('href');
   stale();
@@ -610,6 +611,13 @@ function renderBot() {
     const names = Object.keys(figures.avatars);
     newPicture = picturePicker($('bot-pictures'), { figure: names[bots.length % names.length], colour, onpick: (picked) => draw('bot-figure', figures.avatars[picked][1]) });
   }
+  if (!newVoice) {
+    newVoice = Object.assign(document.createElement('textarea'), { value: bots[again]?.personality ?? '', maxLength: 4000, rows: 3, placeholder: 'Warm, short and a little funny.', ariaLabel: 'Personality' });
+    const label = Object.assign(document.createElement('label'), { textContent: 'Personality' });
+    readyMade(label, newVoice, { choices: PERSONALITIES, none: 'Nothing special', always: true, title: 'Personality to start from' });
+    label.append(newVoice);
+    $('bot-voice').replaceChildren(label);
+  }
   $('bot-tag').textContent = $('bot-name').value;
   draw('bot-figure', figures.avatars[newPicture.picked()]?.[1] ?? figure);
   return colour;
@@ -618,6 +626,7 @@ const template = () => $('bot-templates').value;
 const option = (value, textContent) => Object.assign(document.createElement('option'), { value, textContent });
 /** The drawn pictures to pick from, and what goes behind them. figure: the one picked to begin with, if any. */
 let newPicture = null; // the one on the form for a new bot
+let newVoice = null; // and the field with its personality
 let pickers = 0;
 function picturePicker(to, { figure = null, colour = 'lilac', onpick } = {}) {
   const make = (tag, more = {}) => Object.assign(document.createElement(tag), more);
@@ -1384,7 +1393,7 @@ const PERSONALITIES = [
 ];
 const GREETINGS = ['Hi! What shall we do?', 'Hello! How can I help?', 'Hey, good to see you. What’s on your mind?', 'Good to hear from you. Where shall we start?', 'Ready when you are.'].map((text) => [text, text]);
 const OWN = 'own';
-/** A dropdown of ready-made texts for a field. "Write my own" shows the field, with what was in it before. none: what an empty field is called. */
+/** A dropdown of ready-made texts for a field. "Write my own" shows the field, with what was in it before. none: what an empty field is called. always: the field is in sight for every choice, and changing a ready-made text there makes it their own. */
 function readyMade(wrap, input, { choices, none, always = false, title }) {
   const pick = Object.assign(document.createElement('select'), { ariaLabel: title });
   if (none) pick.append(option('', none));
@@ -1400,6 +1409,7 @@ function readyMade(wrap, input, { choices, none, always = false, title }) {
     if (was === OWN) input.value = own ?? input.value; else input.value = was === '' ? '' : choices[Number(was)][1];
     showField();
   };
+  if (always) input.oninput = () => { pick.value = was = OWN; };
   showField();
   wrap.append(pick);
 }
@@ -1467,7 +1477,7 @@ function makeBot(bot = null) {
   finishing = bot?.name ?? null;
   formFor = bot?.id ?? null;
   want = 'bot';
-  newPicture = null;
+  newPicture = newVoice = null;
   notice();
   $('bot-name').value = '';
   render();
@@ -2007,7 +2017,7 @@ $('bot-job').oninput = typed;
 $('bot-cancel').onclick = () => { if (state.bots.length) home(); else toClaude(); };
 $('bot-form').onsubmit = (e) => {
   e.preventDefault();
-  const bot = { name: $('bot-name').value, template: template(), job: $('bot-job').value };
+  const bot = { name: $('bot-name').value, template: template(), job: $('bot-job').value, personality: newVoice?.value };
   const picture = newPicture;
   act(async () => {
     await call('/api/bots', bot);
