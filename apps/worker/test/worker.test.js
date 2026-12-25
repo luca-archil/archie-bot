@@ -37,7 +37,7 @@ const gatewayDb = () => {
 after(() => db.close());
 
 /** @param {{ bot?: (x: { text: string, resume: string|null, say: (t: string) => void }) => Promise<object|void>, botsOn?: boolean }} [o] */
-async function start(t, { bot = async () => {}, botsOn = true, approved = true, worker: more = {}, on = 'slack', max = null, scopes = null, takesContext = true, plan = null } = {}) {
+async function start(t, { bot = async () => {}, botsOn = true, approved = true, worker: more = {}, on = 'slack', max = null, scopes = null, takesContext = true, closesNotes = true, plan = null } = {}) {
   await db.query('DELETE FROM machine_slots');
   await db.query("UPDATE runs SET status = 'cancelled' WHERE status IN ('queued', 'running')"); // left by an earlier test
   const fake = on === 'slack' ? createFakeSlack(scopes ? { scopes } : {}) : await createFakeDiscord().start();
@@ -47,7 +47,7 @@ async function start(t, { bot = async () => {}, botsOn = true, approved = true, 
       const opt = (name) => { const i = argv.indexOf(name); return i < 0 ? null : argv[i + 1]; };
       if (plan && opt('--system-prompt')) return { stdout: `${JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: JSON.stringify(plan(JSON.parse(opts.input))), session_id: randomUUID(), usage: {} })}\n` };
       if (!argv.includes('archie-cc-run')) return {};
-      const r = { botId: opt('--bot-dir').split('/').at(-1), raw: JSON.parse(opt('--event')).text, text: JSON.parse(opt('--event')).text?.split('\n\n(archie: ')[0], log: opt('--run-id'), context: JSON.parse(opt('--event')).context ?? null, resume: opt('--resume'), from: Date.now() };
+      const r = { botId: opt('--bot-dir').split('/').at(-1), raw: JSON.parse(opt('--event')).text, text: JSON.parse(opt('--event')).text?.split('\n\n(archie: ')[0], log: opt('--run-id'), context: JSON.parse(opt('--event')).context ?? null, resume: opt('--resume'), channel: opt('--channel-dir'), from: Date.now() };
       runs.push(r);
       const out = [];
       const result = await bot({ ...r, say: (text) => out.push({ type: 'text', text }) });
@@ -62,6 +62,7 @@ async function start(t, { bot = async () => {}, botsOn = true, approved = true, 
   const log = (event, f) => logged.push(`${event} ${JSON.stringify(f ?? {})}`);
   const process = () => {
     const provisioner = createProvisioner({ api: archil, store: createPgStore(db), locks: createPgLocks(db, { ttlMs: 2000, pollMs: 10, graceMs: 2000 }), room: max ? createPgRoom(db, { max }) : undefined, imageId, approvedImageId: approved ? imageId : null, settle: { waitMs: 40, retryMs: 5, callMs: 20 } });
+    if (!closesNotes) provisioner.closesNotes = false; // as on one from before --channel-dir
     if (!takesContext) provisioner.takesContext = false; // as on an approved image from before event.context
     return { provisioner, onboarding: createOnboarding({ db, provisioner, vault: null, log }) };
   };
@@ -787,7 +788,7 @@ test('gateway: unsigned requests are refused, a full queue says so, and a databa
  * People talking, the same way on both: say() sends a message and gives the conversation it is in, which follow-ups
  * name. texts() is what archie wrote there, alone() what only that person saw.
  */
-const TOLD = /^Only the user can change how you are\..*\nEverybody in this channel can read your answer\..*unless the user's message asks for exactly that\.$/; // all that goes along where nothing was said before
+const TOLD = /^Only the user can change how you are\..*$/; // all that goes along where nothing was said before
 const TALK = {
   slack: (w) => {
     const send = async (kind, who, text, at) => {
@@ -1348,6 +1349,32 @@ test('the clean-up before the relay goes over everyone with a sandbox while mess
   assert.deepEqual(asked, rows.map((r) => r.id));
 });
 
+test('an answer others can read is worked on without the bot\'s notes; a direct message and what it does unasked, which goes to one, with them', async (t) => {
+  const w = await start(t);
+  const { who, id } = await w.person('notes');
+  await w.work();
+  await w.send(w.fake.mention(who, 'in front of all', { ts: '60.1' }));
+  await until(() => w.fake.texts('C1', '60.1').includes('did: in front of all'));
+  const [room] = w.runs;
+  assert.equal(room.channel, `/var/lib/archie-channel/${room.botId}`);
+  assert.ok(!room.context.includes('Everybody in this channel'), 'what it is kept from it need not be told about');
+  await w.send(w.fake.dmFrom(who, 'just us', { ts: '61.1' }));
+  await until(() => w.runs.length === 2);
+  await db.query("INSERT INTO runs (user_id, bot_id, trigger_kind, event) SELECT user_id, id, 'schedule', '{\"kind\":\"schedule\",\"text\":\"good morning\"}' FROM bots WHERE user_id = $1", [id]);
+  await until(() => w.runs.length === 3);
+  assert.deepEqual(w.runs.slice(1).map((r) => [r.text, r.channel]), [['just us', null], ['good morning', null]]);
+});
+
+test('on an approved image that can\'t keep the notes from it, the bot is told what not to bring up', async (t) => {
+  const w = await start(t, { closesNotes: false });
+  const { who } = await w.person('notes');
+  await w.work();
+  await w.send(w.fake.mention(who, 'hello', { ts: '62.1' }));
+  await until(() => w.fake.texts('C1', '62.1').includes('did: hello'));
+  assert.equal(w.runs[0].channel, null);
+  assert.match(w.runs[0].context, /\nEverybody in this channel can read your answer\..*unless the user's message asks for exactly that\.$/);
+});
+
 /** The shared archie in Slack, a bot whose owner lets it read channels, and what is said in them. */
 async function reading(t, bot, more) {
   const w = await start(t, { bot, scopes: ['chat:write', 'channels:read', 'groups:read', 'channels:history', 'groups:history', 'reactions:write'], ...more });
@@ -1517,3 +1544,18 @@ test('a question that needs a channel and a schedule: every start is told of bot
   assert.equal(planned.length, 1);
   assert.ok(!JSON.stringify(planned).includes('friday'), 'what was read has no part in it');
 });
+
+for (const lost of [false, true]) { // a test each: a worker takes any run in the database
+  test(`asked in a channel, every start for other channels works without the bot's notes${lost ? ', also a new one after access was lost' : ''}`, async (t) => {
+    const when = {};
+    const { w, who } = await reading(t, meanwhile(when, '[read: C2]', '[read: C1]', 'On friday.'));
+    if (lost) when[2] = () => { w.fake.members.C2 = ['UBOT']; };
+    await w.send(w.fake.mention(who, 'when do we ship?', { ts: '7.1' }));
+    await until(() => w.fake.texts('C1', '7.1').some((x) => x.includes('On friday.')));
+    assert.equal(w.runs.length, 3);
+    assert.deepEqual(w.runs.map((r) => r.channel), w.runs.map((r) => `/var/lib/archie-channel/${r.botId}`));
+    assert.deepEqual(w.runs.map((r) => !!r.resume), [false, true, !lost]);
+    assert.ok(w.runs[1].context.includes('we ship on friday'));
+    assert.ok(!w.runs.some((r) => r.context?.includes('Everybody in this channel')));
+  });
+}

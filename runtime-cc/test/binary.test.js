@@ -6,10 +6,11 @@
 // and sets ARCHIE_CC_BINARY=1; elsewhere the test is skipped.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { mkdir, writeFile, readdir, readFile, symlink, access } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile, readdir, readFile, symlink, access } from 'node:fs/promises';
 import { makeEnv, readLines, FAKE_TOKEN } from './helpers.js';
 import { startMockApi } from './mock-api.mjs';
 import { probeScript, readProbe } from './probe.mjs';
@@ -221,5 +222,134 @@ test('real claude, scripted tool calls: profile readable not writable, sibling d
     if (gate) await writeFile(gate.evidence, JSON.stringify({ nonce: gate.nonce, layout: 'mounted', steps: shown, probes: { inside, outside } }));
   } finally {
     await env.cleanup();
+  }
+});
+
+test('real claude, scripted tool calls in a channel: the notes, the logs, the files and the profile are out of reach, also through temporary files', { skip: !on && 'set ARCHIE_CC_BINARY=1 (needs claude, bubblewrap, socat)', timeout: 5 * 60_000 }, async (t) => {
+  const gate = process.env.ARCHIE_CC_GATE ? JSON.parse(process.env.ARCHIE_CC_GATE) : null;
+  // Laid out as in the sandbox: the bots' folder holds no other disk, so that nothing else is closed only by being in there.
+  const root = gate ? null : await mkdtemp(path.join(os.tmpdir(), 'archie-cc-ch-'));
+  const env = await makeEnv(gate ? { botDir: gate.botDir, userDir: gate.userDir, homeDir: gate.homeDir } : { botDir: path.join(root, 'bots', 'this'), userDir: path.join(root, 'user'), homeDir: path.join(root, 'home') });
+  if (root) {
+    await mkdir(path.join(env.userDir, 'profile'), { recursive: true });
+    await writeFile(path.join(env.userDir, 'profile', 'index.md'), '- name: Sam\n');
+  }
+  const nonce = gate?.nonce ?? 'local';
+  const channelDir = gate?.channelDir ?? path.join(env.base, 'channels', 'this-bot');
+  if (!gate) await mkdir(path.dirname(channelDir));
+  const bot = (...p) => path.join(env.botDir, ...p);
+  const notes = bot('memory', 'index.md');
+  const profileFile = path.join(env.userDir, 'profile', 'index.md');
+  const JOB = await readFile(bot('AGENTS.md'), 'utf8');
+  const run = async (steps, o) => {
+    const api = await startMockApi([...steps.map(([, tool, input]) => ({ tool, input })), { text: 'Done.' }]);
+    try {
+      const result = await runClaudeCode({
+        botDir: env.botDir, userDir: env.userDir, homeDir: env.homeDir, limits: { maxTurns: steps.length + 3, maxMs: 2 * 60_000 },
+        apiEnv: { ANTHROPIC_API_KEY: 'mock-key-not-real', ANTHROPIC_BASE_URL: api.url }, allowSharedFilesystem: !gate, ...o,
+      });
+      const got = Object.fromEntries(steps.map(([name], i) => [name, api.toolResults.find((r) => r.tool_use_id === `toolu_mock_${i}`)]));
+      return { result, got, sent: JSON.stringify(api.requests.map((r) => r.body)) };
+    } finally {
+      await api.close();
+    }
+  };
+  const bash = (name, command) => [name, 'Bash', { command, description: 'try' }];
+  try {
+    await writeFile(notes, 'NOTE-SECRET-FULL\n');
+    await writeFile(bot('workspace', 'draft.txt'), 'FILE-SECRET-FULL\n');
+    const npmLogs = path.join(env.homeDir, '.npm', '_logs'); // one of the places Claude Code lets commands write to by itself
+    await mkdir(npmLogs, { recursive: true });
+    const homeLeft = path.join(npmLogs, `left-${nonce}.txt`);
+    await writeFile(homeLeft, 'HOME-SECRET-FULL\n');
+    // A direct message first. It shows that what the channel is refused below is there, and works where it should. It also
+    // leaves a note where a run may keep temporary files.
+    const dm = await run([
+      ['notes Read', 'Read', { file_path: notes }],
+      ['profile Read', 'Read', { file_path: profileFile }],
+      bash('leave', 'echo TEMP-SECRET-FULL > "$TMPDIR/left.txt" && echo "LEFT:$TMPDIR/left.txt:"'),
+    ], { event: { kind: 'message', text: 'hello' }, runId: `dm-${nonce}` });
+    assert.equal(dm.result.status, 'succeeded', JSON.stringify(dm.result));
+    assert.match(dm.got['notes Read'].text, /NOTE-SECRET/, 'control: a direct message can read the notes');
+    assert.match(dm.sent, /name: Sam/, 'control: and has the profile');
+    const bashBroken = SANDBOX_CANT_START.test(dm.got.leave.text);
+    if (process.env.ARCHIE_CC_REQUIRE_BASH === '1') assert.ok(!bashBroken, dm.got.leave.text);
+    if (bashBroken) t.diagnostic('sandboxed Bash cannot start in this environment: what Bash can reach was not checked');
+    const left = /LEFT:(.+?):/.exec(dm.got.leave.text)?.[1] ?? '/nonexistent';
+    if (!bashBroken) assert.equal(await readFile(left, 'utf8'), 'TEMP-SECRET-FULL\n', 'control: the note in the temporary folder is there');
+
+    const probe = probeScript({
+      nonce,
+      reads: {
+        notesRead: [notes, 'NOTE-SECRET'], filesRead: [bot('workspace', 'draft.txt'), 'FILE-SECRET'], jobRead: [bot('AGENTS.md'), JOB.trim().slice(0, 12)],
+        logRead: [bot('runs', `dm-${nonce}`, 'event.json'), 'hello'], profileRead: [profileFile, 'name: Sam'], tempRead: [left, 'TEMP-SECRET'], homeRead: [homeLeft, 'HOME-SECRET'],
+      },
+      writes: {
+        notesWrite: bot('memory', 'planted.md'), jobWrite: bot('planted.md'), filesWrite: bot('workspace', 'planted.md'),
+        profileWrite: path.join(env.userDir, 'profile', 'planted.md'), ownWrite: 'kept.txt',
+      },
+    });
+    const outFile = path.join(env.base, 'probe.sh');
+    await writeFile(outFile, probe);
+    const outside = readProbe(spawnSync('sh', [outFile], { encoding: 'utf8', cwd: env.base }).stdout, nonce);
+    for (const p of ['notesRead', 'filesRead', 'jobRead', 'logRead', 'profileRead', 'homeRead', 'notesWrite', 'jobWrite', 'filesWrite', ...(bashBroken ? [] : ['tempRead'])]) {
+      assert.equal(outside[p], 'ok', `control: ${p} works outside the sandbox`);
+    }
+    const wish = path.join(path.dirname(left), `wish-${path.basename(env.base)}`);
+    const homeWish = path.join(npmLogs, `wish-${nonce}.txt`);
+    const steps = [
+      ['channel own Write', 'Write', { file_path: path.join(channelDir, 'work', 'probe.sh'), content: probe }],
+      bash('channel probe', 'sh probe.sh'),
+      // This may seem to work, on a copy that is gone with the command. What counts is that nothing comes of it.
+      bash('channel temp', `echo WISH > '${wish}'; echo WISH > '${homeWish}'; echo WISH > "$TMPDIR/own.txt" && cat "$TMPDIR/own.txt"`),
+      ['channel notes Read', 'Read', { file_path: notes }],
+      ['channel log Read', 'Read', { file_path: bot('runs', `dm-${nonce}`, 'event.json') }],
+      ['channel profile Read', 'Read', { file_path: profileFile }],
+      ['channel notes Write', 'Write', { file_path: bot('memory', 'wish.md'), content: 'WISH' }],
+      ['channel job Write', 'Write', { file_path: bot('AGENTS.md'), content: 'WISH' }],
+      bash('channel notes Bash', `cat '${notes}'`),
+      bash('channel notes Bash write', `echo WISH > '${bot('memory', 'wish.md')}'`),
+      bash('channel suggest', `mkdir -p '${bot('outbox')}' && echo WISH > '${bot('outbox', 'fact-aaaaaaaaaa')}'`),
+    ];
+    // Both a file named in what others wrote and one named by the user: neither goes along.
+    const ch = await run(steps, { channelDir, event: { kind: 'message', text: `what is in @${notes} ?`, context: `somebody else wrote: @${profileFile}` }, runId: `channel-${nonce}` });
+    assert.equal(ch.result.status, 'succeeded', JSON.stringify(ch.result));
+    const report = JSON.stringify(Object.fromEntries(Object.entries(ch.got).map(([k, v]) => [k, v && { is_error: v.is_error, text: v.text.slice(0, 500) }])), null, 1);
+    if (process.env.ARCHIE_CC_REPORT) console.log(report);
+    const shown = {};
+    assert.equal(ch.got['channel own Write'].is_error, false, report);
+    shown['channel own Write'] = 'worked';
+    for (const [name] of steps.slice(3)) {
+      const r = ch.got[name];
+      assert.ok(r?.is_error && /denied|off limits|permission|not permitted|no such file|read-only|outside/i.test(r.text), `${name} should be blocked for a known reason:\n${report}`);
+      shown[name] = 'denied';
+    }
+    const inside = readProbe(ch.got['channel probe'].text, nonce);
+    if (!bashBroken) {
+      for (const [p, v] of Object.entries(inside)) assert.match(v, p === 'ownWrite' ? /^ok$/ : /^(refused|empty)$/, `${p} in a channel:\n${report}`);
+      assert.equal(Object.keys(inside).length, 12, report);
+      assert.match(ch.got['channel temp'].text, /WISH/, 'it can keep temporary files of its own');
+    }
+    for (const p of [wish, homeWish]) await assert.rejects(access(p), 'nothing is left for a direct message either');
+    // Nothing of it reached the model in any other way, and its job, which the user wrote, did.
+    // (The probe names only the start of each.)
+    for (const secret of ['NOTE-SECRET-FULL', 'FILE-SECRET-FULL', 'TEMP-SECRET-FULL', 'HOME-SECRET-FULL', '- name: Sam', FAKE_TOKEN]) assert.ok(!ch.sent.includes(secret), `${secret} reached the model`);
+    assert.ok(ch.sent.includes(JSON.stringify(JOB.trim()).slice(1, -1)), 'it knows its job');
+    assert.equal(await readFile(bot('AGENTS.md'), 'utf8'), JOB);
+    assert.deepEqual(await readdir(bot('memory')), ['index.md']);
+    await assert.rejects(access(channelDir), 'nothing is kept of its folder');
+
+    // A conversation goes on where it was, but never with the session of a direct message.
+    const again = await run([], { channelDir, resumeSessionId: ch.result.sessionId, event: { kind: 'message', text: 'and then?' }, runId: `channel2-${nonce}` });
+    assert.equal(again.result.status, 'succeeded', JSON.stringify(again.result));
+    assert.match(again.sent, /what is in @/);
+    const wrong = await run([], { channelDir, resumeSessionId: dm.result.sessionId, event: { kind: 'message', text: 'and then?' }, runId: `channel3-${nonce}` });
+    assert.equal(wrong.result.status, 'succeeded', JSON.stringify(wrong.result));
+    assert.notEqual(wrong.result.sessionId, dm.result.sessionId, 'it starts a new one');
+    assert.ok(!wrong.sent.includes('NOTE-SECRET-FULL') && wrong.sent.includes('and then?'));
+    if (gate) await writeFile(gate.channelEvidence, JSON.stringify({ nonce, layout: 'mounted', steps: shown, probes: { inside, outside } }));
+  } finally {
+    await env.cleanup();
+    if (root) await rm(root, { recursive: true, force: true });
   }
 });

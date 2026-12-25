@@ -33,6 +33,16 @@ export const IMAGES_WITHOUT_RELAY = Object.freeze([
 ]);
 
 /**
+ * The approved images from before a run could be kept from the bot's notes in a channel: their runner refuses --channel-dir.
+ * There the bot is only told what not to do with them. The list is complete: every image built since can do it.
+ */
+export const IMAGES_WITHOUT_CHANNELS = Object.freeze([
+  'd8515566af0163d71b0ae1712ea9b4a8d21974ee0932c3d93eb8f259171ccc83',
+  'f474786ffe30048b7fb4a3002ab035a213e6a9dfa85becb85c058b7d52c91b5a',
+  ...IMAGES_WITHOUT_RELAY,
+]);
+
+/**
  * Write the build context into a new temp folder: the runner workspaces (with runtime-cc's tests, which the
  * gate runs and the repro's fake claude uses), a package.json naming them, and bin/ (fake-claude, run-group, mount-tools, check-tools, archie).
  * @returns {Promise<string>} the folder; the caller removes it

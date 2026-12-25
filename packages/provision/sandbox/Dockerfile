@@ -10,6 +10,7 @@
 # - bin/archie is the command bots suggest shared facts with; see runtime-cc/src/outbox.js.
 # - Runs happen as the unprivileged `archie` user (uid/gid 1001, src/names.js RUN_USER), which owns the
 #   mounted disks' roots; Archil itself runs commands as root unless told otherwise.
+# - /var/lib/archie-channel (src/names.js CHANNEL_ROOT), theirs too, is where a run for a channel works: on no disk.
 # mcpfs (outside tools as folders), from a pinned commit: it has no releases. Two things are ours:
 # - a tool call may take 11 minutes instead of 5 seconds, because it can wait for a person's OK (10 minutes at most). Only
 #   calls: the build stops if the lines aren't there exactly as expected.
@@ -37,7 +38,8 @@ RUN npm install -g @anthropic-ai/claude-code@2.1.346 \
 
 RUN groupadd --gid 1001 archie \
  && useradd --uid 1001 --gid 1001 --no-create-home --home-dir /mnt/archil/home --shell /bin/sh archie \
- && mkdir -p /mnt/archil/home /mnt/archil/user /mnt/archil/bots /mcp
+ && mkdir -p /mnt/archil/home /mnt/archil/user /mnt/archil/bots /mcp \
+ && install -d -o 1001 -g 1001 -m 0700 /var/lib/archie-channel
 
 COPY . /opt/archie
 RUN cd /opt/archie \

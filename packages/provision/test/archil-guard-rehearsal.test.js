@@ -7,7 +7,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { GATE_ALLOWED, GATE_DENIED, GATE_PROBES, OLD_TOOL_HOST, TOOLS_CHECKS } from '../src/index.js';
+import { CHANNEL_DENIED, CHANNEL_PROBES, GATE_ALLOWED, GATE_DENIED, GATE_PROBES, OLD_TOOL_HOST, TOOLS_CHECKS } from '../src/index.js';
 import { REPO_ROOT } from '../src/image.js';
 import { claimRun, planNames, runPlan } from '../scripts/shared-account.mjs';
 import { checkedArgv, uncheckedArgv, MOUNTS_REFUSED } from '../scripts/lib/mount-check.mjs';
@@ -41,6 +41,10 @@ function fakeGuest({ gatePasses = true, toolsPass = true, pausePasses = true, co
     if (cmd === 'node') { ({ nonce } = JSON.parse(env.ARCHIE_CC_GATE)); return { exitCode: gatePasses ? 0 : 1 }; }
     if (cmd === 'cat' && args[0].startsWith('/tmp/archie-gate-')) {
       const pick = (o) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, v[0]]));
+      if (args[0].includes('channel')) {
+        return { stdout: JSON.stringify({ nonce, layout: 'mounted', steps: { 'channel own Write': 'worked', ...Object.fromEntries(CHANNEL_DENIED.map((x) => [x, 'denied'])) },
+          probes: { inside: pick(CHANNEL_PROBES.inside), outside: pick(CHANNEL_PROBES.outside) } }) };
+      }
       return { stdout: JSON.stringify({ nonce, layout: 'mounted',
         steps: { ...Object.fromEntries(GATE_ALLOWED.map((x) => [x, 'worked'])), ...Object.fromEntries(GATE_DENIED.map((x) => [x, 'denied'])) },
         probes: { inside: pick(GATE_PROBES.inside), outside: pick(GATE_PROBES.outside) } }) };

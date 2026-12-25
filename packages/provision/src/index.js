@@ -1,11 +1,11 @@
-export { GUEST, RUN_USER, namesFor, assertId } from './names.js';
+export { CHANNEL_ROOT, GUEST, RUN_USER, namesFor, assertId } from './names.js';
 export { createArchilApi } from './archil.js';
 export { createLocalLocks, createPgLocks } from './locks.js';
 export { createProvisioner, MachineLimitError, OwnershipError, UnresolvedRunError, ImageNotApprovedError, ToolsNotGoneError, DEFAULT_NETWORK, DEFAULT_SANDBOX } from './provisioner.js';
 export { createPgRoom } from './room.js';
 export { createPgStore, createMemoryStore } from './store.js';
-export { buildSandboxImage, writeBuildContext, RUNNER_WORKSPACES, IMAGES_WITHOUT_CONTEXT, IMAGES_WITHOUT_RELAY } from './image.js';
-export { gateVerdict, GATE_ALLOWED, GATE_DENIED, GATE_PROBES, toolsVerdict, TOOLS_CHECKS, AFTER_PAUSE, pauseVerdict, OLD_TOOL_HOST, withOldTool, hasOldTool, HOLDING } from './gate.js';
+export { buildSandboxImage, writeBuildContext, RUNNER_WORKSPACES, IMAGES_WITHOUT_CONTEXT, IMAGES_WITHOUT_RELAY, IMAGES_WITHOUT_CHANNELS } from './image.js';
+export { gateVerdict, channelVerdict, CHANNEL_DENIED, CHANNEL_PROBES, GATE_ALLOWED, GATE_DENIED, GATE_PROBES, toolsVerdict, TOOLS_CHECKS, AFTER_PAUSE, pauseVerdict, OLD_TOOL_HOST, withOldTool, hasOldTool, HOLDING } from './gate.js';
 export { CONTROL_HOSTS, bashAllowedHosts, egressTargets, privateTargets, PRIVATE_NAMES, ARCHIL_ISOLATION, controlApiTarget, archilDisks, run3Verdict, sanitizeOutcome } from './probes.js';
 export { KEY_PLACEHOLDER, networkWithKey, readCheck } from './claude-login.js';
 export { forgetting } from './memory-files.js';

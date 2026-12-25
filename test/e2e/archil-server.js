@@ -17,7 +17,7 @@ import { create, fromBinary, toBinary } from '@bufbuild/protobuf';
 import { ClientFrameSchema, Exit_Status, ServerFrameSchema } from '@archildata/api-types/process';
 import { WebSocketServer } from 'ws';
 import { createFakeArchil } from '@archie/provision/fake';
-import { fileWriteCommand } from '@archie/provision';
+import { CHANNEL_ROOT, fileWriteCommand } from '@archie/provision';
 import { requireSealed } from './sealed.js';
 
 const REPO = fileURLToPath(new URL('../..', import.meta.url));
@@ -94,6 +94,7 @@ export async function startArchil({ base, commandMs = 120_000, happened = () => 
   async function makeSandbox(id, network) {
     const bin = path.join(boxDir(id), 'bin');
     await mkdir(bin, { recursive: true });
+    await mkdir(boxDir(id) + CHANNEL_ROOT, { recursive: true });
     await script(path.join(bin, 'claude'), process.execPath, CLAUDE, path.join(boxDir(id), 'network.json'), control);
     await writeFile(path.join(bin, 'archie-cc-run'), `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(RUNNER)} "$@" --claude ${quote(path.join(bin, 'claude'))} --local-folders\n`);
     await chmod(path.join(bin, 'archie-cc-run'), 0o755);
@@ -251,7 +252,7 @@ export async function startArchil({ base, commandMs = 120_000, happened = () => 
     if (action !== 'start' || (user !== 'archie' && !asRoot) || !['archie-cc-run', 'env'].includes(cmd[0])) { problems.push(`unknown command: ${argv.slice(1, 6).join(' ')}`); return { exitCode: 127 }; }
     const { mounts } = fake.sandboxes.get(sandboxId);
     const local = (word) => {
-      if (word.startsWith('/mcp/')) return boxDir(sandboxId) + word;
+      if (word.startsWith('/mcp/') || word.startsWith(`${CHANNEL_ROOT}/`)) return boxDir(sandboxId) + word;
       const m = /^([A-Z_]+=)?(\/mnt\/archil\/.*)$/s.exec(word);
       if (!m) return word;
       const mount = mounts.find((x) => m[2] === x.path || m[2].startsWith(`${x.path}/`));

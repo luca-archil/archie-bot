@@ -8,6 +8,9 @@ export const GUEST = Object.freeze({
   bots: '/mnt/archil/bots',
 });
 
+/** Where a run works whose answer others can read (runtime-cc's --channel-dir): a folder per bot, on no disk, created by sandbox/Dockerfile. */
+export const CHANNEL_ROOT = '/var/lib/archie-channel';
+
 /** The unprivileged account `archie-cc-run` runs as inside the sandbox (created by sandbox/Dockerfile). */
 export const RUN_USER = Object.freeze({ name: 'archie', uid: 1001, gid: 1001 });
 
