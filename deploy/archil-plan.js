@@ -39,13 +39,15 @@ export function toolsPeopleProblem(env) {
   const allowed = new Set(peopleOf(env.ARCHIE_ALLOWED_PEOPLE).filter((p) => PERSON.test(p)));
   return !tools.every((p) => PERSON.test(p) && allowed.has(p)) || new Set(tools).size !== tools.length;
 }
-// The sandbox images that passed the hard gate. The first is the newest (gate run 1bd55db72de43caf, on main 2f08e1d;
-// notes/plan/gate-2f08e1d5-1bd5.md) and the first that keeps a bot's notes, files and profile closed while it works in a channel;
-// the second (gate run 7c858cc2b75b5e16) also passed the clean-up before the relay; the third (gate run 67ecd746a417b3d9) is the
-// first that can take the tool relay; the older ones (gate runs 876f8088a99a32ed and d0e4e7847a3fe671, security run 2)
-// stay so that settings for a rollback are still accepted. Bots run on one of these only, and both image variables must be the
-// same one; another image needs a new gate run and a reviewed line here.
+// The sandbox images that passed the hard gate. The first is the newest (gate run c670d591f7d5196a, on main df6864b;
+// notes/plan/gate-df6864b2-c670.md) and the first whose bots can open the files people send; the second (gate run 1bd55db72de43caf)
+// is the first that keeps a bot's notes, files and profile closed while it works in a channel; the third (gate run 7c858cc2b75b5e16)
+// also passed the clean-up before the relay; the fourth (gate run 67ecd746a417b3d9) is the first that can take the tool relay; the
+// older ones (gate runs 876f8088a99a32ed and d0e4e7847a3fe671, security run 2) stay so that settings for a rollback are still
+// accepted. Bots run on one of these only, and both image variables must be the same one; another image needs a new gate run and a
+// reviewed line here.
 export const GATE_PASSED_IMAGE_IDS = Object.freeze([
+  'a419d009a4b10a7df46f3803f1a9c5bf2d7f6ad9d08a7f77feafd979ab24f31e',
   'a9e76d8557c3162e106fc0a89baaa1d33d49ea00187c13497403a11ae3dc62c3',
   'd8515566af0163d71b0ae1712ea9b4a8d21974ee0932c3d93eb8f259171ccc83',
   'f474786ffe30048b7fb4a3002ab035a213e6a9dfa85becb85c058b7d52c91b5a',
