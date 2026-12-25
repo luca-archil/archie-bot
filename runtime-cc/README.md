@@ -24,7 +24,7 @@ code: `runClaudeCode({ botDir, userDir, homeDir, event, resumeSessionId, limits,
    thread or `--resume <id>` for a follow-up, plus `--max-turns`, `--permission-mode dontAsk`,
    `--settings <runner-built settings>`, `--setting-sources ""` (no user, project or local settings),
    `--strict-mcp-config`, `--disable-slash-commands`, `--add-dir <profile>` and `--append-system-prompt` with archie's rules, `AGENTS.md`, `memory/index.md`
-   and `profile/index.md` (20 KB each at most). cwd is the bot's disk; HOME is the home disk, where Claude Code
+   and `profile/index.md` (`AGENTS.md` whole, as long as its owner can save it; the other two 20 KB each at most). cwd is the bot's disk; HOME is the home disk, where Claude Code
    keeps its login. Nothing else from the runner's environment is passed on except `PATH`, locale and `TERM`.
    **Only the runner configures Claude Code:** project settings, `.mcp.json`, skills and commands on the
    bot-writable disk aren't loaded. Neither is `~/.claude/settings.json` on the home disk, whose sandbox

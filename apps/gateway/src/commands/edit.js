@@ -7,7 +7,7 @@ const HELP = `/archie edit <bot> <${FIELDS.join('|')}> "<new text>"`;
 const WHY = {
   too_long: 'That is too long.',
   bad_name: 'That name can\'t be used: it has to be plain letters, numbers and spaces, not start with archie, and differ from your other bots\' names.',
-  bad_value: 'That can\'t be used. A greeting is one line of text; instructions can\'t be empty (a personality or greeting is cleared with "" or "none"). Emoji made of several, like 👩‍💻, and invisible characters from copied text don\'t work.',
+  bad_value: 'That can\'t be used. A greeting is one line of text; instructions can\'t be empty (a personality or greeting is cleared with "" or "none"). Some emoji, like 👩‍💻, and invisible characters from copied text don\'t work.',
 };
 
 /** @type {import('@archie/core').Command} */

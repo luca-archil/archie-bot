@@ -568,6 +568,19 @@ async function openTools(server, answers = {}) {
 const docs = { name: 'docs', url: 'https://docs.example/mcp', auth: 'key', state: 'ready', bots: ['notes'] };
 const failed = { status: 500, body: { error: 'failed' } };
 
+test('a bot renamed while its tools are listed is listed under its new name, and the switch still means that bot', async () => {
+  const { page, answers, find } = await openTools({ tools: [structuredClone(docs)] });
+  const named = (displayName) => () => { const s = stateOf('Sam'); s.body.bots = [{ ...s.body.bots[0], name: 'notes', displayName }]; return s; };
+  for (const name of ['Nora', 'Otto']) {
+    answers.state = named(name);
+    page.clock();
+    await settle();
+    assert.match(textOf(find((e) => e.className === 'pick')), new RegExp(name));
+    assert.equal(find((e) => e.type === 'checkbox').value, 'notes');
+  }
+  assert.doesNotMatch(textOf(page.$('tool-list')), /Nora/);
+});
+
 test('a tool that could not be turned off is not called off, also when the clock looks at the same moment', async () => {
   for (const [overlap, saved] of [[false, false], [true, false], [false, true], [true, true]]) {
     const server = { tools: [structuredClone(docs)] };
@@ -897,6 +910,7 @@ test('one list says everything a bot may do, for its owner and for others, and c
 
   const off = await look({}, {});
   assert.deepEqual(off.read().map((x) => x.what), [...YOU, ...OTHERS], 'what is off is listed too');
+  assert.deepEqual(off.read().filter((x) => x.state === 'Off' && /^(When|By|It reads)/.test(x.about)).map((x) => x.what), [], 'what is off isn’t told as if it were on');
   assert.deepEqual(off.on(), ['Answer you in Discord servers'], 'its own Discord app answers its owner; everything else starts off');
 
   const own = 'Answer you in Discord servers';
@@ -1123,7 +1137,7 @@ test('a bot joins in on its own only after the owner presses for it, and the car
   openSettings(page);
   const all = (el) => (typeof el === 'string' ? [] : [el, ...el.children.flatMap(all)]);
   const button = (text) => all(page.$('bot-parts')).find((el) => el.textContent === text);
-  assert.match(textOf(page.$('bot-parts')), /would read the channel’s last 20 messages[^]*at most 60 a day[^]*Message Content Intent/);
+  assert.match(textOf(page.$('bot-parts')), /would read the channel’s last 20 messages[^]*at most 60 times a day[^]*Message Content Intent/);
   await button('Let it join in on its own').onclick();
   await settle();
   openApps(page);
@@ -1381,7 +1395,7 @@ test('a card says why its bot has been quiet, when its owner asks', async () => 
   answer.body.lookedAt = until;
   await press('Look again');
   assert.doesNotMatch(shown(), /no finished look|joined in on/);
-  for (const text of [/sign-in expired on/, /usage limit until about/, /own Slack app has stopped working/, /looks for this hour/, /looks for the day/, /leaves that channel alone until/, /replies to others for this hour/, /replies to others for the day/, /Somebody on Discord/,
+  for (const text of [/sign-in expired on/, /usage limit until about/, /own Slack app has stopped working/, /read along as often as it may this hour/, /read along as often as they may in a day/, /leaves that channel alone until/, /replies to others for this hour/, /replies to others for the day/, /Somebody on Discord/,
     /chose to say nothing/, /Joined in\./, /plan was at its limit/, /repeated its own instructions/, /Answered somebody/]) assert.match(shown(), text);
   assert.doesNotMatch(shown(), /undefined|Invalid/);
   answer = { body: { ...calm, apps: [] } };
@@ -1406,7 +1420,7 @@ test('how chatty a bot is and how much others can talk to it are chosen on the c
     const picks = () => levels(page);
     const options = (pick) => pick.children.map((o) => [o.value, o.textContent]);
     assert.deepEqual(picks().map((p) => p.value), ['normal'], 'only for what is on');
-    for (const [value, text] of options(picks()[0])) { const l = JOIN_LEVELS[value]; assert.ok(text.endsWith(` ${l.perBotHour} looks/hour, ${l.perOwnerDay}/day`), text); }
+    for (const [value, text] of options(picks()[0])) { const l = JOIN_LEVELS[value]; assert.ok(text.endsWith(`: ${l.perBotHour} times an hour, ${l.perOwnerDay} a day`), text); }
     assert.deepEqual(options(picks()[0]).map(([value]) => value), Object.keys(JOIN_LEVELS));
     picks()[0].value = 'chatty';
     await picks()[0].onchange();
@@ -1433,7 +1447,9 @@ test('how chatty a bot is and how much others can talk to it are chosen on the c
     openSettings(others);
     const [guests, ...more] = levels(others);
     assert.deepEqual([guests.value, more.length, options(guests).map(([value]) => value)], ['normal', 0, Object.keys(GUEST_LEVELS)]);
-    for (const [value, text] of options(guests)) { const l = GUEST_LEVELS[value]; assert.ok(text.endsWith(`: ${l.perPerson} replies per person in ${l.perPersonMinutes} minutes, ${l.perBotHour} an hour, ${l.perOwnerDay} a day`), text); }
+    for (const [value, text] of options(guests)) { const l = GUEST_LEVELS[value]; assert.ok(text.endsWith(`: ${l.perBotHour} an hour, ${l.perOwnerDay} a day`), text); }
+    const { less, normal, more: most } = GUEST_LEVELS;
+    assert.ok(textOf(others.$('bot-parts')).includes(`One person gets up to ${less.perPerson} (Less), ${normal.perPerson} (Normal) or ${most.perPerson} (More) in ${normal.perPersonMinutes} minutes.`), 'and what one person gets');
   }
 });
 
@@ -1463,7 +1479,7 @@ test('a bot gets its own Slack app from a filled-in link and two tokens, and goe
   await find((el) => el.onsubmit && all(el).includes(bot)).onsubmit({ preventDefault() {} });
   await settle();
   assert.deepEqual([bot.value, token.value], ['', '']);
-  assert.match(textOf(page.$('bot-apps')), /Its own Slack app: Owl\./);
+  assert.match(textOf(page.$('bot-apps')), /It is called Owl there\./);
   openSettings(page);
   assert.match(textOf(page.$('bot-parts')), /only in direct messages[^]*Everyone in the channel could then read its answers[^]*channels:history or groups:history in Slack, it would also read what others wrote/);
   await button('Let it answer you in channels').onclick();
@@ -1833,6 +1849,14 @@ test('where a key can end up is in sight above Connect, not folded away', async 
   const form = html.slice(html.indexOf('id="tool-form"'), html.indexOf('<button>Connect</button>'));
   const inSight = form.replace(/<details[^]*?<\/details>/g, '');
   for (const text of [/may get your key or sign-in/, /added to everything any of your bots sends to that exact site/, /could send it back to them/, /can try to steer them/]) assert.match(inSight, text);
+});
+
+test('the delete page calls a bot what the rest of the page calls it', async () => {
+  const page = await open({ state: () => { const s = stateOf('Sam'); s.body.bots = [{ id: 'b1', name: 'notes', displayName: 'Nora', job: 'x', ready: true }, { id: 'b2', name: 'news', job: 'x', ready: true }]; return s; } });
+  await settle();
+  page.$('to-delete').onclick();
+  await settle();
+  assert.match(page.$('delete-bots').textContent, /^Nora and news: their jobs/);
 });
 
 test('the message for a text that is too long says how long each one may be', async () => {
