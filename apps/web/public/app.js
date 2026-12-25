@@ -27,8 +27,8 @@ const PROBLEMS = {
   bad_key: "That doesn't look like an Anthropic API key. It starts with sk-ant-api.",
   bad_name: 'That name can’t be used. A bot name is lowercase letters, numbers and dashes. A shown name is plain letters, numbers and spaces, not starting with archie, and not like another of your bots’ names.',
   bad_job: 'Describe the job in up to 4,000 characters.',
-  too_long: 'One of the texts is too long: a name is up to 40 characters, a greeting 300, a personality 1,000 and instructions 4,000.',
-  bad_value: 'That can’t be used. A name or greeting is one line, and instructions can’t be empty.',
+  too_long: 'One of the texts is too long: a name is up to 40 characters, a greeting 500, and a personality or job 4,000.',
+  bad_value: 'One of the texts can’t be used. The job can’t be empty and a greeting is one line. Emoji made of several, like 👩‍💻, and invisible characters from copied text don’t work: take those out.',
   too_many_uploads: 'That’s a lot of pictures. Try again in a few minutes.',
   bad_image: 'That isn’t a picture archie can use. Send a PNG or JPEG, at most 1 MB.',
   image_too_big: 'That picture is too big: at most 1 MB, and not larger than about 4000 by 4000 pixels.',
@@ -1341,8 +1341,8 @@ function botMemoryBox(card, b, forgotAll) {
     if (more) add(box, 'p', 'job', 'There is more here than this page can show.');
     // Also without any notes: its conversations go with it, and there can be more of those than their list shows.
     const all = add(box, 'button', 'quiet small', 'Forget everything', { onclick: () => {
+      const sure = box.insertBefore(Object.assign(document.createElement('p'), { className: 'job', tabIndex: -1, textContent: `Delete everything ${name} has written down, and everything it remembers of its latest conversations? This can’t be undone. ` }), all); // where it was asked, not below the Close button
       all.remove();
-      const sure = add(box, 'p', 'job', `Delete everything ${name} has written down, and everything it remembers of its latest conversations? This can’t be undone. `, { tabIndex: -1 });
       add(sure, 'button', 'small', 'Yes, forget everything', { onclick: () => forget({ all: true }) });
       add(sure, 'button', 'quiet small', 'Keep it', { onclick: () => { draw({ files, lines, more }); [...box.children].find((el) => el.textContent === 'Forget everything').focus(); } });
       sure.focus(); // the question, not its button: a key held down would answer it

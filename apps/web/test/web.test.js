@@ -513,7 +513,9 @@ test('other sites and people without a session get nowhere', async (t) => {
     assert.equal((await w.post(p, body)).status, 401, p);
   }
   assert.equal((await w.post('/api/bots', { name: 'x', job: 'y' }, { ...me, type: 'text/plain' })).status, 400);
-  assert.equal((await w.post('/api/bots', { name: 'x', job: 'y'.repeat(20_000) }, me)).status, 400);
+  assert.equal((await w.post('/api/bots/memory', { id: 'y'.repeat(20_000) }, me)).status, 400);
+  // A bot's texts may take more room, but not without end.
+  for (const path of ['/api/bots', '/api/bots/persona']) assert.equal((await w.post(path, { name: 'x', bot: 'x', job: 'y'.repeat(33_000) }, me)).status, 400);
   assert.equal((await w.post('/api/constructor', {}, me)).status, 404);
   assert.equal((await fetch(`${w.origin}/api/state`)).status, 401);
   assert.equal((await fetch(`${w.origin}/../src/main.js`)).status, 404);
@@ -1116,6 +1118,7 @@ test('bots: a new one can start with a personality, checked as in its settings, 
   const texts = () => [...w.archil.disks.values()].map((d) => d.files?.get('AGENTS.md')).filter(Boolean).map(String);
   const saved = async (name) => (await w.state(me)).bots.find((b) => b.name === name)?.personality;
   assert.equal(await make({ name: 'a', job: 'x', personality: 'y'.repeat(4001) }), 'too_long');
+  assert.equal(await make({ name: 'a', job: '猫'.repeat(4000), personality: '猫'.repeat(4001) }), 'too_long', 'also in a script whose letters take more room');
   assert.equal(await make({ name: 'a', job: 'x', personality: 'a\u200bb' }), 'bad_value');
   assert.equal(await make({ name: 'a', job: 'x', personality: ['Dry.'] }), 'bad_value');
   assert.equal(await saved('a'), undefined, 'nothing is made then');
@@ -1387,6 +1390,7 @@ test('bots: the page changes a persona, checks every field, and rewrites AGENTS.
   assert.equal(await edit({ displayName: 'B' }), 'bad_name', 'like another of its owner\'s bots');
   assert.equal(await edit({ instructions: '   ' }), 'bad_value');
   assert.equal(await edit({ greeting: 5 }), 'bad_value');
+  assert.equal(await edit({ personality: '猫'.repeat(4000), greeting: '猫'.repeat(501), instructions: '猫'.repeat(4000) }), 'too_long', 'texts as long as they may be fit in one request in any script: only the greeting is refused');
   assert.equal(await edit({ displayName: 'Fox' }, 'nope'), 'no_such_bot');
   assert.equal(agents(), '# a\n\nKeep lists.\n', 'nothing was written for what was refused');
   assert.equal(await edit({ displayName: 'Fox', personality: 'Dry.', greeting: 'Hi!', instructions: 'Keep my lists.' }), 'ok');

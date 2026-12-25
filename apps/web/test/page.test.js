@@ -1713,6 +1713,9 @@ test('forgetting something hands the focus to what comes next, never to its butt
   await press('Keep it');
   assert.equal(focused().trim(), 'Forget everything');
   await press('Forget everything');
+  const around = (el) => el.children.some((c) => c === document.activeElement) ? el.children : el.children.map(around).find(Boolean);
+  const asked = around(page.$('bot-parts'));
+  assert.ok(asked.indexOf(document.activeElement) < asked.findIndex((c) => c.textContent === 'Close'), 'asked where the button was, not below Close');
   await press('Yes, forget everything');
   assert.match(focused(), /remembers/, 'nothing left: the title');
   await press('Close');
@@ -1751,4 +1754,12 @@ test('where a key can end up is in sight above Connect, not folded away', async 
   const form = html.slice(html.indexOf('id="tool-form"'), html.indexOf('<button>Connect</button>'));
   const inSight = form.replace(/<details[^]*?<\/details>/g, '');
   for (const text of [/may get your key or sign-in/, /added to everything any of your bots sends to that exact site/, /could send it back to them/, /can try to steer them/]) assert.match(inSight, text);
+});
+
+test('the message for a text that is too long says how long each one may be', async () => {
+  const { JOB_MAX, PERSONA_LIMITS } = await import('@archie/core');
+  const said = /too_long: '([^']+)'/.exec(script)[1];
+  const n = (x) => x.toLocaleString('en-US');
+  assert.equal(PERSONA_LIMITS.personality, JOB_MAX);
+  assert.equal(said, `One of the texts is too long: a name is up to ${PERSONA_LIMITS.displayName} characters, a greeting ${PERSONA_LIMITS.greeting}, and a personality or job ${n(JOB_MAX)}.`);
 });
