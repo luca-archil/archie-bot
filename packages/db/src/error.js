@@ -46,6 +46,7 @@ const summaries = new Map(Object.entries({
 const errorNames = new Set(['Error', 'TypeError', 'RangeError', 'AbortError', 'TimeoutError', 'AggregateError']);
 // Only names from our schema are logged, including common constraints and indexes.
 const schema = new Map(Object.entries({
+  asked_changes: 'pkey bot_id_user_id_fkey run_id_key run_id_user_id_fkey status_check',
   background_run_days: 'pkey bot_id_fkey enqueued_check started_check',
   bot_connections: 'pkey bot_id_user_id_fkey connection_id_user_id_fkey',
   bot_discord_apps: 'pkey app_id_check app_id_key app_name_check bot_id_fkey bot_user_id_check bot_user_key status_check sync_note_check user_id_fkey',

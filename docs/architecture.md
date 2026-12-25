@@ -147,6 +147,17 @@ The worker hard-kills at the wall-clock limit too, records the run and usage, an
 6. Memory update step: the agent writes new facts to `memory/` (bot) and `profile/` (user disk), then the sandbox
    pauses.
 
+### Wakes by asking
+
+The owner can ask a bot for a schedule, a task or a watch, for a list, or to cancel one (`apps/worker/src/asked-wakes.js`).
+The bot reads channels, files and web pages too, so its own part ends with the line `[wakes]`: its owner seems to want this.
+A second Claude call, with no tools, is given what the owner wrote in that message, their own messages in that conversation in
+the last hour and, only in a direct message, what is set now, never the bot's words or anything it read, and writes the changes as JSON. archie checks all of them
+and puts the exact changes on record (`asked_changes_propose`), which the database takes only for a running run that the owner's
+message started. Nothing is saved yet: the owner gets a card with every change in full in their own direct message with archie
+(`apps/worker/src/steps/wake-cards.js`), and only their Allow on that card, within an hour, does what is on record: all of it at
+once, or nothing (`asked_changes_press`, which only the gateway may call). The card then says what was saved. A list needs no card.
+
 ### Watches (cheap, no wake unless something changed)
 
 A watch is `{source, check, interval}`: an MCP tool call (e.g. `/mcp/gmail/tools/search --query 'from:boss'`),

@@ -427,3 +427,16 @@ test('ready is asked after the sandbox woke, right before the words go in: no by
   assert.ok(order.length > 2 && order.at(-1) === 'ready', 'after everything that waits');
   assert.equal((await w.ask()).ok, true, 'and nothing is left behind');
 });
+
+test('a question of archie\'s own: its instructions instead of the bot\'s, its input as it is, and no tool whatever the bot has', async () => {
+  const w = await setup();
+  const out = await w.ask({ bot: { ...BOT, tools: ['web_search', 'linear'] }, plan: { system: 'Write JSON.', input: { message: 'every day @ 9' } }, grants: { mint: () => assert.fail('no grant for it') } });
+  assert.deepEqual(out, { ok: true, reply: 'hi there' });
+  const [argv] = w.seen;
+  assert.equal(argv[argv.indexOf('--system-prompt') + 1], 'Write JSON.');
+  assert.ok(!w.given[0].includes('@'));
+  assert.deepEqual(JSON.parse(w.given[0]), { message: 'every day @ 9' });
+  const same = guestArgv({ bot: BOT, joining: true, ownKey: true });
+  assert.deepEqual(argv.slice(4), same.with(same.indexOf('--system-prompt') + 1, 'Write JSON.'), 'the same call without tools as for joining in');
+  assert.ok(!argv.join(' ').includes('Dry humour'));
+});

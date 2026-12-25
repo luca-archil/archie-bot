@@ -824,10 +824,11 @@ export function createProvisioner({
      * grants: for linear among the tools, while the relay is on: mint(connectionId) gives this answer's grant or null, revoke() ends it, waited() says how long the
      * owner has been asked for, ms. That time doesn't count, up to GUEST_ASKS_CAP_MS. Without grants, or without a connected Linear, it answers without it.
      * chat instead of earlier and message: nobody asked, and the reason is 'quiet' when the bot has nothing to add.
+     * plan instead of all of that: { system, input }, a question of archie's own with its own instructions (apps/worker/src/asked-wakes.js). Never any tool, and no bot's words.
      * @returns {Promise<{ ok: true, reply: string } | { ok: false, reason: string, detail?: string }>}
      */
-    guestReply: (userId, botId, { id, bot, remembered, earlier, message, chat, claim, ready, signal, grants, clockEveryMs = 5000, maxMs = !chat && bot.tools?.length ? GUEST_TOOLS_MAX_MS : GUEST_MAX_MS }) => locks.run(userId, async (lease) => {
-      const asks = !chat && !!grants && !!bot.tools?.includes('linear');
+    guestReply: (userId, botId, { id, bot = {}, remembered, earlier, message, chat, plan, claim, ready, signal, grants, clockEveryMs = 5000, maxMs = !chat && bot.tools?.length ? GUEST_TOOLS_MAX_MS : GUEST_MAX_MS }) => locks.run(userId, async (lease) => {
+      const asks = !chat && !plan && !!grants && !!bot.tools?.includes('linear');
       const longest = asks ? GUEST_ASKS_CAP_MS : maxMs;
       let clock = null;
       try {
@@ -880,10 +881,10 @@ export function createProvisioner({
         const has = { ...bot, tools: bot.tools?.filter((t) => (linear ? t === 'linear' : t !== 'linear')) };
         // private: said with the help of Linear. One that can search isn't given those words: a search would carry them out of the channel.
         const [older, before] = [remembered, earlier].map((said) => said?.flatMap(({ private: hidden, ...e }) => (!hidden || !has.tools?.includes('web_search') ? [e] : e.text ? [{ from: e.from, text: e.text }] : [])));
-        const { stdout, exitCode } = await launch(guestArgv({ bot: has, joining: !!chat, ownKey }), { input: guestInput({ remembered: older, earlier: before, message, chat, linear }), ready });
+        const { stdout, exitCode } = await launch(guestArgv({ bot: has, joining: !!chat, system: plan?.system, ownKey }), { input: guestInput({ remembered: older, earlier: before, message, chat, plan: plan?.input, linear }), ready });
         const out = readGuest({ stdout, exitCode });
         if (chat && out.ok && staysQuiet(out.reply)) return { ok: false, reason: 'quiet' };
-        return out.ok && copiesInstructions(out.reply, bot) ? { ok: false, reason: 'copies_instructions' } : out;
+        return out.ok && !plan && copiesInstructions(out.reply, bot) ? { ok: false, reason: 'copies_instructions' } : out;
       } finally {
         clock?.stop();
         if (asks) await grants.revoke().catch(() => {}); // the relay asks whether the message is still being answered every time, so it ends with that even so

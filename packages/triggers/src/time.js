@@ -73,3 +73,19 @@ export function localDay(timezone, now) {
   day.setUTCDate(day.getUTCDate() + 1);
   return { date, reset: resolveWall(day.getTime(), clock) };
 }
+
+/** A time zone's own name for it, or null when there is none like it. Only names (America/Los_Angeles, UTC): an offset doesn't know about summer time. */
+export function zoneOf(name) {
+  if (typeof name !== 'string' || !/^[a-z]+(?:[/_+-][a-z0-9]+)*$/i.test(name.trim())) return null;
+  try { return new Intl.DateTimeFormat('en-US', { timeZone: name.trim() }).resolvedOptions().timeZone; } catch { return null; }
+}
+
+/** The moment a clock in that time zone shows this day and time (2027-01-15T09:00), or null when that is no date. */
+export function momentOf(local, timezone) {
+  const at = typeof local === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d$/.test(local) ? Date.parse(`${local}Z`) : NaN;
+  if (!Number.isFinite(at) || new Date(at).toISOString().slice(0, 16) !== local) return null;
+  return new Date(resolveWall(at, formatter(timezone)));
+}
+
+/** What a clock there shows at that moment: 2027-01-15T09:00. */
+export const clockAt = (moment, timezone) => new Date(wall(+moment, formatter(timezone))).toISOString().slice(0, 16);

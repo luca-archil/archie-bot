@@ -1,0 +1,29 @@
+// The card that asks a bot's owner before something they asked for in chat is set or cancelled (apps/worker/src/asked-wakes.js), and what it
+// says once it is over. The gateway answers the press and the worker sends and closes the card, so both write it from here.
+export const CARD_MAX = 1800; // the whole card, with the buttons on the same message: within both Slack's and Discord's limit
+
+const ACTION = /^wake:(ok|no):([0-9a-f-]{36})$/;
+/** Characters that could mention, format, hide or reorder are written as a \u escape, so that what is shown is what is saved. */
+const clear = (s) => String(s).replace(/[`<>@\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Co}\p{Cn}]/gu, (c) => `\\u{${c.codePointAt(0).toString(16)}}`).replaceAll('](', ']\\u{28}');
+/** One change as a line of the card, whole. */
+export const cardLine = (what, words) => `${what}: ${clear(words)}`;
+const block = (says) => `\`\`\`\n${says}\n\`\`\``;
+
+/** @param {{ id: string, bot?: string, says: string }} o @returns {{ text: string, buttons: object[] }|null}   null: too long to show whole */
+export function askedCard({ id, bot, says }) {
+  const text = `${clear(bot ?? 'One of your bots')} understood that you want this:\n${block(says)}\nNothing is saved unless you press Allow.`;
+  return text.length > CARD_MAX ? null : { text, buttons: [{ action: `wake:ok:${id}`, label: 'Allow', style: 'primary' }, { action: `wake:no:${id}`, label: 'Decline' }] };
+}
+
+/** @returns {{ id: string, yes: boolean }|null} */
+export function askedPress(action) {
+  const [, what, id] = ACTION.exec(action) ?? [];
+  return id ? { id, yes: what === 'ok' } : null;
+}
+
+/** What the card says once it is over. */
+export function askedCardOver({ status, says, bot }) {
+  if (status === 'done') return `Done, ${clear(bot ?? 'your bot')} has saved it:\n${block(says)}`;
+  return { declined: 'Declined. Nothing has changed.', expired: 'It ran out of time. Nothing has changed. Ask again if you still want it.',
+    stale: 'What this was about has changed since, so nothing was done. Ask again if you still want it.' }[status] ?? 'That request is over. Nothing has changed.';
+}

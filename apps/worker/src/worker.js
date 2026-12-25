@@ -11,6 +11,7 @@ import { botIdentity, previewText, reactionNote, REACTIONS, takeReactions } from
 import { ImageNotApprovedError, MachineLimitError, UnresolvedRunError } from '@archie/provision';
 import { Refused } from '@archie/web';
 import { createConnectLink, isInvited } from '@archie/web/access';
+import { createAskedWakes, previewWithoutWakes, takeWakes, wakesNote } from './asked-wakes.js';
 import { createCleanTools } from './clean-tools.js';
 import { createGuests } from './guests.js';
 import { createJoins } from './joins.js';
@@ -105,6 +106,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
   const others = { rows, provisioner, surfaceOf, invited: (userId) => isInvited(db, userId, allowed), LEASE, log };
   const talk = createTalk({ rows });
   const [guests, joins] = [createGuests({ ...others, talk, grants }), createJoins({ ...others, talk })];
+  const askedWakes = createAskedWakes({ rows, provisioner, log });
   const busy = new Set();
   let running = false;
   let timer = null;
@@ -238,7 +240,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     let nextAt = 0;
     let maybe = null; // the last edit Slack gave no clear answer to: { text, err }
     const show = (text) => {
-      const preview = previewText(text); // a reaction line isn't shown, nor half of one
+      const preview = previewText(previewWithoutWakes(text)); // a reaction line or [wakes] isn't shown, nor half of one
       if (!preview) return;
       wanted = surface.parts(preview)[0];
       editing ??= (async () => {
@@ -334,7 +336,9 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     // now, for this run only, and never stored; if it can't be read (no scope yet), the bot answers without it.
     // Not even read for a sandbox image that can't take it.
     const context = asked && surface.recent && provisioner.takesContext && run.event?.kind === 'message' && typeof run.event.text === 'string' ? await aside(() => surface.recent(to, claim)) : null;
-    const said = reactable ? { ...run.event, text: `${run.event.text}${reactionNote()}` } : run.event;
+    // Its owner wrote to it: then it may say that they ask for a schedule, a task or a watch. Nobody else's message gets here, nor does a wake of its own.
+    const mayAsk = !!(asked && !run.trigger_id && run.event?.kind === 'message' && typeof run.event.text === 'string');
+    const said = reactable || mayAsk ? { ...run.event, text: `${run.event.text}${reactable ? reactionNote() : ''}${mayAsk ? wakesNote() : ''}` } : run.event;
     // And what was said with the bot there lately: every message starts from that, a new conversation too. In one that goes on, only what its session doesn't have.
     const place = placeOf(to);
     const remembers = asked && provisioner.takesContext && run.event?.kind === 'message' && place;
@@ -407,11 +411,14 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     const limited = result?.status !== 'succeeded' && !!result?.limitHit;
     const short = signedOut ? 'Your Claude login expired.' : limited ? 'Your Claude plan reached its usage limit.' : null;
     // [react: name] lines at the start of the reply: reacted to if the run worked, and never part of what is posted.
-    const taken = short ? { names: [], text: '' } : takeReactions(result?.reply);
+    const wakes = takeWakes(result?.reply);
+    const taken = short ? { names: [], text: '' } : takeReactions(wakes.text);
     if (reactable && result?.status === 'succeeded') {
       for (const name of taken.names) await aside(() => surface.react(to.react, name, claim).catch((err) => { log('reaction not added', { run: run.id, ...dbError(err) }); throw err; }));
     }
-    const words = taken.text || (reactable && result?.status === 'succeeded' && taken.names.length ? taken.names.map((n) => REACTIONS[n]).join(' ') : '');
+    // What was set or cancelled is archie's to say, under the bot's words.
+    const changed = mayAsk && wakes.asked && result?.status === 'succeeded' ? await askedWakes.handle(run, claim, async () => surface.fence?.()) : '';
+    const words = [taken.text, changed].filter(Boolean).join('\n\n') || (reactable && result?.status === 'succeeded' && taken.names.length ? taken.names.map((n) => REACTIONS[n]).join(' ') : '');
     const undelivered = short ? (asked ? await tell(short) : null) : await tell(words || SAY.failed);
     // A session that led to an unexplained error may be what's broken. The next message starts a new one.
     const keep = result && result.reason !== 'error' ? result.sessionId ?? null : null;
