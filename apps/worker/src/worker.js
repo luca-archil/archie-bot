@@ -266,7 +266,9 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     }
     const key = asked ? [to.surface, to.via ? `${to.via}#${to.gen}` : to.workspaceId, to.channelId, to.threadId, run.user_id] : [null, null, null, null, run.user_id];
     const THREAD = 'threads.surface = $1 AND threads.workspace_id = $2 AND threads.channel_id = $3 AND threads.thread_id = $4 AND threads.user_id = $5';
-    const [thread] = await rows(`SELECT session_id FROM threads WHERE ${THREAD} AND bot_id = $6`, [...key, run.bot_id]);
+    const era = await talk.era(run.bot_id); // before anything is read for it
+    // Its session, unless its owner had the bot forget something since that one began (session_forgot, packages/db/src/talk.js).
+    const [thread] = await rows(`SELECT session_id FROM threads WHERE ${THREAD} AND bot_id = $6 AND session_forgot IS NOT DISTINCT FROM $7::timestamptz`, [...key, run.bot_id, era]);
 
     // One message that shows what the bot is saying, at most one edit at a time, and the reply in the end.
     let shown = null;
@@ -376,7 +378,6 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     };
     // The message that started the run can be reacted to, where the surface can.
     const reactable = !!(asked && to.react && surface.react && run.event?.kind === 'message' && typeof run.event.text === 'string');
-    const era = await talk.era(run.bot_id); // before anything is read for it
     // Where the bot was mentioned in a channel or thread, what was said there before (surfaces with recent(): Slack). Read
     // now, for this run only, and never stored; if it can't be read (no scope yet), the bot answers without it.
     // Not even read for a sandbox image that can't take it.
@@ -567,7 +568,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
         UPDATE runs SET status = $7, error = $8, finished_at = now(), lease_until = NULL
         WHERE id = $9 AND claim_id = $10 AND status = 'running' AND lease_until > now()
           AND EXISTS (SELECT 1 FROM owner) RETURNING id, user_id, bot_id, started_at),
-      t AS (UPDATE threads SET session_id = $6, updated_at = now() FROM mine WHERE ${THREAD} AND threads.bot_id = mine.bot_id),
+      t AS (UPDATE threads SET session_id = $6, session_forgot = $21::timestamptz, updated_at = now() FROM mine WHERE ${THREAD} AND threads.bot_id = mine.bot_id),
       since AS (${botSince('(SELECT bot_id FROM mine)', '$21')}),
       k AS (INSERT INTO talk (user_id, bot_id, place, thread, said, answer, tools) SELECT user_id, bot_id, $17, $18, $19, $20, since.tooled
           FROM mine JOIN since ON since.id = mine.bot_id WHERE $17::text IS NOT NULL AND $20::text <> ''),

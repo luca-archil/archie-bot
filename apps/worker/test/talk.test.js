@@ -99,15 +99,12 @@ test('the page gets the owner\'s own exchanges, of all others only where and whe
   await remove(PRIVATE, ids.dm);
   assert.deepEqual(await seen(), [none, none, mine, morning]);
   assert.notEqual(await w.talk.era(w.botId), era, 'an answer begun before that is not kept');
+  const marked = await w.talk.era(w.botId);
+  await remove(PRIVATE, ids.dm);
+  assert.equal(await w.talk.era(w.botId), marked, 'one that is gone already changes nothing');
   await remove(HERE, null);
   assert.deepEqual(await seen(), [morning], 'a whole channel, with what others said');
-  for (const o of [w, other]) await db.query("INSERT INTO threads (surface, workspace_id, channel_id, thread_id, user_id, bot_id, session_id) VALUES ('discord', '', 'c1', $1, $2, $3, gen_random_uuid())", [o.botId, o.userId, o.botId]);
-  const sessions = async () => (await db.query('SELECT session_id AS s FROM threads WHERE bot_id = ANY($1) ORDER BY bot_id = $2 DESC', [[w.botId, other.botId], w.botId])).rows.map((r) => !!r.s);
-  await web.query('SELECT bot_sessions_end($1, $2)', [other.userId, w.botId]);
-  assert.deepEqual(await sessions(), [true, true]);
-  await web.query('SELECT bot_sessions_end($1, $2)', [w.userId, w.botId]);
-  assert.deepEqual(await sessions(), [false, true]);
-  for (const service of ['gateway', 'worker']) for (const call of ['bot_talk_list($1, $2)', "bot_talk_remove($1, $2, 'private', NULL)", 'bot_sessions_end($1, $2)']) {
+  for (const service of ['gateway', 'worker']) for (const call of ['bot_talk_list($1, $2)', "bot_talk_remove($1, $2, 'private', NULL)"]) {
     await assert.rejects(asService(db, service).query(`SELECT ${call}`, [w.userId, w.botId]), /permission denied/, `${service}: ${call}`);
   }
 });

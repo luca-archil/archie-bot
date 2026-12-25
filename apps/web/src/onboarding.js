@@ -399,10 +399,7 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, relay
       if (!bot) throw new Refused('no_such_bot');
       await needMachine(userId);
       const now = await provisioner.botMemory(userId, bot.id, forget, { claim });
-      if (asked?.all === true) { // and what was said lately (packages/db/src/talk.js)
-        await rows('SELECT bot_talk_forget($1, $2)', [userId, bot.id]);
-        await rows('SELECT bot_sessions_end($1, $2)', [userId, bot.id]);
-      }
+      if (asked?.all === true) await rows('SELECT bot_talk_forget($1, $2)', [userId, bot.id]); // and what was said lately (packages/db/src/talk.js)
       await claim?.(); // that can take a minute: nothing is shown to a session that ended meanwhile. What it had begun to forget stays forgotten.
       return now;
     }),
@@ -419,10 +416,7 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, relay
       await claim?.();
       const bot = typeof botId === 'string' && await one('SELECT id FROM bots WHERE user_id = $1 AND id::text = $2 AND deleted_at IS NULL', [userId, botId]);
       if (!bot) throw new Refused('no_such_bot');
-      if (asked) {
-        await rows('SELECT bot_talk_remove($1, $2, $3, $4)', [userId, bot.id, place, id ?? null]);
-        await rows('SELECT bot_sessions_end($1, $2)', [userId, bot.id]);
-      }
+      if (asked) await rows('SELECT bot_talk_remove($1, $2, $3, $4)', [userId, bot.id, place, id ?? null]);
       const found = await rows('SELECT * FROM bot_talk_list($1, $2)', [userId, bot.id]); // newest first
       const places = new Map();
       for (const { place: at, id: own, said, answer, at: when } of found.slice(0, TALK_SHOWN)) {

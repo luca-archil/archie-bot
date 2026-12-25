@@ -124,7 +124,6 @@ export const RUNTIME_ROUTINES = Object.freeze({
   'bot_talk_forget(uuid, uuid)': ['web'], // migration 0040: deletes, and tells nothing
   'bot_talk_list(uuid, uuid)': ['web'], // migration 0045: the owner's own exchanges, and of others' only where and when
   'bot_talk_remove(uuid, uuid, text, bigint)': ['web'],
-  'bot_sessions_end(uuid, uuid)': ['web'],
   'asked_changes_propose(uuid, uuid, jsonb, text, integer)': ['worker'], // what the owner asked a bot in chat to set or cancel
   'asked_changes_press(uuid, uuid, boolean, text, text, text, text, text)': ['gateway'], // and their Allow, which does it
   'discord_app_mark_broken(uuid, integer)': ['gateway'],
