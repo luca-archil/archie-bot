@@ -22,8 +22,8 @@ async function world({ reply = async () => ({ ok: true, reply: 'hello you' }), i
   const worker = asService(db, 'worker');
   const guests = createGuests({ rows: async (sql, params) => (await worker.query(sql, params)).rows, talk: createTalk({ rows: async (sql, params) => (await worker.query(sql, params)).rows }), surfaceOf: async () => surface, invited, grants, LEASE: "now() + interval '1 minute'", log: (...a) => logged.push(a),
     provisioner: { guestReply: async (...a) => { asked.push(a); return reply(...a); } } });
-  const say = async (text, { guest = 'g1', threadId = 't1', channelId = 'c1', age = '0 seconds', answered } = {}) => (await db.query(`INSERT INTO guest_messages (user_id, bot_id, gen, guests_rev, dedupe_key, guest, reply_to, text, created_at)
-    VALUES ($1, $2, 1, (SELECT guests_rev FROM bot_discord_apps WHERE bot_id = $2), $3, $4, $5, $6, clock_timestamp() - $7::interval) RETURNING id`, [userId, botId, randomUUID(), guest, JSON.stringify({ channelId, threadId, answered }), text, age])).rows[0].id;
+  const say = async (text, { guest = 'g1', threadId = 't1', channelId = 'c1', age = '0 seconds', answered, more } = {}) => (await db.query(`INSERT INTO guest_messages (user_id, bot_id, gen, guests_rev, dedupe_key, guest, reply_to, text, created_at)
+    VALUES ($1, $2, 1, (SELECT guests_rev FROM bot_discord_apps WHERE bot_id = $2), $3, $4, $5, $6, clock_timestamp() - $7::interval) RETURNING id`, [userId, botId, randomUUID(), guest, JSON.stringify({ channelId, threadId, answered, ...more }), text, age])).rows[0].id;
   const made = {};
   const go = async () => { const g = await guests.take(); made.now = g; if (g) await guests.answer(g, { id: g.claim_id, signal: new AbortController().signal, check: async () => {} }); return g; };
   const status = async (id) => (await db.query('SELECT status FROM guest_messages WHERE id = $1', [id])).rows[0]?.status;
@@ -44,6 +44,29 @@ test('one answer, from the bot\'s own texts and what was said in that conversati
   assert.deepEqual(given.bot, { name: 'scout', displayName: 'Scout', personality: 'dry', greeting: null, job: 'x', tools: [] }); // nothing is on by itself
   assert.deepEqual([given.earlier, given.message], [[{ from: 'person 1', text: 'first', answer: 'hello you' }], { from: 'person 2', text: 'second' }]);
   assert.equal(await w.status(id), 'done');
+});
+
+test('a reply to an answer goes on with the conversation that answer was in, somebody else\'s or the owner\'s', async () => {
+  const w = await world();
+  const at = (messageId) => ({ more: { react: { channelId: 'c1', messageId } } });
+  const follows = (messageId, threadId) => ({ threadId, more: { ...at(messageId).more, follows: true } });
+  const thread = async (id) => (await db.query("SELECT reply_to->>'threadId' AS t, reply_to ? 'follows' AS f FROM guest_messages WHERE id = $1", [id])).rows[0];
+  await w.say('one', { threadId: 'm1', ...at('m1') });
+  await w.go();
+  await w.say('two', follows('m2', 'm1'));
+  await w.go();
+  const third = await w.say('three', follows('m3', 'm2'));
+  await w.go();
+  assert.deepEqual(w.asked.at(-1)[2].earlier.map((e) => e.text), ['one', 'two']);
+  assert.deepEqual(await thread(third), { t: 'm1', f: false });
+  await db.query("INSERT INTO runs (user_id, bot_id, trigger_kind, event, reply_to, status) VALUES ($1, $2, 'message', '{}', $3, 'succeeded')", [w.userId, w.botId, JSON.stringify({ channelId: 'c1', threadId: 'm8', react: { channelId: 'c1', messageId: 'm9' } })]);
+  const other = await world(); // the same ids with another bot are not it
+  const strange = await other.say('x', follows('m10', 'm9'));
+  await other.go();
+  assert.deepEqual(await thread(strange), { t: 'm9', f: false });
+  const owners = await w.say('to the owner\'s', follows('m10', 'm9'));
+  await w.go();
+  assert.deepEqual(await thread(owners), { t: 'm8', f: false });
 });
 
 test('what the owner lets others use goes with the question; switched off meanwhile, the answer isn\'t sent', async () => {

@@ -58,6 +58,11 @@ export function createRouter({ db, surfaces, origin, botsOn, allowed = () => fal
   /** What somebody who can't use archie now is told, whatever they wrote; null for everyone else. */
   const refusal = async (m) => (!botsOn ? CLOSED : !await allowed(m) ? invitedOnly(m) : null);
 
+  /** m.threadId is a message of theirs that a bot answered: the conversation that one was in. Not found (it was somebody else's, or nobody's): one that begins there. */
+  const conversationOf = async (m, user) => (await rows(`SELECT reply_to->>'threadId' AS id FROM runs WHERE user_id = $1 AND trigger_kind = 'message'
+      AND reply_to->>'surface' = $2 AND reply_to->>'workspaceId' = $3 AND reply_to->>'channelId' = $4 AND reply_to->>'via' IS NOT DISTINCT FROM $5 AND reply_to->'react'->>'messageId' = $6
+    ORDER BY created_at DESC LIMIT 1`, [user.id, m.surface, m.workspaceId, m.channelId, m.via ?? null, m.threadId]))[0]?.id ?? m.threadId;
+
   async function message(m) {
     if (await seen(m)) return {};
     const surface = surfaces[m.via ?? m.surface]; // via: a bot's own app, which answers
@@ -98,6 +103,7 @@ export function createRouter({ db, surfaces, origin, botsOn, allowed = () => fal
     // Naming a bot that is still being set up is not "no name": it must not go to a different bot.
     const unfinished = !m.botId && !named && m.private !== true ? all.find((b) => !b.ready && b.name === word.replace(/^@/, '').replace(/[:,]$/, '').toLowerCase()) : null;
     if (unfinished) return say(`${unfinished.name} isn't ready yet. Give it a minute, or finish making it with /archie new.`);
+    if (m.follows) m = { ...m, threadId: await conversationOf(m, user) };
     let bot = named;
     if (m.botId) bot = ready.find((b) => b.id === m.botId); // its own app: no name needed
     if (!bot && !m.botId) {
@@ -137,7 +143,7 @@ export function createRouter({ db, surfaces, origin, botsOn, allowed = () => fal
              session_id = CASE WHEN threads.bot_id = excluded.bot_id THEN threads.session_id END)
          SELECT (SELECT count(*)::int FROM run) AS runs FROM event`,
         [user.id, bot.id, JSON.stringify({ kind: 'message', text }),
-          JSON.stringify({ surface: m.surface, workspaceId: m.workspaceId, channelId: m.channelId, threadId: m.threadId, externalUserId: m.externalUserId, ...(m.private === true ? { private: true } : {}), ...(m.react ? { react: m.react } : {}), ...(m.via ? { via: m.via, botId: m.botId, gen: m.gen, userId: m.userId } : {}) }), m.dedupeKey, MAX_QUEUED,
+          JSON.stringify({ surface: m.surface, workspaceId: m.workspaceId, channelId: m.channelId, threadId: m.threadId, externalUserId: m.externalUserId, ...(m.private === true ? { private: true } : {}), ...(m.react ? { react: m.react } : {}), ...(m.answers ? { answers: m.answers } : {}), ...(m.via ? { via: m.via, botId: m.botId, gen: m.gen, userId: m.userId } : {}) }), m.dedupeKey, MAX_QUEUED,
           m.surface, here(m), m.channelId, m.threadId])).rows;
     });
     if (!made.length || made[0].runs) return {}; // another delivery decided, or it is queued

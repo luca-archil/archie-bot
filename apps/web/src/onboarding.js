@@ -340,6 +340,13 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, relay
       await writeAgents(userId, bot.id, claim);
     }),
 
+    /** Write a bot's AGENTS.md again from what is saved now. By its id, not its name. Throws Refused: no_such_bot. */
+    syncBot: (userId, botId, { claim } = {}) => only(userId, 'edit', async () => {
+      await claim?.();
+      if (!await one('SELECT 1 FROM bots WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL AND ready_at IS NOT NULL', [botId, userId])) throw new Refused('no_such_bot');
+      await writeAgents(userId, botId, claim);
+    }),
+
     /** What others may use through a bot, while they may talk to it: one of GUEST_TOOLS, on or off. By the bot's id, not its name: a page from before a bot was replaced
      * says nothing about the new one. claim: asked in the same transaction, so nothing is switched for somebody who has just signed out. Throws Refused: no_such_bot, no_such_permission,
      * tool_not_connected (a tool of the owner's own, which has to be connected to this bot, with the relay on; turning it off always works). */
