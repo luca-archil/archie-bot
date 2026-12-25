@@ -168,19 +168,22 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
    * as: the bot it's from, shown as "archie · name" with Slack's APP label once the install has chat:write.customize;
    * until then, and without as, archie. If Slack refuses a customized post for exactly that scope, nothing was posted:
    * customization is off from then on, and after the caller's check the message goes out as archie.
+   * only: { user }, the one person who sees it, if it is for nobody else. Without a user in it Slack is not asked: it never becomes a post for all.
    */
-  async function send(channel, thread, text, o, blocks, as) {
+  async function send(channel, thread, text, o, blocks, as, only) {
     if (own && !as) as = await own.face?.().catch(() => null); // without its picture it is still said
-    const body = { channel, text: escape(text), unfurl_links: false, unfurl_media: false, ...(thread ? { thread_ts: thread } : {}), ...(blocks ? { blocks } : {}) };
+    if (only && !only.user) throw new Error('slack: a whisper needs the person it is for');
+    const method = only ? 'chat.postEphemeral' : 'chat.postMessage';
+    const body = { channel, text: escape(text), ...(only ? { user: only.user } : { unfurl_links: false, unfurl_media: false }), ...(thread ? { thread_ts: thread } : {}), ...(blocks ? { blocks } : {}) };
     // An own app is the bot already. Slack lets nobody set an app's picture for its owner, so the bot's goes with each message.
-    if (own ? !as?.avatarUrl || !await canCustomize(o) : !as?.name || !await canCustomize(o)) return call('chat.postMessage', body, o);
+    if (own ? !as?.avatarUrl || !await canCustomize(o) : !as?.name || !await canCustomize(o)) return call(method, body, o);
     try {
-      return await call('chat.postMessage', { ...body, ...(own ? {} : { username: senderName(as) }), ...(as.avatarUrl ? { icon_url: as.avatarUrl } : ICON.test(as.icon ?? '') ? { icon_emoji: `:${as.icon}:` } : {}) }, o);
+      return await call(method, { ...body, ...(own ? {} : { username: senderName(as) }), ...(as.avatarUrl ? { icon_url: as.avatarUrl } : ICON.test(as.icon ?? '') ? { icon_emoji: `:${as.icon}:` } : {}) }, o);
     } catch (error) {
       if (!(error.refused && error.needed === 'chat:write.customize')) throw error;
       customize = false;
       await o?.check?.();
-      return call('chat.postMessage', body, o);
+      return call(method, body, o);
     }
   }
 
@@ -675,7 +678,7 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
     },
     /** Only this person sees it, in the thread they wrote in. */
     async whisper({ channelId, threadId, externalUserId }, text, o) {
-      await call('chat.postEphemeral', { channel: channelId, user: externalUserId, text: escape(text), thread_ts: threadId }, o);
+      await send(channelId, threadId, text, o, null, undefined, { user: externalUserId });
     },
     async dm({ externalUserId, as }, text, o) {
       const channelId = await open(externalUserId, o);

@@ -34,7 +34,7 @@ async function world(t, { routed = false } = {}) {
     return k === ownTokenName({ userId: user.id, botId: bot.id, appId: slack.appId, gen: w.gen }) ? packTokens({ botToken: slack.botToken, appToken: socket.appToken }) : null;
   } };
   w.now = Date.now();
-  w.m = manageOwnSlackApps({ db: asService(db, 'gateway'), vault: w.vault, surfaces: w.surfaces, route: routed ? createRouter({ db, surfaces: w.surfaces, allowed: () => true, botsOn: true, origin: 'https://archie.example', log: () => {} }) : async (m) => { w.heard.push(m); return {}; }, log: (...a) => w.logged.push(a),
+  w.m = manageOwnSlackApps({ db: asService(db, 'gateway'), vault: w.vault, surfaces: w.surfaces, origin: 'https://archie.example', route: routed ? createRouter({ db, surfaces: w.surfaces, allowed: () => true, botsOn: true, origin: 'https://archie.example', log: () => {} }) : async (m) => { w.heard.push(m); return {}; }, log: (...a) => w.logged.push(a),
     pollMs: 3_600_000, now: () => w.now, fetch: socket.fetch, live: { trusted: socket.trusted, waitMs: 5 } });
   w.status = async () => (await db.query('SELECT status FROM bot_slack_apps WHERE bot_id = $1', [bot.id])).rows[0];
   t.after(async () => { await w.m.stop(); await socket.stop(); });
@@ -75,6 +75,21 @@ test('own Slack app: an owner who has to sign in gets the link in their own mess
   await until(() => links().length === 2, 'the second link');
   assert.ok(links().every((m) => m.channel.startsWith('D')));
   assert.equal(w.dms.length, 0, 'not through the shared archie');
+});
+
+test('own Slack app: what the gateway says through it comes with the bot\'s picture too, also when only one person sees it', async (t) => {
+  const w = await world(t, { routed: true });
+  const picture = 'ab'.repeat(16);
+  await db.query('UPDATE bots SET avatar_id = $2, avatar_png = $3 WHERE id = $1', [w.bot.id, picture, Buffer.from('png')]);
+  await w.m.tick();
+  await until(() => w.socket.connections() === 1, 'connected');
+  await switchOn(w, true);
+  w.socket.deliver(w.slack.mention(w.me, 'hello'));
+  await until(() => w.slack.messages.length === 2, 'the link, and a word in the channel');
+  const posts = w.slack.calls.filter(([m]) => m.startsWith('chat.post'));
+  assert.deepEqual(posts.map(([m]) => m), ['chat.postMessage', 'chat.postEphemeral']);
+  for (const [, b] of posts) assert.deepEqual([b.icon_url, b.username], [`https://archie.example/avatar/${picture}.png`, undefined]);
+  assert.equal(posts[1][1].user, w.me);
 });
 
 test('own Slack app: a mention in a channel counts only while its owner has channels switched on, for that installation, and only from them', async (t) => {

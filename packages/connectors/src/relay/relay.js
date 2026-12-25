@@ -2,6 +2,7 @@
 // and every message goes through here: who is asking (grants.js), whether it is allowed to be said (protocol.js), then a
 // request of ours to the tool's recorded address with the key from the vault. The bot cannot choose the tool, the address, the
 // session or any header: only the method and its parameters, from a short list.
+import { limitOf } from '../limits.js';
 import { post as defaultPost } from './upstream.js';
 import { readAnswer, readRequest, Refused, withoutKey } from './protocol.js';
 
@@ -60,7 +61,7 @@ export function createRelay({ grants, key, post = defaultPost, approve = refuseC
     const upId = (n += 1);
     const body = JSON.stringify({ jsonrpc: '2.0', ...(message.notification ? {} : { id: upId }), method: message.method, params: message.params });
     const res = await post(c.url, { headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream',
-      ...(k ? { authorization: `Bearer ${k}` } : {}), ...(session?.id ? { 'mcp-session-id': session.id } : {}), ...(session?.id || message.method !== 'initialize' ? { 'mcp-protocol-version': VERSION } : {}) }, body })
+      ...limitOf(c.host)?.headers, ...(k ? { authorization: `Bearer ${k}` } : {}), ...(session?.id ? { 'mcp-session-id': session.id } : {}), ...(session?.id || message.method !== 'initialize' ? { 'mcp-protocol-version': VERSION } : {}) }, body })
       .catch(() => { throw new Refused(-32003, 'The tool did not answer.'); });
     await live(row); // ended while we waited: nothing of the answer is used
     if (res.status === 401 || res.status === 403) throw new Refused(-32002, 'The tool needs the person to sign in again.');
@@ -108,9 +109,9 @@ export function createRelay({ grants, key, post = defaultPost, approve = refuseC
   const schema = (x) => (x && typeof x === 'object' && !Array.isArray(x) && JSON.stringify(x).length <= 16 * 1024 ? x : { type: 'object' }); // too big: no detail
 
   /** Only what the model needs from a tool list. The tool's own labels about itself ("read only", ...) are not passed on: nothing here trusts them. */
-  function tools(result) {
+  function tools(result, limit) {
     if (!Array.isArray(result.tools) || result.tools.length > 500) throw new Refused(-32003, 'The tool answered in a way we do not use.');
-    const out = { tools: result.tools.filter((t) => t && typeof t.name === 'string' && t.name.length <= 128).map((t) => ({
+    const out = { tools: result.tools.filter((t) => t && typeof t.name === 'string' && t.name.length <= 128 && (!limit || limit.calls.includes(t.name))).map((t) => ({
       name: t.name, description: clip(t.description, 2000), inputSchema: schema(t.inputSchema) })) };
     return out;
   }
@@ -138,12 +139,17 @@ export function createRelay({ grants, key, post = defaultPost, approve = refuseC
         // First page only: a cursor from the bot would be an argument we did not choose, sent under the person's key.
         if (Object.keys(m.params).length) throw new Refused(-32602, 'bad params', id);
         const a = await forward(row, { method: 'tools/list', params: {} });
-        return a.error ? { status: 200, json: { jsonrpc: '2.0', id, error: { code: -32003, message: 'The tool could not list its tools.' } } } : reply(tools(a.result));
+        return a.error ? { status: 200, json: { jsonrpc: '2.0', id, error: { code: -32003, message: 'The tool could not list its tools.' } } } : reply(tools(a.result, limitOf(row.connection.host)));
       }
       // tools/call: the name and the arguments, and nothing else, go on, and only if the person said yes to exactly this.
       const { name, arguments: args = {} } = m.params;
       if (Object.keys(m.params).some((k) => !['name', 'arguments'].includes(k)) || typeof name !== 'string' || !name || name.length > 128
         || args === null || typeof args !== 'object' || Array.isArray(args)) throw new Refused(-32602, 'bad params', id);
+      const limit = limitOf(row.connection.host);
+      if (limit && !limit.calls.includes(name)) { // before the person is asked: their yes couldn't allow it either
+        log('relay', { grant: row.grantId, call: 'not_allowed' });
+        return reply({ isError: true, content: [{ type: 'text', text: limit.no }] });
+      }
       const ok = await approve({ userId: row.userId, botId: row.botId, runId: row.runId, guestId: row.guestId, grantId: row.grantId, connection: row.connection, tool: name, args,
         live: async () => !(gone?.() ?? false) && Boolean(await grants.check(token)) });
       if (!ok.ok || typeof ok.tool !== 'string' || !ok.args) {

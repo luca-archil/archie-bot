@@ -84,18 +84,24 @@ archie tells you it may have done only part of the work and does not repeat it. 
 - **personality** and **greeting** can be cleared with `""` or `none`. A greeting is one line.
 - **instructions** can't be empty.
 
+You can also ask the bot itself, in a direct message: "call yourself Captain", "greet people with Ahoy", "talk drier from now on".
+You get a card with the exact words, and nothing is saved before you press **Allow**. Nobody else can do this, and in a channel the bot
+only tells you to ask in a direct message. People see the new name; to pick the bot by name in archie's own chat, still write the one you made it with.
+
 archie says it is changing the bot and messages you when it is done. The bot reads the change from its next run. You can
 also change these on the web page: press **Settings** on the bot's card. On a phone you first see the list of settings: tap one to open it, and **All settings** to go back. **Look and personality** has ready-made personalities,
 greetings and jobs to pick from, or you write your own. Every bot comes with one of archie's own
 drawings as its picture. Under **Change its picture** you pick another, on a background you choose, or a file of yours. archie never replaces one you chose.
 
-A way of talking you want everywhere belongs in **personality**. If you only ask for it in a chat, the bot keeps to it there and
-may note it down, but in channels, with other people and when it joins in it only has what is saved here.
+A way of talking you want everywhere belongs in **personality**. You can also ask the bot for it in a direct message, "talk like a pirate from
+now on": you get a card, and it is saved once you press **Allow**. Until then it may talk that way in that chat, but in channels, with other people and when
+it joins in it only has what is saved here.
 
 On Slack the picture is next to what the bot says, once archie may set it there. A bot's own Discord app gets the
 bot's name and picture when you connect it, and again when you change them here. To stop that, choose **Stop setting its name and picture** under
 **Connections**, in the bot's Discord **App settings**. Apps connected before this was the default stay as they were until you turn it on there.
-If the app already has a picture, only one you choose here replaces it. The icon of a bot's own Slack app is yours to set, in Slack.
+If the app already has a picture, only one you choose here replaces it. A bot's own Slack app shows the picture next to every message too. Only the
+app's own icon, on its profile and in the sidebar, is yours to set, in Slack.
 
 ## 4. Reactions
 
@@ -181,11 +187,15 @@ archie sends a private link as a reply only you can see (a private reply to the 
 (a preset such as Linear, Notion, GitHub, Honeycomb or Exa, or your own MCP server address) and choose which of your bots may use it.
 **Keys are never typed in chat.** They go on that page and are stored sealed.
 
+**GitHub is read-only.** Your bots can look up and search issues and pull requests there, and nothing else, even if your token allows more. Reading a pull request includes its code changes. Make a
+fine-grained personal access token with read-only access to Issues and Pull requests, for only the repositories you want. GitHub is offered only once
+your operator has turned approvals on. Other people can't have your bots use it for them; what a bot says in a channel can be read by everyone there.
+
 A tool whose key can't be read back fails only that tool: your other tools and
 bots keep working, and the bot tells you it needs you.
 
 **Approve a tool call.** This works once your operator has turned approvals on. From then on archie asks you before
-**every** call a bot makes with a tool, look-ups included, and there is no "always allow". Only Linear works that way for
+**every** call a bot makes with a tool, look-ups included, and there is no "always allow". Only Linear and GitHub work that way for
 now: your other tools stay connected but are off, and the bot says so. Until approvals are on, bots use tools without
 asking, so connect them with read-only keys.
 
@@ -294,7 +304,8 @@ messages and, once you allow it, in channels where you mention it. Anybody else 
 3. On **Basic Information**, under **App-Level Tokens**, generate one with the scope `connections:write` and copy it
    (`xapp-`).
 4. Paste both on that page, never into a chat, and press **Save tokens**.
-5. If you like, give the app a picture under **Basic Information**, **Display Information**. Slack doesn't let archie set it.
+5. Its messages show the bot's picture from archie by themselves. The app's icon, on its profile and in the sidebar, Slack doesn't let archie
+   set: if you like, add one under **Basic Information**, **Display Information**.
 6. Send the bot a direct message in Slack.
 
 **Channels (off until you turn it on).** It takes two steps, one on archie's page and one in Slack:
