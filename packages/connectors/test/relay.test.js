@@ -1086,7 +1086,7 @@ test('Notion: what isn\'t a page of Notion\'s, people, connected apps and fields
     ...[undefined, null, 7, [PAGE_ID], '', 'memory', 'self', 'notion://docs/notion-flavored-markdown-spec', 'https://archil.slack.com/archives/C1/p1', `https://docs.google.com/document/d/${bare}`,
       `https://notion.so.evil.dev/${bare}`, `https://evil.dev/notion.so/${bare}`, `https://x@evil.dev/${bare}`, `https://notion.so@evil.dev/${bare}`, `http://www.notion.so/${bare}`, `https://someone.notion.site/${bare}`,
       `https://www.notion.so/?u=${bare}`, 'https://www.notion.so/login', ` ${PAGE_ID}`, `${PAGE_ID}\n`, `${PAGE_ID} memory`, `slack://${PAGE_ID}`].map((id) => ['notion-fetch', { id }]),
-    ['notion-fetch', { id: PAGE_ID, source: 'slack' }], ['notion-fetch', { id: PAGE_ID, include_discussions: true }], ['notion-fetch', { id: PAGE_ID, include_transcript: true }], ['notion-fetch', { id: PAGE_ID, include_transcript: 'true' }],
+    ['notion-fetch', { id: PAGE_ID, source: 'slack' }], ['notion-fetch', { id: PAGE_ID, include_discussions: true }], ['notion-fetch', { id: PAGE_ID, include_transcript: true }], ['notion-fetch', { id: PAGE_ID, include_transcript: 'true' }], ['notion-fetch', { id: PAGE_ID, include_file_urls: true }],
     // A plain search covers connected apps on a connection an admin set up; only an exact filter keeps it in Notion.
     ...[undefined, null, {}, { title_only: false }, { created_date_range: {} }, { created_date_range: null }, { created_date_range: { end_date: '2026-01-01' } }, { created_date_range: { start_date: '' } }, { created_date_range: { start_date: ['2000-01-01'] } }]
       .map((filters) => ['notion-search', { query: 'plans', filters }]),
