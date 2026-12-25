@@ -142,13 +142,14 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
     /** May they connect tools? Someone who may not any more can still turn off and disconnect what they have. */
     open,
 
-    /** For the page and for /archie: no key, no vault entry. */
+    /** For the page and for /archie: no key, no vault entry. off: connected, but no bot can use it while tools go through the relay (as in forSandbox). */
     async list(userId) {
-      const { rows } = await db.query(`SELECT c.name, c.url, c.auth, c.status,
+      const { rows } = await db.query(`SELECT c.name, c.url, c.host, c.auth, c.status,
           coalesce((SELECT json_agg(b.name ORDER BY b.name) FROM bot_connections bc JOIN bots b ON b.id = bc.bot_id AND b.deleted_at IS NULL WHERE bc.connection_id = c.id), '[]') AS bots
         FROM connections c WHERE c.user_id = $1 AND c.provider LIKE 'mcp:%' ORDER BY c.name`, [userId]);
       return rows.map((r) => ({ name: r.name, url: r.url, auth: r.auth, bots: r.bots,
-        state: { active: 'ready', error: r.auth === 'sign_in' ? 'sign_in_again' : 'failed', revoked: 'removing' }[r.status] }));
+        state: { active: 'ready', error: r.auth === 'sign_in' ? 'sign_in_again' : 'failed', revoked: 'removing' }[r.status],
+        ...(relay && !(relay.url && (relay.hosts ?? RELAY_HOSTS).includes(r.host)) && { off: true }) }));
     },
 
     /**

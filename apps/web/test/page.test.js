@@ -796,6 +796,11 @@ test('one list says everything a bot may do, for its owner and for others, and c
     [{}, {}, { guestTools: ['web_search', 'linear'] }, [own]], // waits for others to talk to it
     [{ guests: true }, {}, { guestTools: ['web_search'] }, [own, 'Talk to it on Discord', 'Get answers with web search']],
     [{ guests: true }, {}, { guestTools: ['linear'] }, [own, 'Talk to it on Discord', 'Get answers with Linear']],
+    [{ guests: true }, {}, { guestTools: ['web_search', 'linear'] }, [own, 'Talk to it on Discord', 'Get answers with Linear']], // Linear goes instead of the web
+    [{ guests: true }, {}, { guestTools: ['web_search', 'linear'], guestToolsConnected: undefined }, [own, 'Talk to it on Discord', 'Get answers with web search']], // no Linear to use
+    [everything, {}, { guestTools: ['web_search'], discordApp: { ...app(everything), status: 'broken' } }, []],
+    [undefined, {}, { guestTools: ['web_search'], slackApp: { ...app({ channels: true, ...everything }), status: 'broken' } }, []],
+    [everything, {}, { guestTools: ['web_search'], discordApp: { ...app(everything), status: 'broken' }, slackApp: app({ channels: true, guests: true }) }, ['Answer you in Slack channels', 'Talk to it on Slack', 'Get answers with web search']],
   ]) assert.deepEqual((await look(discord, slack, more)).on(), on, JSON.stringify([discord, slack, more]));
 
   const shared = await look();
@@ -803,7 +808,19 @@ test('one list says everything a bot may do, for its owner and for others, and c
   const tooled = await look({}, {}, {}, [{ name: 'notion', url: 'https://x.test', auth: 'key', state: 'ready', bots: ['owl'] }, { name: 'github', url: 'https://y.test', auth: 'key', state: 'ready', bots: ['cat'] }]);
   const row = tooled.read().find((x) => x.what === 'Use tools you connected');
   assert.equal(row.state, 'On');
-  assert.match(row.about, /^notion\. /, 'only the tools this bot has');
+  assert.match(row.about, /^notion, /, 'only the tools this bot has');
+  const again = await look({}, {}, {}, [{ name: 'notion', url: 'https://x.test', auth: 'sign_in', state: 'sign_in_again', bots: ['owl'] }]);
+  assert.deepEqual([again.on(), again.read().find((x) => x.what === 'Use tools you connected').state], [[own], 'Not now'], 'a sign-in that is over');
+  for (const [tool, says] of [[{ state: 'ready', off: true }, /can’t be used for now/], [{ state: 'removing' }, /is being removed/]]) {
+    const r = (await look({}, {}, {}, [{ name: 'notion', url: 'https://x.test', auth: 'key', bots: ['owl'], ...tool }])).read().find((x) => x.what === 'Use tools you connected');
+    assert.equal(r.state, 'Not now');
+    assert.match(r.about, says);
+  }
+
+  const broken = await look(undefined, undefined, { guestTools: ['web_search'], discordApp: { ...app({ guests: true }), status: 'broken' } });
+  assert.deepEqual(broken.read().filter((x) => x.state === 'Not now').map((x) => x.what), [own, 'Talk to it on Discord', 'Get answers with web search'], 'allowed, so not off: it is back once the app works');
+  assert.match(broken.read()[0].about, /new token/);
+  assert.match(broken.page.$('bot-parts').children.map(textOf).join(' '), /people may get those out of it/, 'no promise that others learn nothing');
 
   const { page, read } = await look({ guests: true }, {});
   const inSight = () => page.$('bot-parts').children.find((el) => !el.hidden).children[0].textContent;
@@ -811,6 +828,9 @@ test('one list says everything a bot may do, for its owner and for others, and c
     read().find((x) => x.what === what).change.onclick();
     assert.equal(inSight(), part, `Change: ${what}`);
   }
+  const quiet = await look({}, {});
+  quiet.read().find((x) => x.what === 'Get answers with web search').change.onclick();
+  assert.equal(quiet.page.$('bot-parts').children.find((el) => !el.hidden).children[0].textContent, 'Discord', 'where others are let in first');
 });
 
 test('reading other channels has one switch in the bot\'s settings, off at first', async () => {

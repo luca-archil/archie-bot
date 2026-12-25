@@ -88,7 +88,7 @@ bot's name and picture when you connect it, and again when you change them here.
 If the app already has a picture, only one you choose here replaces it. The icon of a bot's own Slack app is yours to set, in Slack.
 
 **Everything a bot may do, in one list.** In a bot's **Settings**, **Everything in one list** shows what it may do for you and what other people can do with it, each with **On** or **Off**.
-**Change** opens the place where you switch it. Everything for other people starts off. A switch that waits for another one that is off counts as off in this list.
+**Change** opens the place where you switch it. Everything for other people starts off. A switch that waits for another one that is off counts as off in this list. **Not now** means you allowed it, but it can't work at the moment, for example because the bot's own app needs a new token; the line says why.
 
 ## 4. Reactions
 

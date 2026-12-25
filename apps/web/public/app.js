@@ -926,53 +926,73 @@ function readChannelsBox(card, b) {
 const SERVICE = { discord: 'Discord', slack: 'Slack' };
 let tellTools = () => {}; // brings the tools in that list up to date: they are looked up apart from the bot
 /**
- * Everything a bot may do, for its owner and for others, in one list. It only tells: each switch stays in its own part, and goTo opens that. What is on here
- * is what works: a switch that waits for another one that is off counts as off.
+ * Everything a bot may do, for its owner and for others, in one list. It only tells: each switch stays in its own part, and goTo opens that. On is what works.
+ * What waits for a switch that is off counts as off. What is allowed but can't work at the moment is "Not now", with the reason: it is back on once that is over.
  */
 function mayBox(card, b, goTo) {
   const make = (tag, className, textContent = '') => Object.assign(document.createElement(tag), { className, textContent });
+  const tell = (el, on, stuck) => Object.assign(el, { className: on && !stuck ? 'state on' : 'state', textContent: !on ? 'Off' : stuck ? 'Not now' : 'On' });
   const listOf = (title, brief) => {
     const ul = make('ul', 'may');
     panel(card, title, undefined, brief).append(ul);
-    return (what, on, text, to) => {
+    /** stuck: why it can't work now, though it is allowed. to: opens where it is changed, or put right. */
+    return (what, on, text, to, stuck = '') => {
       const li = make('li', '');
       const head = make('div', 'panel-head');
-      head.append(make('strong', '', what), make('span', on ? 'state on' : 'state', on ? 'On' : 'Off'));
-      const about = make('p', 'job', text);
-      li.append(head, about);
-      if (to) li.append(Object.assign(make('button', 'change', 'Change'), { ariaLabel: `Change: ${what}`, onclick: to }));
+      head.append(make('strong', '', what), tell(make('span', ''), on, stuck));
+      const about = make('p', 'job', on && stuck ? stuck : text);
+      li.append(head, about, Object.assign(make('button', 'change', 'Change'), { ariaLabel: `Change: ${what}`, onclick: to }));
       ul.append(li);
       return { state: head.lastChild, about };
     };
   };
   const { discordApp, slackApp } = b;
   const channels = !!slackApp?.permissions?.channels;
+  const apps = [['discord', discordApp, true], ['slack', slackApp, channels]].filter(([, a]) => a);
+  const down = (a) => (a.status === 'ok' ? '' : 'Its own app has stopped working. Give it a new token under Connections.');
+  const appRow = (add, service, a, what, on, text) => add(what, on, text, on && down(a) ? toConnection('apps') : () => goTo(service), down(a));
   const talk = othersCanTalk(b);
+  const talksNow = apps.some(([, a, open]) => open && !down(a) && a.permissions?.guests);
+
   const you = listOf('For you', 'Without a switch, it answers you in direct messages and when you mention the shared archie in a channel, searches the web, and works with its own notes and files. It asks you before it saves a schedule or a setting you ask it for.');
-  if (discordApp) you('Answer you in Discord servers', true, 'When you mention its own app there. Everyone in that channel can read the answer.', toConnection('apps'));
-  if (slackApp) you('Answer you in Slack channels', channels, 'When you mention its own app there. Everyone in that channel can read the answer.', () => goTo('slack'));
+  const mention = 'When you mention its own app there. Everyone in that channel can read the answer.';
+  if (discordApp) you('Answer you in Discord servers', true, mention, toConnection('apps'), down(discordApp));
+  if (slackApp) appRow(you, 'slack', slackApp, 'Answer you in Slack channels', channels, mention);
   you('Read other channels', b.readChannels, `When asked, and only channels that whoever asks can see themselves${talk ? '. This counts for others too' : ''}.`, () => goTo('channels'));
   const row = you('Use tools you connected', false, '', toConnection('tools'));
   tellTools = () => {
-    const names = tools?.list?.filter((t) => t.bots.includes(b.name)).map((t) => t.name) ?? [];
-    Object.assign(row.state, { className: names.length ? 'state on' : 'state', textContent: names.length ? 'On' : 'Off', hidden: !tools?.list });
-    row.about.textContent = !tools ? 'Looking them up…' : tools.failed ? 'Couldn’t look them up.' : names.length ? `${all(names)}. It has these in channels too.` : 'None yet.';
+    const its = tools?.list?.filter((t) => t.bots.includes(b.name)) ?? [];
+    const named = (fits) => its.filter(fits).map((t) => t.name);
+    const works = named((t) => t.state === 'ready' && !t.off);
+    const off = named((t) => t.state === 'ready' && t.off);
+    const again = named((t) => !['ready', 'removing'].includes(t.state));
+    const going = named((t) => t.state === 'removing');
+    tell(row.state, its.length, !works.length).hidden = !tools?.list;
+    row.about.textContent = !tools ? 'Looking them up…' : tools.failed ? 'Couldn’t look them up.' : !its.length ? 'None yet.' : [
+      works.length && `${all(works)}, in channels too.`,
+      off.length && `${all(off)} can’t be used for now: archie doesn’t support ${off.length > 1 ? 'them' : 'it'} yet where it asks you before each call.`,
+      again.length && `${all(again)} can’t be used until you connect ${again.length > 1 ? 'them' : 'it'} again.`,
+      going.length && `${all(going)} ${going.length > 1 ? 'are' : 'is'} being removed.`].filter(Boolean).join(' ');
   };
   tellTools();
 
-  const others = listOf('For other people', 'They never get your files, its notes or what it knows about you.');
-  const apps = [['discord', discordApp, true], ['slack', slackApp, channels]].filter(([, a]) => a);
+  const others = listOf('For other people', 'It can’t open your files, its notes or what archie remembers about you for them. It does know its own personality, greeting and instructions, and people may get those out of it, so keep private things out of them. What you allow it to look up for them can end up in its answer.');
   if (!apps.length) others('Talk to it', false, 'It has no app of its own. Through the shared archie, people only reach their own bots.', toConnection('apps'));
   for (const [service, a, open] of apps) {
     for (const [permission, what, text] of [['guests', `Talk to it on ${SERVICE[service]}`, 'By mentioning it. They only get a reply.'], ['joins', `Hear from it unasked on ${SERVICE[service]}`, 'It reads along in channels it is in and joins in on its own.']]) {
       const on = open && !!a.permissions?.[permission];
-      others(what, on, on ? `${text} ${LEVELS[permission][1].find(([level]) => level === (a.levels?.[permission] ?? 'normal'))[1]}.` : text, () => goTo(service));
+      appRow(others, service, a, what, on, on ? `${text} ${LEVELS[permission][1].find(([level]) => level === (a.levels?.[permission] ?? 'normal'))[1]}.` : text);
     }
   }
+  const linear = b.guestTools?.includes('linear') && b.guestToolsConnected?.includes('linear');
   for (const t of GUEST_TOOLS) {
-    const on = talk && !!b.guestTools?.includes(t.name);
-    if (t.connected && !on && !b.guestToolsConnected?.includes(t.name)) continue;
-    others(`Get answers with ${t.title.replace('Web', 'web')}`, on, talk ? t.brief[+on] : 'Only counts once others can talk to it.', talk && (() => goTo('tools')));
+    const allowed = !!b.guestTools?.includes(t.name);
+    const there = !t.connected || b.guestToolsConnected?.includes(t.name);
+    if (!allowed && !there) continue;
+    const stuck = !there ? `It can’t reach your ${t.title}. Connect it again under Connections.` : !talksNow ? 'Nobody else can talk to it until its own app works again.'
+      : t.name === 'web_search' && linear ? 'With Linear on for others, it doesn’t search the web for them.' : '';
+    others(`Get answers with ${t.title.replace('Web', 'web')}`, talk && allowed, talk ? t.brief[+allowed] : 'Let others talk to it first.',
+      talk ? (there ? () => goTo('tools') : toConnection('tools')) : apps.length ? () => goTo(apps[0][0]) : toConnection('apps'), stuck);
   }
 }
 /** What came of a look at a conversation (joins) or of a message from somebody else (guests), by the words of packages/db/src/quiet.js. */

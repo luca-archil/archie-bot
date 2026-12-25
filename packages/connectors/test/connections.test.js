@@ -493,4 +493,6 @@ test('at the relay a sandbox gets its address, never a key or a tool\'s own; onl
   const none = await at({ url: null });
   assert.deepEqual([none.rules, Object.values(none.bots).flat()], [[], []]);
   assert.ok(['keyed', 'linear'].every((n) => JSON.stringify(none.failed).includes(n)));
+  const offIn = async (relay) => (await createConnections({ db: w.db, vault: {}, relay }).list(w.sam.id)).filter((x) => x.off).map((x) => x.name);
+  assert.deepEqual([await offIn(null), await offIn({ url: 'https://archie.test/relay/v1' }), await offIn({ url: null })], [[], ['keyed'], ['keyed', 'linear']], 'and the page is told the same');
 });
