@@ -2,6 +2,102 @@
 // changes on record, and only for a run that the owner's own message started. Nothing of it is done before the owner presses Allow on the card in
 // their direct message: that press, which the gateway passes on, does all of it at once, from what is on record.
 // Its migration is built from this text, and a test keeps them equal.
+// Settings go first, through the routines the owner's page uses, for the installation (gen) the card was about. One that isn't any more as it was when
+// the card was written, an app that was replaced, or a switch that can't be turned on undoes those done before it, and nothing else is done.
+const SETTINGS = `    IF came = 'done' THEN
+      BEGIN
+        FOR c IN SELECT * FROM jsonb_array_elements(a.changes->'settings') LOOP
+          was := NULL; n := 0;
+          IF c->>'app' = 'slack' THEN
+            SELECT to_jsonb(s)->>(c->>'name') INTO was FROM bot_slack_apps s WHERE s.bot_id = a.bot_id AND s.user_id = a.user_id AND s.version = (c->>'gen')::int FOR UPDATE;
+          ELSIF c->>'app' = 'discord' THEN
+            SELECT to_jsonb(s)->>(c->>'name') INTO was FROM bot_discord_apps s WHERE s.bot_id = a.bot_id AND s.user_id = a.user_id AND s.version = (c->>'gen')::int FOR UPDATE;
+          ELSIF c->>'name' IN ('personality', 'instructions') THEN
+            SELECT CASE c->>'name' WHEN 'personality' THEN b.personality ELSE b.job END INTO was FROM bots b WHERE b.id = a.bot_id FOR UPDATE;
+          ELSE
+            SELECT CASE c->>'name' WHEN 'read_channels' THEN b.read_channels WHEN 'web_search' THEN 'web_search' = ANY (b.guest_tools) END::text INTO was FROM bots b WHERE b.id = a.bot_id FOR UPDATE;
+          END IF;
+          IF was IS NOT DISTINCT FROM c->>'was' THEN
+            CASE concat_ws(' ', c->>'app', c->>'name')
+              WHEN 'slack channels' THEN n := slack_app_channels(a.user_id, a.bot_id, (c->>'gen')::int, (c->>'to')::boolean);
+              WHEN 'slack guests' THEN n := slack_app_guests(a.user_id, a.bot_id, (c->>'gen')::int, (c->>'to')::boolean);
+              WHEN 'slack joins' THEN n := slack_app_joins(a.user_id, a.bot_id, (c->>'gen')::int, (c->>'to')::boolean);
+              WHEN 'slack guests_level' THEN n := slack_app_level(a.user_id, a.bot_id, (c->>'gen')::int, 'guests', c->>'to');
+              WHEN 'slack joins_level' THEN n := slack_app_level(a.user_id, a.bot_id, (c->>'gen')::int, 'joins', c->>'to');
+              WHEN 'discord guests' THEN n := discord_app_guests(a.user_id, a.bot_id, (c->>'gen')::int, (c->>'to')::boolean);
+              WHEN 'discord joins' THEN n := discord_app_joins(a.user_id, a.bot_id, (c->>'gen')::int, (c->>'to')::boolean);
+              WHEN 'discord guests_level' THEN n := discord_app_level(a.user_id, a.bot_id, (c->>'gen')::int, 'guests', c->>'to');
+              WHEN 'discord joins_level' THEN n := discord_app_level(a.user_id, a.bot_id, (c->>'gen')::int, 'joins', c->>'to');
+              WHEN 'read_channels' THEN UPDATE bots SET read_channels = (c->>'to')::boolean WHERE id = a.bot_id; n := 1;
+              WHEN 'web_search' THEN UPDATE bots SET guest_tools_rev = guest_tools_rev + ('web_search' = ANY (guest_tools) AND NOT (c->>'to')::boolean)::int,
+                guest_tools = array_remove(guest_tools, 'web_search') || CASE WHEN (c->>'to')::boolean THEN ARRAY['web_search'] ELSE '{}' END WHERE id = a.bot_id; n := 1;
+              WHEN 'personality' THEN UPDATE bots SET personality = c->>'to' WHERE id = a.bot_id; n := 1;
+              WHEN 'instructions' THEN UPDATE bots SET job = c->>'to' WHERE id = a.bot_id; n := 1;
+            END CASE;
+            -- Its file is written from what is saved by the same job as after /archie edit, which also tells the owner when it is done.
+            IF n = 1 AND c->>'name' IN ('personality', 'instructions') THEN
+              INSERT INTO chores (user_id, kind, args, tell) SELECT a.user_id, 'edit_bot', jsonb_build_object('name', b.name, 'field', c->>'name', 'value', coalesce(c->>'to', '')),
+                jsonb_build_object('surface', a.card_surface, 'workspaceId', a.card_workspace, 'externalUserId', a.card_actor) FROM bots b WHERE b.id = a.bot_id;
+            END IF;
+          END IF;
+          IF n IS DISTINCT FROM 1 THEN RAISE EXCEPTION USING ERRCODE = 'AR409', MESSAGE = 'changed since'; END IF;
+        END LOOP;
+      EXCEPTION WHEN SQLSTATE 'AR409' THEN came := 'stale';
+      END;
+    END IF;
+`;
+
+const pressSql = ({ settings = false } = {}) => `${settings ? 'CREATE OR REPLACE' : 'CREATE'} FUNCTION asked_changes_press(p_user uuid, p_id uuid, p_yes boolean, p_surface text, p_workspace text, p_actor text, p_channel text, p_message text)
+RETURNS TABLE (status text, says text, bot text) LANGUAGE plpgsql SECURITY DEFINER AS $f$
+DECLARE a record; c jsonb; came text; ok boolean;${settings ? ' was text; n int;' : ''}
+BEGIN
+  SELECT * INTO a FROM asked_changes x WHERE x.id = p_id AND x.user_id = p_user
+      AND x.card_surface = p_surface AND x.card_workspace = p_workspace AND x.card_actor = p_actor AND x.card_ref->>'channelId' = p_channel AND x.card_ref->>'messageId' = p_message
+      AND EXISTS (SELECT 1 FROM owner_dms d WHERE d.user_id = x.user_id AND d.surface = x.card_surface AND d.workspace_id = x.card_workspace
+        AND d.external_user_id = x.card_actor AND d.channel_id = x.card_ref->>'channelId' AND d.verif = x.card_dm)
+    FOR UPDATE;
+  IF NOT FOUND THEN RETURN; END IF;
+  came := a.status;
+  IF came = 'pending' THEN
+    IF a.expires_at <= now() THEN came := 'expired';
+    ELSIF p_yes IS NOT TRUE THEN came := 'declined';
+    ELSE
+      ok := EXISTS (SELECT 1 FROM bots b JOIN users u ON u.id = b.user_id AND u.deleting_at IS NULL WHERE b.id = a.bot_id AND b.user_id = a.user_id AND b.deleted_at IS NULL);
+      FOR c IN SELECT * FROM jsonb_array_elements(a.changes->'cancel') LOOP
+        PERFORM 1 FROM triggers t WHERE t.id = (c->>'id')::uuid AND t.bot_id = a.bot_id AND t.kind = c->>'kind' AND t.spec = c->'spec' FOR UPDATE;
+        ok := ok AND FOUND;
+      END LOOP;
+      came := CASE WHEN ok THEN 'done' ELSE 'stale' END;
+    END IF;
+${settings ? SETTINGS : ''}    IF came = 'done' THEN
+      IF a.changes->>'zone' IS NOT NULL THEN
+        UPDATE users SET time_zone = a.changes->>'zone' WHERE id = a.user_id;
+        -- What goes by the clock follows. Not where the next time has moved since: then it was just due.
+        UPDATE triggers t SET next_run_at = (m->>'next')::timestamptz FROM jsonb_array_elements(a.changes->'moved') m, bots b
+          WHERE t.id = (m->>'id')::uuid AND b.id = t.bot_id AND b.user_id = a.user_id AND t.enabled AND t.next_run_at = (m->>'was')::timestamptz;
+      END IF;
+      FOR c IN SELECT * FROM jsonb_array_elements(a.changes->'add') LOOP
+        PERFORM change_wake_trigger(a.user_id, NULL, 'add', c->>'kind', a.bot_id, (c->>'next')::timestamptz, NULL, c->'spec', (c->>'created')::timestamptz);
+      END LOOP;
+      FOR c IN SELECT * FROM jsonb_array_elements(a.changes->'cancel') LOOP
+        PERFORM change_wake_trigger(a.user_id, NULL, 'delete', c->>'kind', (c->>'id')::uuid, NULL, NULL, NULL, NULL);
+      END LOOP;
+    END IF;
+    UPDATE asked_changes x SET status = came WHERE x.id = a.id;
+  END IF;
+  RETURN QUERY SELECT came, a.says, (SELECT b.name FROM bots b WHERE b.id = a.bot_id);
+END
+$f$;
+`;
+
+/** Migration 0043: Allow can change settings of the bot too. changes gets settings: [{ app: 'slack'|'discord'|null, gen, name, was, to }], all but gen as text, null for no personality. */
+export function askedSettingsSql() {
+  return `-- The owner can also ask their bot to change its settings (apps/worker/src/asked-settings.js). The press does those too, with the same Allow.
+${pressSql({ settings: true })}`;
+}
+/** What undoing 0043 puts back: the press of 0041. */
+export const askedPressBeforeSettingsSql = () => pressSql().replace('CREATE FUNCTION', 'CREATE OR REPLACE FUNCTION');
+
 export function askedWakesSql() {
   return `-- Changes a bot's owner asked for in chat, waiting for their Allow. changes and says are written once: the card shows says, and a press does changes.
 -- changes: { zone, moved: [{ id, was, next }], add: [{ kind, spec, next, created }], cancel: [{ id, kind, spec }] }
@@ -51,46 +147,5 @@ $f$;
 -- A press on the card. It counts only from the owner, on the message, service, workspace and person the card was sent to, while that is still their
 -- recorded direct message; no row for anybody else. Allow does everything on record in this one statement, once, or nothing: 'stale' when the bot
 -- is gone or something it would cancel is not there any more as it was. A later press only gets what became of it.
-CREATE FUNCTION asked_changes_press(p_user uuid, p_id uuid, p_yes boolean, p_surface text, p_workspace text, p_actor text, p_channel text, p_message text)
-RETURNS TABLE (status text, says text, bot text) LANGUAGE plpgsql SECURITY DEFINER AS $f$
-DECLARE a record; c jsonb; came text; ok boolean;
-BEGIN
-  SELECT * INTO a FROM asked_changes x WHERE x.id = p_id AND x.user_id = p_user
-      AND x.card_surface = p_surface AND x.card_workspace = p_workspace AND x.card_actor = p_actor AND x.card_ref->>'channelId' = p_channel AND x.card_ref->>'messageId' = p_message
-      AND EXISTS (SELECT 1 FROM owner_dms d WHERE d.user_id = x.user_id AND d.surface = x.card_surface AND d.workspace_id = x.card_workspace
-        AND d.external_user_id = x.card_actor AND d.channel_id = x.card_ref->>'channelId' AND d.verif = x.card_dm)
-    FOR UPDATE;
-  IF NOT FOUND THEN RETURN; END IF;
-  came := a.status;
-  IF came = 'pending' THEN
-    IF a.expires_at <= now() THEN came := 'expired';
-    ELSIF p_yes IS NOT TRUE THEN came := 'declined';
-    ELSE
-      ok := EXISTS (SELECT 1 FROM bots b JOIN users u ON u.id = b.user_id AND u.deleting_at IS NULL WHERE b.id = a.bot_id AND b.user_id = a.user_id AND b.deleted_at IS NULL);
-      FOR c IN SELECT * FROM jsonb_array_elements(a.changes->'cancel') LOOP
-        PERFORM 1 FROM triggers t WHERE t.id = (c->>'id')::uuid AND t.bot_id = a.bot_id AND t.kind = c->>'kind' AND t.spec = c->'spec' FOR UPDATE;
-        ok := ok AND FOUND;
-      END LOOP;
-      came := CASE WHEN ok THEN 'done' ELSE 'stale' END;
-    END IF;
-    IF came = 'done' THEN
-      IF a.changes->>'zone' IS NOT NULL THEN
-        UPDATE users SET time_zone = a.changes->>'zone' WHERE id = a.user_id;
-        -- What goes by the clock follows. Not where the next time has moved since: then it was just due.
-        UPDATE triggers t SET next_run_at = (m->>'next')::timestamptz FROM jsonb_array_elements(a.changes->'moved') m, bots b
-          WHERE t.id = (m->>'id')::uuid AND b.id = t.bot_id AND b.user_id = a.user_id AND t.enabled AND t.next_run_at = (m->>'was')::timestamptz;
-      END IF;
-      FOR c IN SELECT * FROM jsonb_array_elements(a.changes->'add') LOOP
-        PERFORM change_wake_trigger(a.user_id, NULL, 'add', c->>'kind', a.bot_id, (c->>'next')::timestamptz, NULL, c->'spec', (c->>'created')::timestamptz);
-      END LOOP;
-      FOR c IN SELECT * FROM jsonb_array_elements(a.changes->'cancel') LOOP
-        PERFORM change_wake_trigger(a.user_id, NULL, 'delete', c->>'kind', (c->>'id')::uuid, NULL, NULL, NULL, NULL);
-      END LOOP;
-    END IF;
-    UPDATE asked_changes x SET status = came WHERE x.id = a.id;
-  END IF;
-  RETURN QUERY SELECT came, a.says, (SELECT b.name FROM bots b WHERE b.id = a.bot_id);
-END
-$f$;
-`;
+${pressSql()}`;
 }

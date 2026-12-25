@@ -159,6 +159,12 @@ message started. Nothing is saved yet: the owner gets a card with every change i
 once, or nothing (`asked_changes_press`, which only the gateway may call). The card then says what was saved. A list needs no card.
 That call also knows the owner's time zone, so what it asks back is only passed on in a direct message; in a channel archie says something fixed.
 
+The bot's settings can be changed the same way (`apps/worker/src/asked-settings.js`): answering in Slack channels, others talking to it, joining in,
+how much of those two, reading other channels, and web search for others. The card says for each what turning it on means.
+Its personality and instructions too: the card shows the very words that are added, or the whole new text, and Allow also queues the job that writes its file, as `/archie edit` does. Allow does them through the
+routines the settings page uses (migration 0043), for the installation of the app the card was about. If one of them has changed since, nothing on the card is done.
+Not by asking: name, picture, greeting, connected tools, and letting others use Linear.
+
 ### Watches (cheap, no wake unless something changed)
 
 A watch is `{source, check, interval}`: an MCP tool call (e.g. `/mcp/gmail/tools/search --query 'from:boss'`),
