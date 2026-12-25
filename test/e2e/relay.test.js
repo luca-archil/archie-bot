@@ -50,7 +50,10 @@ async function runWithGrant(seconds = 90, who = SAM, bot = 'notes') {
   const run = await newRun(who, bot, seconds);
   const ids = await idOf(who, bot);
   const claimId = (await w.db.query('SELECT claim_id FROM runs WHERE id = $1', [run.id])).rows[0].claim_id; // the claim the worker holds (a grant belongs to it)
-  const minted = await grants().mint({ userId: ids.user, botId: ids.bot, runId: run.id, connectionId: await connectionOf(ids.user), claimId });
+  const connectionId = await connectionOf(ids.user);
+  // archie gives the run a grant of its own for this tool, and the newest one counts: ours has to come after it
+  await until(async () => (await w.db.query('SELECT 1 FROM relay_grants WHERE run_id = $1 AND connection_id = $2', [run.id, connectionId])).rows[0], 'archie\'s own grant for the run');
+  const minted = await grants().mint({ userId: ids.user, botId: ids.bot, runId: run.id, connectionId, claimId });
   assert.ok(minted, 'a grant for a running run');
   return { run: run.id, token: minted.token, ids };
 }
