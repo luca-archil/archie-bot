@@ -6,6 +6,12 @@
 export const JOB_MAX = 4000;
 export const PERSONA_LIMITS = { displayName: 40, personality: 4000, greeting: 500 };
 
+/**
+ * The most bytes the longest texts can make AGENTS.md: a character of any script takes up to 3 bytes for each one the limits
+ * count, a quoted line break too, and the rest is the headings. A run is told all of it.
+ */
+export const AGENTS_MAX_BYTES = 3 * (JOB_MAX + Object.values(PERSONA_LIMITS).reduce((sum, n) => sum + n, 0)) + 1000;
+
 /** What /archie edit and the bot page change: field -> the column it sets. */
 export const PERSONA_FIELDS = { displayName: 'display_name', personality: 'personality', greeting: 'greeting', instructions: 'job' };
 /** What a person types in chat for each field. */

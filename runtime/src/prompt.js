@@ -1,10 +1,11 @@
 // Builds the system prompt for a run. The fixed instructions come first and never change, so the
 // provider can cache them; the bot's own files follow. Nothing per-run (time, run id, the event)
 // goes in here: that is in the first user message, after the cached prefix.
+import { AGENTS_MAX_BYTES } from '@archie/core';
 import { BOT_ROOT, USER_ROOT, ScopeError } from './scope.js';
 import { readSlice } from './tools.js';
 
-/** Cap on each file pulled into the prompt, so one huge file can't blow the context. */
+/** Cap on each file pulled into the prompt, so one huge file can't blow the context. AGENTS.md may be as long as the user can save it. */
 export const PROMPT_FILE_BYTES = 20_000;
 
 export const BASE_INSTRUCTIONS = `You are a personal bot in archie-bot. You sleep between runs and wake for one event at a time: a chat message, a schedule, a task, or a change in something you watch. Do the work, reply, and you go back to sleep.
@@ -32,9 +33,9 @@ Reply: your final message is sent to the user as is. Keep it short and plain.`;
  * @returns {Promise<string>}
  */
 export async function buildSystemPrompt(scope, { deadline = Infinity } = {}) {
-  const readOptional = (vpath) => (Date.now() > deadline ? '(not loaded: out of time)' : readPromptFile(scope, vpath));
+  const readOptional = (vpath, max) => (Date.now() > deadline ? '(not loaded: out of time)' : readPromptFile(scope, vpath, max));
   const parts = [BASE_INSTRUCTIONS];
-  const agents = await readOptional(`${BOT_ROOT}/AGENTS.md`);
+  const agents = await readOptional(`${BOT_ROOT}/AGENTS.md`, AGENTS_MAX_BYTES);
   parts.push(section(`${BOT_ROOT}/AGENTS.md (your job)`, agents ?? '(missing: ask the user what this bot is for)'));
   const memory = await readOptional(`${BOT_ROOT}/memory/index.md`);
   parts.push(section(`${BOT_ROOT}/memory/index.md`, memory ?? '(empty: nothing remembered yet)'));
@@ -49,7 +50,7 @@ function section(title, body) {
   return `<file path="${title}">\n${body.trim()}\n</file>`;
 }
 
-async function readPromptFile(scope, vpath) {
+async function readPromptFile(scope, vpath, max = PROMPT_FILE_BYTES) {
   let handle;
   try {
     handle = await scope.openFile(vpath);
@@ -60,8 +61,8 @@ async function readPromptFile(scope, vpath) {
     throw err;
   }
   try {
-    const { text, next } = await readSlice(handle, 0, PROMPT_FILE_BYTES);
-    return next === null ? text : `${text}\n[... cut at ${PROMPT_FILE_BYTES} bytes; read the file for the rest]`;
+    const { text, next } = await readSlice(handle, 0, max);
+    return next === null ? text : `${text}\n[... cut at ${max} bytes; read the file for the rest]`;
   } finally {
     await handle.close();
   }
