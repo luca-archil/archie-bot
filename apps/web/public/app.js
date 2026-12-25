@@ -1832,7 +1832,7 @@ function drawTools() {
     $('tool-list').replaceChildren(...list.map((t) => {
       const li = make('li', '');
       li.append(make('h2', t.name), make('p', t.url, { className: 'at' }), make('p', '', { className: 'how' }));
-      if (t.state !== 'removing') {
+      if (!['removing', 'address'].includes(t.state)) { // with such an address it can't be turned on
         const set = make('fieldset', '');
         const pick = make('div', '', { className: 'pick' });
         pick.append(...bots.map((bot) => {
@@ -1846,9 +1846,9 @@ function drawTools() {
       }
       const row = make('div', '', { className: 'row' });
       const button = (label, onclick, className = 'quiet small') => { const b = make('button', label, { className, onclick }); b.ariaLabel = `${label}: ${t.name}`; row.append(b); return b; };
-      if (open && t.state !== 'removing') {
+      if (open && !['removing', 'address'].includes(t.state)) {
         if (t.auth === 'key') button('Use a new key', () => newKey(t));
-        else if (!['ready', 'address'].includes(t.state)) button(t.auth === 'sign_in' ? 'Sign in again' : 'Connect again', () => connectTool({ name: t.name, url: t.url }), 'small');
+        else if (t.state !== 'ready') button(t.auth === 'sign_in' ? 'Sign in again' : 'Connect again', () => connectTool({ name: t.name, url: t.url }), 'small');
       }
       button(t.state === 'removing' ? 'Finish now' : 'Disconnect', () => changeTool('remove', { name: t.name })).dataset.off = 'yes';
       li.append(row);
