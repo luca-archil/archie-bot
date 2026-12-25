@@ -980,22 +980,35 @@ function remindersBox(card, b) {
   const on = !!b.guestReminders;
   const put = (to, tag, className, textContent, more = {}) => to.appendChild(Object.assign(document.createElement(tag), { className, textContent, ...more }));
   let sure; // where it asks to be sure, right above the button
-  const flip = switchPanel(card, b, 'guest reminders', { title: 'Reminders', on, brief: REMINDERS_BRIEF[+on], pick: (box) => { sure = put(box, 'p', 'job', '', { hidden: true }); },
+  const flip = switchPanel(card, b, 'guest reminders', { title: 'Reminders', on, brief: REMINDERS_BRIEF[+on], pick: (box) => { sure = put(box, 'p', 'job', '', { hidden: true, tabIndex: -1 }); },
     label: on ? 'Stop reminding others' : 'Let others ask for reminders',
     texts: ['Somebody can write “remind me tomorrow at 3 to send the report”. The bot says what it set, and then mentions them in that channel when it’s time, with those words. They see and cancel only their own, by asking the bot in the same channel. Everybody there can read it.',
       'Each reminder goes out once. Up to 5 can wait for each person and 20 for the bot, at most a year ahead. It never makes the bot do anything else later.',
       'Asking uses your Claude plan. Sending the reminder doesn’t.',
       'Turning this off deletes the reminders that are waiting. So does no longer letting others talk to it, or giving its app a new token.'] });
-  const turn = async (button) => { button.disabled = true; try { await call('/api/bots/guest-reminders', { id: b.id, on: !on }); stale(); await refresh(); } catch (err) { button.disabled = false; problem(err.code); } };
+  /** pressed: the button, first, and those that wait with it. */
+  const turn = async (...pressed) => {
+    const from = document.activeElement;
+    for (const button of pressed) button.disabled = true;
+    try {
+      await call('/api/bots/guest-reminders', { id: b.id, on: !on });
+      stale();
+      await refresh();
+    } catch (err) {
+      for (const button of pressed) button.disabled = false;
+      if (pressed.includes(from) && document.activeElement === document.body) from.focus({ preventScroll: true }); // it lost the focus while it waited
+      problem(err.code);
+    }
+  };
   flip.onclick = () => {
     if (!on) return turn(flip);
     const asking = (yes) => { sure.hidden = !yes; flip.hidden = yes; };
     sure.replaceChildren();
     put(sure, 'span', '', 'This deletes every reminder that is waiting, for good. The people who asked aren’t told. ');
-    const yes = put(sure, 'button', 'small', 'Yes, stop and delete them', { onclick: () => turn(yes) });
-    put(sure, 'button', 'quiet small', 'Keep it on', { onclick: () => { asking(false); flip.focus({ preventScroll: true }); } });
+    const yes = put(sure, 'button', 'small', 'Yes, stop and delete them', { onclick: () => turn(yes, no) });
+    const no = put(sure, 'button', 'quiet small', 'Keep it on', { onclick: () => { asking(false); flip.focus({ preventScroll: true }); } });
     asking(true);
-    yes.focus({ preventScroll: true });
+    sure.focus({ preventScroll: true }); // the question, not its button: a key held down would answer it
   };
   if (!on) return;
   const at = (time) => new Date(time).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
@@ -1223,6 +1236,7 @@ function askingBox(card, label, look, draw) {
   /** Asks the server, with every button here waiting, then draws what `then` makes of the answer. place: where it says what went wrong. */
   async function ask(path, what, then, place = box) {
     const buttons = [...box.querySelectorAll('button')];
+    const from = document.activeElement;
     for (const button of buttons) button.disabled = true;
     const mine = ++looks;
     closeNotes.add(shut);
@@ -1234,6 +1248,7 @@ function askingBox(card, label, look, draw) {
     } catch (err) {
       if (mine !== looks) return;
       for (const button of buttons) button.disabled = false;
+      if (buttons.includes(from) && document.activeElement === document.body) from.focus({ preventScroll: true }); // it lost the focus while it waited
       if (err.code !== 'signed_out') failed = add(place, 'p', 'job', PROBLEMS[err.code] ?? PROBLEMS.failed, { role: 'alert' });
     }
   }
@@ -1241,10 +1256,10 @@ function askingBox(card, label, look, draw) {
   function cancelButton(li, what, cancel, again) {
     const first = add(li, 'button', 'quiet small', 'Cancel this', { ariaLabel: `Cancel this: ${what}`, onclick: () => {
       first.remove();
-      const sure = add(li, 'p', 'job', 'Cancel it for good? ');
-      const yes = add(sure, 'button', 'small', 'Yes, cancel it', { onclick: cancel });
+      const sure = add(li, 'p', 'job', 'Cancel it for good? ', { tabIndex: -1 });
+      add(sure, 'button', 'small', 'Yes, cancel it', { onclick: cancel });
       add(sure, 'button', 'quiet small', 'Keep it', { onclick: () => again().focus({ preventScroll: true }) });
-      yes.focus({ preventScroll: true });
+      sure.focus({ preventScroll: true }); // the question, not its button: a key held down would answer it
     } });
   }
   shut();
