@@ -75,9 +75,9 @@ archie tells you it may have done only part of the work and does not repeat it. 
 - **instructions** can't be empty.
 
 archie says it is changing the bot and messages you when it is done. The bot reads the change from its next run. You can
-also change these on the web page: press **Settings** on the bot's card. **Look and personality** has ready-made personalities,
+also change these on the web page: press **Settings** on the bot's card. On a phone you first see the list of settings: tap one to open it, and **All settings** to go back. **Look and personality** has ready-made personalities,
 greetings and jobs to pick from, or you write your own. Every bot comes with one of archie's own
-drawings as its picture. There you pick another, on a background you choose, or a file of yours. archie never replaces one you chose.
+drawings as its picture. Under **Change its picture** you pick another, on a background you choose, or a file of yours. archie never replaces one you chose.
 
 A way of talking you want everywhere belongs in **personality**. If you only ask for it in a chat, the bot keeps to it there and
 may note it down, but in channels, with other people and when it joins in it only has what is saved here.
