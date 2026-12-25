@@ -362,11 +362,11 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     }
     const ready = async () => {
       for (const step of steps) if (step.ready && !await step.ready(run).catch(() => false)) throw new NotReady(step);
+      if (!await upToDate(run.bot_id)) throw new Resaved(); // before the checks below: nothing may come between those and the start
       // Waking the machine takes a while. A bot's own app that was unlinked or changed meanwhile: Claude isn't started for it at all.
       if (asked) await surface.fence?.();
       // One that may not read there any more: Claude gets nothing of what it read.
       if (readThere && still) await still().catch((err) => { if (err instanceof ClaimLost) throw err; throw new ContextOver(); });
-      if (!await upToDate(run.bot_id)) throw new Resaved();
     };
     // The message that started the run can be reacted to, where the surface can.
     const reactable = !!(asked && to.react && surface.react && run.event?.kind === 'message' && typeof run.event.text === 'string');

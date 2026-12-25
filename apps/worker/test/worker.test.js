@@ -1592,6 +1592,21 @@ async function reading(t, bot, more) {
 }
 const byTurn = (...replies) => { let i = 0; return async ({ say }) => { const reply = replies[Math.min(i++, replies.length - 1)]; say(reply); return { reply }; }; };
 
+test('access that is lost while the saved personality is looked up right before the start: Claude gets nothing of what was read', async (t) => {
+  const { w, who, ask } = await reading(t, byTurn('[channels]', '[read: C2]', 'Something else.'));
+  const { query } = db;
+  t.after(() => { db.query = query; });
+  let looks = 0; // since C2 was read: once before the file, once right before the start
+  db.query = async (sql, params) => {
+    const r = await query(sql, params);
+    if (sql.includes('xmin') && w.fake.calls.some(([m, b]) => m === 'conversations.history' && b.channel === 'C2') && ++looks === 2) w.fake.members.C2 = ['UBOT'];
+    return r;
+  };
+  await ask();
+  assert.ok(looks >= 2 && !w.fake.members.C2.includes(who));
+  assert.ok(w.runs.length >= 3 && !JSON.stringify(w.runs).includes('friday'));
+});
+
 test('its owner asks: the bot lists the channels both are in, reads one, and answers; nobody sees the steps', async (t) => {
   const { w, who, id, ask } = await reading(t, byTurn('[channels]', '[read: C2]', 'On friday.'));
   assert.deepEqual(await ask(), ['On friday.']);
