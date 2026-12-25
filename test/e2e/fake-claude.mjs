@@ -118,7 +118,7 @@ async function answer() {
   if (prompt.startsWith('Reply with the single word: ok')) return 'ok';
   if (prompt.includes('\nWoken by a ')) return `${me} woke up: ${prompt.slice(prompt.indexOf('Woken by a '))}`;
   if (said === 'what was said here') return `Here: ${(/^Earlier messages in this .*\n<<<\n([\s\S]*?)\n>>>$/m.exec(prompt)?.[1] ?? 'nothing').replace(/\n/g, ' | ')}`;
-  if (said === 'what do you remember') return `I remember: ${(/^What (?:was said with you|you and the user said to each other) lately .*\n<<<\n([\s\S]*?)\n>>>$/m.exec(prompt)?.[1] ?? 'nothing').replace(/\n/g, ' | ').slice(0, 1500)}`;
+  if (said === 'what was said lately') return `Lately: ${(/^What (?:was said with you|you and the user said to each other) lately .*\n<<<\n([\s\S]*?)\n>>>$/m.exec(prompt)?.[1] ?? 'nothing').replace(/\n/g, ' | ').slice(0, 1500)}`;
   if ((m = /^remember that (.+)$/is.exec(said))) {
     const known = file('memory/index\\.md').replace(/^\(empty.*$/m, '').trim();
     return tool('Write', { file_path: 'memory/index.md', content: `${known}\n- ${m[1]}\n`.trimStart() }) ? 'I will remember that.' : 'I could not save that.';

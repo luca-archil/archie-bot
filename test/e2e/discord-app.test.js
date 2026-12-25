@@ -194,8 +194,8 @@ scenario('DA13 with Message Content on, a mentioned bot is given what was said b
   owl.readsText = false;
   assert.equal(await ask(channel), 'Here: nothing', 'off again at once');
   // What was said with the bot itself in that channel, it remembers in a new conversation, and only there.
-  assert.match(await ask(channel, 'what do you remember'), /^I remember: .*"from":"the user","text":"what was said here"/);
-  assert.equal(await ask('5000000000000005', 'what do you remember'), 'I remember: nothing', 'another channel');
+  assert.match(await ask(channel, 'what was said lately'), /^Lately: .*"from":"the user","text":"what was said here"/);
+  assert.equal(await ask('5000000000000005', 'what was said lately'), 'Lately: nothing', 'another channel');
 });
 
 scenario('DA4 the channel routes and tables are gone', { needs }, async () => {
