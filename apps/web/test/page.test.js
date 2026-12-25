@@ -770,9 +770,9 @@ test('one list says everything a bot may do, for its owner and for others, and c
   const OTHERS = ['Talk to it on Discord', 'Hear from it unasked on Discord', 'Talk to it on Slack', 'Hear from it unasked on Slack', 'Get answers with web search', 'Get answers with Linear'];
   const app = (permissions) => ({ id: 'b1', version: 1, name: 'Owl', status: 'ok', permissions });
   const everything = { guests: true, joins: true };
-  const look = async (discord, slack, more = {}, tools = []) => {
+  const look = async (discord, slack, more = {}, tools = [], may = true) => {
     const bot = { id: 'b1', name: 'owl', job: 'x', ready: true, guestTools: [], guestToolsConnected: ['linear'], ...(discord && { discordApp: app(discord) }), ...(slack && { slackApp: app(slack) }), ...more };
-    const page = await open({ state: () => { const s = stateOf('Sam'); s.body.bots = [structuredClone(bot)]; return s; }, tools: () => ({ body: { open: true, tools } }) });
+    const page = await open({ state: () => { const s = stateOf('Sam'); s.body.bots = [structuredClone(bot)]; return s; }, tools: () => ({ body: { open: may, tools } }) });
     await settle();
     openSettings(page);
     const rows = within(page.$('bot-parts')).filter((el) => el.className === 'may').flatMap((el) => el.children);
@@ -816,6 +816,11 @@ test('one list says everything a bot may do, for its owner and for others, and c
     assert.equal(r.state, 'Not now');
     assert.match(r.about, says);
   }
+
+  // access to tools withdrawn: what they had stays saved, and reaches no bot
+  const shut = await look({ guests: true }, undefined, { guestTools: ['web_search', 'linear'] }, [{ name: 'linear', url: 'https://mcp.linear.app/mcp', auth: 'sign_in', state: 'ready', bots: ['owl'] }], false);
+  assert.deepEqual(shut.on(), [own, 'Talk to it on Discord', 'Get answers with web search']);
+  assert.deepEqual(shut.read().filter((x) => x.state === 'Not now').map((x) => [x.what, /isn’t open to you now/.test(x.about)]), [['Use tools you connected', true], ['Get answers with Linear', true]]);
 
   const broken = await look(undefined, undefined, { guestTools: ['web_search'], discordApp: { ...app({ guests: true }), status: 'broken' } });
   assert.deepEqual(broken.read().filter((x) => x.state === 'Not now').map((x) => x.what), [own, 'Talk to it on Discord', 'Get answers with web search'], 'allowed, so not off: it is back once the app works');

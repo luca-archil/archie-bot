@@ -940,11 +940,14 @@ function mayBox(card, b, goTo) {
     return (what, on, text, to, stuck = '') => {
       const li = make('li', '');
       const head = make('div', 'panel-head');
-      head.append(make('strong', '', what), tell(make('span', ''), on, stuck));
-      const about = make('p', 'job', on && stuck ? stuck : text);
-      li.append(head, about, Object.assign(make('button', 'change', 'Change'), { ariaLabel: `Change: ${what}`, onclick: to }));
+      const about = make('p', 'job');
+      const change = Object.assign(make('button', 'change', 'Change'), { ariaLabel: `Change: ${what}` });
+      head.append(make('strong', '', what), make('span', ''));
+      const say = (on, text, to, stuck = '') => { tell(head.lastChild, on, stuck); about.textContent = on && stuck ? stuck : text; change.onclick = to; };
+      say(on, text, to, stuck);
+      li.append(head, about, change);
       ul.append(li);
-      return { state: head.lastChild, about };
+      return { state: head.lastChild, about, say };
     };
   };
   const { discordApp, slackApp } = b;
@@ -964,18 +967,19 @@ function mayBox(card, b, goTo) {
   tellTools = () => {
     const its = tools?.list?.filter((t) => t.bots.includes(b.name)) ?? [];
     const named = (fits) => its.filter(fits).map((t) => t.name);
-    const works = named((t) => t.state === 'ready' && !t.off);
-    const off = named((t) => t.state === 'off' || (t.state === 'ready' && t.off));
-    const again = named((t) => !['ready', 'removing', 'off'].includes(t.state));
+    const works = named((t) => t.state === 'ready' && !t.off && tools.open);
+    const off = named((t) => tools.open && (t.state === 'off' || (t.state === 'ready' && t.off)));
+    const again = named((t) => tools.open && !['ready', 'removing', 'off'].includes(t.state));
+    const shut = tools?.open ? [] : named((t) => t.state !== 'removing'); // they may not use tools any more, and what they had stays saved
     const going = named((t) => t.state === 'removing');
     tell(row.state, its.length, !works.length).hidden = !tools?.list;
     row.about.textContent = !tools ? 'Looking them up…' : tools.failed ? 'Couldn’t look them up.' : !its.length ? 'None yet.' : [
       works.length && `${all(works)}, in channels too.`,
       off.length && `${all(off)} can’t be used here for now. You don’t need to connect ${off.length > 1 ? 'them' : 'it'} again.`,
       again.length && `${all(again)} can’t be used until you connect ${again.length > 1 ? 'them' : 'it'} again.`,
-      going.length && `${all(going)} ${going.length > 1 ? 'are' : 'is'} being removed.`].filter(Boolean).join(' ');
+      shut.length && `${all(shut)} can’t be used: connecting your own tools isn’t open to you now.`,
+      going.length && `${all(going)} ${going.length > 1 ? 'are' : 'is'} being removed. A bot that’s already running may still use ${going.length > 1 ? 'them' : 'it'} until it’s done.`].filter(Boolean).join(' ');
   };
-  tellTools();
 
   const others = listOf('For other people', 'It can’t open your files, its notes or what archie remembers about you for them. It does know its own personality, greeting and instructions, and people may get those out of it, so keep private things out of them. What you allow it to look up for them can end up in its answer.');
   if (!apps.length) others('Talk to it', false, 'It has no app of its own. Through the shared archie, people only reach their own bots.', toConnection('apps'));
@@ -985,16 +989,22 @@ function mayBox(card, b, goTo) {
       appRow(others, service, a, what, on, on ? `${text} ${LEVELS[permission][1].find(([level]) => level === (a.levels?.[permission] ?? 'normal'))[1]}.` : text);
     }
   }
-  const linear = b.guestTools?.includes('linear') && b.guestToolsConnected?.includes('linear');
-  for (const t of GUEST_TOOLS) {
-    const allowed = !!b.guestTools?.includes(t.name);
-    const there = !t.connected || b.guestToolsConnected?.includes(t.name);
-    if (!allowed && !there) continue;
-    const stuck = !there ? `It can’t reach your ${t.title}. Connect it again under Connections.` : !talksNow ? 'Nobody else can talk to it until its own app works again.'
-      : t.name === 'web_search' && linear ? 'With Linear on for others, it doesn’t search the web for them.' : '';
-    others(`Get answers with ${t.title.replace('Web', 'web')}`, talk && allowed, talk ? t.brief[+allowed] : 'Let others talk to it first.',
-      talk ? (there ? () => goTo('tools') : toConnection('tools')) : apps.length ? () => goTo(apps[0][0]) : toConnection('apps'), stuck);
-  }
+  const rows = GUEST_TOOLS.filter((t) => !t.connected || b.guestTools?.includes(t.name) || b.guestToolsConnected?.includes(t.name)).map((t) => [t, others(`Get answers with ${t.title.replace('Web', 'web')}`, false, '')]);
+  const tellOwn = tellTools;
+  tellTools = () => {
+    tellOwn();
+    const shut = tools?.open === false; // then no tool of theirs reaches a bot, connected or not
+    const there = (t) => !t.connected || (!shut && !!b.guestToolsConnected?.includes(t.name));
+    const allowed = (t) => !!b.guestTools?.includes(t.name);
+    const instead = GUEST_TOOLS.some((t) => t.connected && allowed(t) && there(t)); // Linear, which goes before the web
+    for (const [t, row] of rows) {
+      const stuck = !there(t) ? (shut ? `It can’t reach your ${t.title}: connecting your own tools isn’t open to you now.` : `It can’t reach your ${t.title}. Connect it again under Connections.`)
+        : !talksNow ? 'Nobody else can talk to it until its own app works again.' : !t.connected && instead ? 'With Linear on for others, it doesn’t search the web for them.' : '';
+      row.say(talk && allowed(t), talk ? t.brief[+allowed(t)] : 'Let others talk to it first.',
+        talk ? (there(t) ? () => goTo('tools') : toConnection('tools')) : apps.length ? () => goTo(apps[0][0]) : toConnection('apps'), stuck);
+    }
+  };
+  tellTools();
 }
 /** What came of a look at a conversation (joins) or of a message from somebody else (guests), by the words of packages/db/src/quiet.js. */
 const CAME_OF_IT = {
