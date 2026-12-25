@@ -168,8 +168,8 @@ write it down again.
 
 archie keeps the last 50 exchanges of each for at most 30 days, and gives the bot the latest of them. Each bot has its own.
 On the web page, **Settings**, **Memory**, **See your latest conversations** shows yours, and lets you forget one exchange, a whole
-channel or all your direct messages. Of what other people said in a channel you see only how many messages there are; forgetting the channel
-deletes those too. **Forget everything** under its own notes deletes all of these as well. An answer the bot is working on right then can still contain them,
+channel or all your direct messages. Of what other people said in a channel you see only how many messages there are, though an answer the bot gave you there
+can quote them; forgetting the channel deletes those too. **Forget everything** under its own notes deletes all of these as well. An answer the bot is working on right then can still contain them,
 and the messages in Slack and Discord stay where they are.
 
 **Only you can change how a bot is.** It can refer to what other people said, but their words are marked as theirs, and it is told
