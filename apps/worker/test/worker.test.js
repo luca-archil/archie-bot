@@ -1585,6 +1585,26 @@ test('a file that is gone by the time Claude would start is not given: in a chan
   });
 });
 
+test('a file that goes away while the start is being sent: each time the request is sent again it is refused, and the next start is without it', async (t) => {
+  const asked = [];
+  let gone = () => {};
+  const w = await start(t, { bot: async () => {
+    if (asked.length) return;
+    const { check } = sending.getStore(); // what Archil's library is held to before each request, the ones it sends again too
+    await check();
+    gone();
+    for (let i = 0; i < 3; i++) asked.push(await check().then(() => 'sent', () => 'refused'));
+    await check();
+  } });
+  const { who } = await w.person('notes');
+  await w.work();
+  gone = () => { w.fake.said = w.fake.said.filter((m) => m.ts !== '79.1'); };
+  await w.send(w.fake.dmFrom(who, 'what is it?', { ts: '79.1', files: [w.fake.file('mine.png', Buffer.from('MINE'))] }));
+  await until(() => w.fake.texts(`D${who}`, '79.1').includes('did: what is it?'));
+  assert.deepEqual(asked, ['refused', 'refused', 'refused']);
+  assert.deepEqual(w.runs.map((r) => r.files.map((f) => f.bytes ?? f.why)), [['MINE'], ['it was deleted, or this app can\'t see it']]);
+});
+
 test('without permission to read files the bot still answers, and knows why it has none', async (t) => {
   const w = await start(t, { scopes: ['chat:write', 'im:history', 'im:write'] });
   const { who } = await w.person('notes');

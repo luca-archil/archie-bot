@@ -336,13 +336,17 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
         RETURNING id`, [run.id, claim.id]);
       if (!dispatched.length) throw new ClaimLost();
     }
+    // Asked before each request of a start, and Archil's library sends one again after a no. What it sends was packed before, so a no holds for that whole start.
+    let refused = null;
+    const refuse = () => { refused = new ContextOver(); return refused; };
     const ready = async () => {
+      if (refused) throw refused;
       for (const step of steps) if (step.ready && !await step.ready(run).catch(() => false)) throw new NotReady(step);
       // Waking the machine takes a while. A bot's own app that was unlinked or changed meanwhile: Claude isn't started for it at all.
       if (asked) await surface.fence?.();
-      if (files.some((f) => f.bytes) && await dropGone({ surface, to, files: attached, got: files, claim, over: (err) => err instanceof ClaimLost })) throw new ContextOver();
+      if (files.some((f) => f.bytes) && await dropGone({ surface, to, files: attached, got: files, claim, over: (err) => err instanceof ClaimLost })) throw refuse();
       // One that may not read there any more: Claude gets nothing of what it read.
-      if (readThere && still) await still().catch((err) => { if (err instanceof ClaimLost) throw err; throw new ContextOver(); });
+      if (readThere && still) await still().catch((err) => { throw err instanceof ClaimLost ? err : refuse(); });
     };
     // The message that started the run can be reacted to, where the surface can.
     const reactable = !!(asked && to.react && surface.react && run.event?.kind === 'message' && typeof run.event.text === 'string');
@@ -381,7 +385,10 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     let session = thread?.session_id ?? null;
     const before = { tokens: 0, suggestions: [] }; // of the starts that only asked for channels
     let again = {}; // for a start after the first
-    const launch = () => provisioner.runBot(run.user_id, run.bot_id, { event, ...(files.length ? { files } : {}), runId: run.id, approvedOnly: true, inChannel, waited, onText: show, claim: claim.check, ready, signal: claim.signal, ...(own ? { grants: own } : {}), ...(session ? { resumeSessionId: session } : {}), ...again });
+    const launch = () => {
+      refused = null;
+      return provisioner.runBot(run.user_id, run.bot_id, { event, ...(files.length ? { files } : {}), runId: run.id, approvedOnly: true, inChannel, waited, onText: show, claim: claim.check, ready, signal: claim.signal, ...(own ? { grants: own } : {}), ...(session ? { resumeSessionId: session } : {}), ...again });
+    };
     // For tools at the relay (grants: it is on): good for this run, this bot and one tool, only while we hold this claim.
     const own = grants && {
       mint: async (connectionId) => (await grants.mint({ userId: run.user_id, botId: run.bot_id, runId: run.id, connectionId, claimId: claim.id }))?.token ?? null,
