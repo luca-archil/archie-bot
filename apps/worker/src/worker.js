@@ -48,6 +48,7 @@ const SAY = {
   old_machine: 'Your machine needs an update before I can work. Open this and press the button:',
   no_answer: "I couldn't finish looking through the channels for this. Ask me again, maybe about one channel.",
   channels_over: "I can't read one of the channels I looked at any more, so I left out my answer. Ask me again.",
+  no_channels: "I can't answer you in channels right now. Send me a direct message instead.",
   no_room: "I'm busy, I'll start as soon as there's room.",
   key_pending: "Your API key is still being changed on your machine. Open this to finish that:",
 };
@@ -351,6 +352,11 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       await end(run, claim, { status: delivery ? 'failed' : 'succeeded', reason: delivery });
     };
     if (typeof decision?.reply === 'string') { await onlySay(decision.reply); return; }
+    const place = placeOf(to);
+    // Where others can read the answer the bot works without its notes, files, logs and profile. A sandbox image that can't keep them from it
+    // (after a rollback) isn't started for that at all: the logs hold what was said in direct messages.
+    const inChannel = place !== PRIVATE;
+    if (inChannel && provisioner.closesNotes !== true) { await onlySay(SAY.no_channels); return; }
     // Where the surface can show it is at work, that and no message; where it can't, or that failed, "On it…".
     // They know already if it had to wait for room.
     if (asked && surface.working) working.stop = await aside(() => surface.working(to, claim));
@@ -400,11 +406,8 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     const bare = { ...run.event, ...(written && { text: wrote }), files: undefined };
     let said = notes || reader ? { ...bare, text: `${bare.text}${notes}${reader?.note ?? ''}` } : bare; // without what was read
     // And what was said with the bot there lately: every message starts from that, a new conversation too. In one that goes on, only what its session doesn't have.
-    const place = placeOf(to);
-    // Where others can read the answer the bot works without its notes, files and profile, where the sandbox image can keep them from it.
-    const inChannel = place !== PRIVATE && provisioner.closesNotes === true;
     const remembers = asked && provisioner.takesContext && run.event?.kind === 'message' && place;
-    let lately = remembers ? talkContext(place, await talk.recall({ botId: run.bot_id, place, since: thread?.session_id ? threadOf(to) : null }, RECALL.owner), to.surface, { closed: inChannel }) : '';
+    let lately = remembers ? talkContext(place, await talk.recall({ botId: run.bot_id, place, since: thread?.session_id ? threadOf(to) : null }, RECALL.owner), to.surface) : '';
     const withContext = (...parts) => { const all = parts.filter((p) => typeof p === 'string' && p).join('\n\n'); return all ? { ...said, context: all } : said; };
     let readThere = typeof context === 'string' && !!context;
     let event = withContext(lately, context);
@@ -413,7 +416,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     let again = {}; // for a start after the first
     const launch = () => {
       refused = null;
-      return provisioner.runBot(run.user_id, run.bot_id, { event, ...(files.length ? { files } : {}), runId: run.id, approvedOnly: true, inChannel, othersRead: place !== PRIVATE, waited, onText: show, claim: claim.check, ready, signal: claim.signal, ...(own ? { grants: own } : {}), ...(session ? { resumeSessionId: session } : {}), ...again });
+      return provisioner.runBot(run.user_id, run.bot_id, { event, ...(files.length ? { files } : {}), runId: run.id, approvedOnly: true, inChannel, othersRead: inChannel, waited, onText: show, claim: claim.check, ready, signal: claim.signal, ...(own ? { grants: own } : {}), ...(session ? { resumeSessionId: session } : {}), ...again });
     };
     // For tools at the relay (grants: it is on): good for this run, this bot and one tool, only while we hold this claim.
     const own = grants && {
@@ -457,7 +460,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
               reader.forget();
               session = null;
               before.suggestions.length = 0; // they may hold it too
-              if (remembers) lately = talkContext(place, await talk.recall({ botId: run.bot_id, place, since: null }, RECALL.owner), to.surface, { closed: inChannel });
+              if (remembers) lately = talkContext(place, await talk.recall({ botId: run.bot_id, place, since: null }, RECALL.owner), to.surface);
             }
             event = withContext(lately);
             i -= 1;

@@ -1596,8 +1596,8 @@ test('an answer others can read is worked on without the bot\'s notes; a direct 
   assert.deepEqual(w.runs.slice(1).map((r) => [r.text, r.channel]), [['just us', null], ['good morning', null]]);
 });
 
-for (const closesNotes of [true, false]) test(`only for an answer the owner alone reads may the bot be told which tools don't work (${closesNotes ? 'with' : 'without'} its notes closed)`, async (t) => {
-  const w = await start(t, { closesNotes });
+test("only for an answer the owner alone reads may the bot be told which tools don't work", async (t) => {
+  const w = await start(t);
   const { who, id } = await w.person('notes');
   const read = [];
   await w.work({ provisioner: Object.assign(Object.create(w.provisioner), { runBot: (user, bot, o) => { read.push([o.event.kind, o.othersRead]); return w.provisioner.runBot(user, bot, o); } }) });
@@ -1610,14 +1610,21 @@ for (const closesNotes of [true, false]) test(`only for an answer the owner alon
   assert.deepEqual(read, [['message', true], ['message', false], ['schedule', false]]);
 });
 
-test('on an approved image that can\'t keep the notes from it, the bot is told what not to bring up', async (t) => {
+test('on an approved image that can\'t keep direct messages\' logs from it, the bot isn\'t started for a channel', async (t) => {
   const w = await start(t, { closesNotes: false });
-  const { who } = await w.person('notes');
+  const { who, id } = await w.person('notes');
   await w.work();
+  await w.send(w.fake.dmFrom(who, 'just us', { ts: '61.1' }));
+  await until(() => w.runs.length === 1);
+  await idle();
   await w.send(w.fake.mention(who, 'hello', { ts: '62.1' }));
-  await until(() => w.fake.texts('C1', '62.1').includes('did: hello'));
-  assert.equal(w.runs[0].channel, null);
-  assert.match(w.runs[0].context, /\nEverybody in this channel can read your answer\..*unless the user's message asks for exactly that\.$/);
+  await until(() => w.fake.texts('C1', '62.1').some((x) => /can't answer you in channels right now\. Send me a direct message/.test(x)));
+  await idle();
+  assert.deepEqual(w.runs.map((r) => r.text), ['just us']);
+  assert.deepEqual((await db.query('SELECT status FROM runs WHERE user_id = $1', [id])).rows.map((r) => r.status), ['succeeded', 'succeeded']);
+  await db.query("INSERT INTO runs (user_id, bot_id, trigger_kind, event) SELECT user_id, id, 'schedule', '{\"kind\":\"schedule\",\"text\":\"good morning\"}' FROM bots WHERE user_id = $1", [id]);
+  await until(() => w.runs.length === 2);
+  assert.equal(w.runs[1].text, 'good morning', 'what only its owner reads goes on');
 });
 
 test('files the owner sends in a direct message reach Claude with it, and are kept nowhere', async (t) => {
