@@ -275,7 +275,7 @@ nobody but you can make a bot do something later. Each reminder goes out once. U
 
 Everybody in the channel can read those answers, so people only see and cancel their own reminders, and only the ones they asked for in that channel. They never see yours. You see all of
 theirs in the bot's settings: under **What others can use**, press **See what's waiting**. **Cancel this** takes one away; the person isn't told. Asking uses your Claude plan, sending a reminder doesn't.
-**Stop reminding others** deletes everything that is waiting, and so does no longer letting others talk to the bot or giving its app a new token.
+**Stop reminding others** deletes everything that is waiting, after asking you once more, and so does no longer letting others talk to the bot or giving its app a new token.
 
 The **Privileged Gateway Intents** on the Bot tab (Presence, Server Members, Message Content) can all stay off.
 

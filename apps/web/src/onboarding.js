@@ -1,4 +1,4 @@
-import { botNamesLock, dbError, defaultPictureId, GUEST_TOOL_HOSTS, GUEST_TOOLS, TALK_SHOWN } from '@archie/db';
+import { botNamesLock, dbError, defaultPictureId, GUEST_TOOL_HOSTS, GUEST_TOOLS, REMINDER_STANDS, TALK_SHOWN } from '@archie/db';
 // What a signed-in person can do here: get their machine, sign it in to Claude (or add an API key), check that it
 // works, and make a first bot. One step at a time per user.
 //
@@ -380,11 +380,12 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, relay
       });
     },
 
-    /** May others have a bot remind them of something, while they may talk to it? By its id, like guestTool. Off drops what is waiting (packages/db/src/guest-reminders.js). Throws Refused: no_such_bot. */
+    /** May others have a bot remind them of something, while they may talk to it? By its id, like guestTool. Off drops what is waiting (packages/db/src/guest-reminders.js), so only a plain false does that. Throws Refused: no_such_bot, bad_field. */
     async guestReminders(userId, botId, on, { claim } = {}) {
       if (typeof botId !== 'string') throw new Refused('no_such_bot');
+      if (typeof on !== 'boolean') throw new Refused('bad_field');
       await db.transaction(async (tx) => {
-        const { rowCount } = await tx.query('UPDATE bots SET guest_reminders = $3 WHERE id::text = $1 AND user_id = $2 AND deleted_at IS NULL AND ready_at IS NOT NULL', [botId, userId, on === true]);
+        const { rowCount } = await tx.query('UPDATE bots SET guest_reminders = $3 WHERE id::text = $1 AND user_id = $2 AND deleted_at IS NULL AND ready_at IS NOT NULL', [botId, userId, on]);
         if (!rowCount) throw new Refused('no_such_bot');
         await claim?.(tx);
       });
@@ -400,7 +401,7 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, relay
         if (!bot) throw new Refused('no_such_bot');
         if (cancel) await tx.query('DELETE FROM guest_reminders WHERE id = $1 AND bot_id = $2 AND NOT sent', [cancel, bot.id]);
         const { rows: reminders } = await tx.query(`SELECT id, guest, words, due_at AS due, reply_to->>'surface' AS surface, reply_to->>'workspaceId' AS "workspaceId", reply_to->>'channelId' AS "channelId"
-          FROM guest_reminders WHERE bot_id = $1 AND NOT sent ORDER BY due_at, id`, [bot.id]);
+          FROM guest_reminders r WHERE bot_id = $1 AND NOT sent AND ${REMINDER_STANDS} ORDER BY due_at, id`, [bot.id]);
         await claim?.(tx);
         return { reminders };
       });

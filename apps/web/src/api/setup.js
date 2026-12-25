@@ -21,7 +21,7 @@ export const setup = {
     return { ok: true };
   },
   'POST /api/bots/guest-reminders': async (user, { id, on }, { onboarding, claim }) => {
-    await onboarding.guestReminders(user.id, id, on === true, { claim });
+    await onboarding.guestReminders(user.id, id, on, { claim });
     return { ok: true };
   },
   // What others are waiting to be reminded of. Cancelling one answers with what is left.

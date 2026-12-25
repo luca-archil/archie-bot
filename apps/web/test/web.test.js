@@ -1146,18 +1146,26 @@ test('bots: reminders for others are off until the owner turns them on; the owne
   const [{ id }, { id: second }] = (await w.state(me)).bots;
   const [{ id: hers }] = (await w.state(kim)).bots;
   for (const [body, who] of [[{ id, on: true }, kim], [{ id: 'a', on: true }], [{ id: [id], on: true }], [{ on: true }]]) assert.equal(await post('', body, who), 'no_such_bot');
-  assert.deepEqual(await post('', { id, on: 'yes' }), { ok: true });
-  assert.deepEqual(await now(), [false, false], 'only a true turns it on');
   for (const [bot, who] of [[id, me], [second, me], [hers, kim]]) assert.deepEqual(await post('', { id: bot, on: true }, who), { ok: true });
+  let apps = 1000;
+  const app = (bot) => db.query("INSERT INTO bot_discord_apps (bot_id, user_id, app_id, bot_user_id, app_name, version, guests) SELECT id, user_id, $2, $2, 'App', 1, true FROM bots WHERE id = $1", [bot, String(++apps)]);
+  for (const bot of [id, second, hers]) await app(bot);
 
   const add = async (bot, words, { hours = 1, sent = false } = {}) => (await db.query(`INSERT INTO guest_reminders (user_id, bot_id, gen, guests_rev, message_id, guest, reply_to, words, due_at, sent)
-    SELECT user_id, id, 1, 0, gen_random_uuid(), 'g1', '{"surface":"discord","via":"discord:SECRETAPP","workspaceId":"","channelId":"c1","zone":"Asia/Tokyo"}', $2, now() + $3 * interval '1 hour', $4 FROM bots WHERE id = $1 RETURNING id`, [bot, words, hours, sent])).rows[0].id;
+    SELECT user_id, id, 1, 0, gen_random_uuid(), 'g1', jsonb_build_object('surface', 'discord', 'via', 'discord:' || (SELECT app_id FROM bot_discord_apps WHERE bot_id = bots.id), 'workspaceId', '', 'channelId', 'c1', 'zone', 'Asia/Tokyo'), $2, now() + $3 * interval '1 hour', $4 FROM bots WHERE id = $1 RETURNING id`, [bot, words, hours, sent])).rows[0].id;
   const [later, first, sending, other, foreign] = [await add(id, 'later', { hours: 2 }), await add(id, 'first'), await add(id, 'sending', { sent: true }), await add(second, 'other bot'), await add(hers, 'kim')];
   const { reminders } = await post('/list', { id });
   assert.deepEqual(reminders, [first, later].map((rid, i) => ({ id: rid, due: reminders[i].due, guest: 'g1', words: ['first', 'later'][i], surface: 'discord', workspaceId: '', channelId: 'c1' })), 'only what the page shows, the next one first');
   assert.ok(new Date(reminders[0].due) > Date.now());
   const all = async () => (await db.query('SELECT words FROM guest_reminders WHERE bot_id = ANY($1) ORDER BY words', [[id, second, hers]])).rows.map((r) => r.words);
   const everything = await all();
+  for (const on of [undefined, null, 'true', 'false', 0, 1]) assert.equal(await post('', { id, on }), 'bad_field');
+  assert.deepEqual([await now(), await all()], [[true, true], everything], 'nothing is dropped by a request that makes no sense');
+  const listed = async () => (await post('/list', { id })).reminders.length;
+  await db.query('UPDATE bot_discord_apps SET version = 2 WHERE bot_id = $1', [id]);
+  assert.equal(await listed(), 0, 'its app was replaced: these are never sent');
+  await db.query('UPDATE bot_discord_apps SET version = 1 WHERE bot_id = $1', [id]);
+  assert.equal(await listed(), 2);
   for (const [path, body] of [['/list', { id }], ['/cancel', { id, reminder: first }]]) {
     assert.equal(await post(path, body, kim), 'no_such_bot');
     assert.equal((await fetch(`${w.origin}/api/bots/guest-reminders${path}`, { method: 'POST', headers: { 'content-type': 'application/json', origin: w.origin }, body: JSON.stringify(body) })).status, 401);
@@ -1171,6 +1179,7 @@ test('bots: reminders for others are off until the owner turns them on; the owne
   await w.machine(tab);
   assert.equal((await w.post('/api/bots', { name: 'c', job: 'x' }, tab)).status, 200);
   const [{ id: theirs }] = (await w.state(tab)).bots;
+  await app(theirs);
   const kept = await add(theirs, 'kept');
   db.transaction = async (...a) => { db.transaction = transaction; await w.post('/api/logout', {}, tab); return transaction.apply(db, a); };
   try { assert.equal((await w.post('/api/bots/guest-reminders/cancel', { id: theirs, reminder: kept }, tab)).status, 401); } finally { db.transaction = transaction; }

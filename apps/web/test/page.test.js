@@ -947,7 +947,14 @@ test('reminders for others: a switch, and while it is on the list of what is wai
   assert.doesNotMatch(shown(), /tea/, 'out of sight, somebody else may sign in');
   page.show(true);
   await settle();
-  await button('Stop reminding others').onclick();
+  const stop = button('Stop reminding others');
+  stop.onclick();
+  assert.match(shown(), /This deletes every reminder that is waiting, for good/);
+  button('Keep it on').onclick();
+  assert.equal(stop.hidden, false);
+  assert.equal(asked.length, 4, 'one press deletes nothing');
+  stop.onclick();
+  await button('Yes, stop and delete them').onclick();
   assert.deepEqual(asked, [['', { id: 'b1', on: true }], ['/list', { id: 'b1' }], ['/cancel', { id: 'b1', reminder: 'r1' }], ['/cancel', { id: 'b1', reminder: 'r1' }], ['', { id: 'b1', on: false }]]);
 });
 

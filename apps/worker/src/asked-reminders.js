@@ -2,10 +2,9 @@
 // (bots.guest_reminders, off by itself). As with the owner's own (asked-wakes.js), the bot only gets to say that this seems to be wanted, with the line
 // [reminder]: a Claude of its own without tools decides what, from what that person wrote and nothing else. The database sees to who may, and to the limits
 // (guest_reminder_set in packages/db/src/guest-reminders.js). Sending is steps/guest-reminders.js. Nothing here reads or changes anything of the owner's.
-import { dbError, REMINDER_LIMITS } from '@archie/db';
+import { dbError, REMINDER_LIMITS, REMINDER_STANDS } from '@archie/db';
 import { clockAt, momentOf, zoneOf } from '@archie/triggers';
 import { dayAndTime, short } from './asked-wakes.js';
-import { SAME } from './steps/guest-reminders.js';
 import { channelOf } from './talk.js';
 
 const LINE = /^ {0,3}\[reminder\]\s*$/i;
@@ -68,7 +67,7 @@ function until(minutes) {
 const CHANGE = `WITH made AS MATERIALIZED (SELECT CASE WHEN $4::text IS NULL THEN 'set' ELSE guest_reminder_set($1::uuid, $2::uuid, $3::timestamptz, $4::text) END AS came),
   ended AS (DELETE FROM guest_reminders r USING guest_messages m, bots b, made WHERE made.came = 'set' AND r.id = ANY($5::uuid[]) AND NOT r.sent
     AND m.id = $1::uuid AND m.claim_id = $2::uuid AND m.status = 'running' AND m.lease_until > now() AND b.id = m.bot_id AND b.deleted_at IS NULL AND b.guest_reminders
-    AND r.bot_id = m.bot_id AND r.guest = m.guest AND r.gen = m.gen AND r.guests_rev = m.guests_rev AND ${SAME} RETURNING r.id)
+    AND r.bot_id = m.bot_id AND r.guest = m.guest AND r.gen = m.gen AND r.guests_rev = m.guests_rev AND ${REMINDER_STANDS} RETURNING r.id)
   SELECT came, ARRAY(SELECT id::text FROM ended) AS ended FROM made`;
 
 /** @param {object} o   rows, provisioner and log as for createGuests */
@@ -78,7 +77,7 @@ export function createAskedReminders({ rows, provisioner, log, clock = Date.now 
     const place = channelOf(g.reply_to);
     // Only those that will be sent: not what was asked before others were let in again.
     const waiting = async () => {
-      const all = await rows(`SELECT id, words, due_at AS due, reply_to FROM guest_reminders r WHERE bot_id = $1 AND guest = $2 AND NOT sent AND ${SAME} ORDER BY due_at, id`, [g.bot_id, g.guest]);
+      const all = await rows(`SELECT id, words, due_at AS due, reply_to FROM guest_reminders r WHERE bot_id = $1 AND guest = $2 AND NOT sent AND ${REMINDER_STANDS} ORDER BY due_at, id`, [g.bot_id, g.guest]);
       const here = all.filter((r) => place && channelOf(r.reply_to) === place);
       return { here, more: all.length - here.length };
     };
