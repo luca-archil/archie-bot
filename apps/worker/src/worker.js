@@ -13,6 +13,7 @@ import { Refused } from '@archie/web';
 import { createConnectLink, isInvited } from '@archie/web/access';
 import { createAskedMemory, memoryNote, previewWithoutMemory, takeMemory } from './asked-memory.js';
 import { createAskedWakes, previewWithoutWakes, takeWakes, wakesNote } from './asked-wakes.js';
+import { voiceNote } from './voice.js';
 import { channelReader, ROUND_MS, ROUNDS } from './channels.js';
 import { createCleanTools } from './clean-tools.js';
 import { createGuests } from './guests.js';
@@ -354,7 +355,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       reader = await aside(() => channelReader({ rows, surface, run, to, claim, log: (err) => log('channels not read', { run: run.id, ...dbError(err) }) }));
     }
     let still = surface.current && (() => surface.current(to)); // may Claude be given the context?
-    const notes = `${reactable ? reactionNote() : ''}${mayAsk ? `${wakesNote()}${memoryNote()}` : ''}`; // with every start: only the last reply counts for them
+    const notes = `${reactable ? reactionNote() : ''}${mayAsk ? `${wakesNote()}${memoryNote()}` : ''}${typeof run.event?.text === 'string' ? voiceNote({ asked: mayAsk }) : ''}`; // with every start: only the last reply counts for them
     let said = notes || reader ? { ...run.event, text: `${run.event.text}${notes}${reader?.note ?? ''}` } : run.event; // without what was read
     // And what was said with the bot there lately: every message starts from that, a new conversation too. In one that goes on, only what its session doesn't have.
     const place = placeOf(to);
@@ -616,7 +617,9 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
         await onboarding.createBot(c.user_id, c.args, { claim: claim.check, home: { surface: c.tell.surface, workspaceId: c.tell.workspaceId, externalUserId: c.tell.externalUserId } });
         text = `${name} is ready. Write "${name}" and then what you need.`;
       } else if (c.kind === 'edit_bot') {
-        await onboarding.editBot(c.user_id, name, { [c.args.field]: c.args.value }, { claim: claim.check });
+        // saved: the id of a bot whose text is saved already (asked_changes_press), so only its file is left to write.
+        if (c.args.saved) await onboarding.syncBot(c.user_id, c.args.saved, { claim: claim.check });
+        else await onboarding.editBot(c.user_id, name, { [c.args.field]: c.args.value }, { claim: claim.check });
         text = `Done: ${name}'s ${c.args.field === 'displayName' ? 'name' : c.args.field} is changed.`;
       } else {
         await claim.check();

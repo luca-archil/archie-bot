@@ -7,6 +7,8 @@ const ACTION = /^wake:(ok|no):([0-9a-f-]{36})$/;
 const clear = (s) => String(s).replace(/[`<>@\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Co}\p{Cn}]/gu, (c) => `\\u{${c.codePointAt(0).toString(16)}}`).replaceAll('](', ']\\u{28}');
 /** One change as a line of the card, whole. */
 export const cardLine = (what, words) => `${what}: ${clear(words)}`;
+/** A text of several lines, whole: each has its own mark, so none can pass for a line of the card. */
+export const cardText = (what, text) => `${what}:\n${text.split('\n').map((line) => `| ${clear(line)}`).join('\n')}`;
 const block = (says) => `\`\`\`\n${says}\n\`\`\``;
 
 /** @param {{ id: string, bot?: string, says: string }} o @returns {{ text: string, buttons: object[] }|null}   null: too long to show whole */

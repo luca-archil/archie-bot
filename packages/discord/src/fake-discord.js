@@ -133,6 +133,11 @@ export function createFakeDiscord({ appId = '100', self = '200', botToken = rand
         const seenBy = (m) => (reads || m.author.id === self || m.mentions?.some((u) => u.id === self) ? m : { ...m, content: '' });
         return answer((fake.history.get(past[1]) ?? []).filter((m) => !past[2] || BigInt(m.id) < BigInt(past[2])).slice(-Number(past[3])).reverse().map(seenBy));
       }
+      const single = /^\/channels\/(\d+)\/messages\/(\d+)$/.exec(path);
+      if (single && init.method === 'GET') {
+        const m = fake.history.get(single[1])?.find((x) => x.id === single[2]);
+        return m ? answer(m) : no(10008, 404);
+      }
       if (path.startsWith('/users/@me/guilds?')) return answer([...fake.guilds.values()].filter((g) => g.members[self]).map(({ id, name }) => ({ id, name })));
       const [, guild, sub, who] = /^\/guilds\/(\d+)(?:\/(channels|members)(?:\/(\d+))?)?$/.exec(path) ?? [];
       if (guild) {
@@ -165,6 +170,7 @@ export function createFakeDiscord({ appId = '100', self = '200', botToken = rand
       }
       if (body.content?.length > 2000 || (body.components?.[0]?.components ?? []).some((b) => !b.custom_id || b.custom_id.length > 100)) return no(50035);
       if (!body.content) return no(50006);
+      if (body.message_reference && fake.noHistory) return no(160002);
       const shown = { text: body.content, flags: body.flags ?? 0, pings: body.allowed_mentions ?? 'all' };
       if (init.method === 'PATCH') {
         const m = messages.find((x) => x.channel === channel && x.id === message);

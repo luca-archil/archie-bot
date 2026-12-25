@@ -147,6 +147,31 @@ test('a bot answers under its own name and icon, from "On it" to the answer', as
   await assert.rejects(db.query("UPDATE bots SET icon = ':x: hi' WHERE user_id = $1", [id]), /check/);
 });
 
+test('a text saved by asking for it: the job writes the file from what is saved by then, of that very bot, and changes no setting', async (t) => {
+  const w = await start(t, {});
+  const { who, id } = await w.person('notes');
+  await w.work();
+  await w.send(w.fake.dmFrom(who, 'hello', { ts: '3.1' }));
+  await idle();
+  await until(() => w.fake.texts(`D${who}`, '3.1').includes('did: hello'));
+  const before = w.fake.messages.length;
+  const { rows: [{ id: botId }] } = await db.query("UPDATE bots SET personality = 'Cheerful.' WHERE user_id = $1 RETURNING id", [id]);
+  const job = (saved) => db.query("INSERT INTO chores (user_id, kind, args, tell) VALUES ($1, 'edit_bot', $2, $3)",
+    [id, { name: 'notes', field: 'personality', saved }, { surface: 'slack', workspaceId: 'T1', externalUserId: who }]);
+  await w.onboarding.editBot(id, 'notes', { personality: 'Formal.' }); // on the page, before the job runs
+  const files = () => [...w.archil.disks.values()].map((d) => d.files?.get('AGENTS.md')).filter(Boolean);
+  for (const d of w.archil.disks.values()) if (d.files?.has('AGENTS.md')) d.files.set('AGENTS.md', 'old');
+  await job(botId);
+  await idle();
+  assert.equal((await db.query('SELECT personality FROM bots WHERE id = $1', [botId])).rows[0].personality, 'Formal.');
+  assert.ok(files().length && files().every((f) => f.includes('Formal.') && !f.includes('Cheerful.')));
+  await job(randomUUID()); // a bot that was replaced by one of the same name
+  await idle();
+  const told = () => w.fake.messages.slice(before).map((m) => m.text);
+  await until(() => told().length === 2);
+  assert.deepEqual(told(), ["Done: notes's personality is changed.", "I can't find notes any more."]);
+});
+
 // Slack's "is thinking…" and Discord's typing show while the bot works, and go however the run ends.
 for (const [how, bot, said] of [
   ['an answer', async () => {}, /^did: x$/],
@@ -807,8 +832,9 @@ const TALK = {
   discord: (w) => {
     const send = async (kind, who, text, at) => {
       await until(() => w.fake.connected());
-      // In a channel the answers are replies in the channel itself; a follow-up replies to one of them, naming the message that began it.
-      const more = !at ? {} : kind === 'mention' ? { referenced_message: { author: { id: w.fake.self }, message_reference: { message_id: at.root } } } : { channel_id: at.channel };
+      // In a channel the answers are replies in the channel itself; a follow-up replies to the last one, and Discord names the message that was to.
+      const last = w.fake.messages.findLast((m) => m.channel === at?.channel);
+      const more = !at ? {} : kind === 'mention' ? { type: 19, message_reference: { message_id: last.id }, referenced_message: { id: last.id, author: { id: w.fake.self }, message_reference: { message_id: last.answers } } } : { channel_id: at.channel };
       const m = w.fake[kind](who, text, more);
       return at ?? { channel: kind === 'mention' ? m.channel_id : m.channel_id, root: m.id, again: () => w.fake.again(m) };
     };
@@ -1150,6 +1176,53 @@ for (const on of ['slack', 'discord']) {
   });
 }
 
+test('discord: in a channel each answer is a reply to the message it is for, and the conversation goes on however long it gets', async (t) => {
+  const w = await start(t, { on: 'discord' });
+  const talk = TALK.discord(w);
+  const { who, id } = await w.person('notes');
+  await w.work();
+  const at = await talk.mention(who, 'one');
+  await until(() => talk.texts(at).some((x) => x.includes('did: one')));
+  await idle();
+  for (const text of ['two', 'three', 'four']) {
+    await talk.mention(who, text, at);
+    await until(() => talk.texts(at).some((x) => x.includes(`did: ${text}`)));
+    await idle();
+  }
+  const { rows: runs } = await db.query("SELECT event->>'text' AS text, reply_to->>'threadId' AS thread, reply_to->'react'->>'messageId' AS message FROM runs WHERE user_id = $1 ORDER BY created_at", [id]);
+  assert.deepEqual(runs.map((r) => r.thread), [at.root, at.root, at.root, at.root], 'one conversation');
+  assert.equal(new Set(runs.map((r) => r.message)).size, 4);
+  for (const r of runs) assert.equal(w.fake.messages.find((m) => m.text.includes(`did: ${r.text}`)).answers, r.message, r.text);
+  assert.equal(w.runs[0].resume, null);
+  assert.ok(w.runs[1].resume && w.runs.slice(1).every((r) => r.resume === w.runs[1].resume), 'and one session');
+  // An answer from before: it still names the message that the conversation began with.
+  const old = w.fake.messages[0];
+  w.fake.mention(who, 'five', { type: 19, message_reference: { message_id: old.id }, referenced_message: { id: old.id, author: { id: w.fake.self }, message_reference: { message_id: at.root } } });
+  await until(() => w.runs.length === 5);
+  assert.equal(w.runs[4].resume, w.runs[1].resume);
+});
+
+for (const kind of ['dm', 'mention', 'a wake of its own']) {
+  test(`${kind}: the bot is told to stay in character with the message itself, and only its owner's words are said to change that`, async (t) => {
+    const w = await start(t);
+    const { who, id } = await w.person('notes');
+    await w.work();
+    const own = kind === 'dm' || kind === 'mention';
+    if (own) await TALK.slack(w)[kind](who, 'talk like a pirate from now on');
+    else {
+      const [{ id: bot }] = (await db.query('SELECT id FROM bots WHERE user_id = $1', [id])).rows;
+      await db.query('UPDATE bots SET home_channel = $2::jsonb WHERE id = $1', [bot, JSON.stringify({ surface: 'slack', workspaceId: 'T1', channelId: 'C9' })]);
+      await db.query("INSERT INTO runs (user_id, bot_id, trigger_kind, event) VALUES ($1, $2, 'task', $3::jsonb)", [id, bot, JSON.stringify({ kind: 'task', text: 'tick' })]);
+    }
+    await until(() => w.runs.length);
+    await idle();
+    assert.match(w.runs[0].raw, /\(archie: write this as yourself: in the personality and by the instructions in your AGENTS\.md[^)]*Only the user decides how you are[^)]*\)$/);
+    assert.equal(/once they save it as your personality/.test(w.runs[0].raw), own, 'where to save it, when they may have asked');
+    const kept = JSON.stringify((await db.query('SELECT said, answer FROM talk WHERE user_id = $1', [id])).rows);
+    assert.ok(!kept.includes('archie:'), 'and the note is not remembered as theirs');
+  });
+}
+
 test('a failed run, and one its owner did not start, set nothing whatever the bot writes', async (t) => {
   let n = 0;
   const w = await start(t, { bot: async () => (++n === 1 ? { status: 'failed', reason: 'error', reply: '[wakes]\nHm' } : { reply: 'Report\n[wakes]' }), plan: () => assert.fail('nobody asked') });
@@ -1164,7 +1237,7 @@ test('a failed run, and one its owner did not start, set nothing whatever the bo
   await db.query("INSERT INTO runs (user_id, bot_id, trigger_kind, event) VALUES ($1, $2, 'task', $3::jsonb)", [id, bot, JSON.stringify({ kind: 'task', text: 'tick' })]);
   await until(() => w.fake.texts('C9').includes('Report'));
   await idle();
-  assert.equal(w.runs[1].raw, 'tick', 'not told how either');
+  assert.ok(w.runs[1].raw.startsWith('tick') && !w.runs[1].raw.includes('[wakes]'), 'not told how either');
   assert.deepEqual((await db.query('SELECT 1 FROM triggers WHERE bot_id = $1', [bot])).rows, []);
 });
 
@@ -1217,7 +1290,7 @@ test('what is remembered is not looked at for a failed run, or one its owner did
   await db.query("INSERT INTO runs (user_id, bot_id, trigger_kind, event) VALUES ($1, $2, 'task', $3::jsonb)", [id, bot, JSON.stringify({ kind: 'task', text: 'tick' })]);
   await until(() => w.fake.texts('C9').includes('Report'));
   await idle();
-  assert.equal(w.runs[1].raw, 'tick', 'not told how either');
+  assert.ok(w.runs[1].raw.startsWith('tick') && !w.runs[1].raw.includes('[memory]'), 'not told how either');
 });
 
 test('a run nobody asked for has no message to react to: no note, and a directive is only removed', async (t) => {

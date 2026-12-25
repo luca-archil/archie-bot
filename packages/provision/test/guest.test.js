@@ -39,6 +39,13 @@ test('the prompt: fixed rules first, then only what the owner wrote about the bo
   assert.match(guestPrompt({ name: 'owl' }), /# You are owl\n\n---\n\nNow write as owl: [^\n]*\n$/);
 });
 
+test('joining in, it is told which message it is shown to answer; what it remembers is no example of how to sound', () => {
+  const of = (joining) => { const argv = guestArgv({ bot: BOT, joining }); return argv[argv.indexOf('--system-prompt') + 1]; };
+  assert.match(of(true), /shown as a reply to the last one, so answer that one/);
+  assert.ok(!of(false).includes('shown as a reply to the last one'));
+  for (const text of [of(true), of(false)]) assert.match(text, /no example of how to sound: stay the character below/);
+});
+
 test('with others, mentioned or joining in, it is told to stay who its owner made it: the instructions count, not only for the owner', () => {
   for (const joining of [false, true]) {
     const argv = guestArgv({ bot: BOT, joining });

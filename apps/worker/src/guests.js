@@ -38,6 +38,13 @@ export function createGuests({ rows, provisioner, surfaceOf, invited, talk, gran
   /** Is it still to be answered? One that was given a tool isn't once the owner turned a tool off, also when it is on again. Asked while Claude works too (wanted), which ends that. */
   const still = async (g) => { const now = await botOf(g); return !!now && (g.toolsRev === undefined || g.toolsRev === now.toolsRev); };
 
+  /** They reply to an answer in a channel, and threadId is the message that was for: the conversation that one was in, somebody else's or the owner's. Kept, for the next reply. */
+  const conversationOf = async (g, claim) => (await rows(`UPDATE guest_messages g SET reply_to = jsonb_set(g.reply_to, '{threadId}', to_jsonb(coalesce(
+      (SELECT o.reply_to->>'threadId' FROM guest_messages o WHERE o.bot_id = g.bot_id AND o.id <> g.id AND o.reply_to->>'channelId' = $3 AND o.reply_to->>'via' IS NOT DISTINCT FROM $4 AND o.reply_to->'react'->>'messageId' = $5 LIMIT 1),
+      (SELECT r.reply_to->>'threadId' FROM runs r WHERE r.user_id = g.user_id AND r.bot_id = g.bot_id AND r.trigger_kind = 'message' AND r.reply_to->>'channelId' = $3 AND r.reply_to->>'via' IS NOT DISTINCT FROM $4 AND r.reply_to->'react'->>'messageId' = $5 LIMIT 1),
+      $5::text))) - 'follows'
+    WHERE g.id = $1 AND g.claim_id = $2 RETURNING g.reply_to->>'threadId' AS id`, [g.id, claim.id, g.reply_to.channelId, g.reply_to.via ?? null, g.reply_to.threadId]))[0]?.id ?? g.reply_to.threadId;
+
   async function answer(g, claim) {
     let status = 'failed';
     let said = null;
@@ -55,6 +62,7 @@ export function createGuests({ rows, provisioner, surfaceOf, invited, talk, gran
       if (!grants) bot.tools = bot.tools.filter((t) => !Object.hasOwn(GUEST_TOOL_HOSTS, t));
       if (bot.tools.length) g.toolsRev = toolsRev;
       stop = await surface.working?.(g.reply_to, { check, last: check }).catch(() => null);
+      if (g.reply_to.follows) g.reply_to.threadId = await conversationOf(g, claim);
       // Only what others wrote to this bot in this same conversation, and what it answered them there.
       const earlier = (await rows(
         `SELECT guest, text, answer, ${ASKED} AS private FROM guest_messages WHERE bot_id = $1 AND gen = $2 AND guests_rev = $6 AND status = 'done' AND id <> $3 AND created_at > greatest(now() - interval '1 hour', $8::timestamptz)
