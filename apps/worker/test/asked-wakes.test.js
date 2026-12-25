@@ -367,7 +367,7 @@ test('"join in on your own": the card says what that means and what comes with i
   assert.match(await w.say('join in on your own', change(['joins', 'on'])), ASKED);
   await w.tick();
   const { text } = w.cards[0];
-  assert.match(text, /Setting: Slack: answers you in channels: on\. Everyone in the channel can read its answers\.\nSetting: Slack: joins in on its own: on\. It reads along where it is\. It uses your Claude plan\./);
+  assert.match(text, /Setting: In Slack, it answers you in channels: on\. Everyone in the channel can read its answers\.\nSetting: In Slack, it joins in on its own: on\. It reads along where it is\. It uses your Claude plan\./);
   assert.ok(!text.includes('Discord:'), 'the service they wrote in is meant');
   assert.deepEqual(await appNow(w, 'bot_slack_apps'), { channels: false, guests: false, joins: false, guests_level: 'normal', joins_level: 'normal' });
   await w.press(true);
@@ -436,7 +436,7 @@ test('how its settings are, and whether they are that way already, is told to th
   const w = await world();
   await apps(w, { slack: { channels: true, joins: true } });
   const list = await w.say('what are your settings?', { do: [], settings: true });
-  assert.match(list, /^My settings:\n• Slack: answers you in channels: on\n• Slack: others can talk to it: off\n• Slack: joins in on its own: on\n/);
+  assert.match(list, /^My settings:\n• In Slack, I answer you in channels: on\n• In Slack, others can talk to me: off\n• In Slack, I join in on my own: on\n• In Slack, how chatty I am: normal\n• I read other channels when asked: off\n• I search the web for others: off\n/, 'not how much others can talk to it, as they can’t');
   assert.deepEqual(w.given.at(-1)[2].plan.input.settings[0], { setting: 'channels', app: 'slack', now: 'on' });
   const channel = { ...DM, channelId: 'C1', private: undefined };
   assert.match(await w.say('what are your settings?', { do: [], settings: true }, { to: channel }), /ask me in a direct message/);
@@ -457,7 +457,7 @@ test('no longer answering in Slack channels turns off what needs it: the card na
   const w = await world();
   await apps(w, { slack: { channels: true, guests: true, joins: true } });
   const switches = async () => { const { channels, guests, joins } = await appNow(w, 'bot_slack_apps'); return [channels, guests, joins]; };
-  const all = /Setting: Slack: joins in on its own: off\nSetting: Slack: others can talk to it: off\nSetting: Slack: answers you in channels: off\n/;
+  const all = /Setting: In Slack, it joins in on its own: off\nSetting: In Slack, others can talk to it: off\nSetting: In Slack, it answers you in channels: off\n/;
   assert.match(await w.allow('stop answering in channels', change(['channels', 'off'])), all);
   assert.deepEqual([(await w.waiting()).at(-1).status, await switches()], ['done', [false, false, false]]);
   await db.query('UPDATE bot_slack_apps SET channels = true, guests = true, joins = true WHERE bot_id = $1', [w.botId]);
@@ -475,7 +475,7 @@ test('a level of something that is off: the card says it only counts later', asy
   const w = await world();
   await apps(w);
   await w.say('be chatty', change(['joins_level', 'chatty'])); await w.tick();
-  assert.match(w.cards[0].text, /how much it joins in: chatty\. Counts once “joins in on its own” is on\./);
+  assert.match(w.cards[0].text, /how chatty it is: chatty\. Counts once “it joins in on its own” is on\./);
 });
 
 test('"from now on talk like a pirate": the card shows the very words, Allow saves them and has its file written', async () => {
