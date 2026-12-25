@@ -157,6 +157,7 @@ and puts the exact changes on record (`asked_changes_propose`), which the databa
 message started. Nothing is saved yet: the owner gets a card with every change in full in their own direct message with archie
 (`apps/worker/src/steps/wake-cards.js`), and only their Allow on that card, within an hour, does what is on record: all of it at
 once, or nothing (`asked_changes_press`, which only the gateway may call). The card then says what was saved. A list needs no card.
+That call also knows the owner's time zone, so what it asks back is only passed on in a direct message; in a channel archie says something fixed.
 
 ### Watches (cheap, no wake unless something changed)
 
