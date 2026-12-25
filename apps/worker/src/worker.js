@@ -413,7 +413,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     let again = {}; // for a start after the first
     const launch = () => {
       refused = null;
-      return provisioner.runBot(run.user_id, run.bot_id, { event, ...(files.length ? { files } : {}), runId: run.id, approvedOnly: true, inChannel, waited, onText: show, claim: claim.check, ready, signal: claim.signal, ...(own ? { grants: own } : {}), ...(session ? { resumeSessionId: session } : {}), ...again });
+      return provisioner.runBot(run.user_id, run.bot_id, { event, ...(files.length ? { files } : {}), runId: run.id, approvedOnly: true, inChannel, othersRead: place !== PRIVATE, waited, onText: show, claim: claim.check, ready, signal: claim.signal, ...(own ? { grants: own } : {}), ...(session ? { resumeSessionId: session } : {}), ...again });
     };
     // For tools at the relay (grants: it is on): good for this run, this bot and one tool, only while we hold this claim.
     const own = grants && {

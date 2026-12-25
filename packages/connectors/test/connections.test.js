@@ -41,7 +41,7 @@ test('a key tool and a sign-in tool work for the bot they are on for, and not fo
     any: true,
     rules: [{ host: 'keyed.docs.dev', headers: { authorization: 'Bearer key-of-sam' } }, { host: 'mcp.notes.dev', headers: { authorization: 'Bearer access-1' } }],
     bots: { [w.sam.bots.scout]: [{ name: 'keyed', url: KEYED.url }], [w.sam.bots.writer]: [{ name: 'notes', url: NOTES.url }] },
-    failed: {}, gone: [], taken: [],
+    failed: {}, idle: [{ name: 'keyed', bots: [w.sam.bots.scout], why: null }, { name: 'notes', bots: [w.sam.bots.writer], why: null }], may: true, gone: [], taken: [],
   });
   assert.deepEqual(await w.c.list(w.sam.id), [
     { name: 'keyed', url: KEYED.url, auth: 'key', bots: ['scout'], state: 'ready' }, { name: 'notes', url: NOTES.url, auth: 'sign_in', bots: ['writer'], state: 'ready' }]);
@@ -171,13 +171,13 @@ test('an expiring sign-in is renewed before a run, and the new one is kept', asy
   assert.equal(await token(), 'Bearer access-2', 'still good for a while');
   w.time += 60 * 60_000;
   let got = await w.c.forSandbox(w.sam.id);
-  assert.deepEqual([got.rules, got.failed], [[], { [w.sam.bots.scout]: ['notes'] }]);
+  assert.deepEqual([got.rules, got.failed], [[], { [w.sam.bots.scout]: [{ name: 'notes', why: 'sign_in' }] }]);
   w.tool.down = false;
   assert.equal(await token(), 'Bearer access-3', 'a service that was down is asked again');
   w.time += 60 * 60_000;
   w.tool.refuse = { status: 400, error: 'invalid_grant' };
   got = await w.c.forSandbox(w.sam.id);
-  assert.deepEqual(got.failed, { [w.sam.bots.scout]: ['notes'] });
+  assert.deepEqual(got.failed, { [w.sam.bots.scout]: [{ name: 'notes', why: 'sign_in' }] });
   assert.equal((await w.c.list(w.sam.id))[0].state, 'sign_in_again');
   w.tool.refuse = null;
   await w.signIn();
@@ -278,7 +278,7 @@ test('someone it is not open for gets no tools, and can still disconnect the one
   await assert.rejects(w.c.finish(w.sam.id, w.tool.signIn(started.signIn)), refused('not_open'));
   await assert.rejects(w.c.add(w.sam.id, { ...KEYED, key: 'another-key' }, back), refused('not_open'));
   await assert.rejects(w.c.allow(w.sam.id, 'keyed', 'scout', true), refused('not_open'));
-  assert.deepEqual(await w.c.forSandbox(w.sam.id), { any: true, rules: [], bots: {}, failed: {}, gone: [], taken: [] });
+  assert.deepEqual(await w.c.forSandbox(w.sam.id), { any: true, rules: [], bots: {}, failed: {}, idle: [], gone: [], taken: [] });
   await w.c.allow(w.sam.id, 'keyed', 'scout', false);
   await w.c.remove(w.sam.id, 'keyed');
   assert.equal(w.sealed.size, 0);
@@ -402,7 +402,7 @@ test('a key the vault cannot give back fails that one tool, and the person\'s ot
     try {
       const got = await w.c.forSandbox(w.sam.id);
       assert.deepEqual(got.rules.map((r) => r.host), ['mcp.notes.dev'], 'the working tool is still set up');
-      assert.deepEqual(got.failed, { [w.sam.bots.scout]: ['keyed'] }, 'the broken one is down for its bot only');
+      assert.deepEqual(got.failed, { [w.sam.bots.scout]: [{ name: 'keyed', why: 'key' }] }, 'the broken one is down for its bot only');
       assert.ok(got.bots[w.sam.bots.scout].some((x) => x.name === 'notes') && got.bots[w.sam.bots.writer].some((x) => x.name === 'notes'));
     } finally { console.error = silent; }
   }
@@ -515,7 +515,7 @@ test('GitHub works only at the relay: without it, it can\'t be connected, and on
   assert.equal((await on.list(w.sam.id))[0].state, 'ready');
   for (const c of [off, clean]) {
     const got = await c.forSandbox(w.sam.id);
-    assert.deepEqual([got.rules, got.bots, Object.values(got.failed)], [[], {}, [['github']]]);
+    assert.deepEqual([got.rules, got.bots, Object.values(got.failed)], [[], {}, [[{ name: 'github', why: c === clean ? 'off' : 'approvals' }]]]);
     assert.equal((await c.list(w.sam.id))[0].state, 'off');
   }
 });
@@ -533,7 +533,7 @@ test('GitHub written another way is GitHub all the same, or no address: without 
     await on.allow(w.sam.id, 'gh', 'scout', true);
     assert.equal((await w.db.query('SELECT host FROM connections')).rows[0].host, 'api.githubcopilot.com', host);
     const got = await off.forSandbox(w.sam.id);
-    assert.deepEqual([got.rules, got.bots, Object.values(got.failed)], [[], {}, [['gh']]], host);
+    assert.deepEqual([got.rules, got.bots, Object.values(got.failed)], [[], {}, [[{ name: 'gh', why: 'approvals' }]]], host);
     await w.db.query('DELETE FROM connections');
   }
   for (const [host, code] of [['api.githubcopilot.com.', 'bad_address'], ['api.githubcopilot.com%2e', 'bad_address'], ['api.githubcopilot.com:8443', 'bad_address'], ['x@api.githubcopilot.com', 'key_in_address'],
@@ -559,7 +559,7 @@ test('Notion works only at the relay: without it, it can\'t be connected, and on
   assert.deepEqual(Object.values((await on.forSandbox(w.sam.id)).bots).flat().map((x) => [x.name, x.url]), [[name, 'https://archie.test/relay/v1']]);
   for (const c of without) {
     const got = await c.forSandbox(w.sam.id);
-    assert.deepEqual([got.rules, got.bots, Object.values(got.failed)], [[], {}, [[name]]]);
+    assert.deepEqual([got.rules, got.bots, Object.values(got.failed)], [[], {}, [[{ name, why: c === without[1] ? 'off' : 'approvals' }]]]);
     assert.equal((await c.list(w.sam.id))[0].state, 'off');
   }
 });

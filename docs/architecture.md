@@ -265,6 +265,7 @@ interval (e.g. 15 min free, 1 min paid).
   that user's sandbox egress policy. Inside the sandbox there is only a placeholder. It goes into the vault only after a check shows it works;
   until then a key it would replace stays.
   A tool key (or sign-in token) the vault can't give back, because its entry is damaged or unreadable, fails only that tool: its bots see it as needing the person, and the person's other tools, bots and sandbox still set up.
+  What a bot can't use, why, and where to fix it goes after its message as a note (`packages/provision/src/tool-trouble.js`), and the relay's errors say the same, only when the owner alone reads the answer. For a channel or somebody else the bot isn't given the tool's state at all, only that something isn't working. When it isn't known who reads, it counts as others. The same goes for what the tool itself says went wrong with an approved call. On an image where a run in a channel can read earlier logs, not even the owner's own runs are given the details.
   Until its removal is confirmed, Claude isn't used in that sandbox.
 - **Hard gate:** sign-in, check and API keys are refused unless the user's own sandbox was made from
   `ARCHIE_GATE_PASSED_IMAGE_ID`. We record each sandbox's image when we create it. An unset value or a new image closes

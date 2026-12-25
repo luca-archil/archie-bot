@@ -18,6 +18,7 @@ import { createLocalLocks, saidNo, sending } from './locks.js';
 import { runClock, CAP_MS } from './clock.js';
 import { CHANNEL_ROOT, GUEST, RUN_USER, namesFor, assertId } from './names.js';
 import { mountArgv, mountInput, networkWithTools, opensOnly, readMounts, toolsPath, unmountArgv } from './connections.js';
+import { toolsNote } from './tool-trouble.js';
 import { IMAGES_WITHOUT_CHANNELS, IMAGES_WITHOUT_CONTEXT, IMAGES_WITHOUT_FILES, IMAGES_WITHOUT_RELAY } from './image.js';
 import { copiesInstructions, GUEST_ASKS_CAP_MS, GUEST_MAX_MS, GUEST_TOOLS_MAX_MS, guestArgv, guestInput, readGuest, renewArgv, staysQuiet } from './guest.js';
 import { memoryArgv, memoryInput, readMemory } from './memory-files.js';
@@ -198,12 +199,12 @@ export function createProvisioner({
   async function policyOf(userId, sandboxImageId, key) {
     key ??= await claudeKey(userId, { forPolicy: true });
     if (key) needApproved(sandboxImageId);
-    const connected = await tools?.forSandbox(userId) ?? { rules: [], bots: {}, failed: {}, gone: [], taken: [], any: false };
+    const connected = await tools?.forSandbox(userId) ?? { rules: [], bots: {}, failed: {}, idle: [], gone: [], taken: [], any: false };
     for (const { headers } of connected.rules) if (headers) hide(userId, headers.authorization.replace(/^Bearer /, ''));
     // No one's keys in a sandbox that hasn't passed the gate.
     if (!approvedImageId || sandboxImageId !== approvedImageId) Object.assign(connected, { rules: [], bots: {} });
     else if (connected.relay && IMAGES_WITHOUT_RELAY.includes(sandboxImageId)) {
-      for (const [id, list] of Object.entries(connected.bots)) (connected.failed[id] ??= []).push(...list.map((x) => x.name));
+      for (const [id, list] of Object.entries(connected.bots)) (connected.failed[id] ??= []).push(...list.map((x) => ({ name: x.name, why: 'off' })));
       Object.assign(connected, { rules: [], bots: {} });
     }
     return { policy: networkWithTools(networkWithKey(network, key), connected.rules), connected };
@@ -214,12 +215,13 @@ export function createProvisioner({
    * Bring the person's tools in their running sandbox up to date: addresses and keys (renewed if they'd expire during
    * a run), then the mounts. Looked up inside act(), so that the last change to go in is also the newest.
    * grant: for tools at the relay, (connectionId) => this run's grant for it, or null. A tool without one isn't mounted.
-   * @returns {Promise<{ dir: string|null, down: string[], asks: boolean }|null>}  null: they have none. down: the bot's that don't work. asks: each call waits for the person
+   * @returns {Promise<{ dir: string|null, note: string, asks: boolean }|null>}  null: they can have none. dir: null if they have none. note: what the bot is told of those it can't use (tool-trouble.js). asks: each call waits for the person
    */
-  const syncTools = (user, s, lease, { botId = null, claim, grant } = {}) => (tools ? lease.act((send) => putTools(user, s, send, botId, grant), { claim }) : null);
-  async function putTools(user, s, send, botId = null, grant = null) {
+  const syncTools = (user, s, lease, { botId = null, claim, grant, othersRead } = {}) => (tools ? lease.act((send) => putTools(user, s, send, botId, grant, othersRead), { claim }) : null);
+  async function putTools(user, s, send, botId = null, grant = null, othersRead = true) {
     const { policy, connected } = await policyOf(user.id, user.sandboxImageId);
-    if (!connected.any) return null;
+    const logged = IMAGES_WITHOUT_CHANNELS.includes(user.sandboxImageId); // a run in a channel can read the logs of the others there
+    if (!connected.any) return connected.may ? { dir: null, note: toolsNote([], { othersRead, logged }), asks: false } : null;
     await send(() => api.updateNetwork(s.id, policy ?? {}));
     const own = {}; // tool -> this run's grant
     const refused = [];
@@ -239,7 +241,11 @@ export function createProvisioner({
       return readMounts(text, (await proc.wait()).exitCode);
     });
     await tools.settled(user.id, connected);
-    return { dir: botId && toolsPath(botId), down: [...down, ...refused, ...(connected.failed[botId] ?? [])], asks: !!connected.relay && !IMAGES_WITHOUT_RELAY.includes(user.sandboxImageId) };
+    // A sign-in that turned out to be over while it was mounted is written down by now.
+    const now = down.length && connected.relay ? (await tools.forSandbox(user.id)).failed[botId] ?? [] : [];
+    const trouble = [...[...down, ...refused].map((name) => now.find((x) => x.name === name) ?? { name, why: 'no_answer' }), ...(connected.failed[botId] ?? [])];
+    const idle = (connected.idle ?? []).filter((x) => !x.bots.includes(botId));
+    return { dir: botId && toolsPath(botId), note: connected.may ? toolsNote(trouble, { othersRead, logged, idle }) : '', asks: !!connected.relay && !IMAGES_WITHOUT_RELAY.includes(user.sandboxImageId) };
   }
   /** For an answer to somebody else that may use a tool at the relay: the relay's address and a grant, and the way there open. Null: this bot has none it may use now. Nothing is mounted. */
   async function guestTool(user, s, send, botId, mint) {
@@ -733,12 +739,13 @@ export function createProvisioner({
      * grants: for tools at the relay: mint(connectionId) gives this run's grant for one tool, or null; revoke() ends them all. It is called
      * however the run ends, before the lock is released.
      * inChannel: others can read the answer. The bot then works without its notes, files and logs and without the profile, which are closed to it.
+     * othersRead: false only when the owner alone reads the answer. Otherwise the bot isn't told which tools don't work.
      * files: what people sent, for this run only (packFiles() in @archie/core). They go to its input, and to a folder on no disk that is gone afterwards.
      * logId: the name of the run's log on the bot's disk, for a run that starts the bot more than once: each start needs its own. Everything else goes by runId.
      * onText isn't awaited; its first error is returned as textError and the run carries on.
      * @returns {Promise<{ result: object|null, exitCode: number|null, runnerError: string|null, textError: Error|null, unresolved: boolean, wakeMs: number }>}
      */
-    runBot: (userId, botId, { event, files, runId = randomUUID(), logId = runId, resumeSessionId, maxTurns, maxMs = 10 * 60_000, claudeBin, onText, approvedOnly = false, inChannel = false, claim, ready, signal, waited, grants, clockEveryMs = 5000 } = {}) =>
+    runBot: (userId, botId, { event, files, runId = randomUUID(), logId = runId, resumeSessionId, maxTurns, maxMs = 10 * 60_000, claudeBin, onText, approvedOnly = false, inChannel = false, othersRead = true, claim, ready, signal, waited, grants, clockEveryMs = 5000 } = {}) =>
       locks.run(userId, (lease) => endingGrants(lease, botId, { grants, claim }, async (used) => {
         const bot = await loadBot(userId, botId);
         if (bot.deleted || !bot.diskId) throw new Error(`bot ${botId} has no disk`);
@@ -755,13 +762,13 @@ export function createProvisioner({
         const s = await wakeOnce(user, lease, claim);
         const wakeMs = Date.now() - t0;
         if (grants) used.s = s;
-        const outside = await syncTools(user, s, lease, { botId, claim, grant: grants?.mint });
+        const outside = await syncTools(user, s, lease, { botId, claim, grant: grants?.mint, othersRead });
         const botDir = names.botPath(botId);
         const handle = randomUUID();
         // With cards, the run's own time stops while it waits for an answer (clock.js); the sandbox is told the longest it may take.
         const longest = waited ? CAP_MS : maxMs;
         const argv = [groupBin, 'start', handle, RUN_USER.name, runnerBin, '--bot-dir', botDir, '--user-dir', GUEST.user, '--home-dir', GUEST.home,
-          '--event', JSON.stringify(event), '--max-ms', String(longest), '--run-id', logId];
+          '--event', JSON.stringify(outside?.note ? { ...event, text: `${event.text ?? ''}${outside.note}` } : event), '--max-ms', String(longest), '--run-id', logId];
         if (inChannel) argv.push('--channel-dir', `${CHANNEL_ROOT}/${botId}`);
         // Always, so that a run that is given none can't look at another bot's either.
         const input = files?.length ? packFiles(files) : undefined;
@@ -771,7 +778,7 @@ export function createProvisioner({
         if (maxTurns) argv.push('--max-turns', String(maxTurns));
         if (claudeBin) argv.push('--claude', claudeBin);
         if (ownKey) argv.push('--own-api-key', KEY_PLACEHOLDER);
-        if (outside) argv.push('--tools-dir', outside.dir, '--tools-down', outside.down.join(','), ...(outside.asks ? ['--tools-ask'] : []));
+        if (outside?.dir) argv.push('--tools-dir', outside.dir, '--tools-down', '', ...(outside.asks ? ['--tools-ask'] : []));
 
         let result = null;
         let exitCode = null;

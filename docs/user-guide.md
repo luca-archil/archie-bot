@@ -204,6 +204,11 @@ operator has turned approvals on, and your bots can't use it for other people.
 A tool whose key can't be read back fails only that tool: your other tools and
 bots keep working, and the bot tells you it needs you.
 
+**When a tool can't be used.** Ask a bot for something in a direct message that needs a tool it can't use, and it says which tool, why (you have to sign in again, it isn't
+connected or not turned on for this bot, it is off, it doesn't answer) and where to fix it: **Connections**, then **Tools**, on archie's web page. In a channel it says only that
+something it needs isn't working and that you can ask it in a direct message. Other people never hear which of your tools it is, or why. If your operator runs an older
+sandbox version, a direct message doesn't give the reason either and only sends you to **Connections**.
+
 **Approve a tool call.** This works once your operator has turned approvals on. From then on archie asks you before
 **every** call a bot makes with a tool, look-ups included, and there is no "always allow". Only Linear, GitHub and Notion work that way for
 now: your other tools stay connected but are off, and the bot says so. Until approvals are on, bots use tools without

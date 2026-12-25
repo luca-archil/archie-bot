@@ -1596,6 +1596,20 @@ test('an answer others can read is worked on without the bot\'s notes; a direct 
   assert.deepEqual(w.runs.slice(1).map((r) => [r.text, r.channel]), [['just us', null], ['good morning', null]]);
 });
 
+for (const closesNotes of [true, false]) test(`only for an answer the owner alone reads may the bot be told which tools don't work (${closesNotes ? 'with' : 'without'} its notes closed)`, async (t) => {
+  const w = await start(t, { closesNotes });
+  const { who, id } = await w.person('notes');
+  const read = [];
+  await w.work({ provisioner: Object.assign(Object.create(w.provisioner), { runBot: (user, bot, o) => { read.push([o.event.kind, o.othersRead]); return w.provisioner.runBot(user, bot, o); } }) });
+  await w.send(w.fake.mention(who, 'in front of all', { ts: '60.1' }));
+  await until(() => w.runs.length === 1);
+  await w.send(w.fake.dmFrom(who, 'just us', { ts: '61.1' }));
+  await until(() => w.runs.length === 2);
+  await db.query("INSERT INTO runs (user_id, bot_id, trigger_kind, event) SELECT user_id, id, 'schedule', '{\"kind\":\"schedule\",\"text\":\"good morning\"}' FROM bots WHERE user_id = $1", [id]);
+  await until(() => w.runs.length === 3);
+  assert.deepEqual(read, [['message', true], ['message', false], ['schedule', false]]);
+});
+
 test('on an approved image that can\'t keep the notes from it, the bot is told what not to bring up', async (t) => {
   const w = await start(t, { closesNotes: false });
   const { who } = await w.person('notes');

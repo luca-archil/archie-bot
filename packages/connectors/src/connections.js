@@ -233,25 +233,30 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
      * For the provisioner, while it holds the person's lock: the network rules and what to mount for each bot, with
      * tokens that last a run. Only tools some bot may use.
      * @returns {Promise<{ rules: { host: string, headers: Record<string, string>|null }[], bots: Record<string, { name: string, url: string }[]>,
-     *   failed: Record<string, string[]>, gone: string[], taken: string[][], any: boolean, relay: boolean }>}  relay: the tools are at the relay and need a grant (bots then also has each connectionId). any: they have tools, used or not. failed: tools of a bot that need the person; gone, taken: for settled()
+     *   failed: Record<string, { name: string, why: string }[]>, idle: { name: string, bots: string[], why: string|null }[], gone: string[], taken: string[][], any: boolean, may?: boolean, relay: boolean }>}  relay: the tools are at the relay and need a grant (bots then also has each connectionId). any: they have tools, used or not. may: they can connect some. failed: tools a bot can't use, and why (WHY in provision/tool-trouble.js); idle: every tool, the bots that may use it, and why none can; gone, taken: for settled()
      */
     async forSandbox(userId) {
       const { rows } = await db.query(`SELECT c.id, c.name, c.url, c.host, c.auth, c.secret_ref, c.status, c.expires_at, c.taken_off_at::text AS taken,
           array(SELECT b.id::text FROM bot_connections bc JOIN bots b ON b.id = bc.bot_id AND b.deleted_at IS NULL WHERE bc.connection_id = c.id) AS bots
         FROM connections c WHERE c.user_id = $1 AND c.provider LIKE 'mcp:%' ORDER BY c.name`, [userId]);
-      const out = { any: rows.length > 0, ...(relay ? { relay: true } : {}), rules: [], bots: {}, failed: {}, gone: rows.filter((r) => r.status === 'revoked').map((r) => r.id), taken: rows.filter((r) => r.taken).map((r) => [r.id, r.taken]) };
-      if (rows.length && !await open(userId)) return out; // no keys, no tools; what's there is taken away
+      const out = { any: rows.length > 0, ...(relay ? { relay: true } : {}), rules: [], bots: {}, failed: {}, idle: [], gone: rows.filter((r) => r.status === 'revoked').map((r) => r.id), taken: rows.filter((r) => r.taken).map((r) => [r.id, r.taken]) };
+      if (!await open(userId)) return out; // no keys, no tools; what's there is taken away
+      out.may = true;
       for (const r of rows) {
-        if (r.status === 'revoked' || !r.bots.length) continue;
+        if (r.status === 'revoked') continue;
+        const why = relay && !relay.url ? 'off' : offHere(r.host) || (relay && !(relay.hosts ?? RELAY_HOSTS).includes(r.host)) ? 'approvals'
+          : r.status === 'active' ? null : r.auth === 'sign_in' ? 'sign_in' : 'unfinished';
+        out.idle.push({ name: r.name, bots: r.bots, why });
+        if (!r.bots.length) continue;
         toolUrl(r.url, { reserved }); // once more: the rules decide where a key can go
         if (relay) { // no key is even read here
-          const ok = relay.url && r.status === 'active' && (relay.hosts ?? RELAY_HOSTS).includes(r.host);
-          for (const b of r.bots) ((ok ? out.bots : out.failed)[b] ??= []).push(ok ? { name: r.name, url: relay.url, connectionId: r.id } : r.name);
+          const ok = !why;
+          for (const b of r.bots) ((ok ? out.bots : out.failed)[b] ??= []).push(ok ? { name: r.name, url: relay.url, connectionId: r.id } : { name: r.name, why });
           if (ok && !out.rules.length) out.rules.push({ host: new URL(relay.url).hostname, headers: null });
           continue;
         }
         if (offHere(r.host)) { // its key isn't read, and goes nowhere
-          for (const b of r.bots) (out.failed[b] ??= []).push(r.name);
+          for (const b of r.bots) (out.failed[b] ??= []).push({ name: r.name, why });
           continue;
         }
         // A key the vault can't give back (damaged entry, wrong key, unreadable file) is that one tool failing for its
@@ -262,7 +267,7 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
         }) : null;
         const ok = r.status === 'active' && (r.auth === 'none' || token);
         if (ok) out.rules.push({ host: r.host, headers: token ? { authorization: `Bearer ${token}` } : null });
-        for (const b of r.bots) ((ok ? out.bots : out.failed)[b] ??= []).push(ok ? { name: r.name, url: r.url } : r.name);
+        for (const b of r.bots) ((ok ? out.bots : out.failed)[b] ??= []).push(ok ? { name: r.name, url: r.url } : { name: r.name, why: why ?? (r.auth === 'sign_in' ? 'sign_in' : 'key') });
       }
       return out;
     },
