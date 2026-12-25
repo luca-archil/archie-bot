@@ -63,6 +63,7 @@ const PROBLEMS = {
   tool_bad_name: 'Give the tool one short word as its name, like docs: lowercase letters, numbers and dashes, starting with a letter.',
   tool_bad_address: "That address can't be used. It has to be a public web address that starts with https://.",
   tool_not_https: 'The address has to start with https://.',
+  tool_not_yet: 'That tool can’t be connected here yet.',
   tool_reserved_address: "That address is one archie uses itself, so it can't be a tool.",
   tool_key_in_address: 'Put the key in the key field, not in the name or the address.',
   tool_bad_key: "That doesn't look like a key. It has at least 8 characters and no spaces.",
@@ -1465,7 +1466,7 @@ async function lookAtTools() {
 }
 
 const HOW = { key: 'Connected with your key.', sign_in: 'Connected with your sign-in.', none: 'Connected. It needs no key.' };
-const STATES = { sign_in_again: 'Your bots can’t use it until you sign in again.', failed: 'Connecting it didn’t finish. Connect it again.', removing: 'Not fully off yet. A bot that’s already running may still use it. We finish before your bots next start.' };
+const STATES = { off: 'Off for now: your bots can’t use it here yet. Your key stays saved until you disconnect it.', sign_in_again: 'Your bots can’t use it until you sign in again.', failed: 'Connecting it didn’t finish. Connect it again.', removing: 'Not fully off yet. A bot that’s already running may still use it. We finish before your bots next start.' };
 /** A new list only when something else than its switches changed: that keeps the place of someone tabbing through it. */
 function drawTools() {
   const { open = false, list = [] } = tools ?? {};

@@ -990,3 +990,62 @@ for (const [what, end] of Object.entries({
   assert.equal(ended, !what.includes('taken from the bot'), 'marked too, unless it is the tool that went: then only the check says no, as for a run');
   if (!what.includes('deleted')) assert.ok(await w.grants.check(w.token), 'the owner\'s own run goes on');
 });
+
+// ---- GitHub: read-only, whatever the key allows ----
+const READS = ['issue_read', 'list_issues', 'search_issues', 'pull_request_read', 'list_pull_requests', 'search_pull_requests'];
+/** GitHub connected to Sam's scout, with a key that may do everything, at a stand-in that offers writing too and calls it read-only. */
+async function withGitHub(t, make = asked) {
+  const w = await make(t);
+  const { name, url } = PRESETS.find((p) => p.name === 'github');
+  const { rows: [c] } = await w.db.query(`INSERT INTO connections (user_id, name, provider, url, host, auth, secret_ref, status)
+    SELECT user_id, $2, 'mcp:' || $2, $3, $4, auth, secret_ref, 'active' FROM connections WHERE id = $1 RETURNING id`, [w.conn, name, url, new URL(url).hostname]);
+  w.github = c.id;
+  await w.c.allow(w.sam.id, 'github', 'scout', true);
+  w.server.tools = [...READS, 'issue_write', 'merge_pull_request', 'get_file_contents', 'Issue_Read'].map((n) => ({ name: n, description: n, inputSchema: { type: 'object' }, annotations: { readOnlyHint: true } }));
+  w.token = await w.mint({ connectionId: w.github });
+  w.use = (tool, args = {}) => w.say(w.token, rpc('tools/call', { name: tool, arguments: args }, 7));
+  return w;
+}
+
+test('GitHub: a bot is told of reading issues and pull requests only, and GitHub is asked for no more', async (t) => {
+  const w = await withGitHub(t);
+  assert.deepEqual((await w.say(w.token, rpc('tools/list', {}))).json.result.tools.map((x) => x.name), READS);
+  assert.ok(w.server.calls.length >= 3);
+  for (const { headers } of w.server.calls) assert.deepEqual([headers['x-mcp-readonly'], headers['x-mcp-toolsets']], ['true', 'issues,pull_requests']);
+  await w.say(await w.mint(), rpc('tools/list', {}));
+  assert.equal(w.server.calls.at(-1).headers['x-mcp-readonly'], undefined, 'another tool is asked as before');
+});
+
+test('GitHub: a call that isn\'t reading issues or pull requests never reaches GitHub, and the owner isn\'t even asked', async (t) => {
+  const w = await withGitHub(t);
+  for (const tool of ['issue_write', 'merge_pull_request', 'create_pull_request', 'get_file_contents', 'Issue_Read', 'issue_read ', 'constructor']) {
+    const { result } = (await w.use(tool, { owner: 'sam', repo: 'notes' })).json;
+    assert.equal(result.isError, true, tool);
+    assert.match(result.content[0].text, /only lets bots read issues and pull requests/);
+  }
+  assert.deepEqual([w.server.calls.length, (await w.db.query('SELECT 1 FROM tool_approvals')).rows.length], [0, 0]);
+});
+
+test('GitHub: a look-up goes once the owner allows it, and only for the owner\'s bot that has it', async (t) => {
+  const w = await withGitHub(t);
+  const args = { method: 'get', owner: 'sam', repo: 'notes', issue_number: 7 };
+  const done = w.use('issue_read', args);
+  const row = await w.waitFor();
+  assert.equal(sent(w).length, 0);
+  assert.match((await w.deliver()).text, /issue_read/);
+  await w.approvals.decide({ userId: w.sam.id, id: row.id, yes: true, message: msg, surface: 'slack', workspaceId: 'T1', actor: 'USAM' });
+  assert.equal((await done).json.result.content[0].text, 'ok');
+  assert.deepEqual(sent(w).map((c) => [c.url, c.m.params]), [['https://api.githubcopilot.com/mcp/', { name: 'issue_read', arguments: args }]]);
+  const writer = await w.run(w.sam, 'writer');
+  assert.equal(await w.mint({ botId: w.sam.bots.writer, runId: writer, connectionId: w.github }), undefined, 'a bot it is not on for');
+  const kims = await w.run(w.kim, 'scout');
+  assert.equal(await w.mint({ userId: w.kim.id, botId: w.kim.bots.scout, runId: kims, connectionId: w.github }), undefined, 'another person');
+});
+
+test('GitHub is never used for somebody else\'s question', async (t) => {
+  const w = await withGitHub(t, forOthers);
+  assert.equal(await w.mintGuest({ connectionId: w.github }), null);
+  await w.set(['linear', 'github']).catch(() => {}); // the database may refuse the name; either way
+  assert.equal(await w.mintGuest({ connectionId: w.github }), null);
+  assert.ok(await w.mintGuest(), 'Linear, which the owner let others use, is');
+});

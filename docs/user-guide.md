@@ -171,11 +171,15 @@ archie sends a private link as a reply only you can see (a private reply to the 
 (a preset such as Linear, Notion, GitHub, Honeycomb or Exa, or your own MCP server address) and choose which of your bots may use it.
 **Keys are never typed in chat.** They go on that page and are stored sealed.
 
+**GitHub is read-only.** Your bots can look up and search issues and pull requests there, and nothing else, even if your token allows more. Make a
+fine-grained personal access token with read-only access to Issues and Pull requests, for only the repositories you want. GitHub is offered only once
+your operator has turned approvals on. Other people can't have your bots use it for them; what a bot says in a channel can be read by everyone there.
+
 A tool whose key can't be read back fails only that tool: your other tools and
 bots keep working, and the bot tells you it needs you.
 
 **Approve a tool call.** This works once your operator has turned approvals on. From then on archie asks you before
-**every** call a bot makes with a tool, look-ups included, and there is no "always allow". Only Linear works that way for
+**every** call a bot makes with a tool, look-ups included, and there is no "always allow". Only Linear and GitHub work that way for
 now: your other tools stay connected but are off, and the bot says so. Until approvals are on, bots use tools without
 asking, so connect them with read-only keys.
 
