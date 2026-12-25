@@ -1,4 +1,4 @@
-import { botNamesLock, dbError, defaultPictureId, GUEST_TOOL_HOSTS, GUEST_TOOLS } from '@archie/db';
+import { botNamesLock, dbError, defaultPictureId, GUEST_TOOL_HOSTS, GUEST_TOOLS, TALK_SHOWN } from '@archie/db';
 // What a signed-in person can do here: get their machine, sign it in to Claude (or add an API key), check that it
 // works, and make a first bot. One step at a time per user.
 //
@@ -399,9 +399,43 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, relay
       if (!bot) throw new Refused('no_such_bot');
       await needMachine(userId);
       const now = await provisioner.botMemory(userId, bot.id, forget, { claim });
-      if (asked?.all === true) await rows('SELECT bot_talk_forget($1, $2)', [userId, bot.id]); // and what was said lately (packages/db/src/talk.js)
+      if (asked?.all === true) { // and what was said lately (packages/db/src/talk.js)
+        await rows('SELECT bot_talk_forget($1, $2)', [userId, bot.id]);
+        await rows('SELECT bot_sessions_end($1, $2)', [userId, bot.id]);
+      }
       await claim?.(); // that can take a minute: nothing is shown to a session that ended meanwhile. What it had begun to forget stays forgotten.
       return now;
+    }),
+
+    /**
+     * What a bot remembers of its latest conversations, after removing some of it if asked: { place, id } for one exchange, { place, all: true }
+     * for all of a place. No machine is needed. Of what others said there is only a count and since when. Throws Refused: no_such_bot, bad_field.
+     * @returns {Promise<{ places: { place: string, surface: string|null, channel: string|null, own: { id: string, said: string|null, answer: string, at: Date }[], others: { count: number, from: Date, to: Date }|null }[], more: boolean }>}
+     */
+    botTalk: (userId, botId, asked = null, { claim } = {}) => only(userId, 'talk', async () => {
+      const { place, id, all } = asked ?? {};
+      const which = id === undefined ? all === true : all === undefined && typeof id === 'string' && /^\d{1,18}$/.test(id);
+      if (asked && !(which && typeof place === 'string' && place.length <= 300 && !place.includes('\0'))) throw new Refused('bad_field');
+      await claim?.();
+      const bot = typeof botId === 'string' && await one('SELECT id FROM bots WHERE user_id = $1 AND id::text = $2 AND deleted_at IS NULL', [userId, botId]);
+      if (!bot) throw new Refused('no_such_bot');
+      if (asked) {
+        await rows('SELECT bot_talk_remove($1, $2, $3, $4)', [userId, bot.id, place, id ?? null]);
+        await rows('SELECT bot_sessions_end($1, $2)', [userId, bot.id]);
+      }
+      const found = await rows('SELECT * FROM bot_talk_list($1, $2)', [userId, bot.id]); // newest first
+      const places = new Map();
+      for (const { place: at, id: own, said, answer, at: when } of found.slice(0, TALK_SHOWN)) {
+        if (!places.has(at)) {
+          const channel = at === 'private' ? null : at.split(':');
+          places.set(at, { place: at, surface: channel?.[0] ?? null, channel: channel?.at(-1) ?? null, own: [], others: null });
+        }
+        const p = places.get(at);
+        if (own) p.own.push({ id: own, said, answer, at: when });
+        else p.others = { count: (p.others?.count ?? 0) + 1, from: when, to: p.others?.to ?? when };
+      }
+      await claim?.();
+      return { places: [...places.values()], more: found.length > TALK_SHOWN };
     }),
 
     /** Bots from before they came with a drawing get one. Only where there is no picture: one that somebody chose stays. */
