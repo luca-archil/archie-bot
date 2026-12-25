@@ -546,12 +546,25 @@ test('"when asked this, answer like this": the card has both and who gets it, Al
   await w.say('teach', teach(['What do we pay?', 'Too much.'])); await w.tick(); await w.press(true);
   assert.ok((await shared()).includes('Too much.'));
 
+  // Taken out, it isn't allowed any more, on the day itself too.
+  const full = (await db.query('SELECT job FROM bots WHERE id = $1', [w.botId])).rows[0].job;
+  await db.query('UPDATE bots SET job = $2 WHERE id = $1', [w.botId, full.replace('Answer like this: Wind.', 'Answer like this: Rain.')]); await w.tick();
+  await db.query('UPDATE bots SET job = $2 WHERE id = $1', [w.botId, full]);
+  assert.deepEqual((await shared()).sort(), ['On Mondays.', 'The owl.', 'Too much.']);
+
   // Kept while it is in use, and nothing else of what was asked.
   await db.query("UPDATE asked_changes SET created_at = now() - interval '2 days' WHERE user_id = $1", [w.userId]);
   await db.query('UPDATE bots SET job = $2 WHERE id = $1', [w.botId, `Watch the news.\n${two.split('\n').slice(2).join('\n')}\n${own}`]);
   await w.tick();
   assert.deepEqual((await w.waiting()).map((a) => [a.says, Object.keys(a.changes)]), [['', ['examples']], ['', ['examples']]]);
   assert.deepEqual(await shared(), ['The owl.', 'Too much.']);
+  // Each by itself: 'Every Friday!' came on one card with 'The owl.', which is still in use.
+  assert.deepEqual((await w.waiting()).map((c) => c.changes.examples.length), [1, 1]);
+  await db.query('UPDATE bots SET job = $2 WHERE id = $1', [w.botId, `${two}\n${own}`]);
+  assert.deepEqual(await shared(), ['The owl.', 'Too much.'], 'also a day later, when the card is only its answers');
+  await db.query('UPDATE bots SET job = $2 WHERE id = $1', [w.botId, two]); await w.tick();
+  await db.query('UPDATE bots SET job = $2 WHERE id = $1', [w.botId, `${two}\n${own}`]);
+  assert.deepEqual(await shared(), ['The owl.']);
   await db.query("UPDATE bots SET job = 'Watch the news.' WHERE id = $1", [w.botId]); await w.tick();
   assert.deepEqual(await w.waiting(), []);
   await db.query('UPDATE bots SET job = $2 WHERE id = $1', [w.botId, then]);
