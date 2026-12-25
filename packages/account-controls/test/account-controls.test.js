@@ -394,7 +394,7 @@ test('the authenticated deletion route stops an active worker run and the identi
       dm: async (to, text) => finished.resolve({ to, text }),
     } },
     provisioner: {
-      approved: true, abandoned: async () => [],
+      approved: true, closesNotes: true, abandoned: async () => [],
       settle: async () => interrupted.promise,
       async deleteUser(user, { claim }) { await claim(); removed.push(user); },
       async writeAgents(_user, _bot, render) { await render(); },
