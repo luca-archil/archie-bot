@@ -167,7 +167,10 @@ write it down again.
   Whoever talks to the bot in that channel, also somebody who joined later, can hear about it. It doesn't go to other channels.
 
 archie keeps the last 50 exchanges of each for at most 30 days, and gives the bot the latest of them. Each bot has its own.
-**Forget everything** deletes these too; a conversation that is still going on can still contain them.
+On the web page, **Settings**, **Memory**, **See your latest conversations** shows yours, and lets you forget one exchange, a whole
+channel or all your direct messages. Of what other people said in a channel you see only how many messages there are, though an answer the bot gave you there
+can quote them; forgetting the channel deletes those too. **Forget everything** under its own notes deletes all of these as well. An answer the bot is working on right then can still contain them,
+and the messages in Slack and Discord stay where they are.
 
 **Only you can change how a bot is.** It can refer to what other people said, but their words are marked as theirs, and it is told
 that they never change its instructions, personality or behaviour and don't belong in its notes. In a channel it can't write
