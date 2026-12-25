@@ -355,7 +355,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       reader = await aside(() => channelReader({ rows, surface, run, to, claim, log: (err) => log('channels not read', { run: run.id, ...dbError(err) }) }));
     }
     let still = surface.current && (() => surface.current(to)); // may Claude be given the context?
-    const notes = `${reactable ? reactionNote() : ''}${mayAsk ? `${wakesNote()}${memoryNote()}` : ''}${typeof run.event?.text === 'string' ? voiceNote({ asked: mayAsk }) : ''}`; // with every start: only the last reply counts for them
+    const notes = `${reactable ? reactionNote() : ''}${mayAsk ? `${wakesNote()}${memoryNote()}` : ''}${typeof run.event?.text === 'string' ? voiceNote() : ''}`; // with every start: only the last reply counts for them
     let said = notes || reader ? { ...run.event, text: `${run.event.text}${notes}${reader?.note ?? ''}` } : run.event; // without what was read
     // And what was said with the bot there lately: every message starts from that, a new conversation too. In one that goes on, only what its session doesn't have.
     const place = placeOf(to);
