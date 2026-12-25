@@ -1545,8 +1545,8 @@ test('a question that needs a channel and a schedule: every start is told of bot
   assert.ok(!JSON.stringify(planned).includes('friday'), 'what was read has no part in it');
 });
 
-test('asked in a channel, every start for other channels works without the bot\'s notes, also a new one after access was lost', async (t) => {
-  for (const lost of [false, true]) {
+for (const lost of [false, true]) { // a test each: a worker takes any run in the database
+  test(`asked in a channel, every start for other channels works without the bot's notes${lost ? ', also a new one after access was lost' : ''}`, async (t) => {
     const when = {};
     const { w, who } = await reading(t, meanwhile(when, '[read: C2]', '[read: C1]', 'On friday.'));
     if (lost) when[2] = () => { w.fake.members.C2 = ['UBOT']; };
@@ -1557,5 +1557,5 @@ test('asked in a channel, every start for other channels works without the bot\'
     assert.deepEqual(w.runs.map((r) => !!r.resume), [false, true, !lost]);
     assert.ok(w.runs[1].context.includes('we ship on friday'));
     assert.ok(!w.runs.some((r) => r.context?.includes('Everybody in this channel')));
-  }
-});
+  });
+}
