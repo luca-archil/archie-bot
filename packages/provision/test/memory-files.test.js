@@ -57,6 +57,29 @@ test('forgetting a file takes its lines too, and nothing else; again is fine', (
   assert.deepEqual(d.run({ file: 'gone/x.md' }).files.length, 2);
 });
 
+test('forgetting single lines: only those go, and a file with nothing but its heading left goes too', (t) => {
+  const d = disk(t, { ...FILES, 'memory/facts/pets.md': '# Pets\nA cat, Miso.\n- allergic to dogs\n' });
+  const parts = (...all) => d.run({ parts: all.map(([file, line]) => ({ file, line })) });
+  parts(['facts/pets.md', '- allergic to dogs'], ['index.md', '- Lives in Oslo'], ['facts/gone.md', 'x'], ['facts/tone.md', 'not there']);
+  assert.equal(d.text('memory/facts/pets.md'), '# Pets\nA cat, Miso.\n');
+  assert.equal(d.text('memory/index.md'), INDEX.replace('- Lives in Oslo\n', ''));
+  assert.equal(d.text('memory/facts/tone.md'), 'Likes short answers.');
+  parts(['facts/pets.md', 'A cat, Miso.']);
+  assert.equal(d.has('memory/facts/pets.md'), false);
+  assert.ok(!d.text('memory/index.md').includes('has a cat'), 'its line of the index went with it');
+  assert.ok(d.text('memory/index.md').includes('buys it on Mondays'));
+  assert.deepEqual(readdirSync(path.join(d.root, 'memory/facts')).sort(), ['pets-food.md', 'tone.md'], 'no half-written file is left');
+});
+
+test('forgetting a line never writes through a link', (t) => {
+  const d = disk(t, FILES);
+  symlinkSync('../AGENTS.md', path.join(d.root, 'memory/link.md'));
+  symlinkSync('../workspace', path.join(d.root, 'memory/work'));
+  d.run({ parts: [{ file: 'link.md', line: 'job' }] });
+  assert.throws(() => d.run({ parts: [{ file: 'work/x.md', line: 'work' }] }), /exited 1/);
+  assert.deepEqual([d.text('AGENTS.md'), d.text('workspace/x.md')], ['job', 'work']);
+});
+
 test('forgetting a file never takes a line that is, or may be, about another', (t) => {
   const index = ['- [Old](old/topic.md): a', '- [New](memory/new/topic.md): b', '- topic: c', '- topic.md: d', '- both: old/x.md and new/y.md', '- [Gone](old/topic.md.bak): e', '- X marks it', '- x.md: f'];
   const d = disk(t, { 'memory/index.md': index.join('\n'), 'memory/old/topic.md': '1', 'memory/new/topic.md': '2', 'memory/old/x.md': '3', 'memory/new/y.md': '4' });
