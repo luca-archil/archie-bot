@@ -1834,7 +1834,7 @@ async function lookAtTools() {
 }
 
 const HOW = { key: 'Connected with your key.', sign_in: 'Connected with your sign-in.', none: 'Connected. It needs no key.' };
-const STATES = { off: 'Off for now: your bots can’t use it here yet. Your key stays saved until you disconnect it.', sign_in_again: 'Your bots can’t use it until you sign in again.', failed: 'Connecting it didn’t finish. Connect it again.', removing: 'Not fully off yet. A bot that’s already running may still use it. We finish before your bots next start.' };
+const STATES = { off: 'Off for now: your bots can’t use it here yet. Your key or sign-in stays saved until you disconnect it.', sign_in_again: 'Your bots can’t use it until you sign in again.', failed: 'Connecting it didn’t finish. Connect it again.', removing: 'Not fully off yet. A bot that’s already running may still use it. We finish before your bots next start.' };
 /** A new list only when something else than its switches changed: that keeps the place of someone tabbing through it. */
 function drawTools() {
   const { open = false, list = [] } = tools ?? {};
@@ -1868,7 +1868,7 @@ function drawTools() {
       return li;
     }));
   }
-  list.forEach((t, i) => { $('tool-list').children[i].children[2].textContent = working && slow === t.name ? SAVING : STATES[t.state] ?? HOW[t.auth] ?? 'Connected.'; });
+  list.forEach((t, i) => { $('tool-list').children[i].children[2].textContent = working && slow === t.name ? SAVING : STATES[t.state === 'ready' && t.off ? 'off' : t.state] ?? HOW[t.auth] ?? 'Connected.'; });
   for (const i of $('tool-list').querySelectorAll('input')) i.checked = list.some((t) => t.name === i.name && t.bots.includes(i.value));
 }
 /** Well-known tools not connected yet. A pick only fills in the form: connecting stays a press of Connect, after the warnings. */
@@ -1946,6 +1946,10 @@ function askKey({ name, url }) {
   $('tool-key').value = '';
   $('tool-key').focus();
 }
+/** Connected isn't always usable: while approvals are on, only some tools are. */
+const connectedText = (name, key) => (tools?.list?.some((t) => t.name === name && (t.off || t.state === 'off'))
+  ? `${name} is connected, but your bots can’t use it here yet.`
+  : `${name} is connected. Choose which bots may use it.${key ? ' We haven’t tried your key.' : ''}`);
 const AT_TOOL = 'at-tool'; // which tool this tab went to sign in at
 async function connectTool(tool) {
   let key = false; // what is missing is a key
@@ -1962,8 +1966,9 @@ async function connectTool(tool) {
       return;
     }
     $('tool-name').value = $('tool-url').value = '';
+    show('tool-key-where', false); // it was about the one that is connected now
     await loadTools();
-    notice(`${tool.name} is connected. Choose which bots may use it.${tool.key ? ' We haven’t tried your key.' : ''}`, true);
+    notice(connectedText(tool.name, tool.key), true);
     $('notice').scrollIntoView({ block: 'nearest' });
   }, 'Connecting…');
   if (key && shown === 'connections' && want === 'tools' && !$('tool-form').hidden) {
@@ -2225,5 +2230,5 @@ if (token) {
   if (toolsFirst || (atTool && came)) want = 'tools';
   await refresh();
   clearTimeout(slow);
-  if (came) { if (state) problem(atTool ? toolCode(came) : came); else stopped(came); } else if (atTool && toolsFirst && state) notice(`${atTool} is connected. Choose which bots may use it.`, true);
+  if (came) { if (state) problem(atTool ? toolCode(came) : came); else stopped(came); } else if (atTool && toolsFirst && state) { await lookAtTools(); notice(connectedText(atTool), true); }
 }
