@@ -623,10 +623,10 @@ const PERMISSIONS = [{
   title: 'Joins in on its own',
   start: 'Let it join in on its own',
   stop: 'Stop letting it join in',
-  brief: ['It could read along in server channels and speak up without being mentioned. Needs a setting in Discord first.', 'It reads along in server channels and speaks up when it has something to say.'],
+  brief: ['It could read along in server channels and speak up without being mentioned. Needs a setting in Discord first.', 'It reads along in server channels and can speak up without being mentioned.'],
   off: ['You can let it join in when people talk in a server channel it can see, without being mentioned. A little after somebody writes, Claude would read the channel’s last 20 messages and answer an open question in its own voice, or stay quiet. It would do that without tools, your files or what it knows about you, and use your Claude plan for each look, at most 60 a day unless you choose otherwise.',
     'It needs Message Content Intent switched on, on the Bot tab in Discord’s developer portal. With that on it also reads the channel when you mention it. Only turn this on where people are fine with a bot reading along, and keep private things out of its personality, greeting and instructions: people may get them out of it.'],
-  on: ['It joins in when people talk in a server channel it can see and it can answer an open question. Only when it is set to Chatty does it join the group’s chat too. It is told to stay out of private matters, arguments and messages meant for one person. It reads the channel’s last 20 messages for that, can’t use tools, your files or what it knows about you, and says under each such message that it wasn’t asked. It uses your Claude plan for each look, up to the limit you choose here.',
+  on: ['It joins in when people talk in a server channel it can see and it can help. Quiet: it answers open questions only when it is sure. Normal: it answers open questions it can help with, and stays quiet otherwise. Chatty: it joins the group’s chat too. It is told to stay out of private matters, arguments and messages meant for one person. It reads the channel’s last 20 messages for that, can’t use tools, your files or what it knows about you, and says under each such message that it wasn’t asked. It uses your Claude plan for each look, and the numbers here are the most looks it takes.',
     'Nothing happens unless Message Content Intent is switched on, on the Bot tab in Discord’s developer portal. To keep it out of a channel, take away its permission to view that channel in Discord. Keep private things out of its personality, greeting and instructions: people may get them out of it.'],
 }];
 /** How much the bot does of a permission that is on. The numbers are those of packages/db/src/levels.js; a test compares them. */
@@ -637,9 +637,9 @@ const LEVELS = {
     ['more', 'More: 10 replies per person in 10 minutes, 60 an hour, 200 a day'],
   ]],
   joins: ['How chatty it is', [
-    ['quiet', 'Quiet: answers open questions only when it is sure. 6 looks an hour, 30 a day'],
-    ['normal', 'Normal: answers open questions it can help with, and stays quiet otherwise. 12 looks an hour, 60 a day'],
-    ['chatty', 'Chatty: joins the chat too, readily. 30 looks an hour, 120 a day'],
+    ['quiet', 'Quiet: 6 looks/hour, 30/day'],
+    ['normal', 'Normal: 12 looks/hour, 60/day'],
+    ['chatty', 'Chatty: 30 looks/hour, 120/day'],
   ]],
 };
 const LEVEL_NOTE = 'Its limit per hour counts Discord and Slack together. The limit per day counts all your bots together, on both.';
@@ -871,9 +871,9 @@ function slackRules(card, b) {
     });
     const joinScopes = 'To join in it needs more from Slack, added the same way: for public channels the bot event message.channels and the scopes channels:history and channels:read, for private ones message.groups, groups:history and groups:read. Slack then sends archie every message in the channels it is in; archie only uses that somebody is talking there. With those scopes it also reads the channel when you mention it.';
     button('joins', joins, joins ? {
-      brief: 'It reads along in channels it is in and speaks up when it has something to say.',
+      brief: 'It reads along in channels it is in and can speak up without being mentioned.',
       label: 'Stop letting it join in',
-      texts: ['It joins in when people talk in a channel it is in and it can answer an open question. Only when it is set to Chatty does it join the group’s chat too. It is told to stay out of private matters, arguments and messages meant for one person. It reads the last 20 messages there for that, can’t use tools, your files or what it knows about you, and says under each such message that it wasn’t asked. It uses your Claude plan for each look, up to the limit you choose here.',
+      texts: ['It joins in when people talk in a channel it is in and it can help. Quiet: it answers open questions only when it is sure. Normal: it answers open questions it can help with, and stays quiet otherwise. Chatty: it joins the group’s chat too. It is told to stay out of private matters, arguments and messages meant for one person. It reads the last 20 messages there for that, can’t use tools, your files or what it knows about you, and says under each such message that it wasn’t asked. It uses your Claude plan for each look, and the numbers here are the most looks it takes.',
         'To keep it out of a channel, remove it from that channel in Slack. Keep private things out of its personality, greeting and instructions: people may get them out of it.', joinScopes, LEVEL_NOTE],
       pick: (row) => levelPicker(row, '/api/bots/slack-app', a, 'joins'),
     } : {
