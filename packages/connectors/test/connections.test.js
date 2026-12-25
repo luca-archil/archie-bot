@@ -517,3 +517,26 @@ test('GitHub works only at the relay: without it, it can\'t be connected, and on
     assert.equal((await c.list(w.sam.id))[0].state, 'off');
   }
 });
+
+test('GitHub written another way is GitHub all the same, or no address: without the relay none can be connected, and none has a key put into a sandbox', async (t) => {
+  const w = await setup(t);
+  const read = [];
+  const vault = { get: async (k) => { read.push(k); return { access: 'github-key-of-sam' }; }, set: async (k, v, { allowed }) => allowed(), delete: async () => {} };
+  const at = (relay) => createConnections({ db: w.db, vault, open: async () => true, relay });
+  const [on, off] = [at({ url: 'https://archie.test/relay/v1' }), at(null)];
+  const add = (c, host) => c.add(w.sam.id, { name: 'gh', url: `https://${host}/mcp/`, key: 'github-key-of-sam' }, back);
+  for (const host of ['API.GitHubCopilot.com', 'api.githubcopilot.com:443', 'api%2Egithubcopilot.com', 'api\u3002githubcopilot.com', '\uff41pi.githubcopilot.com', 'api.github\u00adcopilot.com', 'api.github\tcopilot.com']) {
+    await assert.rejects(add(off, host), { code: 'not_yet' }, host);
+    await add(on, host); // connected while the relay was on, which is off by now
+    await on.allow(w.sam.id, 'gh', 'scout', true);
+    assert.equal((await w.db.query('SELECT host FROM connections')).rows[0].host, 'api.githubcopilot.com', host);
+    const got = await off.forSandbox(w.sam.id);
+    assert.deepEqual([got.rules, got.bots, Object.values(got.failed)], [[], {}, [['gh']]], host);
+    await w.db.query('DELETE FROM connections');
+  }
+  for (const [host, code] of [['api.githubcopilot.com.', 'bad_address'], ['api.githubcopilot.com%2e', 'bad_address'], ['api.githubcopilot.com:8443', 'bad_address'], ['x@api.githubcopilot.com', 'key_in_address'],
+    ['githubcopilot.com', 'reserved_address'], ['api.business.githubcopilot.com', 'reserved_address'], ['x.api.githubcopilot.com', 'reserved_address']]) {
+    for (const c of [off, on]) await assert.rejects(add(c, host), { code }, host);
+  }
+  assert.deepEqual(read, [], 'its key was never read');
+});
