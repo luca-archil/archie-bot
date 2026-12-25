@@ -1819,3 +1819,11 @@ test('where a key can end up is in sight above Connect, not folded away', async 
   const inSight = form.replace(/<details[^]*?<\/details>/g, '');
   for (const text of [/may get your key or sign-in/, /added to everything any of your bots sends to that exact site/, /could send it back to them/, /can try to steer them/]) assert.match(inSight, text);
 });
+
+test('the delete page calls a bot what the rest of the page calls it', async () => {
+  const page = await open({ state: () => { const s = stateOf('Sam'); s.body.bots = [{ id: 'b1', name: 'notes', displayName: 'Nora', job: 'x', ready: true }, { id: 'b2', name: 'news', job: 'x', ready: true }]; return s; } });
+  await settle();
+  page.$('to-delete').onclick();
+  await settle();
+  assert.match(page.$('delete-bots').textContent, /^Nora and news: their jobs/);
+});

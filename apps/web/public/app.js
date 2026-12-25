@@ -1579,7 +1579,7 @@ function renderDelete() {
     $('delete-chats').replaceChildren(...lines.map((textContent) => Object.assign(document.createElement('li'), { textContent })));
   }
   $('delete-others').textContent = 'If you use archie from any other chat account, that one is separate and stays.';
-  $('delete-bots').textContent = bots.length ? `${all(bots.map((b) => b.name))}: ${bots.length > 1 ? 'their jobs' : 'its job'}, the chats archie keeps, and anything set to wake ${bots.length > 1 ? 'them' : 'it'}. Work going on now stops.`
+  $('delete-bots').textContent = bots.length ? `${all(bots.map((b) => b.displayName || b.name))}: ${bots.length > 1 ? 'their jobs' : 'its job'}, the chats archie keeps, and anything set to wake ${bots.length > 1 ? 'them' : 'it'}. Work going on now stops.`
     : 'Everything archie keeps about you. You have no bots.';
   $('delete-posts').textContent = `Messages already posted in ${where}.`;
   $('delete-claude').textContent = `Your own Claude account. ${signOutOfClaude(claude)}`;
