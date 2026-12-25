@@ -67,7 +67,7 @@ const SESSION_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
  * @param {object} o
  * @param {string|null} [o.channelDir]      for an answer other people can read: a folder of this bot's for such runs, outside every
  *        disk. It is emptied before and after, and the run works in it. The bot's own disk (notes, files, logs), the profile and the
- *        home disk are closed to it, for reading and writing: only this program reads its AGENTS.md, and writes the run's logs. It goes on
+ *        home disk are closed to it, for reading and writing: only this program reads its AGENTS.md, and writes the run's logs, without what was said. It goes on
  *        with a session only if that was made in such a run, and starts a new one otherwise.
  * @param {string} o.botDir                 the bot's disk (cwd of the run)
  * @param {string|null} [o.userDir]         the user's profile disk (read-only for the bot)
@@ -187,7 +187,7 @@ export async function runClaudeCode({
 
   try {
     // Without the channel's earlier messages: they were read for this run only, and are not kept.
-    await writeLog('event.json', { runId, event: { ...event, context: undefined }, startedAt, sessionId, resumed: resumeSessionId !== null, runner: 'claude-code' });
+    await writeLog('event.json', { runId, event: channel ? { kind: event.kind } : { ...event, context: undefined }, startedAt, sessionId, resumed: resumeSessionId !== null, runner: 'claude-code' });
 
     // The hook fences off the folder that holds the bot disks, except this bot's disk and the profile.
     // In a channel this bot's disk and the profile are fenced off as well, and only the run's own folder isn't.
@@ -254,7 +254,7 @@ export async function runClaudeCode({
         onLine: (line) => {
           const { event: ev, texts } = state.push(line);
           // Allowlisted fields only; an unparsable line is recorded by its size, never its bytes.
-          log(ev ? { at: now().toISOString(), event: transcriptEntry(ev) } : { at: now().toISOString(), unparsed: { bytes: line.length } });
+          if (!channel) log(ev ? { at: now().toISOString(), event: transcriptEntry(ev) } : { at: now().toISOString(), unparsed: { bytes: line.length } });
           for (const t of texts) onText(t);
         },
       });
@@ -279,7 +279,7 @@ export async function runClaudeCode({
   } finally {
     try {
       await logChain;
-      await writeLog('result.json', { ...result, startedAt, finishedAt: now().toISOString(), limits });
+      await writeLog('result.json', { ...(channel ? wentHow(result) : result), startedAt, finishedAt: now().toISOString(), limits });
     } finally {
       await transcript.close();
       await logDir.close();
@@ -291,6 +291,12 @@ export async function runClaudeCode({
 
 /** Where commands may keep temporary files in every run, whatever CLAUDE_CODE_TMPDIR says (2.1.346): what a direct message leaves there, a channel could read. */
 const SHARED_TMP = ['/tmp/claude', `/tmp/claude-${process.getuid?.() ?? 0}`];
+
+/**
+ * What the logs keep of a run in a channel: how it went, and nothing that was said or done there, by whoever. They are on the bot's
+ * disk, where its run for a direct message reads them. error can quote what a program printed, so it isn't kept either.
+ */
+const wentHow = ({ runId, sessionId, status, reason, turns, usage, loginExpired }) => ({ runId, sessionId, status, reason, turns, usage, loginExpired });
 
 /** Was the session made by a run in that folder? No too if Claude Code should ever keep them elsewhere: then a conversation starts anew. */
 const madeIn = (home, folder, id) => access(path.join(home, '.claude', 'projects', folder.replace(/[^a-zA-Z0-9]/g, '-'), `${id}.jsonl`)).then(() => true, () => false);

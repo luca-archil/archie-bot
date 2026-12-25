@@ -59,6 +59,7 @@ messages or bounded values, never raw child output.
 With `--channel-dir DIR` (other people can read the answer) the run works in `DIR/work`, an empty folder outside every disk that is
 removed afterwards. The bot's whole disk, the profile, the home disk and the temporary folder Claude Code shares between runs are
 closed to it for reading and writing, in the same three layers as below. The prompt has `AGENTS.md`, but no notes and no profile.
+Its logs in `runs/` keep how the run went, without the message, the steps and the reply: a run for a direct message can read them.
 `--resume` is followed only for a session made in that folder; otherwise a new one starts, and the result has its id.
 
 ## Keeping the login and other disks away from the bot

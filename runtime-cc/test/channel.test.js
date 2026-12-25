@@ -50,9 +50,27 @@ test('in a channel the bot knows its job, and none of its notes, files, logs and
     assert.deepEqual([refused('Read', p), refused('Write', p)], [true, true], p);
   }
   assert.deepEqual([refused('Read', 'own.txt'), refused('Write', path.join(cwd, 'own.txt'))], [false, false]);
-  // Its log is kept as ever, and nothing of its folder.
+  // Of its folder nothing is kept.
   assert.equal((await readJson(path.join(env.botDir, 'runs', 'c1', 'result.json'))).status, 'succeeded');
   assert.deepEqual(await readdir(path.dirname(channelDir)), []);
+});
+
+test('a channel leaves nothing of what was said there in the logs, which a direct message can read', async (t) => {
+  const { env, run } = await world(t);
+  const logs = async (id) => (await Promise.all(['event.json', 'transcript.jsonl', 'result.json'].map((f) => readFile(path.join(env.botDir, 'runs', id, f), 'utf8'))));
+  const event = { kind: 'message', text: 'SAID-THERE', context: 'READ-THERE' };
+  for (const fixture of ['success', 'not-logged-in']) {
+    const { result } = await run({ runId: `room-${fixture}`, event }, fixture);
+    assert.ok(result.reply.length > 3);
+    const [said, steps, went] = await logs(`room-${fixture}`);
+    assert.deepEqual(JSON.parse(said).event, { kind: 'message' });
+    assert.equal(steps, '');
+    assert.deepEqual(Object.keys(JSON.parse(went)).sort(), ['finishedAt', 'limits', 'loginExpired', 'reason', 'runId', 'sessionId', 'startedAt', 'status', 'turns', 'usage']);
+    assert.ok(![said, steps, went].join('').includes(JSON.stringify(result.reply).slice(1, -1)));
+  }
+  const dm = await run({ runId: 'dm', event, channelDir: null }); // control: there they are kept
+  const all = (await logs('dm')).join('');
+  assert.ok(all.includes('SAID-THERE') && all.includes(JSON.stringify(dm.result.reply).slice(1, -1)));
 });
 
 test('in a channel only a session made there goes on; with another one, which can hold the notes, a new one starts', async (t) => {
