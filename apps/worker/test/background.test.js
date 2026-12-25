@@ -37,6 +37,7 @@ async function start(t, { leaseMs = 2000, steps = [], allowed = () => true, resu
   const did = []; // making and deleting bots
   const provisioner = {
     approved: true, abandoned: async () => [], settle: async () => {}, removeBot: async () => { did.push('remove'); },
+    writeAgents: async (user, bot, render) => { await render(); },
     runBot: async (user, bot, o) => {
       const text = o.event.text.split('\n\n(archie: ')[0]; // without archie's own notes
       ran.push(text);

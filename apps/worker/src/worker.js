@@ -7,7 +7,7 @@ import { dbError } from '@archie/db';
 // person: it may have done half its work, so it isn't simply run again. Until then the bot's next message waits.
 // Making or deleting a bot is safe to repeat, so that is.
 import { randomUUID } from 'node:crypto';
-import { botIdentity, previewText, previewWithoutRequests, reactionNote, REACTIONS, takeReactions } from '@archie/core';
+import { botIdentity, previewText, previewWithoutRequests, reactionNote, REACTIONS, renderAgents, takeReactions } from '@archie/core';
 import { ImageNotApprovedError, MachineLimitError, UnresolvedRunError } from '@archie/provision';
 import { Refused } from '@archie/web';
 import { createConnectLink, isInvited } from '@archie/web/access';
@@ -33,6 +33,8 @@ class NotInvited extends ClaimLost {}
 /** A step no longer wants this run to start. */
 /** Where the earlier messages came from is not the bot's any more, so the run starts again without them. */
 class ContextOver extends Error {}
+/** What the bot is told to be was saved anew right before the start, so its AGENTS.md is written again first. */
+class Resaved extends Error {}
 class NotReady extends Error { constructor(step) { super('not ready'); this.step = step; } }
 const READY_TRIES = 3;
 
@@ -179,7 +181,6 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
   async function takeRun() {
     // The oldest message of each bot first, also when that one has to wait: an answer may build on the one before. A run
     // nobody is waiting for doesn't hold up others while it has to. The database allows one running run per bot.
-    // One whose personality or instructions were just changed starts once that is in its AGENTS.md, or it would answer as it was before.
     // A verified credential change invalidates only quota-related holds.
     const due = (r) => `(${r}.not_before IS NULL OR ${r}.not_before <= now() OR ${r}.quota_hold_epoch <> u.quota_epoch)`;
     const taken = await rows(
@@ -189,8 +190,6 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
          WHERE r.status = 'queued' AND (r.reply_to IS NOT NULL OR b.home_channel IS NOT NULL) AND ${due('r')}
            AND NOT EXISTS (SELECT 1 FROM runs o WHERE o.bot_id = r.bot_id AND (o.status = 'running' OR (o.status = 'queued' AND (o.created_at, o.id) < (r.created_at, r.id)
              AND (o.reply_to IS NOT NULL OR (b.home_channel IS NOT NULL AND ${due('o')})))))
-           AND NOT EXISTS (SELECT 1 FROM chores c WHERE c.user_id = r.user_id AND c.kind = 'edit_bot' AND c.status IN ('queued', 'running')
-             AND CASE WHEN c.args ? 'saved' THEN c.args->>'saved' = b.id::text ELSE c.args->>'name' = b.name END)
          ORDER BY r.created_at, r.id LIMIT 1 FOR UPDATE OF r SKIP LOCKED)
        RETURNING ${RUN}`, [randomUUID()]).catch((err) => { if (err.code === '23505') return []; throw err; });
     return taken[0] ?? null;
@@ -213,6 +212,29 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       await each('afterRun', run, { status, reason: status === 'cancelled' ? 'wake cancelled' : 'stuck' });
     }
     return status;
+  }
+
+  /**
+   * A bot's AGENTS.md is what is saved for it before it starts, whoever saved it and whether or not they could write it. written: the version of its row
+   * (any change makes a new one) that this process wrote last; the file is never older than that, as every write is of what is saved once it is its turn.
+   */
+  const written = new Map();
+  const savedNow = async (botId) => (await rows('SELECT xmin::text AS version, name, display_name, personality, greeting, job FROM bots WHERE id = $1', [botId]))[0];
+  const upToDate = async (botId) => written.get(botId) === (await savedNow(botId))?.version;
+  async function writeSaved(run, claim) {
+    if (await upToDate(run.bot_id)) return;
+    let version;
+    try {
+      await provisioner.writeAgents(run.user_id, run.bot_id, async () => {
+        const b = await savedNow(run.bot_id);
+        version = b.version;
+        return renderAgents({ name: b.name, displayName: b.display_name, personality: b.personality, greeting: b.greeting, job: b.job });
+      }, { claim: claim.check });
+    } catch (err) {
+      if (err instanceof ClaimLost || err instanceof MachineLimitError) throw err;
+      throw new UnresolvedRunError('AGENTS.md not written', { cause: err }); // tried again like any start that has to wait, and never answered as it was before
+    }
+    written.set(run.bot_id, version);
   }
 
   /** The bot's "working" sign (Slack's "is thinking…", Discord's typing) goes away however the run ends. */
@@ -344,6 +366,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       if (asked) await surface.fence?.();
       // One that may not read there any more: Claude gets nothing of what it read.
       if (readThere && still) await still().catch((err) => { if (err instanceof ClaimLost) throw err; throw new ContextOver(); });
+      if (!await upToDate(run.bot_id)) throw new Resaved();
     };
     // The message that started the run can be reacted to, where the surface can.
     const reactable = !!(asked && to.react && surface.react && run.event?.kind === 'message' && typeof run.event.text === 'string');
@@ -382,6 +405,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     try {
       for (let [i, round] = [1, 1]; !out; i++) {
         try {
+          await writeSaved(run, claim);
           out = await launch();
           const wants = reader && round < ROUNDS && out.result?.status === 'succeeded' ? reader.take(out.result.reply) : null;
           if (!wants?.list && !wants?.read.length) break;
@@ -419,6 +443,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
             i -= 1;
             continue;
           }
+          if (err instanceof Resaved) { i -= 1; continue; }
           if (!(err instanceof NotReady)) throw err;
           await claim.check();
           const held = await err.step.beforeRun?.(run);
