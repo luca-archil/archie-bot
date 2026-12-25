@@ -21,6 +21,7 @@ const PEOPLE_STATE = '__Host-archie_people_state'; // that sign-in's own, so tha
 const ADDING = '__Host-archie_adding'; // an account that waits for the person's yes: <secret>.<its name>
 const PEOPLE = '__Host-archie_people'; // the owner's sign-in for one change of who may use archie
 const BODY_MAX = 16 * 1024;
+const TEXTS_BODY_MAX = 32 * 1024; // a bot's texts, each as long as it may be, in a script whose letters take three bytes
 const AVATAR_BODY_MAX = 1536 * 1024; // a 1 MB picture as base64, plus its envelope
 const FRAME_MAX = 16 * 1024;
 const TYPED_MAX = 256 * 1024; // far more than a sign-in needs
@@ -308,7 +309,7 @@ export function createWeb({ db, origin, oauth, onboarding, connections = null, d
     }
     const run = Object.hasOwn(api, at) && api[at];
     if (!run) return send(res, 404, { error: 'not_found' });
-    const body = at === 'POST /api/bots/avatar' ? await json(req, AVATAR_BODY_MAX, 'image_too_big') : await json(req);
+    const body = at === 'POST /api/bots/avatar' ? await json(req, AVATAR_BODY_MAX, 'image_too_big') : await json(req, ['POST /api/bots', 'POST /api/bots/persona'].includes(at) ? TEXTS_BODY_MAX : BODY_MAX);
     const claim = (tx) => still(id, tx);
     await claim(); // the body can take its time
     return send(res, 200, await run({ id: user }, body, { db, onboarding, connections, discordApps, slackApps, origin, claim }));
