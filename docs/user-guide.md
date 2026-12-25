@@ -82,7 +82,8 @@ drawings as its picture. There you pick another, on a background you choose, or 
 On Slack the picture is next to what the bot says, once archie may set it there. A bot's own Discord app gets the
 bot's name and picture when you connect it, and again when you change them here. To stop that, choose **Stop setting its name and picture** under
 **Connections**, in the bot's Discord **App settings**. Apps connected before this was the default stay as they were until you turn it on there.
-If the app already has a picture, only one you choose here replaces it. The icon of a bot's own Slack app is yours to set, in Slack.
+If the app already has a picture, only one you choose here replaces it. A bot's own Slack app shows the picture next to every message too. Only the
+app's own icon, on its profile and in the sidebar, is yours to set, in Slack.
 
 ## 4. Reactions
 
@@ -277,7 +278,8 @@ messages and, once you allow it, in channels where you mention it. Anybody else 
 3. On **Basic Information**, under **App-Level Tokens**, generate one with the scope `connections:write` and copy it
    (`xapp-`).
 4. Paste both on that page, never into a chat, and press **Save tokens**.
-5. If you like, give the app a picture under **Basic Information**, **Display Information**. Slack doesn't let archie set it.
+5. Its messages show the bot's picture from archie by themselves. The app's icon, on its profile and in the sidebar, Slack doesn't let archie
+   set: if you like, add one under **Basic Information**, **Display Information**.
 6. Send the bot a direct message in Slack.
 
 **Channels (off until you turn it on).** It takes two steps, one on archie's page and one in Slack:

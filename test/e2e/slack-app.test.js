@@ -53,6 +53,11 @@ scenario('SA1 a bot gets its own Slack app: it answers its owner there, in its o
   const shared = w.slack.messages.length;
   owl.socket.deliver(owl.slack.dmFrom(SAM, 'what is your job'));
   await said(owl, `D${SAM}`, /owls/);
+  const posts = owl.slack.calls.filter(([m]) => m === 'chat.postMessage').map(([, b]) => b);
+  const icons = [...new Set(posts.map((b) => b.icon_url))];
+  assert.ok(posts.length && icons.length === 1 && icons[0], 'every message shows the bot\'s picture');
+  const picture = await fetch(icons[0]);
+  assert.deepEqual([picture.status, picture.headers.get('content-type')], [200, 'image/png'], 'and Slack can get it without a sign-in');
   owl.socket.deliver(owl.slack.mention(SAM, 'what is your job'));
   await settle();
   assert.ok(!owl.slack.messages.some((m) => m.channel === 'C1'), 'a mention in a channel gets nothing until its owner allows it');

@@ -116,6 +116,8 @@ test('own app: what names no bot is said with the bot\'s own picture, and withou
   await surface.reply(to, 'hi', { small: 'Nobody asked me.' });
   face = async () => { throw new Error('database away'); };
   await surface.reply(to, 'hi');
+  await surface.whisper({ ...to, externalUserId: 'U7' }, 'only you'); // said all the same
+  assert.equal(slack.calls.at(-1)[1].icon_url, undefined);
   assert.deepEqual(slack.calls.filter(([m]) => m === 'chat.postMessage').map(([, b]) => [b.icon_url, b.username]), [['https://a.example/x.png', undefined], ['https://a.example/x.png', undefined], [undefined, undefined]]);
 });
 
