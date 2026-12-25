@@ -1447,6 +1447,39 @@ test('an answer that is left out still says what was set or cancelled: that come
   assert.ok(!answer.includes('friday'));
 });
 
+for (const [what, last] of [['asks for a channel again', { reply: '[read: C2]' }], ['says nothing', { reply: '' }], ['hits the limit', { status: 'failed', reason: 'limit', reply: '', limitHit: 'You\'ve hit your limit' }]]) {
+  for (const left of [true, false]) {
+    test(`the last start ${what}, ${left ? 'and its owner left the channel meanwhile: no suggestion and no session is kept' : 'its owner still reads the channel: what it suggests is kept'}`, async (t) => {
+      let n = 0;
+      const { w, id, ask } = await reading(t, async () => {
+        n += 1;
+        if (n < 4) return { reply: '[read: C2]' };
+        if (left) w.fake.members.C2 = ['UBOT'];
+        return { ...last, suggestions: ['Ships on friday'] };
+      });
+      const [answer] = await ask();
+      assert.equal(n, 4);
+      assert.ok(!answer.includes('friday'));
+      assert.deepEqual((await createMemoryStore(db).list(id)).suggestions.map((x) => x.text), left ? [] : ['Ships on friday']);
+      assert.equal((await db.query('SELECT session_id FROM threads WHERE user_id = $1', [id])).rows[0].session_id === null, left);
+    });
+  }
+}
+
+test('its owner left the channel between two starts: what an earlier start suggested is dropped too', async (t) => {
+  let n = 0;
+  const { w, id, ask } = await reading(t, async () => {
+    n += 1;
+    if (n === 1) return { reply: '[read: C2]' };
+    if (n > 2) return { reply: 'I do not know.', suggestions: ['Likes tea'] };
+    w.fake.members.C2 = ['UBOT'];
+    return { reply: '[read: C2]', suggestions: ['Ships on friday'] };
+  });
+  assert.deepEqual(await ask(), ['I do not know.']);
+  assert.equal(w.runs.at(-1).resume, null);
+  assert.deepEqual((await createMemoryStore(db).list(id)).suggestions.map((x) => x.text), ['Likes tea']);
+});
+
 test('its owner left it right before the answer is sent: also then, and every request asks', async (t) => {
   const { w, who, ask } = await reading(t, byTurn('[read: C2]', 'It is on friday.'));
   for (const how of ['reply', 'edit']) {

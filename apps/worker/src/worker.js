@@ -404,6 +404,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
               // Its session may hold what an earlier look found, so this start gets a new one, with what was said lately instead.
               reader.forget();
               session = null;
+              before.suggestions.length = 0; // they may hold it too
               if (remembers) lately = talkContext(place, await talk.recall({ botId: run.bot_id, place, since: null }, RECALL.owner), to.surface);
             }
             event = withContext(lately);
@@ -486,6 +487,15 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       result = { ...result, suggestions: [] };
       await tell([SAY.channels_over, changed].filter(Boolean).join('\n\n')); // what was set or cancelled comes from the owner's message alone
       undelivered = 'channels not readable any more';
+    }
+    // Suggestions and the session are kept only if they may still read it now, whatever was said: archie's own words are sent without asking.
+    if (reader?.looked && result && !gone) {
+      try { await guarded.last(); } catch (err) {
+        if (!(err instanceof ChannelsOver)) throw err;
+        gone = true;
+        log('suggestions from other channels left out', { run: run.id });
+        result = { ...result, suggestions: [] };
+      }
     }
     // A session that led to an unexplained error may be what's broken. The next message starts a new one. So it does after
     // an answer that was left out: that session holds what may not be read any more.
