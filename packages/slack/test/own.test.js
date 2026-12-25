@@ -145,6 +145,16 @@ test('own app: somebody else is never heard in a group\'s direct messages, nor w
   assert.equal(heard.at(-1).text, 'a private channel');
 });
 
+test('own app: a reply for one person names them first, and its words tell nobody else', async (t) => {
+  const { slack, surface } = await start(t, { listen: false });
+  const to = { channelId: 'C1', threadId: '1.5' };
+  await surface.reply(to, 'ask <!channel> & <@U9>', { mention: 'U7', single: true });
+  assert.equal(slack.messages.at(-1).text, '<@U7> ask &lt;!channel&gt; &amp; &lt;@U9&gt;');
+  const { length } = slack.messages;
+  for (const mention of ['U7> <!channel', '!channel', 'u7']) await assert.rejects(surface.reply(to, 'x', { mention }), { refused: true });
+  assert.equal(slack.messages.length, length);
+});
+
 test('own app: last is asked before every request, and stops it', async (t) => {
   let asked = 0;
   let ok = true;
