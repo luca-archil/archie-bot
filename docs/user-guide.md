@@ -41,7 +41,7 @@ Make a bot with a name and a job:
 For example `/archie new shopper "Keep my shopping list."`. archie tells you in a direct message when it is ready.
 
 You can name one of the ready-made personalities before the job, which then needs its quotes: `/archie new shopper Playful "Keep my shopping list."`.
-They are the same as on the web page, and archie lists them if you leave it out. Later, `/archie edit shopper personality Playful` does the same.
+They are the same as on the web page, and archie lists them if you leave it out. Later, `/archie edit shopper personality Playful` does the same; what you put in quotes is saved word for word.
 
 On the web page the form for a new bot also has a picture and a **Personality**: pick one of the ready-made ones, change its words as you like, or write your own.
 
