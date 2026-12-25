@@ -79,8 +79,9 @@ also change these on the web page: press **Settings** on the bot's card. On a ph
 greetings and jobs to pick from, or you write your own. Every bot comes with one of archie's own
 drawings as its picture. Under **Change its picture** you pick another, on a background you choose, or a file of yours. archie never replaces one you chose.
 
-A way of talking you want everywhere belongs in **personality**. If you only ask for it in a chat, the bot keeps to it there and
-may note it down, but in channels, with other people and when it joins in it only has what is saved here.
+A way of talking you want everywhere belongs in **personality**. You can also ask the bot for it in a direct message, "talk like a pirate from
+now on": you get a card, and it is saved once you press **Allow**. Until then it may talk that way in that chat, but in channels, with other people and when
+it joins in it only has what is saved here.
 
 On Slack the picture is next to what the bot says, once archie may set it there. A bot's own Discord app gets the
 bot's name and picture when you connect it, and again when you change them here. To stop that, choose **Stop setting its name and picture** under
