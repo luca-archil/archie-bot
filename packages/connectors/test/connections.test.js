@@ -508,7 +508,14 @@ test('at the relay every well-known tool is offered, each off for every bot unti
   assert.deepEqual(Object.entries((await c.forSandbox(w.sam.id)).bots).map(([b, l]) => [b, l.map((x) => x.name)]), [[w.sam.bots.writer, ['exa']]]);
   const odd = { name: 'mine', url: 'https://mcp.mine.dev/mcp?tools=all', key: 'key-of-mine' };
   await assert.rejects(c.add(w.sam.id, odd, back), refused('address_extra'));
+  // One from before the relay stays connected, but can't be turned on; and one that was on gets no run.
   assert.equal((await w.c.add(w.sam.id, odd, back)).name, 'mine', 'without the relay there is no card to show it on');
+  await assert.rejects(c.allow(w.sam.id, 'mine', 'scout', true), refused('address_extra'));
+  assert.deepEqual([(await c.forSandbox(w.sam.id)).bots[w.sam.bots.scout], (await c.list(w.sam.id)).map((x) => [x.name, x.state, x.asks])], [undefined, [['exa', 'ready', true], ['honeycomb', 'ready', true], ['mine', 'address', true]]]);
+  await w.c.allow(w.sam.id, 'mine', 'scout', true);
+  const now = await c.forSandbox(w.sam.id);
+  assert.deepEqual([now.bots[w.sam.bots.scout], now.failed[w.sam.bots.scout]], [undefined, [{ name: 'mine', why: 'address' }]]);
+  await c.allow(w.sam.id, 'mine', 'scout', false);
 });
 
 test('GitHub works only at the relay: without it, it can\'t be connected, and one connected before gets no key into a sandbox', async (t) => {

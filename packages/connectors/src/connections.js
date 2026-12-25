@@ -29,9 +29,13 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
   /** Held to a list of calls, and no relay here that could hold it: it can't be connected, and no bot gets it. */
   const offHere = (host) => !relay?.url && !!limitOf(host);
 
+  /** A card shows the owner the whole address, and doesn't ask with one that has more to it (relay/approvals.js): such a tool isn't connected, turned on or contacted. */
+  const unshown = (url) => !!relay?.url && !!new URL(url).search;
+  const EXTRA = ['address_extra', "Leave out the ? and what comes after it in the address. archie can't ask you to approve calls to an address like that."];
+
   function needVault() { if (!vault) throw new ToolError('not_configured', "Tools can't be connected here yet."); }
   async function tool(userId, name) {
-    const { rows } = await db.query("SELECT id, name, secret_ref FROM connections WHERE user_id = $1 AND provider = 'mcp:' || $2 AND status <> 'revoked'", [userId, toolName(name)]);
+    const { rows } = await db.query("SELECT id, name, url, secret_ref FROM connections WHERE user_id = $1 AND provider = 'mcp:' || $2 AND status <> 'revoked'", [userId, toolName(name)]);
     if (!rows[0]) throw new ToolError('not_found', "That tool isn't connected.");
     return rows[0];
   }
@@ -148,14 +152,14 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
     /** The well-known tools that can be connected here. */
     presets: () => PRESETS.filter((p) => !offHere(new URL(p.url).hostname)),
 
-    /** For the page and for /archie: no key, no vault entry. off: connected, but no bot can use any tool now (as in forSandbox). */
+    /** For the page and for /archie: no key, no vault entry. off: connected, but no bot can use any tool now (as in forSandbox). asks: each call waits for the owner. */
     async list(userId) {
       const { rows } = await db.query(`SELECT c.name, c.url, c.host, c.auth, c.status,
           coalesce((SELECT json_agg(b.name ORDER BY b.name) FROM bot_connections bc JOIN bots b ON b.id = bc.bot_id AND b.deleted_at IS NULL WHERE bc.connection_id = c.id), '[]') AS bots
         FROM connections c WHERE c.user_id = $1 AND c.provider LIKE 'mcp:%' ORDER BY c.name`, [userId]);
       return rows.map((r) => ({ name: r.name, url: r.url, auth: r.auth, bots: r.bots,
-        state: r.status !== 'revoked' && offHere(r.host) ? 'off' : { active: 'ready', error: r.auth === 'sign_in' ? 'sign_in_again' : 'failed', revoked: 'removing' }[r.status],
-        ...(relay && !relay.url && { off: true }) }));
+        state: r.status !== 'revoked' && offHere(r.host) ? 'off' : r.status !== 'revoked' && unshown(r.url) ? 'address' : { active: 'ready', error: r.auth === 'sign_in' ? 'sign_in_again' : 'failed', revoked: 'removing' }[r.status],
+        ...(relay && !relay.url && { off: true }), ...(relay?.url && { asks: true }) }));
     },
 
     /**
@@ -169,8 +173,7 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
       const name = toolName(n);
       const url = toolUrl(u, { reserved });
       if (offHere(url.hostname)) throw new ToolError('not_yet', "That tool can't be connected here yet.");
-      // A card shows the owner the whole address, and doesn't ask with one that has more to it (relay/approvals.js): the tool would never work.
-      if (relay?.url && url.search) throw new ToolError('address_extra', "Leave out the ? and what comes after it in the address. archie can't ask you to approve calls to an address like that.");
+      if (unshown(url)) throw new ToolError(...EXTRA);
       await check(userId, name, url);
       if (key) {
         const access = toolKey(key);
@@ -211,6 +214,7 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
       if (!bot) throw new ToolError('no_such_bot', "You don't have a bot with that name.");
       if (on) {
         await onlyIfOpen(userId);
+        if (unshown(t.url)) throw new ToolError(...EXTRA);
         // had_tools stays, also once it is off again: what it said since then may come from there (packages/db/src/talk.js).
         await db.query('WITH had AS (UPDATE bots SET had_tools = true WHERE id = $2 AND user_id = $1 AND NOT had_tools) INSERT INTO bot_connections (user_id, bot_id, connection_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING', [userId, bot.id, t.id]);
         return; // the bot's next run gets it
@@ -244,7 +248,7 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
       out.may = true;
       for (const r of rows) {
         if (r.status === 'revoked') continue;
-        const why = relay && !relay.url ? 'off' : offHere(r.host) ? 'approvals'
+        const why = relay && !relay.url ? 'off' : offHere(r.host) ? 'approvals' : unshown(r.url) ? 'address'
           : r.status === 'active' ? null : r.auth === 'sign_in' ? 'sign_in' : 'unfinished';
         out.idle.push({ name: r.name, bots: r.bots, why });
         if (!r.bots.length) continue;

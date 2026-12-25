@@ -232,8 +232,9 @@ What the card covers, exactly:
   before it is sent. The card then says it was not sent.
 - The 10 minutes start when archie records the request, not when the card arrives, so a late card can leave you less time.
 - **Decline** sends nothing. If you do nothing for 10 minutes, nothing is sent.
-- Setting up a tool is not covered by the card: when a tool is connected, archie can already contact it with its
-  credential to start up and list what it offers. The card guards the calls a bot makes with it.
+- Turning a tool on for a bot is your OK for archie's own requests to it: archie contacts it with your key or sign-in,
+  without a card, to start up, list what it offers, and finish. The card guards the calls a bot makes with it.
+- The card shows the tool's whole address, in Slack or Discord. Don't connect a tool whose address has a key inside it.
 - Only you can press the buttons. A card that can't be shown whole and safely isn't sent: the call is refused instead.
 - At most 5 calls can wait for you at a time (3 per bot, and 1 per run).
 

@@ -18,6 +18,7 @@ const TROUBLE = {
   silent: (c) => `${c.name} did not answer: it may be down for a while.`,
   failed: (c) => `${c.name} failed: that is a problem on its side, and it may pass.`,
   odd: (c) => `${c.name} answered in a way archie does not use.`,
+  address: (c) => `${c.name} can't be used: its address has a ? in it, so archie can't ask for approval. The user connects it again without that: ${FIX}`,
 };
 const OPENLY = "Something needed for this isn't working. Others may be able to read your reply: say only that, and that your owner can ask you in a direct message.";
 const trouble = (row, what) => (row.alone ? new Refused(what === 'key' || what === 'refused' ? -32002 : -32003, TROUBLE[what](row.connection)) : new Refused(-32003, OPENLY));
@@ -68,6 +69,7 @@ export function createRelay({ grants, key, post = defaultPost, approve = refuseC
   async function send(row, message, session) {
     await live(row);
     const c = row.connection;
+    if (new URL(c.url).search) throw trouble(row, 'address'); // no card could show it: not contacted either, and its key isn't read
     const k = c.auth === 'none' ? null : await key(c);
     if (c.auth !== 'none' && !k) throw trouble(row, 'key');
     await live(row);

@@ -1818,12 +1818,14 @@ async function lookAtTools() {
 }
 
 const HOW = { key: 'Connected with your key.', sign_in: 'Connected with your sign-in.', none: 'Connected. It needs no key.' };
-const STATES = { off: 'Off for now: your bots can’t use it here yet. Your key stays saved until you disconnect it.', sign_in_again: 'Your bots can’t use it until you sign in again.', failed: 'Connecting it didn’t finish. Connect it again.', removing: 'Not fully off yet. A bot that’s already running may still use it. We finish before your bots next start.' };
+const STATES = { off: 'Off for now: your bots can’t use it here yet. Your key stays saved until you disconnect it.', address: 'Your bots can’t use it: its address has a ? in it, and archie can’t ask you to approve calls to an address like that. Disconnect it, then connect it without that part.', sign_in_again: 'Your bots can’t use it until you sign in again.', failed: 'Connecting it didn’t finish. Connect it again.', removing: 'Not fully off yet. A bot that’s already running may still use it. We finish before your bots next start.' };
+/** What turning it on means, next to the switches: archie's own requests to the tool come before any card, and a card shows the whole address. */
+const CONTACT = (t) => `Turning it on for a bot lets archie contact this address ${{ key: 'with your key ', sign_in: 'with your sign-in ' }[t.auth] ?? ''}without asking you each time: to start up, see what the tool offers, and finish. Each thing the bot then does with it waits for your Allow. That message shows the whole address in your chat, so turn it on only if nothing in the address is secret.`;
 /** A new list only when something else than its switches changed: that keeps the place of someone tabbing through it. */
 function drawTools() {
   const { open = false, list = [] } = tools ?? {};
   const bots = state?.bots.map((b) => b.name) ?? [];
-  const now = JSON.stringify([open, state?.bots.map((b) => [b.name, b.avatarId]), list.map((t) => [t.name, t.url, t.auth, t.state])]);
+  const now = JSON.stringify([open, state?.bots.map((b) => [b.name, b.avatarId]), list.map((t) => [t.name, t.url, t.auth, t.state, t.asks])]);
   if ($('tool-list').dataset.drawn !== now) {
     $('tool-list').dataset.drawn = now;
     const make = (tag, textContent, more = {}) => Object.assign(document.createElement(tag), { textContent, ...more });
@@ -1840,12 +1842,13 @@ function drawTools() {
         }));
         set.append(make('legend', `Bots that may use ${t.name}`), pick);
         li.append(set);
+        if (t.asks) li.append(make('p', CONTACT(t), { className: 'hint' }));
       }
       const row = make('div', '', { className: 'row' });
       const button = (label, onclick, className = 'quiet small') => { const b = make('button', label, { className, onclick }); b.ariaLabel = `${label}: ${t.name}`; row.append(b); return b; };
       if (open && t.state !== 'removing') {
         if (t.auth === 'key') button('Use a new key', () => newKey(t));
-        else if (t.state !== 'ready') button(t.auth === 'sign_in' ? 'Sign in again' : 'Connect again', () => connectTool({ name: t.name, url: t.url }), 'small');
+        else if (!['ready', 'address'].includes(t.state)) button(t.auth === 'sign_in' ? 'Sign in again' : 'Connect again', () => connectTool({ name: t.name, url: t.url }), 'small');
       }
       button(t.state === 'removing' ? 'Finish now' : 'Disconnect', () => changeTool('remove', { name: t.name })).dataset.off = 'yes';
       li.append(row);
