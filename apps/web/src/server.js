@@ -37,6 +37,7 @@ const FILES = new Map(Object.entries({
   '/': [own('index.html'), 'text/html; charset=utf-8'],
   '/app.js': [own('app.js'), JS],
   '/figures.js': [own('figures.js'), JS],
+  '/personalities.js': [own('personalities.js'), JS],
   '/style.css': [own('style.css'), CSS],
   '/font.woff2': [dep('@fontsource-variable/bricolage-grotesque/files/bricolage-grotesque-latin-wght-normal.woff2'), 'font/woff2'],
   '/xterm.js': [dep('@xterm/xterm/lib/xterm.mjs'), JS],
