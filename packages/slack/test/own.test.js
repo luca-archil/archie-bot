@@ -118,6 +118,9 @@ test('own app: what names no bot is said with the bot\'s own picture, and withou
   await surface.reply(to, 'hi');
   await surface.whisper({ ...to, externalUserId: 'U7' }, 'only you'); // said all the same
   assert.equal(slack.calls.at(-1)[1].icon_url, undefined);
+  const before = slack.calls.length;
+  for (const externalUserId of [undefined, null, '']) await assert.rejects(surface.whisper({ ...to, externalUserId }, 'only you'), /needs the person/);
+  assert.equal(slack.calls.length, before, 'without the person it is for, it is not said at all, least of all to everybody');
   assert.deepEqual(slack.calls.filter(([m]) => m === 'chat.postMessage').map(([, b]) => [b.icon_url, b.username]), [['https://a.example/x.png', undefined], ['https://a.example/x.png', undefined], [undefined, undefined]]);
 });
 
