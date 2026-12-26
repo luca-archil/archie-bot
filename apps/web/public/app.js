@@ -16,6 +16,11 @@ const PROBLEMS = {
   offer_over: 'That question is no longer open. If your bots don’t answer you in that account and you want them to, open the link from archie again, or ask it for a new one.',
   separate_account: 'That account already has its own archie, so it can’t be added to the one you’re signed in to here. To open its own, use Sign out at the top of this page, then open the link again.',
   signed_out: 'Your session has ended. Ask archie for a new link in a direct message.',
+  sign_in_over: 'That sign-in was started in another browser or took too long. Try again below.',
+  sign_in_cancelled: 'You cancelled the sign-in. Try again below.',
+  sign_in_failed: 'We couldn’t confirm your account just now. Try again below in a minute.',
+  owner_only: 'Without a link, only the person who runs this archie can sign in, once they have used a link before. Send archie a direct message to get one.',
+  sign_in_again: 'Nothing was deleted. For this, sign in again first: use Sign out at the top of this page, then sign in.',
   not_configured: "This part of archie isn't set up yet.",
   gate_closed: "Signing in to Claude isn't open yet. We're still finishing the safety checks on the machines.",
   no_machine: 'Create your machine first.',
@@ -100,7 +105,7 @@ const CHECKS = {
 };
 /** What the sign-in screen is called after a check that didn't pass. */
 const CHECK_TITLES = { usage_limit: 'Your plan is used up for now', key_unchecked: 'We couldn’t check it', busy: 'We couldn’t check it', error: 'We couldn’t check it' };
-const WELCOME_TITLES = { link_expired: 'That link is used up.', not_invited: 'You’re not on the list yet.', cancelled: 'Sign-in cancelled.', wrong_account: 'That’s another account.' };
+const WELCOME_TITLES = { link_expired: 'That link is used up.', not_invited: 'You’re not on the list yet.', cancelled: 'Sign-in cancelled.', sign_in_cancelled: 'Sign-in cancelled.', owner_only: 'You need a link.', wrong_account: 'That’s another account.' };
 const OPEN_LINK = 'Open the link archie sent you in a direct message to start, or to sign in again.';
 /** Something to try with a new bot, by what it started from. */
 const EXAMPLES = { notes: 'remember that the plumber comes on Tuesday', research: 'what should I check before I rent a van?', writing: 'make this shorter: …', planner: 'what should I do first today?', ideas: 'give me five names for a book club', study: 'explain compound interest to me', cooking: 'what can I make with eggs and rice?', travel: 'plan a weekend in Lisbon', habits: 'I want to read every evening', '': 'what can you do for me?' };
@@ -144,7 +149,7 @@ async function call(path, body, signal) {
   const data = await res.json().catch(() => null);
   ended();
   if (!data || typeof data !== 'object') throw Object.assign(new Error(), { code: 'failed' }); // not from our server: a proxy's page, say
-  if (data.error === 'signed_out' && state && look === asked) { answered(); welcome(PROBLEMS.signed_out); tabs.postMessage('ended'); }
+  if (data.error === 'signed_out' && state && look === asked) { answered(); signedOut(PROBLEMS.signed_out); tabs.postMessage('ended'); }
   if (!res.ok) throw Object.assign(new Error(), { code: data.error });
   return data;
 }
@@ -256,7 +261,7 @@ async function refresh(quiet = false) {
     if (err.code === 'signed_out') answered(); // the account it was to be added to is gone from this browser
     if (quiet && !state && !unsure) return; // nobody is signed in here still, so the screen keeps its words
     if (err.code === 'signed_out') {
-      if (!unsure) { welcome(OPEN_LINK); return 'signed_out'; }
+      if (!unsure) { signedOut(OPEN_LINK); return 'signed_out'; }
       welcome(`Your account may be on its way out. Send archie a direct message to check: it tells you if the account is being deleted. ${signOutOfClaude({})}`, 'You’re signed out.');
       tabs.postMessage('ended');
       return;
@@ -363,7 +368,7 @@ function hear(news) {
   if (news === 'session') { changes++; dropTyped(); hideMemory(); refresh(quietly); return; }
   if (empty) return;
   if (!state && looking && unsure && held !== 'deleting' && news === 'ended') { refresh(); return; } // it is finding out: only a fresh answer counts now
-  if (news === 'ended') { welcome(PROBLEMS.signed_out); refresh(true); return; } // someone else may have signed in already
+  if (news === 'ended') { signedOut(PROBLEMS.signed_out); refresh(true); return; } // someone else may have signed in already
   welcome('You asked to delete your account in another tab. This one waits to hear how that went.', 'One moment…');
   draw('crew', figures.asleep);
   show('retry', news !== 'deleting');
@@ -405,10 +410,19 @@ function greet(text, title) {
   $('welcome-text').textContent = text;
   $('crew').classList.toggle('one', !!title);
   draw('crew', title ? figures.oops : figures.bots.map((b) => b.figure).join(''));
-  for (const id of ['welcome-more', 'logout', 'to-delete', 'nav', 'progress', 'connect', 'connect-note', 'retry']) show(id, false);
+  for (const id of ['welcome-more', 'logout', 'logout-all', 'to-delete', 'nav', 'progress', 'sign-in', 'connect', 'connect-note', 'retry']) show(id, false);
   go('welcome', 'coral');
 }
-const stopped = (code) => welcome(PROBLEMS[code] ?? PROBLEMS.failed, WELCOME_TITLES[code] ?? 'That didn’t work.');
+/** The welcome screen for someone who isn't signed in, with the owner's way in without a link where that is switched on. */
+async function signedOut(text, title) {
+  welcome(text, title);
+  const mine = session;
+  const { with: ways } = await call('/api/sign-in').catch(() => ({}));
+  if (mine !== session || state || !Array.isArray(ways) || !ways.length) return;
+  for (const surface of ['slack', 'discord']) { show(`sign-in-${surface}`, ways.includes(surface)); $(`sign-in-${surface}`).disabled = false; }
+  show('sign-in', true);
+}
+const stopped = (code) => signedOut(PROBLEMS[code] ?? PROBLEMS.failed, WELCOME_TITLES[code] ?? 'That didn’t work.');
 
 /** What the owner proposed in the chat, after their sign-in for it. Nothing has changed until they press the button. */
 async function changePeople() {
@@ -473,6 +487,7 @@ function render() {
   const now = screen();
   const inside = bots.length > 0 && !['adding', 'step-ready'].includes(now);
   show('logout', true);
+  show('logout-all', !!state.stays);
   show('nav', inside);
   show('to-delete', !terminalOpen && now !== 'adding');
   show('progress', !bots.length && !['adding', 'delete'].includes(now));
@@ -2032,7 +2047,7 @@ function login() {
     ws.onmessage = ({ data }) => {
       if (typeof data !== 'string') { term.write(new Uint8Array(data)); return; }
       const msg = JSON.parse(data);
-      if (msg.error === 'signed_out' && terminalOpen === me) { welcome(PROBLEMS.signed_out); return; }
+      if (msg.error === 'signed_out' && terminalOpen === me) { signedOut(PROBLEMS.signed_out); return; }
       if (msg.opened && terminalOpen === me) { term.reset(); term.focus(); }
       if (msg.error) over = { code: msg.error };
       if (msg.ended) over = null;
@@ -2153,7 +2168,7 @@ async function deleteAccount(confirm) {
       return r.error;
     } catch (err) {
       if (mine !== session) return null;
-      if (err.code === 'signed_out') { welcome(PROBLEMS.signed_out); tabs.postMessage('ended'); return null; }
+      if (err.code === 'signed_out') { signedOut(PROBLEMS.signed_out); tabs.postMessage('ended'); return null; }
       unsure = true;
       tabs.postMessage('unsure');
       return 'failed';
@@ -2166,18 +2181,26 @@ async function deleteAccount(confirm) {
   problem(code);
   $('notice').scrollIntoView({ block: 'nearest' });
 }
-$('logout').onclick = async () => { // also while a sign-in or anything else is going on, which it ends
+const signOut = (path, title) => async () => { // also while a sign-in or anything else is going on, which it ends
   welcome('', 'Signing out…');
   draw('crew', figures.asleep);
   const mine = session;
-  try { await call('/api/logout', {}); } catch (err) {
+  try { await call(path, {}); } catch (err) {
     if (mine !== session) return; // another tab's news is on the screen
     if (err.code !== 'signed_out' && await refresh() !== 'signed_out') { if (state) problem(err.code); return; } // the session may live on
   }
   answered();
-  welcome(OPEN_LINK, 'You’re signed out.');
+  signedOut(OPEN_LINK, title);
   tabs.postMessage('ended');
 };
+$('logout').onclick = signOut('/api/logout', 'You’re signed out.');
+$('logout-all').onclick = signOut('/api/logout/everywhere', 'You’re signed out everywhere.');
+for (const surface of ['slack', 'discord']) {
+  $(`sign-in-${surface}`).onclick = async () => {
+    $(`sign-in-${surface}`).disabled = true;
+    try { location.assign((await call('/api/sign-in', { surface })).url); } catch (err) { stopped(err.code); }
+  };
+}
 window.addEventListener('resize', typed);
 const answer = (add) => () => act(async () => {
   const { id, surface } = offer;

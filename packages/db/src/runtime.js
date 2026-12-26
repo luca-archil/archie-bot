@@ -140,6 +140,7 @@ export const RUNTIME_ROUTINES = Object.freeze({
   'people_start(uuid, text)': ['web'],
   'people_signed(text, text, text, text, text)': ['web'],
   'people_shown(uuid, text)': ['web'],
+  'people_owner()': ['web'], // migration 0050: whose archie this is, for the owner's sign-in without a link
   'people_confirm(uuid, text)': ['web'], // never the gateway: it proposes, and its word is not proof of who the owner is
 });
 

@@ -16,12 +16,12 @@ const LIVE_NAMES = Object.freeze({
 // The plain settings a release file carries (deploy/live-settings.js): never secrets, never people lists.
 export const SETTING_NAMES = Object.freeze([
   'SLACK_APP_ID', 'SLACK_TEAM_ID', 'SLACK_CLIENT_ID', 'DISCORD_APP_ID', 'DISCORD_PUBLIC_KEY',
-  'ARCHIE_SANDBOX_IMAGE_ID', 'ARCHIE_GATE_PASSED_IMAGE_ID', 'ARCHIE_DB_POOL_MAX', 'ARCHIE_SEPARATE_USERS', 'ARCHIE_OWN_APPS', 'ARCHIE_MACHINE_MB', 'ARCHIE_RELAY',
+  'ARCHIE_SANDBOX_IMAGE_ID', 'ARCHIE_GATE_PASSED_IMAGE_ID', 'ARCHIE_DB_POOL_MAX', 'ARCHIE_SEPARATE_USERS', 'ARCHIE_OWN_APPS', 'ARCHIE_MACHINE_MB', 'ARCHIE_RELAY', 'ARCHIE_SIGN_IN',
 ]);
 const SERVICE_ENV = new Set([
   'ARCHIE_VAULT_KEY', 'ARCHIE_DISCORD_KEY', 'ARCHIE_ALLOWED_PEOPLE', 'SLACK_APP_ID', 'SLACK_TEAM_ID', 'SLACK_CLIENT_ID',
   'SLACK_SIGNING_SECRET', 'SLACK_CLIENT_SECRET', 'SLACK_BOT_TOKEN', 'DISCORD_APP_ID', 'DISCORD_PUBLIC_KEY',
-  'DISCORD_CLIENT_SECRET', 'DISCORD_BOT_TOKEN', 'ARCHIE_SANDBOX_IMAGE_ID', 'ARCHIE_GATE_PASSED_IMAGE_ID', 'ARCHIE_TOOLS_PEOPLE', 'ARCHIE_PROBE', 'ARCHIE_DB_POOL_MAX', 'ARCHIE_SETTINGS', 'ARCHIE_OWN_APPS', 'ARCHIE_MACHINE_MB', 'ARCHIE_RELAY',
+  'DISCORD_CLIENT_SECRET', 'DISCORD_BOT_TOKEN', 'ARCHIE_SANDBOX_IMAGE_ID', 'ARCHIE_GATE_PASSED_IMAGE_ID', 'ARCHIE_TOOLS_PEOPLE', 'ARCHIE_PROBE', 'ARCHIE_DB_POOL_MAX', 'ARCHIE_SETTINGS', 'ARCHIE_OWN_APPS', 'ARCHIE_MACHINE_MB', 'ARCHIE_RELAY', 'ARCHIE_SIGN_IN',
 ]);
 /** The size of the machine the service has to itself, in MiB (apps/web/src/avatar.js: without a cgroup limit to read, pictures are taken only when it is named and true). A size in GB or bytes is refused. */
 export const validMachineSize = (value) => /^[1-9]\d{3,5}$/.test(value);
@@ -292,6 +292,7 @@ export function parseHostingSettings(raw) {
         || (cfg.env.ARCHIE_DB_POOL_MAX !== undefined && !validPoolSize(cfg.env.ARCHIE_DB_POOL_MAX))
         || (cfg.env.ARCHIE_MACHINE_MB !== undefined && !validMachineSize(cfg.env.ARCHIE_MACHINE_MB))
         || (cfg.env.ARCHIE_RELAY !== undefined && relayProblem(cfg.env))
+        || (cfg.env.ARCHIE_SIGN_IN !== undefined && !['on', 'off'].includes(cfg.env.ARCHIE_SIGN_IN))
         // ARCHIE_SETTINGS=env tells a test rehearsal to take its settings from the environment, not the image's file: never live.
         || (cfg.env?.ARCHIE_SETTINGS !== undefined && (cfg.mode !== 'test' || cfg.env.ARCHIE_SETTINGS !== 'env'))
         || toolsPeopleProblem(cfg.env) || discordSettingsProblem(cfg.env)

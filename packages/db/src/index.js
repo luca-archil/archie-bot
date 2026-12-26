@@ -15,4 +15,4 @@ export { askedPersonaSql, askedPersonaUndoSql, askedPressBeforeSettingsSql, aske
 export { quietSql, whyOf, WHY } from './quiet.js';
 export { levelsSql, LEVELS, JOIN_LEVELS, GUEST_LEVELS } from './levels.js';
 export { slackAppTablesSql, slackAppRoutinesSql, slackChannelsSql } from './slack-apps.js';
-export { peopleSql, createPeople, startPeople } from './people.js';
+export { peopleOwnerSql, peopleSql, createPeople, startPeople } from './people.js';

@@ -1867,3 +1867,35 @@ test('the message for a text that is too long says how long each one may be', as
   assert.equal(PERSONA_LIMITS.personality, JOB_MAX);
   assert.equal(said, `One of the texts is too long: a name is up to ${PERSONA_LIMITS.displayName} characters, a greeting ${PERSONA_LIMITS.greeting}, and a personality or job ${n(JOB_MAX)}.`);
 });
+
+test('where it is switched on, the signed-out screen has the owner\'s sign-in, and a long sign-in can be ended everywhere', async () => {
+  const asked = [];
+  const answers = { state: () => signedOut, search: '', other: (path, sent) => { asked.push([path, sent]); if (path.startsWith('/api/logout')) return { body: { ok: true } }; return { body: path === '/api/sign-in' && !sent ? { with: answers.with } : { error: 'not_configured' }, ...(sent ? { status: 409 } : {}) }; } };
+  answers.with = [];
+  let page = await open(answers);
+  for (let i = 0; i < 20; i++) await tick();
+  assert.equal(page.$('sign-in').hidden, true, 'off');
+  answers.with = ['discord'];
+  answers.search = '?problem=owner_only';
+  page = await open(answers);
+  for (let i = 0; i < 20; i++) await tick();
+  assert.deepEqual([page.$('sign-in').hidden, page.$('sign-in-slack').hidden, page.$('sign-in-discord').hidden], [false, true, false]);
+  assert.match(page.$('welcome-text').textContent, /only the person who runs this archie/);
+  await page.$('sign-in-discord').onclick();
+  assert.deepEqual(asked.filter(([, sent]) => sent), [['/api/sign-in', { surface: 'discord' }]]);
+  assert.match(page.$('welcome-text').textContent, /isn't set up yet/);
+
+  Object.assign(answers, { search: '', state: () => stateOf('Sam') });
+  page = await open(answers);
+  assert.equal(page.$('logout-all').hidden, true);
+  answers.state = () => { const s = stateOf('Sam'); s.body.stays = true; return s; };
+  await refresh(page);
+  assert.equal(page.$('logout-all').hidden, false);
+  answers.state = () => signedOut;
+  asked.length = 0;
+  await page.$('logout-all').onclick();
+  for (let i = 0; i < 20; i++) await tick();
+  assert.deepEqual(asked.map(([path]) => path), ['/api/logout/everywhere', '/api/sign-in'], 'and then it offers the way back in');
+  assert.match(page.$('welcome-title').textContent, /everywhere/);
+  assert.equal(page.$('sign-in').hidden, false);
+});

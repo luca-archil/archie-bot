@@ -14,7 +14,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { WebSocket } from 'ws';
 import { botNamesLock, connect, isDefaultPicture, migrateUp, startPeople } from '@archie/db';
 import { createPgStore, createProvisioner, MachineLimitError } from '@archie/provision';
-import { claudeKeyFrom, createConnectLink, createOAuth, createOnboarding, createPeopleChange, createWeb, openVault, TEMPLATES } from '../src/index.js';
+import { claudeKeyFrom, createConnectLink, createOAuth, createOnboarding, createOwnerSignIn, createPeopleChange, createWeb, openVault, TEMPLATES } from '../src/index.js';
 import { Refused } from '../src/onboarding.js';
 import { drawnAvatar } from '../src/drawn.js';
 import { avatars, backgrounds } from '../public/figures.js';
@@ -63,7 +63,7 @@ function fakeProviders(seen) {
 }
 
 const sleep = (ms) => new Promise((r) => { setTimeout(r, ms); });
-async function start(t, { gatePassed = true, withVault = true, configured = true, recheckMs, allowed = () => true, people = null } = {}) {
+async function start(t, { gatePassed = true, withVault = true, configured = true, recheckMs, allowed = () => true, people = null, owner = null } = {}) {
   const claude = { signedIn: false, acceptKeys: true, refusal: null };
   const typed = [];
   const archil = createFakeArchil({
@@ -106,7 +106,7 @@ async function start(t, { gatePassed = true, withVault = true, configured = true
   const origin = `http://127.0.0.1:${port}`;
   const oauth = createOAuth({ redirectUri: `${origin}/auth/callback`, fetch: fakeProviders(seen),
     slack: { clientId: 'slack-id', clientSecret: 'slack-client-secret' }, discord: { clientId: 'discord-id', clientSecret: 'discord-client-secret' } });
-  const server = createWeb({ db, origin, oauth, onboarding, log, recheckMs, allowed, people });
+  const server = createWeb({ db, origin, oauth, onboarding, log, recheckMs, allowed, people, owner });
   server.listen(port, '127.0.0.1');
   await once(server, 'listening');
   const terminals = new Set();
@@ -1851,4 +1851,121 @@ test('an answer to another sign-in does not end the one under way in this browse
     assert.deepEqual([r.headers.get('location'), r.headers.getSetCookie()], ['/?problem=start_again', []]);
   }
   assert.equal((await w.back(mine, code)).to, '/');
+});
+
+/** A server where the owner can sign in without a link: Slack's UOWN of T1, with Discord's 777 in the same archie. UANN is allowed and isn't the owner. */
+async function owned(t, o = {}) {
+  const u = Object.fromEntries(['UOWN', 'UANN', 'UNEW'].map((n) => [n, `${n}${randomBytes(4).toString('hex').toUpperCase()}`]));
+  const discord = `7${Math.floor(Math.random() * 1e15)}`;
+  const away = new Set();
+  let on = createOwnerSignIn(db, { slackTeam: 'T1' });
+  const owner = { start: (...a) => on.start(...a), surfaceOf: (s) => on.surfaceOf(s), signed: (...a) => on.signed(...a), isOwner: (...a) => on.isOwner(...a) };
+  const w = await start(t, { owner, allowed: (who) => !away.has(who.externalUserId), ...o });
+  const policy = async (person, workspaceId = 'T1') => {
+    await db.query('DELETE FROM people_policy');
+    await startPeople(db, { owner: person, workspaceId, app: 'A1', generation: 'g1', first: { people: [], tools: [] } });
+  };
+  t.after(() => db.query('DELETE FROM people_policy'));
+  await policy(`slack:${u.UOWN}`);
+  const begin = async (surface, from) => {
+    const res = await w.post('/api/sign-in', { surface }, from ? { from } : {});
+    const { url, error } = await res.json();
+    return { status: res.status, error, url: url && new URL(url), cookie: res.headers.get('set-cookie')?.split(';')[0], state: url && new URL(url).searchParams.get('state') };
+  };
+  /** Comes back from the service as this account, in a browser with these cookies. */
+  const enter = async (surface, code, { more, begun } = {}) => {
+    const b = begun ?? await begin(surface);
+    return w.back({ state: b.state, cookie: [b.cookie, more].filter(Boolean).join('; ') }, code);
+  };
+  const status = async (cookie) => (await fetch(`${w.origin}/api/state`, { headers: { cookie } })).status;
+  return { ...w, begin2: begin, enter, status, policy, away, u, discord, link: (id) => w.signIn({ surface: 'slack', workspaceId: 'T1', externalUserId: id }) };
+}
+const users = async () => Number((await db.query('SELECT count(*) AS n FROM users')).rows[0].n);
+
+test('the owner signs in without a link and stays signed in for 30 days; nobody else gets in that way', async (t) => {
+  const w = await owned(t);
+  assert.deepEqual(await (await fetch(`${w.origin}/api/sign-in`)).json(), { with: ['slack', 'discord'] });
+  const mine = `code.T1.${w.u.UOWN}`;
+  const none = { to: '/?problem=owner_only', session: null };
+  const entered = async (...a) => { const { to, session } = await w.enter(...a); return { to, session }; };
+  assert.deepEqual(await entered('slack', mine), none, 'not before their first link: no account is made here');
+  await w.link(w.u.UOWN);
+  await w.link(w.u.UANN);
+  const before = await users();
+  for (const [surface, code] of [['slack', `code.T1.${w.u.UANN}`], ['slack', `code.T1.${w.u.UNEW}`], ['slack', `code.T2.${w.u.UOWN}`], ['discord', `code..${w.discord}`]]) assert.deepEqual(await entered(surface, code), none, code);
+  assert.equal(await users(), before);
+
+  const begun = await w.begin2('slack');
+  assert.deepEqual([begun.url.host, begun.url.searchParams.get('team'), begun.url.searchParams.get('redirect_uri')], ['slack.com', 'T1', `${w.origin}/auth/callback`]);
+  assert.equal((await w.back({ state: begun.state, cookie: null }, mine)).to, '/?problem=sign_in_over', 'another browser');
+  assert.equal((await w.back({ state: begun.state, cookie: begun.cookie.replace('_owner_state', '_state') }, mine)).to, '/?problem=sign_in_over');
+  assert.equal((await w.back(begun, null)).to, '/?problem=sign_in_cancelled');
+  assert.equal((await w.back(begun, 'bad')).to, '/?problem=sign_in_failed');
+  assert.equal((await w.begin2('slack', 'https://evil.example')).status, 403);
+  assert.deepEqual([(await w.begin2('teams')).status, (await w.begin2(undefined)).status], [400, 400]);
+
+  const r = await w.enter('slack', mine);
+  assert.equal(r.to, '/');
+  assert.match(r.set, /; Path=\/; Secure; HttpOnly; SameSite=Lax; Max-Age=2592000$/);
+  const state = await w.state({ cookie: r.session });
+  assert.equal(state.stays, true);
+  const { rows: [kept] } = await db.query('SELECT user_id, expires_at FROM web_sessions WHERE opened_by = $1', [`slack:${w.u.UOWN}:kept`]);
+  assert.ok(Math.abs(new Date(kept.expires_at) - Date.now() - 30 * 86_400_000) < 60_000);
+
+  // Another chat account of the same archie is the owner too. With somebody signed in here already, that session ends.
+  await db.query("INSERT INTO identities (user_id, surface, external_user_id) VALUES ($1, 'discord', $2)", [kept.user_id, w.discord]);
+  const again = await w.enter('discord', `code..${w.discord}`, { more: r.session });
+  assert.deepEqual([again.to, await w.status(again.session), await w.status(r.session)], ['/', 200, 401]);
+
+  // A link opened here meanwhile leaves the long sign-in; one for deleting the account is a new, short one.
+  const visit = async (url, session) => { const b = await w.begin(url); return w.back({ ...b, cookie: `${b.cookie}; ${session}` }, mine); };
+  const linkFor = (more) => createConnectLink(db, { origin: w.origin, surface: 'slack', workspaceId: 'T1', externalUserId: w.u.UOWN, ...more });
+  assert.deepEqual([(await visit(await linkFor(), again.session)).set, await w.status(again.session)], [undefined, 200]);
+  const short = await visit(await linkFor({ accountSettings: true }), again.session);
+  assert.deepEqual([short.to, (await w.state({ cookie: short.session })).stays, await w.status(again.session)], ['/#account', false, 401]);
+  assert.ok(!logged.some((l) => l.includes(w.u.UOWN) || l.includes(w.discord)), 'nobody is named in the log');
+});
+
+test('the long sign-in ends with the list, the owner and the switch, and can be ended everywhere', async (t) => {
+  const w = await owned(t, { recheckMs: 60_000 });
+  await w.link(w.u.UOWN);
+  const mine = `code.T1.${w.u.UOWN}`;
+  const [one, two] = [(await w.enter('slack', mine)).session, (await w.enter('slack', mine)).session];
+  const ann = (await w.link(w.u.UANN)).cookie;
+  w.away.add(w.u.UOWN);
+  assert.deepEqual([await w.status(one), (await w.enter('slack', mine)).to], [401, '/?problem=owner_only']);
+  w.away.clear();
+  await w.policy(`slack:${w.u.UANN}`);
+  assert.deepEqual([await w.status(one), (await w.enter('slack', mine)).to], [401, '/?problem=owner_only'], 'somebody else is the owner now');
+  await w.policy(`slack:${w.u.UOWN}`);
+  assert.equal(await w.status(one), 200);
+
+  // The same sessions at a server where it is off.
+  const off = await start(t);
+  const at = async (cookie) => (await fetch(`${off.origin}/api/state`, { headers: { cookie } })).status;
+  assert.deepEqual([await at(one), await at(ann)], [401, 200], 'only links count there');
+  assert.deepEqual(await (await fetch(`${off.origin}/api/sign-in`)).json(), { with: [] });
+  assert.notEqual((await off.post('/api/sign-in', { surface: 'slack' })).status, 200);
+  assert.equal((await off.back({ state: 'signin.slack.x', cookie: '__Host-archie_owner_state=signin.slack.x' }, mine)).session, null);
+
+  // A terminal stays open under a session longer than a timer can count, and ends when the owner signs out everywhere from another browser.
+  await w.machine({ cookie: one });
+  const term = await w.terminal({ cookie: one }, { type: '' });
+  assert.deepEqual(await term.firstMessage, { opened: true });
+  await sleep(50);
+  assert.equal(term.ws.readyState, WebSocket.OPEN);
+  assert.equal((await w.post('/api/logout/everywhere', {}, { cookie: two })).status, 200);
+  await term.closed;
+  assert.deepEqual([await w.status(one), await w.status(two), await w.status(ann)], [401, 401, 200]);
+});
+
+test('deleting the account takes a sign-in of the last two hours', async (t) => {
+  const w = await owned(t);
+  await w.link(w.u.UOWN);
+  const cookie = (await w.enter('slack', `code.T1.${w.u.UOWN}`)).session;
+  const ask = async () => (await w.post('/api/account/delete', { confirm: 'no', chats: [] }, { cookie })).json();
+  assert.deepEqual(await ask(), { error: 'confirmation_required' });
+  await db.query("UPDATE web_sessions SET expires_at = expires_at - interval '3 hours' WHERE opened_by = $1", [`slack:${w.u.UOWN}:kept`]);
+  assert.deepEqual(await ask(), { error: 'sign_in_again' });
+  assert.equal(await w.status(cookie), 200, 'everything else goes on');
 });

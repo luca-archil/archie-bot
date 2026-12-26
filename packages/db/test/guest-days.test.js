@@ -14,7 +14,7 @@ test('0047 starts from what is still remembered of others, by person and day; do
     const { rows: [bot] } = await db.query("INSERT INTO bots (user_id, name, job) VALUES ($1, 'scout', 'x') RETURNING id", [user.id]);
     const said = (place, who, ago) => db.query("INSERT INTO talk (user_id, bot_id, place, who, said, answer, created_at) VALUES ($1, $2, $3, $4, 'secret', 'answer', now() - $5 * interval '1 day')", [user.id, bot.id, place, who, ago]);
     for (const [place, who, ago] of [['discord:1:c1', 'g1', 0], ['discord:1:c2', 'g1', 0], ['discord:1:c1', 'g1', 3], ['slack:T1:C1', 'U1', 0], ['discord:1:c1', 'g1', 31], ['discord:1:c1', null, 0], ['private', null, 0]]) await said(place, who, ago);
-    await migrateDown(db, { steps: 2 }); // 0048 and 0047
+    await migrateDown(db, { steps: 3 }); // 0050 to 0047
     await migrateUp(db);
     const counted = async () => (await db.query("SELECT surface, guest, (now() AT TIME ZONE 'UTC')::date - day AS ago, answers FROM guest_days ORDER BY surface, guest, ago")).rows.map(Object.values);
     assert.deepEqual(await counted(), [['discord', 'g1', 0, 2], ['discord', 'g1', 3, 1], ['slack', 'U1', 0, 1]], 'not the owner, not what the bot said by itself, not older');

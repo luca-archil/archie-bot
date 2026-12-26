@@ -31,6 +31,13 @@
     <button id="connect" hidden>Continue</button>
     <button id="retry" hidden>Try again</button>
     <p id="connect-note" class="hint" hidden>Continue only if archie sent this link to you. You’ll sign in with the chat account you got it on.</p>
+    <div id="sign-in" hidden>
+      <div class="row">
+        <button id="sign-in-slack">Sign in with Slack</button>
+        <button id="sign-in-discord">Sign in with Discord</button>
+      </div>
+      <p class="hint">These are for the person who runs this archie. You stay signed in on this device for 30 days, so use your own.</p>
+    </div>
     <div id="crew"></div>
   </section>
 
@@ -275,5 +282,6 @@
   <p id="notice" role="alert" hidden></p>
   <p id="doing" role="status"></p>
 </main>
+<footer><button id="logout-all" class="link" hidden>Sign out everywhere</button></footer>
 </body>
 </html>

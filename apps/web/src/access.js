@@ -6,6 +6,7 @@ import { SURFACES } from '@archie/core';
 export const LINK_TTL_MS = 15 * 60_000;
 export const STATE_TTL_MS = 10 * 60_000;
 export const SESSION_TTL_MS = 2 * 60 * 60_000;
+export const KEPT_TTL_MS = 30 * 24 * 60 * 60_000; // the owner's own sign-in without a link (owner.js)
 
 const token = () => randomBytes(32).toString('base64url');
 const TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
@@ -147,14 +148,17 @@ export async function dropOffer(db, id) {
   return (await db.query('DELETE FROM oauth_states WHERE state_hash = $1 RETURNING 1', [id])).rows.length > 0;
 }
 
-/** by: the chat account that signed in, { surface, externalUserId }. The session lasts only while that one may use archie. */
-export async function openSession(db, userId, by = null) {
+/**
+ * by: the chat account that signed in, { surface, externalUserId }. The session lasts only while that one may use archie.
+ * kept: the owner's, which lasts for weeks. It is marked, because it also ends once they are not the owner or ARCHIE_SIGN_IN is off.
+ */
+export async function openSession(db, userId, by = null, { kept = false } = {}) {
   await db.query('DELETE FROM web_sessions WHERE expires_at < now()');
   const id = token();
   const { rows } = await db.query(
     `INSERT INTO web_sessions (id_hash, user_id, expires_at, opened_by)
      SELECT $1, u.id, $3, $4 FROM users u WHERE u.id = $2 AND u.deleting_at IS NULL FOR SHARE OF u RETURNING 1`,
-    [hash(id), userId, inMs(SESSION_TTL_MS), by && `${by.surface}:${by.externalUserId}`]);
+    [hash(id), userId, inMs(kept ? KEPT_TTL_MS : SESSION_TTL_MS), by && `${by.surface}:${by.externalUserId}${kept ? ':kept' : ''}`]);
   return rows.length ? id : null;
 }
 
@@ -167,13 +171,18 @@ export async function findSession(db, id, { hold = false } = {}) {
       ) SELECT s.user_id, s.expires_at, s.opened_by FROM web_sessions s JOIN owner ON owner.id = s.user_id WHERE s.id_hash = $1 AND s.expires_at > now() FOR SHARE OF s`
     : 'SELECT s.user_id, s.expires_at, s.opened_by FROM web_sessions s JOIN users u ON u.id = s.user_id WHERE s.id_hash = $1 AND s.expires_at > now() AND u.deleting_at IS NULL', [hash(id)]);
   if (!rows[0]) return null;
-  const [surface, externalUserId] = rows[0].opened_by?.split(':') ?? [];
+  const [surface, externalUserId, kept] = rows[0].opened_by?.split(':') ?? [];
   // by: null for a session from before this was kept
-  return { id, user: rows[0].user_id, expiresAt: new Date(rows[0].expires_at).getTime(), by: surface ? { surface, externalUserId } : null };
+  return { id, user: rows[0].user_id, expiresAt: new Date(rows[0].expires_at).getTime(), by: surface ? { surface, externalUserId } : null, kept: kept === 'kept' };
 }
 
 export async function closeSession(db, id) {
   await db.query('DELETE FROM web_sessions WHERE id_hash = $1', [hash(id)]);
+}
+
+/** Every browser this person is signed in with, also one they lost. */
+export async function closeSessions(db, userId) {
+  await db.query('DELETE FROM web_sessions WHERE user_id = $1', [userId]);
 }
 
 /** Is this still someone who may use archie? db may be a transaction: then the answer holds until it ends. @param {(who: object, db: object) => boolean|Promise<boolean>} allowed   allowList() in packages/core */

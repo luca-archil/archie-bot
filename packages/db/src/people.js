@@ -2,6 +2,16 @@
 // No program can read or write the four tables. Each can ask about one person. The gateway can only propose a change, and web can only make a
 // proposed one, after the owner's own new sign-in with Slack or Discord for that one proposal.
 
+/** Migration 0050: the one thing web can see of the policy, whose archie this is, for the owner's sign-in without a link. null: they have no account yet. */
+export function peopleOwnerSql() {
+  return `-- The user the chat account on record as the owner belongs to. The account itself stays unread.
+CREATE FUNCTION people_owner() RETURNS uuid LANGUAGE sql STABLE SECURITY DEFINER AS $f$
+  SELECT i.user_id FROM people_policy p JOIN identities i
+    ON (i.surface, i.workspace_id, i.external_user_id) = (split_part(p.owner, ':', 1), p.owner_workspace, split_part(p.owner, ':', 2));
+$f$;
+`;
+}
+
 /** Migration 0029's tables and routines. */
 export function peopleSql() {
   return `CREATE TABLE people_policy (
