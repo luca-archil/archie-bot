@@ -772,6 +772,7 @@ test('an everyday look-up is added with one press, goes from the list, and says 
   offered()[0].children[1].onclick();
   await settle();
   assert.deepEqual(offered().map((li) => li.children[1].ariaLabel), ['Add: TV shows']);
+  assert.equal(find((e) => e.className === 'at').textContent, 'Looked up by archie itself');
   assert.match(find((e) => e.className === 'hint').textContent, /without asking you each time\. It goes to Open Library/);
   assert.ok(find((e) => e.type === 'checkbox') && !find((e) => e.checked), 'off for every bot');
   assert.deepEqual(asked, ['/api/connections']);

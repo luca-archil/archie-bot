@@ -245,7 +245,7 @@ test('release settings: a contact is said in every file, empty or a page or an a
     assert.equal(liveSettingsProblem(doc({ ...good, ARCHIE_CONTACT: value })), null, value);
     assert.equal(validContact(value), true, 'the app takes it too');
   }
-  for (const value of ['yes', 'http://archie.example', 'ops@archie', 'a b@archie.example', 'https://archie.example/(x)', 'https://']) {
+  for (const value of ['yes', 'http://archie.example', 'ops@archie', 'a b@archie.example', 'https://archie.example/(x)', 'https://', 'https://sam:pw@archie.example/', 'https://archie.example/?key=1', 'https://archie.example/#key']) {
     assert.equal(liveSettingsProblem(doc({ ...good, ARCHIE_CONTACT: value })), 'ARCHIE_CONTACT', value);
     assert.equal(validContact(value), false, value);
   }

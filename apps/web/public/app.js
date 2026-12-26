@@ -1842,7 +1842,7 @@ function drawTools() {
     const make = (tag, textContent, more = {}) => Object.assign(document.createElement(tag), { textContent, ...more });
     $('tool-list').replaceChildren(...list.map((t) => {
       const li = make('li', '');
-      li.append(make('h2', t.name), make('p', t.url, { className: 'at' }), make('p', '', { className: 'how' }));
+      li.append(make('h2', t.name), make('p', t.everyday ? 'Looked up by archie itself' : t.url, { className: 'at' }), make('p', '', { className: 'how' }));
       if (!['removing', 'address'].includes(t.state)) { // with such an address it can't be turned on
         const set = make('fieldset', '');
         const pick = make('div', '', { className: 'pick' });

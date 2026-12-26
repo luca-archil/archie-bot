@@ -5,20 +5,21 @@
 //
 // The services' own rules, read on 2026-12-25, and what keeps to them:
 //  - MET Norway (api.met.no/doc/TermsOfService, /doc/License): CC BY 4.0 with credit; says who is asking; at most 4 decimals; not again before
-//    Expires, nor within 30 minutes (Nordics) or 3 hours (elsewhere); under 20 requests a second.
+//    Expires, nor within 30 minutes (Nordics) or 3 hours (elsewhere; used for all); under 20 requests a second.
 //  - Wikipedia (API Usage Guidelines, User-Agent Policy, mediawiki.org Wikimedia_APIs/Rate_limits): says who is asking, with a way to reach them;
 //    200 requests a minute and 3 at once at most; text is CC BY-SA, so the link goes with it.
 //  - Open Library (openlibrary.org/developers/api): light use only, not the backend of a busy commercial service; 1 request a second from someone it can't name.
 //  - TVmaze (tvmaze.com/api): any purpose, CC BY-SA with a link back; 20 requests in 10 seconds.
 //  - Frankfurter (frankfurter.dev): free, commercial use too; no quota; keeping answers is encouraged.
 // The first two want a real way to reach whoever runs this archie. That is for them to give (ARCHIE_CONTACT): without it those look-ups aren't
-// offered, and the other services are told nothing about whose archie it is.
+// offered. Only those two are sent it: the other services are told nothing about whose archie it is.
 // Open-Meteo is left out: its free service is not plainly open to commercial use.
 import { safeFetch } from './safe-fetch.js';
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const MAX_KEPT = 200; // answers
+const MAX_FORECASTS = 2000; // places, nine short lines each
 const MAX_WAITING = 10; // for one service
 const PER_PERSON = { calls: 60, ms: 10 * MINUTE };
 const LONG = 8000; // characters of an article in one answer
@@ -85,7 +86,6 @@ function days(series, lon, count) {
   return [...by].map(([day, d]) => `${day}: ${d.low} to ${d.high} °C, ${d.sky ?? 'no sky given'}, ${d.rain.toFixed(1)} mm of rain or snow, wind up to ${d.wind} m/s`);
 }
 const SKY = 'The sky is in the service\'s own words, such as partlycloudy or lightrainshowers.';
-const nordic = (lat, lon) => lat >= 54 && lat <= 72 && lon >= 4 && lon <= 32;
 
 const show = (s) => [`${str(s.name)}${s.premiered ? ` (${str(s.premiered).slice(0, 4)}${s.ended ? ` to ${str(s.ended).slice(0, 4)}` : ''})` : ''}`,
   [list(s.genres).join(', '), str(s.status), str(s.network?.name ?? s.webChannel?.name), str(s.language), s.rating?.average ? `rated ${s.rating.average} of 10` : ''].filter(Boolean).join(' · '),
@@ -93,23 +93,24 @@ const show = (s) => [`${str(s.name)}${s.premiered ? ` (${str(s.premiered).slice(
 const episode = (label, e) => (e?.airdate ? `${label}: season ${e.season}, episode ${e.number ?? 'special'}, "${str(e.name)}", ${e.airdate}` : null);
 
 /**
- * url: what stands for the tool on record and on the page: the service's own address. A person can have one tool for each site, so also one of these.
+ * url: what stands for the look-up on record, and nothing but that. The last part of a real name on the internet has no dash in it, unless it starts
+ * with xn--, so no server can ever be there: without a key a tool was only ever connected after it answered, so none somebody has, also from before there were look-ups, can be taken for one
+ * of these. And address.js takes it, so a release from before them reads such a row, finds nothing there, and leaves the person's other tools alone.
  * about, sends: for the page. named: only with a contact. calls: what a bot is offered; run(args, get) answers with text, or throws Ask.
  */
 export const EVERYDAY = Object.freeze([
-  { name: 'weather', named: true, label: 'Weather', url: 'https://api.met.no/', about: 'Forecasts for any place, up to 9 days ahead.', sends: 'The place goes to Wikipedia, to find where it is, and that spot to MET Norway.',
+  { name: 'weather', named: true, label: 'Weather', url: 'https://weather.archie-look-up/', about: 'Forecasts for any place, up to 9 days ahead.', sends: 'The place goes to Wikipedia, to find where it is, and that spot to MET Norway.',
     calls: { forecast: { description: 'The weather forecast for a place, day by day.',
       input: input({ place: text(100, 'A town or other place, with its region or country if there are several: "Portland, Oregon".'), days: whole(1, 9, 'How many days, from today: 1 to 9. Leave it out for 3.') }, ['place']),
       async run({ place, days: count = 3 }, get) {
         const spot = (await articles(get, 'en', place)).map((p) => ({ p, at: list(p.coordinates).find((c) => (c?.globe ?? 'earth') === 'earth' && Number.isFinite(c.lat) && Number.isFinite(c.lon)) })).find((x) => x.at);
         if (!spot) throw new Ask('No such place was found. Try the nearest town, with its country.');
         const [lat, lon] = [spot.at.lat, spot.at.lon].map((x) => Number(x.toFixed(2)));
-        const f = await get('met', `https://api.met.no/weatherapi/locationforecast/2.0/compact?${query({ lat, lon })}`, nordic(lat, lon) ? 30 * MINUTE : 3 * HOUR);
-        const lines = days(list(f?.properties?.timeseries), lon, count);
-        if (!lines.length) throw new Error('no forecast');
+        const lines = (await get('met', `https://api.met.no/weatherapi/locationforecast/2.0/compact?${query({ lat, lon })}`, 3 * HOUR, (f) => days(list(f?.properties?.timeseries), lon, 9)))?.slice(0, count);
+        if (!lines?.length) throw new Error('no forecast');
         return `Forecast for ${spot.p.title}${spot.p.description ? ` (${str(spot.p.description)})` : ''}, at ${lat}, ${lon}. If that isn't the place that was meant, ask again with its country.\n${lines.join('\n')}\nToday is only what is left of it. ${SKY}\nData from MET Norway: say so in your answer.`;
       } } } },
-  { name: 'wikipedia', named: true, label: 'Wikipedia', url: 'https://en.wikipedia.org/', about: 'Search Wikipedia and read its articles, in any of its languages.', sends: 'The words searched for and the articles read go to Wikipedia.',
+  { name: 'wikipedia', named: true, label: 'Wikipedia', url: 'https://wikipedia.archie-look-up/', about: 'Search Wikipedia and read its articles, in any of its languages.', sends: 'The words searched for and the articles read go to Wikipedia.',
     calls: {
       search: { description: 'Search Wikipedia. Gives up to 5 articles, each with how it begins.', input: input({ query: text(200, 'What to search for.'), language: LANGUAGE }, ['query']),
         async run({ query: q, language = 'en' }, get) {
@@ -128,7 +129,7 @@ export const EVERYDAY = Object.freeze([
           return `${str(p.title)}\n${str(p.fullurl)}\n\n${all.slice(from, from + LONG)}\n\n${from + LONG < all.length ? `There is more: ask again with from: ${from + LONG}. ` : ''}${FROM_WIKIPEDIA}`;
         } },
     } },
-  { name: 'books', label: 'Books', url: 'https://openlibrary.org/', about: 'Find books by title, author or subject.', sends: 'What is searched for goes to Open Library.',
+  { name: 'books', label: 'Books', url: 'https://books.archie-look-up/', about: 'Find books by title, author or subject.', sends: 'What is searched for goes to Open Library.',
     calls: { search: { description: 'Find books: who wrote them, when they first came out, what readers thought.', input: input({ query: text(200, 'A title, an author, a subject, or some of each.') }, ['query']),
       async run({ query: q }, get) {
         const found = list((await get('openlibrary', `https://openlibrary.org/search.json?${query({ q, limit: 6, fields: 'key,title,author_name,first_publish_year,edition_count,ratings_average,ratings_count,subject' })}`, 24 * HOUR))?.docs);
@@ -137,8 +138,7 @@ export const EVERYDAY = Object.freeze([
           [b.edition_count ? `${b.edition_count} editions` : '', b.ratings_count ? `rated ${Number(b.ratings_average).toFixed(1)} of 5 by ${b.ratings_count}` : '', list(b.subject).filter((s) => !/[:=]/.test(s)).slice(0, 5).join(', ')].filter(Boolean).join(' · '),
           /^\/works\/OL\d+W$/.test(b.key) ? `https://openlibrary.org${b.key}` : ''].filter(Boolean).join('\n')).join('\n\n')}\n\nFrom Open Library.`;
       } } } },
-  // Wikipedia's articles on films: its front door is the address, so someone can have this one and the one above.
-  { name: 'films', named: true, label: 'Films', url: 'https://www.wikipedia.org/', about: 'Look up what a film is about, who made it and how it was received.', sends: 'The film’s title goes to Wikipedia.',
+  { name: 'films', named: true, label: 'Films', url: 'https://films.archie-look-up/', about: 'Look up what a film is about, who made it and how it was received.', sends: 'The film’s title, and its year if given, go to Wikipedia.',
     calls: {
       film: { description: 'Look up a film: what it is about, who made it, how it was received.', input: input({ title: text(150, "The film's title."), year: whole(1880, 2100, 'The year it came out, if there are several with that title.') }, ['title']),
         async run({ title, year }, get) {
@@ -147,7 +147,7 @@ export const EVERYDAY = Object.freeze([
           return `${found.slice(0, 3).map(article).join('\n\n')}\n\n${FROM_WIKIPEDIA}`;
         } },
     } },
-  { name: 'tv', label: 'TV shows', url: 'https://api.tvmaze.com/', about: 'Look up a TV show, and when its next episode airs.', sends: 'The show’s name goes to TVmaze.',
+  { name: 'tv', label: 'TV shows', url: 'https://tv.archie-look-up/', about: 'Look up a TV show, and when its next episode airs.', sends: 'The show’s name goes to TVmaze.',
     calls: {
       tv_show: { description: 'Look up a TV show: what it is about, whether it still runs, and its last and next episode.', input: input({ name: text(150, "The show's name.") }, ['name']),
         async run({ name }, get) {
@@ -160,7 +160,7 @@ export const EVERYDAY = Object.freeze([
             'From TVmaze, CC BY-SA. Give the link with what you use.'].filter(Boolean).join('\n');
         } },
     } },
-  { name: 'currency', label: 'Exchange rates', url: 'https://api.frankfurter.dev/', about: 'Convert money between currencies, today or on a past day.', sends: 'The two currencies and the day go to Frankfurter, not the amount.',
+  { name: 'currency', label: 'Exchange rates', url: 'https://currency.archie-look-up/', about: 'Convert money between currencies, today or on a past day.', sends: 'The two currencies and the day go to Frankfurter, not the amount.',
     calls: { convert: { description: 'Convert an amount between two currencies, at the reference rates central banks publish.',
       input: input({ from: CURRENCY('A currency by its three letters, like USD.'), to: CURRENCY('A currency by its three letters, like EUR.'), amount: { type: 'number', minimum: 0, maximum: 1e12, description: 'How much, 0 or more. Leave it out for 1.' }, date: { ...DAY, description: 'A past day, like 2026-01-31. Leave it out for the latest rate.' } }, ['from', 'to']),
       async run({ from, to, amount = 1, date }, get) {
@@ -174,10 +174,17 @@ export const EVERYDAY = Object.freeze([
 ].map(Object.freeze));
 
 const HOSTS = new Set(EVERYDAY.map((e) => new URL(e.url).hostname));
-/** Is this the site of a look-up, offered here or not? No tool server is there. */
+/** Does this stand for a look-up, offered here or not? */
 export const lookUpHost = (host) => HOSTS.has(host);
-/** What the operator gave as a way to reach them: an https page or an email address. */
-export const validContact = (v) => typeof v === 'string' && v.length <= 200 && (/^[^\s@()<>]+@[^\s@()<>]+\.[a-z]{2,}$/i.test(v) || (/^https:\/\/[^\s()<>]+$/.test(v) && URL.canParse(v)));
+/** The look-up an address stands for, offered here or not. */
+export const lookUpAt = (url) => EVERYDAY.find((e) => e.url === url);
+/** The look-up a connection on record is, or undefined: then it is somebody's server. */
+export const lookUpOf = (c) => (c.auth === 'none' ? lookUpAt(c.url) : undefined);
+/**
+ * What the operator gave as a way to reach them: an email address, or an https page. It is public: it is in the release's image and goes to services. So
+ * nothing that could carry a login or a key fits: no name before the site, no port, nothing from a ? or # on.
+ */
+export const validContact = (v) => typeof v === 'string' && v.length <= 200 && (/^[a-z0-9._+-]+@([a-z0-9-]+\.)+[a-z]{2,}$/i.test(v) || /^https:\/\/([a-z0-9-]+\.)+[a-z]{2,}(\/[a-z0-9._~%/-]*)?$/i.test(v));
 /** The look-ups there are with this contact. */
 export const offered = (contact) => EVERYDAY.filter((e) => !e.named || validContact(contact));
 
@@ -189,27 +196,33 @@ const GAP = { met: 200, wikimedia: 400, openlibrary: 1100, tvmaze: 600, frankfur
  */
 export function createEveryday({ fetch = safeFetch, contact = null, now = Date.now, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
   const here = offered(contact);
-  const agent = validContact(contact) ? `archie/1 (${contact})` : 'lookup-tool/1';
+  const agent = (service) => (validContact(contact) && ['met', 'wikimedia'].includes(service) ? `archie/1 (${contact})` : 'lookup-tool/1');
   const kept = new Map(); // address -> { until, value }: everyone's, the services' answers are the same for all
+  const forecasts = new Map(); // the same for MET Norway, which may not be asked again before that: none goes to make room
   const lines = new Map(); // service -> { last: Promise, waiting, next, quietUntil }
   const asked = new Map(); // person -> when they asked
 
-  /** One request at a time for each service, and none before it may be asked again. */
-  function get(service, url, keepMs, live) {
-    const have = kept.get(url);
+  /** One request at a time for each service, and none before it may be asked again. pick: what to keep of the answer. */
+  function get(service, url, keepMs, live, pick = (x) => x) {
+    const store = service === 'met' ? forecasts : kept;
+    const have = store.get(url);
     if (have && have.until > now()) return have.value;
     let line = lines.get(service);
     if (!line) lines.set(service, line = { last: Promise.resolve(), waiting: 0, next: 0, quietUntil: 0 });
     if (line.waiting >= MAX_WAITING || line.quietUntil > now()) throw new Error('busy');
     line.waiting += 1;
     const turn = line.last.then(async () => {
-      const again = kept.get(url); // the one before may have asked the same
+      const again = store.get(url); // the one before may have asked the same
       if (again && again.until > now()) return again.value;
       if (line.quietUntil > now()) throw new Error('busy');
+      if (service === 'met' && forecasts.size >= MAX_FORECASTS) {
+        for (const [k, f] of forecasts) if (f.until <= now()) forecasts.delete(k);
+        if (forecasts.size >= MAX_FORECASTS) throw new Error('busy');
+      }
       if (line.next > now()) await sleep(line.next - now());
       await live(); // the last thing before it leaves
       line.next = now() + GAP[service];
-      const res = await fetch(url, { headers: { accept: 'application/json', 'user-agent': agent }, timeoutMs: 10_000, maxBytes: 1024 * 1024 });
+      const res = await fetch(url, { headers: { accept: 'application/json', 'user-agent': agent(service) }, timeoutMs: 10_000, maxBytes: 1024 * 1024 });
       if (res.status === 429 || res.status === 503) {
         const wait = Number(res.headers['retry-after']);
         line.quietUntil = now() + Math.min(Math.max(Number.isFinite(wait) ? wait * 1000 : MINUTE, 5000), 10 * MINUTE);
@@ -217,10 +230,12 @@ export function createEveryday({ fetch = safeFetch, contact = null, now = Date.n
       }
       if ([400, 404, 422].includes(res.status)) throw new Ask('Nothing was found for that.');
       if (res.status !== 200) throw new Error(`status ${res.status}`);
-      const value = JSON.parse(res.text);
-      const expires = Date.parse(res.headers.expires ?? '');
-      kept.delete(url);
-      kept.set(url, { until: Math.max(now() + keepMs, Math.min(Number.isNaN(expires) ? 0 : expires, now() + 24 * HOUR)), value });
+      const expires = Date.parse(res.headers.expires ?? '') || 0;
+      const until = Math.max(now() + keepMs, service === 'met' ? expires : Math.min(expires, now() + 24 * HOUR));
+      store.delete(url);
+      if (service === 'met') store.set(url, { until, value: null }); // also when the answer makes no sense
+      const value = pick(JSON.parse(res.text));
+      store.set(url, { until, value });
       while (kept.size > MAX_KEPT) kept.delete(kept.keys().next().value);
       return value;
     }).finally(() => { line.waiting -= 1; });
@@ -238,8 +253,10 @@ export function createEveryday({ fetch = safeFetch, contact = null, now = Date.n
   }
 
   return {
-    /** The everyday tool a connection stands for, or null: then it is somebody's server. */
-    of: (connection) => (connection.auth === 'none' ? here.find((e) => e.url === connection.url) ?? null : null),
+    /** The look-up a connection stands for, offered here or not, or null: then it is somebody's server. */
+    of: (connection) => lookUpOf(connection) ?? null,
+    /** Is it offered here now? */
+    on: (tool) => here.includes(tool),
     tools: (tool) => Object.entries(tool.calls).map(([name, c]) => ({ name, description: c.description, inputSchema: c.input })),
     /**
      * @param {{ tool: object, name: string, args: object, userId: string, live: () => Promise<void> }} o  live: throws once this may not go on; asked before each request
@@ -251,7 +268,7 @@ export function createEveryday({ fetch = safeFetch, contact = null, now = Date.n
       const problem = wrong(c.input, args);
       if (problem) return { wrong: true, text: problem };
       if (!mayAsk(userId)) return { wrong: true, text: 'That is a lot of look-ups in a short time. Go on with what you have, or try again in a few minutes.' };
-      try { return { text: await c.run(args, (service, url, keepMs) => get(service, url, keepMs, live)) }; } catch (err) {
+      try { return { text: await c.run(args, (service, url, keepMs, pick) => get(service, url, keepMs, live, pick)) }; } catch (err) {
         if (err instanceof Ask) return { wrong: true, text: err.message };
         if (err.ended) throw err;
         return null;

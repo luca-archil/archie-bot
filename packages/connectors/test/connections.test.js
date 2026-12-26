@@ -633,7 +633,22 @@ test('everyday look-ups are there only with the relay and what the service needs
   await all.allow(w.sam.id, 'weather', 'scout', true);
   assert.equal((await some.list(w.sam.id))[0].state, 'off', 'the contact was taken away');
   assert.deepEqual((await some.forSandbox(w.sam.id)).bots, {});
-  for (let i = 0; i < MAX_TOOLS; i += 1) await all.add(w.sam.id, { name: `t${i}`, url: `https://t${i}.docs.dev/mcp`, key: `key-number-${i}` }, back);
-  await assert.rejects(all.add(w.sam.id, { name: 'more', url: 'https://more.docs.dev/mcp', key: 'key-number-9' }, back), refused('too_many'));
+  // The weather that is off takes no room either.
+  for (let i = 0; i < MAX_TOOLS; i += 1) await some.add(w.sam.id, { name: `t${i}`, url: `https://t${i}.docs.dev/mcp`, key: `key-number-${i}` }, back);
+  for (const c of [all, some]) await assert.rejects(c.add(w.sam.id, { name: 'more', url: 'https://more.docs.dev/mcp', key: 'key-number-9' }, back), refused('too_many'));
   await all.add(w.sam.id, { name: 'books', url: books.url }, back);
+  assert.equal((await some.list(w.sam.id)).find((x) => x.name === 'weather').everyday, weather.sends, 'still known as a look-up');
+});
+
+test('a tool somebody connected at a service\'s own address stays theirs: it never turns into a look-up, and neither does its key or its bots', async (t) => {
+  const w = await setup(t);
+  const c = createConnections({ db: w.db, vault: w.vault, open: async () => true, fetch: w.tool.fetch, relay: { url: 'https://archie.test/relay/v1' }, everyday: offered('ops@archie.example') });
+  await c.add(w.sam.id, { name: 'books', url: 'https://openlibrary.org/', key: 'sams-own-key-1' }, back);
+  await c.allow(w.sam.id, 'books', 'scout', true);
+  await assert.rejects(c.add(w.sam.id, { name: 'books', url: EVERYDAY.find((e) => e.name === 'books').url }, back), refused('name_taken'));
+  const [row] = await c.list(w.sam.id);
+  assert.deepEqual([row.url, row.auth, row.asks, row.everyday, row.bots, w.sealed.size], ['https://openlibrary.org/', 'key', true, undefined, ['scout'], 1]);
+  const tv = EVERYDAY.find((e) => e.name === 'tv');
+  await w.db.query("INSERT INTO connections (user_id, provider, name, url, host, auth, secret_ref, status) VALUES ($1, 'mcp:tv', 'tv', $2, $3, 'key', 'x', 'active')", [w.sam.id, tv.url, new URL(tv.url).hostname]);
+  await assert.rejects(c.add(w.sam.id, { name: 'tv', url: tv.url }, back), refused('name_taken'), 'also not one with a key at that very address');
 });

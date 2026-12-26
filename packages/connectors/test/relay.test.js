@@ -1248,6 +1248,14 @@ test('an everyday look-up: off until it is turned on for a bot, then answered by
   assert.deepEqual(asked, ['https://api.frankfurter.dev/v2/rate/USD/EUR']);
   assert.equal((await convert({ from: 'USD' })).json.result.isError, true);
 
+  // Not offered in this archie any more, with a grant that is still good: refused before anything leaves.
+  const { of, tools, call } = everyday;
+  const gone = createRelay({ grants: w.grants, key: async () => assert.fail('no key'), post: async () => assert.fail('nothing is sent'), everyday: { of, tools, call, on: () => false } });
+  for (const [method, params] of [['initialize', { protocolVersion: '2025-03-26' }], ['tools/list', {}], ['tools/call', { name: 'convert', arguments: { from: 'USD', to: 'CHF' } }]]) {
+    assert.ok((await gone.handle({ token, body: JSON.stringify(rpc(method, params)) })).json.error, method);
+  }
+  assert.equal(asked.length, 1);
+
   // Turned off while the service is being asked: the answer goes nowhere, and nothing more is asked.
   during = () => c.allow(w.sam.id, 'currency', 'scout', false);
   assert.equal((await convert({ from: 'USD', to: 'GBP' })).status, 401);
@@ -1258,7 +1266,7 @@ test('an everyday look-up: off until it is turned on for a bot, then answered by
 test('in a channel a look-up that fails doesn\'t say which one it was', async (t) => {
   const w = await setup(t);
   const c = createConnections({ db: w.db, vault: w.vault, open: async () => true, relay: { url: 'https://archie.test/relay/v1' }, everyday: offered(null) });
-  await c.add(w.sam.id, { name: 'currency', url: 'https://api.frankfurter.dev/' }, back);
+  await c.add(w.sam.id, { name: 'currency', url: 'https://currency.archie-look-up/' }, back);
   await c.allow(w.sam.id, 'currency', 'scout', true);
   const connectionId = (await w.db.query("SELECT id FROM connections WHERE name = 'currency'")).rows[0].id;
   const relay = createRelay({ grants: w.grants, key: async () => null, everyday: createEveryday({ fetch: async () => { throw new Error('down'); } }) });

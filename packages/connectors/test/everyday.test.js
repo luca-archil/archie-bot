@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { toolName, toolUrl } from '../src/address.js';
-import { createEveryday, EVERYDAY, offered } from '../src/everyday.js';
+import { createEveryday, EVERYDAY, offered, validContact } from '../src/everyday.js';
 
 const CONTACT = 'https://archie.example/about';
 const place = { query: { pages: [{ index: 2, title: 'Lisbon, Ohio', fullurl: 'https://en.wikipedia.org/wiki/Lisbon,_Ohio' }, { index: 1, title: 'Lisbon', description: 'Capital of Portugal', extract: 'Lisbon is a city.', fullurl: 'https://en.wikipedia.org/wiki/Lisbon', coordinates: [{ lat: 38.72526, lon: -9.15001, globe: 'earth' }] }] } };
@@ -35,7 +35,8 @@ test('each look-up is a tool like the others: a name, an address of its own, and
   assert.equal(new Set(EVERYDAY.map((e) => new URL(e.url).hostname)).size, EVERYDAY.length, 'one for each site');
   for (const e of EVERYDAY) {
     assert.equal(toolName(e.name), e.name);
-    assert.equal(toolUrl(e.url).href, e.url);
+    assert.equal(toolUrl(e.url).href, e.url, 'an older release can read it: it checks each address again before a run');
+    assert.match(new URL(e.url).hostname, /\.(?!xn--)[a-z]+-[a-z-]+$/, 'no server can ever be there: the last part of a real name has a dash only after xn-');
     assert.ok(e.label && e.about && e.sends, e.name);
     for (const c of Object.values(e.calls)) assert.ok(c.description && c.input.additionalProperties === false);
   }
@@ -47,15 +48,41 @@ test('without a contact the services that want one are not offered or asked, and
   assert.deepEqual(offered(CONTACT), [...EVERYDAY]);
   const rate = { '/v2/rate/USD/EUR': { date: '2026-12-25', rate: 0.9 } };
   const without = start({ contact: null, answers: rate });
-  assert.equal(without.e.of({ url: 'https://api.met.no/', auth: 'none' }), null);
+  const weather = without.e.of({ url: EVERYDAY[0].url, auth: 'none' });
+  assert.deepEqual([weather.name, without.e.on(weather)], ['weather', false], 'known, but not offered');
   await without.do('currency', 'convert', { from: 'USD', to: 'EUR' });
   assert.equal(without.asked[0].headers['user-agent'], 'lookup-tool/1');
   const w = start({ answers: rate });
-  assert.equal(w.e.of({ url: 'https://api.met.no/', auth: 'none' }).name, 'weather');
-  assert.equal(w.e.of({ url: 'https://api.met.no/', auth: 'key' }), null, 'only the one archie put there');
-  assert.equal(w.e.of({ url: 'https://api.met.no/mcp', auth: 'none' }), null);
+  assert.equal(w.e.on(w.e.of({ url: EVERYDAY[0].url, auth: 'none' })), true);
+  assert.equal(w.e.of({ url: EVERYDAY[0].url, auth: 'key' }), null, 'only the one archie put there');
+  for (const url of ['https://api.met.no/', 'https://openlibrary.org/']) assert.equal(w.e.of({ url, auth: 'none' }), null, 'a tool somebody connected at the service itself is theirs');
   await w.do('currency', 'convert', { from: 'USD', to: 'EUR' });
-  assert.equal(w.asked[0].headers['user-agent'], `archie/1 (${CONTACT})`);
+  assert.equal(w.asked[0].headers['user-agent'], 'lookup-tool/1', 'nor when there is one');
+  const both = start({ answers: { 'wikipedia.org': place, 'api.met.no': forecast } });
+  await both.do('weather', 'forecast', { place: 'Lisbon' });
+  assert.deepEqual(both.asked.map((a) => a.headers['user-agent']), Array(2).fill(`archie/1 (${CONTACT})`));
+});
+
+test('a contact is public, so nothing that could carry a login or a key is one', () => {
+  for (const v of ['ops@archie.example', 'https://archie.example', 'https://archie.example/about/us']) assert.equal(validContact(v), true, v);
+  for (const v of ['https://sam:pw@archie.example/', 'https://sam@archie.example', 'https://archie.example/?key=1', 'https://archie.example/#key', 'https://archie.example:8443/', 'https://archie.example/a b', 'mailto:ops@archie.example', 'ops@archie.example\r\nx: y', 'sam:pw@archie.example', null]) {
+    assert.equal(validContact(v), false, String(v));
+  }
+});
+
+test('other look-ups never make room by dropping a forecast, and the same place is not asked for again within three hours, also when the answer was no use', async () => {
+  for (const body of [forecast, 'no json']) {
+    const w = start({ answers: { 'wikipedia.org': place, 'api.met.no': () => ({ body }), 'openlibrary.org': { docs: [{ title: 'A' }] } } });
+    const met = () => w.asked.filter((a) => a.url.includes('met.no')).length;
+    await w.do('weather', 'forecast', { place: 'Lisbon' });
+    for (let i = 0; i < 230; i += 1) await w.do('books', 'search', { query: `q${i}` }, { userId: `u${i}` });
+    const again = await w.do('weather', 'forecast', { place: 'Lisbon', days: 1 }, { userId: 'kim' });
+    assert.equal(met(), 1);
+    assert.equal(again === null, body !== forecast);
+    w.time += 3 * 3600_000;
+    await w.do('weather', 'forecast', { place: 'Lisbon' });
+    assert.equal(met(), 2);
+  }
 });
 
 test('weather: the place is found, at most 4 decimals of it are sent, and no rain is counted twice', async () => {

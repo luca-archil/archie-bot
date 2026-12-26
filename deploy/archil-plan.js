@@ -27,8 +27,8 @@ const SERVICE_ENV = new Set([
 export const validMachineSize = (value) => /^[1-9]\d{3,5}$/.test(value);
 /** The tool relay (apps/web/src/machines.js): on, a bot's calls to a connected tool wait for its owner's OK. Between off and on comes clean: nobody has tools, and the worker takes the old keys out of every sandbox. Exactly one of these, and clean or on never with a sandbox image from before the relay, where bots would have no tools at all. */
 export const relayProblem = (env) => !['on', 'clean', 'off'].includes(env.ARCHIE_RELAY) || (env.ARCHIE_RELAY !== 'off' && IMAGES_WITHOUT_RELAY.includes(env.ARCHIE_SANDBOX_IMAGE_ID));
-/** How to reach whoever runs this archie, sent to the weather and Wikipedia services (packages/connectors/src/everyday.js, where the same rule is): an https page or an email address. */
-export const validContact = (v) => v.length <= 200 && (/^[^\s@()<>]+@[^\s@()<>]+\.[a-z]{2,}$/i.test(v) || (/^https:\/\/[^\s()<>]+$/.test(v) && URL.canParse(v)));
+/** How to reach whoever runs this archie, sent to the weather and Wikipedia services (packages/connectors/src/everyday.js, where the same rule is): an email address, or an https page without a login, a port, a ? or a #. It is public. */
+export const validContact = (v) => typeof v === 'string' && v.length <= 200 && (/^[a-z0-9._+-]+@([a-z0-9-]+\.)+[a-z]{2,}$/i.test(v) || /^https:\/\/([a-z0-9-]+\.)+[a-z]{2,}(\/[a-z0-9._~%/-]*)?$/i.test(v));
 // Who may connect their own tools (packages/core config.js). Set only through these settings, and only to people who
 // may already use this archie: the plan shows the list, so approving it is approving who gets tools.
 const PERSON = /^(slack:[UW][A-Z0-9]{1,30}|discord:[0-9]{5,20})$/;

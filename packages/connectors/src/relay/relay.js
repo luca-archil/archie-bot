@@ -17,6 +17,7 @@ const TROUBLE = {
   refused: (c) => `${c.name} refused archie: it may not allow this, or the user has to ${c.auth === 'sign_in' ? 'sign in to it' : 'connect it'} again: ${FIX}`,
   silent: (c) => `${c.name} did not answer: it may be down for a while.`,
   failed: (c) => `${c.name} failed: that is a problem on its side, and it may pass.`,
+  gone: (c) => `${c.name} isn't available in this archie any more.`,
   odd: (c) => `${c.name} answered in a way archie does not use.`,
   address: (c) => `${c.name} can't be used: its address has a ? in it, so archie can't ask for approval. The user connects it again without that: ${FIX}`,
 };
@@ -151,6 +152,7 @@ export function createRelay({ grants, key, post = defaultPost, approve = refuseC
       if (m.method === 'notifications/initialized') return { status: 202 };
       if (m.method === 'ping') return reply({});
       const own = everyday?.of(row.connection);
+      if (own && !everyday.on(own)) throw trouble(row, 'gone');
       if (m.method === 'initialize') {
         if (!own) await session(row);
         return reply({ protocolVersion: VERSION, capabilities: { tools: {} }, serverInfo: { name: 'archie-relay', version: '1' } });

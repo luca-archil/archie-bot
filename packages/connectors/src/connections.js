@@ -2,7 +2,7 @@
 // sealed in the vault; they leave it only for the network rules of the person's own sandbox (forSandbox).
 import { randomUUID } from 'node:crypto';
 import { notInAddress, toolKey, toolName, ToolError, toolUrl } from './address.js';
-import { lookUpHost } from './everyday.js';
+import { EVERYDAY, lookUpAt, lookUpHost, lookUpOf } from './everyday.js';
 import { limitOf } from './limits.js';
 import { PRESETS } from './presets.js';
 import { safeFetch } from './safe-fetch.js';
@@ -28,8 +28,7 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
   const signIn = createSignIn({ fetch, now });
   const pending = new Map(); // state -> a sign-in under way. Lost on a restart: they start again.
 
-  const lookUp = (url) => (relay?.url ? everyday.find((e) => e.url === url) : undefined);
-  const lookUpUrls = everyday.map((e) => e.url); // these don't count towards MAX_TOOLS
+  const lookUpUrls = EVERYDAY.map((e) => e.url); // these don't count towards MAX_TOOLS, also one that isn't offered any more
   /** Held to a list of calls, or answered by archie itself, and no relay here to do that: it can't be connected, and no bot gets it. */
   const offHere = (host) => (!relay?.url && !!limitOf(host)) || (lookUpHost(host) && !(relay?.url && everyday.some((e) => new URL(e.url).hostname === host)));
 
@@ -53,10 +52,10 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
 
   /** Room for it, and not clashing. The database has the last word; this is for a clear answer before any sign-in. */
   async function check(userId, name, url) {
-    const { rows } = await db.query("SELECT name, url, host, status FROM connections WHERE user_id = $1 AND provider LIKE 'mcp:%'", [userId]);
+    const { rows } = await db.query("SELECT name, url, host, auth, status FROM connections WHERE user_id = $1 AND provider LIKE 'mcp:%'", [userId]);
     const mine = rows.find((r) => r.name === name);
     if (mine?.status === 'revoked') throw new ToolError('being_removed', 'The tool with that name is still being removed. Try again in a minute.');
-    if (mine && mine.url !== url.href) throw new ToolError('name_taken', `You already have a tool called ${name}. Disconnect it first or pick another name.`);
+    if (mine && (mine.url !== url.href || (lookUpAt(url.href) && !lookUpOf(mine)))) throw new ToolError('name_taken', `You already have a tool called ${name}. Disconnect it first or pick another name.`);
     if (!mine && rows.some((r) => r.host === url.hostname)) throw new ToolError('address_taken', 'You already have a tool at that address.');
     if (!mine && !lookUpUrls.includes(url.href) && rows.filter((r) => !lookUpUrls.includes(r.url)).length >= MAX_TOOLS) throw new ToolError('too_many', `You can connect ${MAX_TOOLS} tools at most.`);
   }
@@ -173,7 +172,7 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
         FROM connections c WHERE c.user_id = $1 AND c.provider LIKE 'mcp:%' ORDER BY c.name`, [userId, !!relay?.url]);
       return rows.map((r) => ({ name: r.name, url: r.url, auth: r.auth, bots: r.bots,
         state: r.status !== 'revoked' && offHere(r.host) ? 'off' : r.status !== 'revoked' && unshown(r.url) ? 'address' : { active: 'ready', error: r.auth === 'sign_in' ? 'sign_in_again' : 'failed', revoked: 'removing' }[r.status],
-        ...(relay && !relay.url && { off: true }), ...(relay?.url && (r.auth === 'none' && lookUp(r.url) ? { everyday: lookUp(r.url).sends } : { asks: true })) }));
+        ...(relay && !relay.url && { off: true }), ...(lookUpOf(r) ? { everyday: lookUpOf(r).sends } : relay?.url && { asks: true }) }));
     },
 
     /**
@@ -185,11 +184,12 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
       await onlyIfOpen(userId);
       needVault();
       const name = toolName(n);
-      const url = toolUrl(u, { reserved });
+      const own = lookUpAt(u); // it takes the place of nothing but itself (check)
+      const url = own ? new URL(own.url) : toolUrl(u, { reserved });
       if (offHere(url.hostname)) throw new ToolError('not_yet', "That tool can't be connected here yet.");
       if (unshown(url)) throw new ToolError(...EXTRA);
       await check(userId, name, url);
-      if (lookUp(url.href)) return save(userId, { name, url, auth: 'none' }, claim); // no server to ask, and it takes no key
+      if (own) return save(userId, { name, url, auth: 'none' }, claim); // no server to ask, and it takes no key
       if (key) {
         const access = toolKey(key);
         notInAddress(access, { name, url });
