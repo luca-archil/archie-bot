@@ -224,6 +224,7 @@ export function contract(label, make) {
         { id: 'name', label: 'Name', hint: 'What people see.', value: 'Fox', max: 40, required: true },
         { id: 'job', label: 'Instructions', value: 'be <b> & "nice"\nalways', max: 4000, lines: true },
         { id: 'greeting', label: 'Greeting', value: '', max: 500 },
+        { id: 'joins', label: 'Joins in', value: 'quiet', options: [{ id: 'off', label: 'Off' }, { id: 'quiet', label: 'Quiet' }], required: true },
       ] };
       const opened = async () => { const { incoming } = await h.hear('command', { user, text: 'settings' }); return { incoming, shown: h.formShown(await s.open(incoming, form)) }; };
 
@@ -233,7 +234,7 @@ export function contract(label, make) {
         assert.equal(s.opens(incoming), true);
         assert.equal(s.opens({ ...incoming }), false, 'the same words from elsewhere');
         assert.equal(s.opens((await h.hear('dm', { user, text: 'settings' })).incoming), false);
-        assert.deepEqual(shown.values, { name: 'Fox', job: form.fields[1].value, greeting: '' });
+        assert.deepEqual(shown.values, { name: 'Fox', job: form.fields[1].value, greeting: '', joins: 'quiet' });
       });
 
       test('what is sent comes back as an Incoming with the form, the person and the words', async (t) => {
@@ -246,6 +247,7 @@ export function contract(label, make) {
         for (const f of form.fields) if (f.id in rest.values && f.id !== 'greeting') assert.equal(rest.values[f.id], f.value, 'one left alone may be missing');
         assert.equal((await h.receive(request)).dedupeKey, dedupeKey, 'the same delivery twice is one');
         assert.notEqual((await h.receive(h.submit(user, shown, { greeting: 'Hi' }))).dedupeKey, dedupeKey);
+        assert.equal((await h.receive(h.submit(user, shown, { joins: 'off' }))).values.joins, 'off', 'what was picked, by its id');
         assert.equal(await h.receive(h.submitElsewhere(user, shown)), null, 'one for another app');
       });
     });

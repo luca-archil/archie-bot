@@ -479,7 +479,7 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
       }
       if (i.type === 5) {
         if (typeof i.data?.custom_id !== 'string' || !i.data.custom_id || !Array.isArray(i.data.components)) return null;
-        const values = Object.fromEntries(i.data.components.map((c) => c?.component).filter((c) => c?.type === 4 && typeof c.custom_id === 'string').map((c) => [c.custom_id, String(c.value ?? '')]));
+        const values = Object.fromEntries(i.data.components.map((c) => c?.component).filter((c) => [3, 4].includes(c?.type) && typeof c.custom_id === 'string').map((c) => [c.custom_id, String((c.type === 3 ? c.values?.[0] : c.value) ?? '')]));
         return remember({ kind: 'form', dedupeKey: `discord:form:${i.id}`, ...from, form: i.data.custom_id, values }, i.token);
       }
       const action = i.data?.custom_id;
@@ -493,7 +493,7 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
     async open(incoming, { id: form, title, fields }) {
       return { type: 9, data: { custom_id: form, title: title.slice(0, 45), components: fields.map((f) => ({
         type: 18, label: f.label, ...(f.hint ? { description: f.hint } : {}),
-        component: { type: 4, custom_id: f.id, style: f.lines ? 2 : 1, required: Boolean(f.required), max_length: Math.min(f.max, 4000), ...(f.value ? { value: f.value } : {}) },
+        component: f.options ? { type: 3, custom_id: f.id, required: true, options: f.options.map((o) => ({ label: o.label, value: o.id, default: o.id === f.value })) } : { type: 4, custom_id: f.id, style: f.lines ? 2 : 1, required: Boolean(f.required), max_length: Math.min(f.max, 4000), ...(f.value ? { value: f.value } : {}) },
       })) } };
     },
     defer: (incoming) => (incoming.kind === 'press' ? { type: 6 } : { type: 5, data: { flags: ONLY_THEM } }),

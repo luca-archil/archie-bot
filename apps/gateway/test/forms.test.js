@@ -151,3 +151,109 @@ test('nobody but its owner can open or send the form of a bot', async (t) => {
   assert.doesNotMatch(await said(owner, 'settings'), /Calm/);
   assert.deepEqual([await chores(user), await chores(otherUser)], [[], []]);
 });
+
+const apps = async (user, ...which) => {
+  const { rows: [{ id: bot }] } = await db.query('SELECT id FROM bots WHERE user_id = $1', [user]);
+  if (which.includes('slack')) await db.query("INSERT INTO bot_slack_apps (bot_id, user_id, app_id, team_id, bot_user_id, app_name, version) VALUES ($1, $2, $3, 'T1', 'UBOT', 'App', 1)", [bot, user, `A${id()}`]);
+  if (which.includes('discord')) await db.query("INSERT INTO bot_discord_apps (bot_id, user_id, app_id, bot_user_id, app_name, version) VALUES ($1, $2, $3, $3, 'App', 1)", [bot, user, id()]);
+  return async () => (await db.query('SELECT bot_switches($1, $2) AS x', [user, bot])).rows[0].x;
+};
+const picked = (form) => Object.fromEntries(form.components.map((c) => [c.component.custom_id, c.component.options.find((o) => o.default).value]));
+
+test('Discord: the switches of a bot open in a form and are saved at once', async (t) => {
+  const w = await start(t);
+  const who = id();
+  const user = await person('discord', who);
+  const now = await apps(user, 'slack', 'discord');
+  const send = async (form, values) => { const r = w.discord.submit(who, form, values); await w.toDiscord(r); await until(() => w.discord.answerTo(r)); return w.discord.answerTo(r); };
+  const { type, data } = await w.toDiscord(w.discord.command(who, 'behaviour'));
+  assert.deepEqual([type, data.title], [9, 'notes in Discord']);
+  assert.ok(data.custom_id.length <= 100 && data.components.every((c) => c.label.length <= 45 && c.description.length <= 100 && c.component.options.every((o) => o.label.length <= 75)));
+  assert.deepEqual(picked(data), { guests: 'off', joins: 'off', read_channels: 'off', web_search: 'off' });
+  assert.equal(await send(data, {}), 'Nothing was changed.');
+  assert.equal(await send(data, { guests: 'everything' }), 'I can\'t read that form. Nothing was changed. Open it again.');
+  const said = await send(data, { guests: 'less', joins: 'quiet', web_search: 'on' });
+  assert.match(said, /^Saved for notes in Discord:\n• Others can talk to it: Less: up to \d+ times an hour, \d+ a day\n• Joins in on its own: Quiet[^\n]+\n• Searches the web for others: On\nTo join in, .*Message Content Intent/);
+  assert.deepEqual([(await now()).discord, (await now()).web_search], [{ gen: 1, guests: 'less', joins: 'quiet' }, 'on']);
+  assert.match(await send(data, { guests: 'more' }), /changed somewhere else/, 'the form of before');
+  assert.equal((await now()).discord.guests, 'less');
+  assert.deepEqual(picked((await w.toDiscord(w.discord.command(who, 'behaviour notes discord'))).data), { guests: 'less', joins: 'quiet', read_channels: 'off', web_search: 'on' });
+  assert.equal((await w.toDiscord(w.discord.command(who, 'behaviour slack'))).data.title, 'notes in Slack');
+  assert.deepEqual(await chores(user), []);
+});
+
+test('switches are saved with the delivery and the last look at who may, or not at all', async (t) => {
+  const gw = asService(db, 'gateway');
+  let before = null; // runs in the saving transaction, just before the delivery is kept
+  const watched = { ...gw, transaction: (fn) => gw.transaction((tx) => fn({ query: async (sql, args) => { if (before && /INSERT INTO surface_events/.test(sql)) await before(tx, args); return tx.query(sql, args); } })) };
+  let removed = false;
+  const asked = [];
+  const w = await start(t, { db: watched, allowed: (m, tx) => { asked.push(!!tx); return !(tx && removed); } });
+  const who = id();
+  const user = await person('discord', who);
+  const now = await apps(user, 'discord');
+  const { data } = await w.toDiscord(w.discord.command(who, 'behaviour'));
+  const kept = async () => (await db.query('SELECT answer FROM surface_events WHERE user_id = $1', [user])).rows.length;
+  const deliver = async (r) => { await w.toDiscord(r); await until(() => w.discord.answerTo(r)); return w.discord.answerTo(r); };
+  const events = await kept();
+  // Taken off the list after the first look, while the save waited.
+  removed = true;
+  assert.match(await deliver(w.discord.submit(who, data, { web_search: 'on' })), /only for people who were invited/);
+  assert.ok(asked.includes(true), 'asked in the transaction that saves');
+  assert.deepEqual([(await now()).web_search, await kept()], ['off', events]);
+  removed = false;
+  // Stopped between the change and keeping the delivery: neither is there, and the next try does both.
+  before = async () => { throw new Error('stopped'); };
+  const r = w.discord.submit(who, data, { web_search: 'on' });
+  await deliver(r);
+  assert.deepEqual([(await now()).web_search, await kept()], ['off', events]);
+  before = null;
+  const again = { ...r };
+  await w.toDiscord(again);
+  await until(async () => (await now()).web_search === 'on');
+  assert.equal(await kept(), events + 1);
+  // Turned off on the page, and the same delivery comes once more: it stays off.
+  await db.query("UPDATE bots SET guest_tools = '{}' WHERE user_id = $1", [user]);
+  await w.toDiscord(again);
+  await new Promise((done) => { setTimeout(done, 100); });
+  assert.deepEqual([(await now()).web_search, await kept()], ['off', events + 1]);
+  // Two deliveries at once: the one that is second to be kept saves nothing.
+  before = (tx, [key, , owner]) => tx.query('INSERT INTO surface_events (dedupe_key, answer, user_id) VALUES ($1, $2, $3)', [key, 'the first one', owner]);
+  await deliver(w.discord.submit(who, data, { web_search: 'on' }));
+  assert.equal((await now()).web_search, 'off');
+});
+
+test('Slack: others and joining in take channels with them, and go off with them', async (t) => {
+  const w = await start(t);
+  const who = `U${id()}`;
+  const user = await person('slack', who);
+  const now = await apps(user, 'slack');
+  assert.match((await w.command(w.slack.command(who, 'behaviour notes discord'))).text, /no app of its own in Discord/);
+  const open = async () => { assert.deepEqual(await w.command(w.slack.command(who, 'behaviour notes')), {}); return w.slack.views.at(-1); };
+  const send = async (view, values) => JSON.stringify(await w.interact(w.slack.submit(who, view, values)));
+  const first = await open();
+  assert.deepEqual(first.blocks.filter((b) => b.type === 'input').map((b) => [b.block_id, b.element.initial_option.value, b.optional]), ['channels', 'guests', 'joins', 'read_channels', 'web_search'].map((x) => [x, 'off', false]));
+  assert.match(await send(first, { guests: 'normal' }), /Answers you in channels: On.*Others can talk to it: Normal.*channels:read/);
+  assert.deepEqual((await now()).slack, { gen: 1, channels: 'on', guests: 'normal', joins: 'off' });
+  const second = await open();
+  assert.match(await send(second, { channels: 'off', joins: 'quiet' }), /"response_action":"errors","errors":\{"channels"/);
+  assert.equal((await now()).slack.channels, 'on');
+  assert.match(await send(second, { channels: 'off' }), /channels: Off.*talk to it: Off/);
+  assert.deepEqual((await now()).slack, { gen: 1, channels: 'off', guests: 'off', joins: 'off' });
+});
+
+test('a bot without an app of its own has the two switches that count everywhere; nobody else can open or send them', async (t) => {
+  const w = await start(t);
+  const [owner, other] = [id(), id()];
+  const now = await apps(await person('discord', owner));
+  await person('discord', other, ['owl']);
+  const { data } = await w.toDiscord(w.discord.command(owner, 'behaviour notes'));
+  assert.deepEqual([data.title, Object.keys(picked(data))], ['notes', ['read_channels', 'web_search']]);
+  assert.match((await w.toDiscord(w.discord.command(other, 'behaviour notes'))).data.content, /Which bot\? owl/);
+  const send = async (who, form) => { const r = w.discord.submit(who, form, { read_channels: 'on' }); await w.toDiscord(r); await until(() => w.discord.answerTo(r)); return w.discord.answerTo(r); };
+  assert.match(await send(other, data), /isn't there any more/);
+  assert.match(await send(owner, { ...data, custom_id: data.custom_id.replace(':none:', ':discord:') }), /can't read that form/);
+  assert.equal((await now()).read_channels, 'off');
+  assert.match(await send(owner, data), /^Saved for notes:\n• Reads other channels when asked: On$/);
+  assert.equal((await now()).read_channels, 'on');
+});
