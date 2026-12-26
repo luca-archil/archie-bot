@@ -251,21 +251,33 @@ export function contract(label, make) {
         assert.equal(await h.receive(h.submitElsewhere(user, shown)), null, 'one for another app');
       });
 
-      test('several can be picked from a list, also none; a note and a link stand below it', async (t) => {
+      test('several can be picked from a list, also none; a note stands below it', async (t) => {
         if (needs(t, s.open, 'no forms')) return;
-        const page = 'https://archie.example.com/connect#some-token';
-        const pick = (value) => ({ id: 'tools:some-id', title: 'Tools', note: 'What it does.', link: { label: 'Your page', url: page }, fields: [{ id: 'tools', label: 'Tools', several: true, value,
+        const pick = (value) => ({ id: 'tools:some-id', title: 'Tools', note: 'What it does.', fields: [{ id: 'tools', label: 'Tools', several: true, value,
           options: [{ id: '+weather', label: 'Weather', hint: 'Now & later' }, { id: 'b', label: 'Books' }, { id: 'c', label: 'Films' }] }] });
         const open = async (value) => h.formShown(await s.open((await h.hear('command', { user, text: 'tools' })).incoming, pick(value)));
         const sent = async (shown, values) => (await h.receive(h.submit(user, shown, values))).values;
         const some = await open('+weather c');
-        assert.deepEqual([some.values, some.linked], [{ tools: '+weather c' }, page]);
+        assert.deepEqual(some.values, { tools: '+weather c' });
         assert.deepEqual(await sent(some, {}), { tools: '+weather c' });
         assert.deepEqual(await sent(some, { tools: 'b c' }), { tools: 'b c' });
         assert.deepEqual(await sent(some, { tools: '' }), { tools: '' }, 'none is an answer too');
         const none = await open('');
         assert.deepEqual(none.values, { tools: '' });
         assert.deepEqual(await sent(none, { tools: 'b' }), { tools: 'b' });
+      });
+
+      test('one can be picked from a list that starts with none, and the answer to a form can have a button to a page', async (t) => {
+        if (needs(t, s.open, 'no forms')) return;
+        const form2 = { id: 'tools:some-id', title: 'Tools', fields: [{ id: 'connect', label: 'Connect', value: '', options: [{ id: 'linear', label: 'Linear', hint: 'Sign in' }, { id: '+', label: 'Another' }] }] };
+        const shown = h.formShown(await s.open((await h.hear('command', { user, text: 'tools' })).incoming, form2));
+        assert.deepEqual(shown.values, { connect: '' });
+        assert.ok(!(await h.receive(h.submit(user, shown, {}))).values.connect, 'left alone');
+        const m = await h.receive(h.submit(user, shown, { connect: '+' }));
+        assert.equal(m.values.connect, '+');
+        const url = 'https://archie.example.com/#connect=some-token&tool=linear&bot=notes';
+        const buttons = (body) => { const found = []; JSON.stringify(body, (_, v) => { if (v?.url) found.push(v.url); return v; }); return found; };
+        assert.deepEqual([buttons(s.answer('Go on there', m, undefined, { label: 'Connect Linear', url })), buttons(s.answer('Go on there', m))], [[url], []]);
       });
     });
 

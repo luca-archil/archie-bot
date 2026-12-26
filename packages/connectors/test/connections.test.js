@@ -56,6 +56,79 @@ test('a key tool and a sign-in tool work for the bot they are on for, and not fo
   assert.deepEqual((await w.c.forSandbox(w.sam.id)).rules.map((r) => r.host), ['mcp.notes.dev'], 'a deleted bot needs nothing');
 });
 
+test('connected for one bot: on for it in the same step, by its id, and never for somebody else\'s or one that is gone', async (t) => {
+  const w = await setup(t);
+  const { scout, writer } = w.sam.bots;
+  const on = async () => (await w.c.list(w.sam.id)).map((r) => [r.name, r.state, ...r.bots]);
+  const had = async () => (await w.db.query('SELECT name FROM bots WHERE had_tools')).rows.map((r) => r.name);
+  for (const bot of [w.kim.bots.scout, 'scout', '', {}]) await assert.rejects(w.c.add(w.sam.id, { ...KEYED, bot }, back), refused('no_such_bot'));
+  assert.deepEqual([await on(), w.sealed.size, w.tool.calls.length], [[], 0, 0], 'refused before anything is done');
+  await w.c.add(w.sam.id, { ...KEYED, bot: scout }, back);
+  assert.deepEqual([await on(), await had()], [[['keyed', 'ready', 'scout']], ['scout']]);
+  const start = async (bot) => w.tool.signIn((await w.c.add(w.sam.id, { ...NOTES, bot }, back)).signIn);
+  const begun = await start(writer);
+  assert.deepEqual(await on(), [['keyed', 'ready', 'scout']], 'nothing before they are back');
+  await w.c.finish(w.sam.id, begun);
+  assert.deepEqual(await on(), [['keyed', 'ready', 'scout'], ['notes', 'ready', 'writer']]);
+  // The bot was deleted while they were away, and another has its name: the tool is connected, for neither.
+  await w.c.allow(w.sam.id, 'notes', 'writer', false);
+  const late = await start(writer);
+  await w.db.query('UPDATE bots SET deleted_at = now() WHERE id = $1', [writer]);
+  await w.db.query("INSERT INTO bots (user_id, name) VALUES ($1, 'writer')", [w.sam.id]);
+  await w.c.finish(w.sam.id, late);
+  assert.deepEqual((await on()).at(-1), ['notes', 'ready']);
+});
+
+test('picked in the chat: only that very tool, as it was then, before a key is asked for and again when it is saved', async (t) => {
+  const w = await setup(t);
+  const { scout } = w.sam.bots;
+  const mark = async (name) => (await w.db.query("SELECT id::text || '.' || conn_gen AS mark FROM connections WHERE user_id = $1 AND name = $2", [w.sam.id, name])).rows[0].mark;
+  const fail = (name) => w.db.query("UPDATE connections SET status = 'error' WHERE user_id = $1 AND name = $2", [w.sam.id, name]);
+  const ask = (name, was, who = w.sam) => w.c.picked(who.id, { name, was, bot: scout });
+  // One of the well-known ones: its own address, and only while there is none by that name.
+  assert.deepEqual(await ask('github', ''), { name: 'github', url: 'https://api.githubcopilot.com/mcp/', key: true });
+  assert.deepEqual(await ask('', ''), {});
+  await assert.rejects(ask('github', '', w.kim), refused('no_such_bot'));
+  await assert.rejects(ask('nothing', ''), refused('changed'));
+  await assert.rejects(w.c.add(w.sam.id, { name: 'github', url: 'https://api.githubcopilot.com/other', key: 'key-of-sam', bot: scout, was: '' }, back), refused('changed'));
+  await w.c.add(w.sam.id, { name: 'github', url: 'https://other.docs.dev/mcp', key: 'key-of-sam' }, back);
+  await assert.rejects(ask('github', ''), refused('changed'));
+  // One that needs them again: that connection, not since it was given another key.
+  await w.signIn();
+  await assert.rejects(ask('notes', await mark('notes')), refused('changed'), 'it works');
+  await fail('notes');
+  const was = await mark('notes');
+  assert.deepEqual(await ask('notes', was), { name: 'notes', url: NOTES.url, key: false, again: true });
+  const start = async (m) => w.tool.signIn((await w.c.add(w.sam.id, { ...NOTES, bot: scout, was: m }, back)).signIn);
+  const late = await start(was);
+  await w.c.add(w.sam.id, { ...NOTES, key: 'a-newer-key' }, back);
+  const newer = await mark('notes');
+  await assert.rejects(w.c.finish(w.sam.id, late), refused('changed'));
+  assert.deepEqual([await mark('notes'), (await w.c.list(w.sam.id)).find((r) => r.name === 'notes')], [newer, { name: 'notes', url: NOTES.url, auth: 'key', bots: [], state: 'ready' }], 'the newer key stays, and the bot gets nothing');
+  await assert.rejects(ask('notes', was), refused('changed'));
+  // Disconnected while they were away: it doesn't come back.
+  await fail('notes');
+  const gone = await start(await mark('notes'));
+  await w.db.query("DELETE FROM connections WHERE user_id = $1 AND name = 'notes'", [w.sam.id]);
+  await assert.rejects(w.c.finish(w.sam.id, gone), refused('changed'));
+  // Another one in its place, with that name at that site, which needs them too: another address there may be somebody else's.
+  await w.signIn();
+  await fail('notes');
+  const old = await mark('notes');
+  await w.db.query("DELETE FROM connections WHERE user_id = $1 AND name = 'notes'", [w.sam.id]);
+  const there = NOTES.url.replace(/[^/]*$/, 'another');
+  await w.c.add(w.sam.id, { name: 'notes', url: there, key: 'key-of-sam' }, back);
+  await fail('notes');
+  await assert.rejects(ask('notes', old), refused('changed'));
+  for (const url of [there, NOTES.url]) await assert.rejects(w.c.add(w.sam.id, { name: 'notes', url, key: 'a-newer-key', bot: scout, was: old }, back), refused('changed'));
+  await w.db.query("DELETE FROM connections WHERE user_id = $1 AND name = 'notes'", [w.sam.id]);
+  // And nothing in the way: connected, and on.
+  await w.signIn();
+  await fail('notes');
+  await w.c.finish(w.sam.id, await start(await mark('notes')));
+  assert.deepEqual((await w.c.list(w.sam.id)).find((r) => r.name === 'notes').bots, ['scout']);
+});
+
 test("an address that became one of ours since it was connected doesn't get the key", async (t) => {
   const w = await setup(t);
   await w.c.add(w.sam.id, KEYED, back);
@@ -317,6 +390,24 @@ test('an account is not marked for deletion while a key is being put on record',
   await assert.rejects(createConnections({ db: other, vault: w.vault, open: async () => true }).add(w.sam.id, KEYED, back));
   await marking;
   assert.equal(marked, true);
+});
+
+test('a tool that is removed at the very moment it is connected again from the chat stays gone', { skip: !process.env.TEST_DATABASE_URL && 'needs two connections' }, async (t) => {
+  const w = await setup(t);
+  await w.c.add(w.sam.id, KEYED, back);
+  const { rows: [{ mark }] } = await w.db.query("UPDATE connections SET status = 'error' WHERE user_id = $1 RETURNING id::text || '.' || conn_gen AS mark", [w.sam.id]);
+  const other = await connect(process.env.TEST_DATABASE_URL);
+  t.after(() => other.close());
+  await other.exec(`SET search_path TO ${w.db.schema}; BEGIN`);
+  await other.query('DELETE FROM connections WHERE user_id = $1', [w.sam.id]);
+  let done = false;
+  const saving = assert.rejects(w.c.add(w.sam.id, { ...KEYED, key: 'a-newer-key', bot: w.sam.bots.scout, was: mark }, back), refused('changed')).finally(() => { done = true; });
+  await new Promise((r) => { setTimeout(r, 300); });
+  const waited = !done;
+  await other.exec('COMMIT');
+  await saving;
+  assert.ok(waited, 'it was in the middle of saving');
+  assert.deepEqual(await w.c.list(w.sam.id), []);
 });
 
 test('taking a tool from a bot again tries the sandbox again', async (t) => {
@@ -686,6 +777,9 @@ test('what can be offered here follows the relay and the settings', () => {
   assert.ok(!names({ relay, everyday: offered(null) }).includes('weather'));
   assert.ok(!names({ everyday }).some((n) => everyday.some((e) => e.name === n)), 'look-ups are answered by the relay');
   assert.deepEqual([toolsHere({ relay: { url: null } }).off, toolsHere({}).off], [true, false]);
+  const { connects } = toolsHere({ relay, everyday });
+  assert.ok(connects.length && connects.every((c) => ['key', 'sign_in'].includes(c.how) && c.host && !Object.hasOwn(c, 'url')));
+  assert.ok(!connects.some((c) => names({ relay, everyday }).includes(c.name)), 'those need nothing');
   const { counts } = toolsHere({ relay });
   assert.deepEqual([counts({ host: 'x.dev', approved: false }), counts({ host: 'x.dev', approved: true }), counts({ host: 'mcp.linear.app', approved: false })], [false, true, true]);
   assert.ok(toolsHere({}).counts({ host: 'x.dev', approved: false }));

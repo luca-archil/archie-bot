@@ -37,7 +37,7 @@ const here = (m) => (m.via ? `${m.via}#${m.gen}` : m.workspaceId);
 export function createRouter({ db, surfaces, origin, botsOn, allowed = () => false, watchAllowed = allowed, toolsAllowed = () => false, people = false, tools = null, commands = COMMANDS, presses = PRESSES, forms = FORMS }) {
   const help = `You can write:\n${commands.map((c) => c.help).join('\n')}\nThen message me, starting with the bot's name.`;
   const rows = async (sql, params) => (await db.query(sql, params)).rows;
-  const link = (m, accountSettings = false) => createConnectLink(db, { origin, surface: m.surface, workspaceId: m.workspaceId, externalUserId: m.externalUserId, accountSettings });
+  const link = (m, accountSettings = false, tool = null) => createConnectLink(db, { origin, surface: m.surface, workspaceId: m.workspaceId, externalUserId: m.externalUserId, accountSettings, tool });
   const bots = (userId) => rows('SELECT id, name, job, display_name, ready_at IS NOT NULL AS ready FROM bots WHERE user_id = $1 AND deleted_at IS NULL ORDER BY created_at, id', [userId]);
   const userOf = async (m, q = db) => (await q.query(`SELECT u.id, u.claude_signed_in, u.login_expired_at, u.sandbox_id, u.deleting_at FROM identities i JOIN users u ON u.id = i.user_id
     WHERE i.surface = $1 AND i.workspace_id = $2 AND i.external_user_id = $3`, [m.surface, m.workspaceId, m.externalUserId])).rows[0] ?? null;
@@ -231,12 +231,21 @@ export function createRouter({ db, surfaces, origin, botsOn, allowed = () => fal
     if (!user) return { answer: STALE };
     if (user.deleting_at) return { answer: DELETING };
     if (asked.connects && !await toolsAllowed(m)) return { answer: NOT_OPEN };
+    // The button under the answer is never kept: it lets someone in. A form sent again gets a new one.
+    const linked = async (said) => {
+      const to = said.answer ? await asked.link?.({ user, id: m.form, values: m.values, bots: await bots(user.id), db, tools, answer: said.answer }) : null;
+      const url = to && await link(m, false, to.tool);
+      return url ? { ...said, link: { label: to.label, url } } : said;
+    };
     const before = await seen(m);
-    if (before) return { answer: before.answer };
+    if (before) return linked({ answer: before.answer });
     const { answer, errors, chore, save } = await asked.submit({ user, id: m.form, values: m.values, bots: await bots(user.id), db, tools });
     if (errors) return { answer, errors }; // not kept: it can be put right and sent again
-    if (save) return await saved(m, user.id, asked, save) ?? { answer: (await seen(m))?.answer ?? DELETING };
-    if (await keep(m, user.id, answer, chore)) return { answer };
+    if (save) {
+      const done = await saved(m, user.id, asked, save) ?? { answer: (await seen(m))?.answer ?? DELETING };
+      return done.answer === DELETING || done.refused || [NOT_OPEN, STALE].includes(done.answer) ? done : linked(done);
+    }
+    if (await keep(m, user.id, answer, chore)) return linked({ answer });
     return { answer: (await seen(m))?.answer ?? DELETING };
   }
 
@@ -291,15 +300,16 @@ export function createRouter({ db, surfaces, origin, botsOn, allowed = () => fal
    * answer: for a command, shown to that person only. later: something to send after the request is answered. check: throws once they may not
    * use archie any more; asked before anything is sent and before each new try. What somebody is refused with goes out without it.
    * form: a form to open in answer to this command, only when opens() said so for it. errors: with the answer to a form that was sent, what is wrong with which field.
-   * @returns {Promise<{ answer?: string, errors?: Record<string, string>, form?: import('./forms/index.js').Form, later?: () => Promise<unknown>, check?: () => Promise<void> }>}
+   * link: a button under the answer to a form.
+   * @returns {Promise<{ answer?: string, link?: { label: string, url: string }, errors?: Record<string, string>, form?: import('./forms/index.js').Form, later?: () => Promise<unknown>, check?: () => Promise<void> }>}
    */
   const route = async (incoming) => {
-    const { answer, errors, form: opened, later, refused } = await decided(incoming);
+    const { answer, errors, link: button, form: opened, later, refused } = await decided(incoming);
     if (refused) return { ...(answer ? { answer } : {}), ...(later ? { later } : {}) };
     if (opened) return await allowed(incoming) ? { form: opened } : { answer: invitedOnly(incoming) };
     if (!answer && !later) return {};
     const check = async () => { if (!await allowed(incoming)) throw new Error('not invited'); };
-    if (answer) return await allowed(incoming) ? { answer, ...(errors ? { errors } : {}), check } : { answer: invitedOnly(incoming) };
+    if (answer) return await allowed(incoming) ? { answer, ...(errors ? { errors } : {}), ...(button ? { link: button } : {}), check } : { answer: invitedOnly(incoming) };
     return { check, later: async () => { await check(); return later({ check }); } };
   };
   /** Is this a command that opens a form, where one can be opened? Such a command can't be answered with "we have it" first. */

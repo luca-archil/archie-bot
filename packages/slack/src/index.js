@@ -100,9 +100,10 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
   const responseUrls = new WeakMap();
   const triggers = new WeakMap(); // a command -> what lets us open a form over it, for three seconds
   const plain = (text) => ({ type: 'plain_text', text });
-  function answer(text, incoming, errors) {
+  const linkButton = (link) => ({ type: 'actions', elements: [{ type: 'button', action_id: 'page', text: plain(link.label), url: link.url, style: 'primary' }] }); // Slack tells us of the press too, which receive() ignores
+  function answer(text, incoming, errors, link) {
     // A form that was sent: what is wrong is shown at the field, anything else in the form's place.
-    if (incoming?.kind === 'form') return errors ? { response_action: 'errors', errors } : { response_action: 'update', view: { type: 'modal', title: plain('archie'), close: plain('Close'), blocks: sections(text || FAILED) } };
+    if (incoming?.kind === 'form') return errors ? { response_action: 'errors', errors } : { response_action: 'update', view: { type: 'modal', title: plain('archie'), close: plain('Close'), blocks: [...sections(text || FAILED), ...(link ? [linkButton(link)] : [])] } };
     return text ? { response_type: 'ephemeral', text: escape(text) } : {};
   }
 
@@ -664,7 +665,7 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
     answer,
     opens: (incoming) => triggers.has(incoming),
     /** A form over the chat (see apps/gateway/src/forms). It needs no scope. */
-    async open(incoming, { id, title, fields, note, link }) {
+    async open(incoming, { id, title, fields, note }) {
       const { id: trigger, until } = triggers.get(incoming);
       const late = Object.assign(new Error('Slack: too late to open a form'), { refused: true });
       let over = false; // given up: the timer may be a hair early by this clock
@@ -683,11 +684,10 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
         blocks: [
           ...fields.filter((f) => !tooLong.includes(f)).map((f) => ({
             type: 'input', block_id: f.id, optional: !f.required, label: plain(f.label), ...(f.hint ? { hint: plain(f.hint) } : {}),
-            element: f.several ? several(f) : f.options ? { type: 'static_select', action_id: 'text', options: f.options.map(choice), initial_option: choice(f.options.find((o) => o.id === f.value)) } : { type: 'plain_text_input', action_id: 'text', multiline: Boolean(f.lines), max_length: Math.min(f.max, FIELD), ...(f.value ? { initial_value: f.value } : {}) },
+            element: f.several ? several(f) : f.options ? { type: 'static_select', action_id: 'text', options: f.options.map(choice), ...(f.value ? { initial_option: choice(f.options.find((o) => o.id === f.value)) } : {}) } : { type: 'plain_text_input', action_id: 'text', multiline: Boolean(f.lines), max_length: Math.min(f.max, FIELD), ...(f.value ? { initial_value: f.value } : {}) },
           })),
           ...(tooLong.length ? sections(`${tooLong.map((f) => f.label).join(' and ')}: too long for a form in Slack. Change it with /archie edit.`) : []),
           ...(note ? sections(note) : []),
-          ...(link ? [{ type: 'actions', elements: [{ type: 'button', action_id: 'page', text: plain(link.label), url: link.url }] }] : []), // Slack tells us of the press too, which receive() ignores
         ],
       } }, { once: Math.max(1, Math.ceil(until - performance.now())), last: inTime });
       // Whatever it waits for, like the question at startup what this installation may do.

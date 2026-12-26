@@ -52,6 +52,7 @@ export function createFakeDiscord({ appId = '100', self = '200', botToken = rand
     nameLimit: false, messages, calls, channels, commands, sessions, seen, sign, dmOf,
     /** What only that person sees after a command or press: `request` as command() or press() made it. */
     answerTo: (request) => answers.get(JSON.parse(request.body).token)?.content ?? null,
+    buttonsOf: (request) => answers.get(JSON.parse(request.body).token)?.components ?? null, // and the rows of buttons under it
     /** What is in each file: address -> bytes. */
     files: new Map(),
     /** A file as a message carries it. */

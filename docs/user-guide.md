@@ -108,8 +108,10 @@ the service you are in; add `slack` or `discord` at the end for the other one. A
 needs something in its own settings. In Slack, letting others in or letting it join in also turns its channels on, and turning channels off turns those two off.
 
 `/archie tools <bot>` opens a form with the tools it can use: the ones you connected, and ones that need no key, like weather, Wikipedia or books. Pick
-the ones it may use and take away the ones it may not. It's saved when you send the form. A tool that takes a key or a sign-in is connected on your
-private page: the form has a link to it, and nothing secret is ever asked for in a chat.
+the ones it may use and take away the ones it may not. It's saved when you send the form. For a tool that takes
+a key or a sign-in, like Linear or GitHub, pick it under "Connect another tool". The answer has one button: it takes you straight to that tool's own
+sign-in, or to where you paste its key on your private page. After that the bot can use it, and a link takes you back to the chat. Nothing secret is
+ever asked for in a chat.
 
 You can also ask the bot itself, in a direct message: "call yourself Captain", "greet people with Ahoy", "talk drier from now on".
 You get a card with the exact words, and nothing is saved before you press **Allow**. Nobody else can do this, and in a channel the bot
