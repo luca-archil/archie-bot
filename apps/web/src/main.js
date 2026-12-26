@@ -41,9 +41,11 @@ const { vault, discordVault, provisioner, onboarding, connections, discordApps, 
 const owner = config.ownerSignIn && people ? createOwnerSignIn(db, { slackTeam: config.slack.teamId }) : null;
 if (config.ownerSignIn && !people) log('ARCHIE_SIGN_IN is on, but the list of people is not in the database: signing in still takes a link');
 
-// Until it worked: with the switch on again, one that was left would count.
-const endKept = () => closeKept(db).catch((err) => { log('ending the long sign-ins failed', dbError(err)); setTimeout(endKept, 10_000).unref(); });
-if (!owner && db) await endKept();
+// Web doesn't start with the switch off until this worked: one that was left would count once the switch is on again.
+if (!owner && db) await closeKept(db).catch((err) => {
+  log('ending the long sign-ins failed', dbError(err));
+  process.exit(1);
+});
 
 const server = createWeb({
   db, origin, log,

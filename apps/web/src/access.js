@@ -175,6 +175,7 @@ export async function findSession(db, id, { hold = false } = {}) {
   if (!rows[0]) return null;
   const [surface, externalUserId, mark, since] = rows[0].opened_by?.split(':') ?? [];
   const [kept, expiresAt] = [mark === 'kept', new Date(rows[0].expires_at).getTime()];
+  if (expiresAt <= Date.now()) return null; // now() above is when the transaction began, and it may have waited since
   // by: null for a session from before this was kept. fresh: from a sign-in as recent as a link's, for what can't be taken back
   return { id, user: rows[0].user_id, expiresAt, by: surface ? { surface, externalUserId } : null, kept, since, fresh: !kept || expiresAt - Date.now() > KEPT_TTL_MS - SESSION_TTL_MS };
 }

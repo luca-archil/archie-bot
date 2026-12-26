@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { crc32 } from 'node:zlib';
 import { PNG } from 'pngjs';
 import jpeg from 'jpeg-js';
+import { fork } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -19,7 +20,7 @@ import { Refused } from '../src/onboarding.js';
 import { drawnAvatar } from '../src/drawn.js';
 import { avatars, backgrounds } from '../public/figures.js';
 import { VaultWriteUncertain } from '../src/vault.js';
-import { accountPlace, addAccount, closeKept, closeSession, dropOffer, offerAccount, offeredAccount, openSession, redeemLink } from '../src/access.js';
+import { accountPlace, addAccount, closeKept, closeSession, dropOffer, findSession, offerAccount, offeredAccount, openSession, redeemLink } from '../src/access.js';
 import { asService, openTestDb } from '../../../packages/db/test/helpers.js';
 import { createFakeArchil } from '../../../packages/provision/src/fake-archil.js';
 
@@ -2003,7 +2004,7 @@ test('deleting the account takes a sign-in of the last two hours', async (t) => 
   const w = await owned(t);
   await w.link(w.u.UOWN);
   const cookie = (await w.enter('slack', `code.T1.${w.u.UOWN}`)).session;
-  const ask = async () => (await w.post('/api/account/delete', { confirm: 'delete my account', chats: [{ surface: 'slack', workspaceId: 'T1', id: w.u.UOWN }] }, { cookie })).json();
+  const ask = async (by = cookie) => (await w.post('/api/account/delete', { confirm: 'delete my account', chats: [{ surface: 'slack', workspaceId: 'T1', id: w.u.UOWN }] }, { cookie: by })).json();
   const age = (hours) => db.query('UPDATE web_sessions SET expires_at = expires_at - $2 * interval \'1 hour\' WHERE opened_by LIKE $1', [`slack:${w.u.UOWN}:kept:%`, hours]);
   const { rows: [{ user_id: user }] } = await db.query('SELECT user_id FROM identities WHERE external_user_id = $1', [w.u.UOWN]);
   // Two hours pass while the confirmation is on its way: what counts is the moment it is written.
@@ -2016,6 +2017,47 @@ test('deleting the account takes a sign-in of the last two hours', async (t) => 
   });
   assert.deepEqual(await answer, { error: 'sign_in_again' });
   assert.equal(await w.status(cookie), 200, 'everything else goes on');
+  // A link's session can run out in that wait too.
+  const { cookie: short } = await w.link(w.u.UOWN);
+  await db.transaction(async (tx) => {
+    await tx.query('SELECT 1 FROM users WHERE id = $1 FOR UPDATE', [user]);
+    answer = ask(short);
+    if (process.env.TEST_DATABASE_URL) await sleep(500);
+    await tx.query('UPDATE web_sessions SET expires_at = clock_timestamp() WHERE opened_by = $1', [`slack:${w.u.UOWN}`]);
+  });
+  assert.deepEqual(await answer, { error: 'signed_out' });
   await age(-3);
   assert.deepEqual(await ask(), { deleting: true });
+});
+
+test('web does not start with the switch off until every long sign-in is gone', { skip: !process.env.TEST_DATABASE_URL }, async (t) => {
+  const own = await openTestDb();
+  t.after(() => own.close());
+  await migrateUp(own);
+  const { rows: [{ id: user }] } = await own.query("INSERT INTO users (display_name) VALUES ('Sam') RETURNING id");
+  const kept = await openSession(own, user, { surface: 'slack', externalUserId: 'UOWN' }, { kept: '1' });
+  const link = await openSession(own, user, { surface: 'slack', externalUserId: 'UOWN' });
+  const url = new URL(process.env.TEST_DATABASE_URL);
+  url.searchParams.set('options', `-c search_path=${own.schema}`);
+  /** Until it listens or ends. */
+  const run = async () => {
+    const child = fork(new URL('../src/main.js', import.meta.url), [], { cwd: dir, silent: true, env: { PATH: process.env.PATH, DATABASE_URL: url.href, ARCHIE_WEB_PORT: '0' } });
+    t.after(() => child.kill('SIGKILL'));
+    let out = '';
+    for (const s of [child.stdout, child.stderr]) s.on('data', (d) => { out += d; });
+    const up = await Promise.race([once(child, 'message').then(() => true), once(child, 'exit').then(([code]) => code)]);
+    if (up === true) { child.kill('SIGKILL'); await once(child, 'exit'); }
+    return { up, out };
+  };
+  const left = async () => [!!await findSession(own, kept), !!await findSession(own, link)];
+  await own.exec(`CREATE FUNCTION no() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'no'; END $$;
+    CREATE TRIGGER no BEFORE DELETE ON web_sessions FOR EACH ROW EXECUTE FUNCTION no();`);
+  const first = await run();
+  assert.equal(first.up, 1, first.out);
+  assert.match(first.out, /ending the long sign-ins failed/);
+  assert.deepEqual(await left(), [true, true]);
+  await own.exec('DROP TRIGGER no ON web_sessions');
+  const second = await run();
+  assert.equal(second.up, true, second.out);
+  assert.deepEqual(await left(), [false, true]);
 });
