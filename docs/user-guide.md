@@ -103,6 +103,10 @@ whether it reads other channels when asked, and whether it searches the web for 
 the service you are in; add `slack` or `discord` at the end for the other one. A change counts as soon as you send the form, and the answer says if the app still
 needs something in its own settings. In Slack, letting others in or letting it join in also turns its channels on, and turning channels off turns those two off.
 
+`/archie tools <bot>` opens a form with the tools it can use: the ones you connected, and ones that need no key, like weather, Wikipedia or books. Pick
+the ones it may use and take away the ones it may not. It's saved when you send the form. A tool that takes a key or a sign-in is connected on your
+private page: the form has a link to it, and nothing secret is ever asked for in a chat.
+
 You can also ask the bot itself, in a direct message: "call yourself Captain", "greet people with Ahoy", "talk drier from now on".
 You get a card with the exact words, and nothing is saved before you press **Allow**. Nobody else can do this, and in a channel the bot
 only tells you to ask in a direct message. People see the new name; to pick the bot by name in archie's own chat, still write the one you made it with.

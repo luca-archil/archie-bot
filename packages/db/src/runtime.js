@@ -128,6 +128,7 @@ export const RUNTIME_ROUTINES = Object.freeze({
   'asked_changes_press(uuid, uuid, boolean, text, text, text, text, text)': ['gateway'], // and their Allow, which does it
   'bot_switches(uuid, uuid)': ['gateway'], // migration 0051: the form with a bot's switches, for its owner in chat
   'bot_switches_set(uuid, uuid, jsonb)': ['gateway'],
+  'bot_tools(uuid, uuid)': ['gateway'], 'bot_tools_set(uuid, uuid, boolean, jsonb)': ['gateway'], // migration 0052: the form with a bot's tools, for its owner in chat
   'guest_reminder_set(uuid, uuid, timestamp with time zone, text)': ['worker'], // migration 0045: the one way to a reminder for somebody else
   'discord_app_mark_broken(uuid, integer)': ['gateway'],
   'discord_app_mark_told(uuid, integer)': ['gateway'],

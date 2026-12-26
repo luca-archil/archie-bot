@@ -10,6 +10,7 @@ export { guestsSql, slackGuestsSql, GUEST_LIMITS } from './guests.js';
 export { joinsSql, slackJoinsSql, JOIN_LIMITS } from './joins.js';
 export { GUEST_TOOLS, GUEST_TOOL_HOSTS, guestLinearSql } from './guest-tools.js';
 export { BOT_SWITCHES_ROUTINES, botSwitchesSql } from './bot-switches.js';
+export { BOT_TOOLS_ROUTINES, botToolsSql, KEYLESS_TOOLS, MOST_TOOLS } from './bot-tools.js';
 export { talkPageSql, talkSql, TALK_LIMITS, TALK_PAGE_ROUTINES, TALK_SHOWN } from './talk.js';
 export { guestRemindersSql, REMINDER_LIMITS, REMINDER_STANDS, reminderApp } from './guest-reminders.js';
 export { askedPersonaSql, askedPersonaUndoSql, askedPressBeforeSettingsSql, askedSettingsSql, askedWakesSql, botNamesLock } from './asked-wakes.js';

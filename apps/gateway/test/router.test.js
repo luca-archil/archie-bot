@@ -70,7 +70,7 @@ test('every command there is runs with the rights the gateway has', async () => 
   const used = new Set();
   const all = async (...texts) => { for (const t of texts) { used.add(t.split(' ')[0]); answers[t] = await say(t); } };
   const answers = {};
-  await all('list', 'connect', 'sign-in', 'new extra "be extra"', 'edit notes name Fox', 'settings', 'behaviour', 'memory', 'forget 12345678');
+  await all('list', 'connect', 'sign-in', 'new extra "be extra"', 'edit notes name Fox', 'settings', 'behaviour', 'tools', 'memory', 'forget 12345678');
   for (const [kind, add] of [['schedule', 'every 3h | look'], ['task', `${new Date(Date.now() + 86_400_000).toISOString()} | look`], ['watch', 'https://example.com/ | look']]) {
     await all(`${kind} list`, `${kind} add notes ${add}`);
     const trigger = /[\da-f-]{36}/.exec(answers[`${kind} add notes ${add}`])?.[0];

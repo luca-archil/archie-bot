@@ -72,8 +72,8 @@ export function createFakeDiscord({ appId = '100', self = '200', botToken = rand
     press: (user, action, card, more) => interaction(user, { type: 3, data: { component_type: 2, custom_id: action }, message: { id: card.id, channel_id: card.channel }, ...more }),
 
     /** Sends a form (the data a command was answered with) with these words in it; a field that isn't given is sent as it was. */
-    submit: (user, form, values = {}, more) => interaction(user, { type: 5, data: { custom_id: form.custom_id, components: form.components.map((c) => ({ type: 18, component: c.component.type === 3
-      ? { type: 3, custom_id: c.component.custom_id, values: [values[c.component.custom_id] ?? c.component.options.find((o) => o.default)?.value] }
+    submit: (user, form, values = {}, more) => interaction(user, { type: 5, data: { custom_id: form.custom_id, components: form.components.map((c) => (c.type !== 18 ? { type: c.type } : { type: 18, component: c.component.type === 3
+      ? { type: 3, custom_id: c.component.custom_id, values: values[c.component.custom_id]?.split(' ').filter(Boolean) ?? c.component.options.filter((o) => o.default).map((o) => o.value) }
       : { type: 4, custom_id: c.component.custom_id, value: values[c.component.custom_id] ?? c.component.value ?? '' } })) }, ...more }),
 
     /** People's messages, over the live connection. */
