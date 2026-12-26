@@ -45,6 +45,7 @@ const SAY = {
   interrupted: 'I was interrupted and may have done only part of this. Send it again if you still need it.',
   stuck: "I couldn't start: something from before may still be running on your machine. Try again in a few minutes.",
   failed: 'Something went wrong on my side and I could not finish this. Try again in a few minutes.',
+  heard: 'Got it.',
   old_machine: 'Your machine needs an update before I can work. Open this and press the button:',
   no_answer: "I couldn't finish looking through the channels for this. Ask me again, maybe about one channel.",
   channels_over: "I can't read one of the channels I looked at any more, so I left out my answer. Ask me again.",
@@ -534,10 +535,10 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       for (const name of taken.names) await aside(() => surface.react(to.react, name, guarded).catch((err) => { log('reaction not added', { run: run.id, ...dbError(err) }); throw err; }));
     }
     // What was set or cancelled is archie's to say, under the bot's words.
-    const changed = mayAsk && wakes.asked && result?.status === 'succeeded' ? await askedWakes.handle(run, claim, async () => surface.fence?.()) : '';
+    const changed = mayAsk && wakes.asked && result?.status === 'succeeded' ? await askedWakes.handle(run, claim, async () => surface.fence?.(), { learn: wakes.learn }) : '';
     // What is remembered and what was forgotten too. That is only ever in this answer: neither is kept as something that was said.
     const recalled = mayAsk && memory.asked && result?.status === 'succeeded' ? await askedMemory.handle(run, claim, async () => surface.fence?.()) : null;
-    const spoken = [taken.text, changed].filter(Boolean).join('\n\n');
+    const spoken = [taken.text, changed].filter(Boolean).join('\n\n') || (mayAsk && wakes.learn && ok ? SAY.heard : '');
     const words = [spoken, recalled?.says].filter(Boolean).join('\n\n') || (reactable && result?.status === 'succeeded' && taken.names.length ? taken.names.map((n) => REACTIONS[n]).join(' ') : '');
     let undelivered;
     let gone = false;
