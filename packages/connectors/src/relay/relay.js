@@ -33,9 +33,10 @@ export const refuseCalls = async () => ({ ok: false, message: "That needs the pe
  * @param {(row: object) => Promise<string|null>} o.key  the tool's key, from the vault
  * @param {(url: string, o: object) => Promise<{ status: number, headers: object, messages: string[] }>} [o.post]
  * @param {(call: { userId: string, botId: string, runId: string|null, guestId: string|null, grantId: string, connection: object, tool: string, args: object, live: () => Promise<boolean> }) => Promise<{ ok: boolean, message?: string, tool?: string, args?: object }>} [o.approve]
+ * @param {ReturnType<typeof import('../everyday.js').createEveryday>|null} [o.everyday]  the look-ups archie does itself: no server is contacted for those, and no card asks
  * @param {boolean} [o.names]  may the owner's own runs be told which tool is in trouble? Not on an image where a later run in a channel can read what an earlier one was told.
  */
-export function createRelay({ grants, key, post = defaultPost, approve = refuseCalls, names = true, log = () => {} }) {
+export function createRelay({ grants, key, post = defaultPost, approve = refuseCalls, names = true, everyday = null, log = () => {} }) {
   const sessions = new Map(); // grant -> Promise<{ id: string|null }>: our own session with the tool for this run; never the bot's
   const MAX_SESSIONS = 500; // the oldest is let go first; the next call of its run simply starts a new one
   let n = 0;
@@ -149,13 +150,15 @@ export function createRelay({ grants, key, post = defaultPost, approve = refuseC
       const reply = (result) => ({ status: 200, json: { jsonrpc: '2.0', id, result } });
       if (m.method === 'notifications/initialized') return { status: 202 };
       if (m.method === 'ping') return reply({});
+      const own = everyday?.of(row.connection);
       if (m.method === 'initialize') {
-        await session(row);
+        if (!own) await session(row);
         return reply({ protocolVersion: VERSION, capabilities: { tools: {} }, serverInfo: { name: 'archie-relay', version: '1' } });
       }
       if (m.method === 'tools/list') {
         // First page only: a cursor from the bot would be an argument we did not choose, sent under the person's key.
         if (Object.keys(m.params).length) throw new Refused(-32602, 'bad params', id);
+        if (own) return reply({ tools: everyday.tools(own) });
         const a = await forward(row, { method: 'tools/list', params: {} });
         return a.error ? { status: 200, json: { jsonrpc: '2.0', id, error: { code: -32003, message: trouble(row, 'failed').message } } } : reply(tools(row, a.result, limitOf(row.connection.host)));
       }
@@ -163,6 +166,14 @@ export function createRelay({ grants, key, post = defaultPost, approve = refuseC
       const { name, arguments: args = {} } = m.params;
       if (Object.keys(m.params).some((k) => !['name', 'arguments'].includes(k)) || typeof name !== 'string' || !name || name.length > 128
         || args === null || typeof args !== 'object' || Array.isArray(args)) throw new Refused(-32602, 'bad params', id);
+      if (own) {
+        // Reading from a public service, without a key: turning it on was the owner's yes. Still this run and tool before each request, and after the last.
+        const live = async () => { if (gone?.() || !await grants.check(token)) throw Object.assign(new Refused(-32001, 'ended'), { ended: true }); };
+        const said = await everyday.call({ tool: own, name, args, userId: row.userId, live });
+        await live();
+        log('relay', { grant: row.grantId, call: said ? 'looked_up' : 'error' });
+        return reply({ ...(said && !said.wrong ? {} : { isError: true }), content: [{ type: 'text', text: said?.text ?? (row.alone ? TROUBLE.silent(row.connection) : OPENLY) }] });
+      }
       const limit = limitOf(row.connection.host);
       if (limit && !(limit.calls.includes(name) && (limit.asks?.[name]?.(args) ?? true))) { // before the person is asked: their yes couldn't allow it either
         log('relay', { grant: row.grantId, call: 'not_allowed' });

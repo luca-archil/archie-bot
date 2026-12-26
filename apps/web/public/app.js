@@ -1815,7 +1815,7 @@ async function loadTools() {
   let found = { failed: true };
   try {
     const r = await call('/api/connections/list', {});
-    if (Array.isArray(r.tools)) found = { open: r.open === true, list: r.tools, presets: Array.isArray(r.presets) ? r.presets : [] };
+    if (Array.isArray(r.tools)) found = { open: r.open === true, list: r.tools, presets: Array.isArray(r.presets) ? r.presets : [], everyday: Array.isArray(r.everyday) ? r.everyday : [] };
   } catch (err) {
     if (err.code === 'not_configured') found = { open: false, list: [], off: true };
   }
@@ -1836,7 +1836,7 @@ const CONTACT = (t) => `Turning it on for a bot lets archie contact this address
 function drawTools() {
   const { open = false, list = [] } = tools ?? {};
   const bots = state?.bots.map((b) => b.name) ?? [];
-  const now = JSON.stringify([open, state?.bots.map((b) => [b.name, b.displayName, b.avatarId]), list.map((t) => [t.name, t.url, t.auth, t.state, t.asks])]);
+  const now = JSON.stringify([open, state?.bots.map((b) => [b.name, b.displayName, b.avatarId]), list.map((t) => [t.name, t.url, t.auth, t.state, t.asks, t.everyday])]);
   if ($('tool-list').dataset.drawn !== now) {
     $('tool-list').dataset.drawn = now;
     const make = (tag, textContent, more = {}) => Object.assign(document.createElement(tag), { textContent, ...more });
@@ -1854,6 +1854,7 @@ function drawTools() {
         set.append(make('legend', `Bots that may use ${t.name}`), pick);
         li.append(set);
         if (t.asks) li.append(make('p', CONTACT(t), { className: 'hint' }));
+        if (t.everyday) li.append(make('p', `archie looks this up itself, without asking you each time. ${t.everyday}`, { className: 'hint' }));
       }
       const row = make('div', '', { className: 'row' });
       const button = (label, onclick, className = 'quiet small') => { const b = make('button', label, { className, onclick }); b.ariaLabel = `${label}: ${t.name}`; row.append(b); return b; };
@@ -1883,6 +1884,25 @@ function drawPresets() {
   $('tool-preset-list').value = left.some((p) => p.name === $('tool-name').value) ? $('tool-name').value : '';
   $('tool-preset-list').onchange = () => pickPreset(left.find((p) => p.name === $('tool-preset-list').value));
 }
+/** archie's own look-ups that aren't added yet, each with its button: there is nothing to type in and nothing to sign in to. */
+function drawEveryday() {
+  const { list = [], everyday = [] } = tools ?? {};
+  const left = everyday.filter((e) => !list.some((t) => t.name === e.name || t.url === e.url));
+  const now = JSON.stringify(left);
+  show('everyday', !!tools?.open && left.length > 0);
+  if ($('everyday-list').dataset.drawn === now) return;
+  $('everyday-list').dataset.drawn = now;
+  const make = (tag, textContent, more = {}) => Object.assign(document.createElement(tag), { textContent, ...more });
+  $('everyday-list').replaceChildren(...left.map((e) => {
+    const li = make('li', '');
+    const about = make('div', '');
+    about.append(make('h4', e.label), make('p', `${e.about} ${e.sends}`));
+    const add = make('button', 'Add', { type: 'button', className: 'small', onclick: () => connectTool({ name: e.name, url: e.url }) });
+    add.ariaLabel = `Add: ${e.label}`;
+    li.append(about, add);
+    return li;
+  }));
+}
 function pickPreset(p) {
   notice();
   $('tool-name').value = p?.name ?? '';
@@ -1903,6 +1923,7 @@ function renderTools() {
   show('tools-retry', !!failed);
   if (!failed) show('tool-form', !!open); // what someone is typing stays through a look that failed
   drawTools();
+  drawEveryday();
   drawPresets();
 }
 

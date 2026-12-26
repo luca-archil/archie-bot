@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { connect, migrateUp } from '@archie/db';
 import { openTestDb } from '../../db/test/helpers.js';
-import { createConnections, PRESETS } from '../src/index.js';
+import { createConnections, EVERYDAY, offered, PRESETS } from '../src/index.js';
+import { MAX_TOOLS } from '../src/connections.js';
 import { fakeTool } from './fake-tool.js';
 
 const back = { redirectUri: 'https://archie.test/tools/back' };
@@ -616,4 +617,23 @@ test('Notion works only at the relay: without it, it can\'t be connected, and on
     assert.deepEqual([got.rules, got.bots, Object.values(got.failed)], [[], {}, [[{ name, why: c === without[1] ? 'off' : 'approvals' }]]]);
     assert.equal((await c.list(w.sam.id))[0].state, 'off');
   }
+});
+
+test('everyday look-ups are there only with the relay and what the service needs, take no key, and don\'t use up the room for tools', async (t) => {
+  const w = await setup(t);
+  const at = (everyday, relay = { url: 'https://archie.test/relay/v1' }) => createConnections({ db: w.db, vault: w.vault, open: async () => true, fetch: w.tool.fetch, relay, everyday });
+  const all = at(offered('ops@archie.example'));
+  const some = at(offered(null));
+  const [weather, books] = ['weather', 'books'].map((n) => EVERYDAY.find((e) => e.name === n));
+  assert.deepEqual([all.everyday().length, some.everyday().map((e) => e.name), at(offered(null), null).everyday(), at(offered(null), { url: null }).everyday()], [6, ['books', 'tv', 'currency'], [], []]);
+  assert.ok(all.everyday().every((e) => !('calls' in e)));
+  for (const c of [some, at(offered('ops@archie.example'), null)]) await assert.rejects(c.add(w.sam.id, { name: 'weather', url: weather.url }, back), refused('not_yet'));
+  await all.add(w.sam.id, { name: 'weather', url: weather.url, key: 'typed-by-mistake' }, back);
+  assert.deepEqual([w.sealed.size, (await all.list(w.sam.id))[0].auth], [0, 'none']);
+  await all.allow(w.sam.id, 'weather', 'scout', true);
+  assert.equal((await some.list(w.sam.id))[0].state, 'off', 'the contact was taken away');
+  assert.deepEqual((await some.forSandbox(w.sam.id)).bots, {});
+  for (let i = 0; i < MAX_TOOLS; i += 1) await all.add(w.sam.id, { name: `t${i}`, url: `https://t${i}.docs.dev/mcp`, key: `key-number-${i}` }, back);
+  await assert.rejects(all.add(w.sam.id, { name: 'more', url: 'https://more.docs.dev/mcp', key: 'key-number-9' }, back), refused('too_many'));
+  await all.add(w.sam.id, { name: 'books', url: books.url }, back);
 });

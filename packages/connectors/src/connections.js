@@ -2,6 +2,7 @@
 // sealed in the vault; they leave it only for the network rules of the person's own sandbox (forSandbox).
 import { randomUUID } from 'node:crypto';
 import { notInAddress, toolKey, toolName, ToolError, toolUrl } from './address.js';
+import { lookUpHost } from './everyday.js';
 import { limitOf } from './limits.js';
 import { PRESETS } from './presets.js';
 import { safeFetch } from './safe-fetch.js';
@@ -19,15 +20,18 @@ const FRESH_MS = 15 * 60_000;
  * @param {string[]} [o.reserved]  names no tool may have, next to the built-in ones (archie's own)
  * @param {(userId: string, tx?: { query: Function }) => Promise<boolean>} [o.open]  who may have tools; without it, nobody. tx: asked in that transaction, so the answer holds until it ends
  * @param {(userId: string) => Promise<void>} [o.apply]  put what's connected now into the person's sandbox
+ * @param {object[]} [o.everyday]  archie's own look-ups there are here (everyday.js: offered)
  * @param {{ url: string|null }|null} [o.relay]  archie's own address for tools (the relay; url null: it has none, and no tool works). With it no key and no tool's
  *   address ever goes to a sandbox: a bot reaches a tool only through that address, with a grant for its run
  */
-export function createConnections({ db, vault, reserved = [], fetch = safeFetch, now = Date.now, apply = async () => {}, open = async () => false, relay = null }) {
+export function createConnections({ db, vault, reserved = [], fetch = safeFetch, now = Date.now, apply = async () => {}, open = async () => false, relay = null, everyday = [] }) {
   const signIn = createSignIn({ fetch, now });
   const pending = new Map(); // state -> a sign-in under way. Lost on a restart: they start again.
 
-  /** Held to a list of calls, and no relay here that could hold it: it can't be connected, and no bot gets it. */
-  const offHere = (host) => !relay?.url && !!limitOf(host);
+  const lookUp = (url) => (relay?.url ? everyday.find((e) => e.url === url) : undefined);
+  const lookUpUrls = everyday.map((e) => e.url); // these don't count towards MAX_TOOLS
+  /** Held to a list of calls, or answered by archie itself, and no relay here to do that: it can't be connected, and no bot gets it. */
+  const offHere = (host) => (!relay?.url && !!limitOf(host)) || (lookUpHost(host) && !(relay?.url && everyday.some((e) => new URL(e.url).hostname === host)));
 
   /** A card shows the owner the whole address, and doesn't ask with one that has more to it (relay/approvals.js): such a tool isn't connected, turned on or contacted. */
   const unshown = (url) => !!relay?.url && !!new URL(url).search;
@@ -54,7 +58,7 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
     if (mine?.status === 'revoked') throw new ToolError('being_removed', 'The tool with that name is still being removed. Try again in a minute.');
     if (mine && mine.url !== url.href) throw new ToolError('name_taken', `You already have a tool called ${name}. Disconnect it first or pick another name.`);
     if (!mine && rows.some((r) => r.host === url.hostname)) throw new ToolError('address_taken', 'You already have a tool at that address.');
-    if (!mine && rows.length >= MAX_TOOLS) throw new ToolError('too_many', `You can connect ${MAX_TOOLS} tools at most.`);
+    if (!mine && !lookUpUrls.includes(url.href) && rows.filter((r) => !lookUpUrls.includes(r.url)).length >= MAX_TOOLS) throw new ToolError('too_many', `You can connect ${MAX_TOOLS} tools at most.`);
   }
 
   /**
@@ -75,12 +79,12 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
         await may(tx);
         return tx.query(`WITH c AS (INSERT INTO connections (user_id, provider, name, url, host, auth, secret_ref, status, expires_at)
         SELECT id, 'mcp:' || $2, $2, $3, $4, $5, $6, 'error', $7 FROM users WHERE id = $1 AND deleting_at IS NULL
-          AND (SELECT count(*) FROM connections WHERE user_id = $1 AND provider LIKE 'mcp:%' AND provider <> 'mcp:' || $2) < ${MAX_TOOLS}
+          AND ($3 = ANY($8::text[]) OR (SELECT count(*) FROM connections WHERE user_id = $1 AND provider LIKE 'mcp:%' AND provider <> 'mcp:' || $2 AND url <> ALL($8::text[])) < ${MAX_TOOLS})
         FOR SHARE OF users
         ON CONFLICT (user_id, provider) DO UPDATE SET auth = EXCLUDED.auth, secret_ref = EXCLUDED.secret_ref, status = 'error', expires_at = EXCLUDED.expires_at
           WHERE connections.url = EXCLUDED.url AND connections.status <> 'revoked' RETURNING id, user_id, secret_ref),
         s AS (INSERT INTO connection_secrets (ref, user_id) SELECT secret_ref, user_id FROM c WHERE secret_ref IS NOT NULL)
-        SELECT id FROM c`, [userId, name, url.href, url.hostname, auth, ref, expiresAt]);
+        SELECT id FROM c`, [userId, name, url.href, url.hostname, auth, ref, expiresAt, lookUpUrls]);
       }));
     } catch (err) {
       if (err.code === '23505') throw new ToolError('address_taken', 'You already have a tool at that address.');
@@ -159,14 +163,17 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
     /** The well-known tools that can be connected here. */
     presets: () => PRESETS.filter((p) => !offHere(new URL(p.url).hostname)),
 
-    /** For the page and for /archie: no key, no vault entry. off: connected, but no bot can use any tool now (as in forSandbox). asks: each call waits for the owner. */
+    /** archie's own look-ups, for the page. */
+    everyday: () => (relay?.url ? everyday : []).map(({ name, label, url, about, sends }) => ({ name, label, url, about, sends })),
+
+    /** For the page and for /archie: no key, no vault entry. off: connected, but no bot can use any tool now (as in forSandbox). asks: each call waits for the owner. everyday: archie looks it up itself and no call waits; what it says is what is sent where. */
     async list(userId) {
       const { rows } = await db.query(`SELECT c.name, c.url, c.host, c.auth, c.status,
           coalesce((SELECT json_agg(b.name ORDER BY b.name) FROM bot_connections bc JOIN bots b ON b.id = bc.bot_id AND b.deleted_at IS NULL WHERE bc.connection_id = c.id AND ${YES}), '[]') AS bots
         FROM connections c WHERE c.user_id = $1 AND c.provider LIKE 'mcp:%' ORDER BY c.name`, [userId, !!relay?.url]);
       return rows.map((r) => ({ name: r.name, url: r.url, auth: r.auth, bots: r.bots,
         state: r.status !== 'revoked' && offHere(r.host) ? 'off' : r.status !== 'revoked' && unshown(r.url) ? 'address' : { active: 'ready', error: r.auth === 'sign_in' ? 'sign_in_again' : 'failed', revoked: 'removing' }[r.status],
-        ...(relay && !relay.url && { off: true }), ...(relay?.url && { asks: true }) }));
+        ...(relay && !relay.url && { off: true }), ...(relay?.url && (r.auth === 'none' && lookUp(r.url) ? { everyday: lookUp(r.url).sends } : { asks: true })) }));
     },
 
     /**
@@ -182,6 +189,7 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
       if (offHere(url.hostname)) throw new ToolError('not_yet', "That tool can't be connected here yet.");
       if (unshown(url)) throw new ToolError(...EXTRA);
       await check(userId, name, url);
+      if (lookUp(url.href)) return save(userId, { name, url, auth: 'none' }, claim); // no server to ask, and it takes no key
       if (key) {
         const access = toolKey(key);
         notInAddress(access, { name, url });
