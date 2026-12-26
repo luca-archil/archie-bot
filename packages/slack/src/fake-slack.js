@@ -63,8 +63,14 @@ export function createFakeSlack({ scopes = ['channels:history', 'chat:write', 'c
     },
     dmFrom: (user, text, more) => (known(user), slack.event({ type: 'message', channel_type: 'im', channel: `D${user}`, user, text, ...more })),
     mention: (user, text, more) => (known(user), slack.event({ type: 'app_mention', channel: 'C1', user, text: `<@${botUserId}> ${text}`, ...more })),
+    /** Ids that open a form, once each; and the forms that were opened. */
+    triggers: new Set(), views: [],
+    trigger() { const id = randomBytes(6).toString('hex'); slack.triggers.add(id); return id; },
+    /** Sends a form with these words in it; a field that isn't given is sent as it was. */
+    submit: (user, view, values = {}, more) => sign(new URLSearchParams({ payload: JSON.stringify({ type: 'view_submission', api_app_id: appId, team: { id: teamId }, user: { id: user, team_id: teamId },
+      view: { id: view.id, callback_id: view.callback_id, state: { values: Object.fromEntries(view.blocks.filter((b) => b.type === 'input').map((b) => [b.block_id, { text: { type: 'plain_text_input', value: (values[b.block_id] ?? b.element.initial_value) || null } }])) } }, ...more }) }).toString(), 'application/x-www-form-urlencoded'),
     /** `channel`: where it was typed; archie's direct message with them unless said. */
-    command: (user, text, channel = `D${user}`) => (known(user), sign(new URLSearchParams({ api_app_id: appId, team_id: teamId, command: '/archie', user_id: user, channel_id: channel, text, trigger_id: randomBytes(6).toString('hex') }).toString(), 'application/x-www-form-urlencoded')),
+    command: (user, text, channel = `D${user}`) => (known(user), sign(new URLSearchParams({ api_app_id: appId, team_id: teamId, command: '/archie', user_id: user, channel_id: channel, text, trigger_id: slack.trigger() }).toString(), 'application/x-www-form-urlencoded')),
     /** A press of a button. `card`: a message in `messages`. */
     press: (user, action, card, more) => (known(user), sign(new URLSearchParams({ payload: JSON.stringify({ type: 'block_actions', api_app_id: appId, team: { id: teamId }, user: { id: user, team_id: teamId },
       trigger_id: randomBytes(6).toString('hex'), container: { type: 'message', channel_id: card.channel, message_ts: card.ts, ...(card.thread ? { thread_ts: card.thread } : {}) },
@@ -85,6 +91,13 @@ export function createFakeSlack({ scopes = ['channels:history', 'chat:write', 'c
       const answer = (x, status = 200, headers = {}) => new Response(JSON.stringify(x), { status, headers: { 'x-oauth-scopes': slack.scopes.join(','), ...headers } });
       if (init.headers.authorization !== `Bearer ${botToken}`) return answer({ ok: false, error: 'invalid_auth' });
       if (busy > 0) { busy--; return answer({ ok: false, error: 'ratelimited' }, 429, { 'retry-after': '0' }); }
+      if (method === 'views.open') {
+        if (!slack.triggers.delete(body.trigger_id)) return answer({ ok: false, error: 'expired_trigger_id' });
+        const wrong = body.view.title.text.length > 24 || body.view.blocks.some((b) => b.type === 'input' && (b.element.initial_value?.length ?? 0) > b.element.max_length);
+        if (wrong) return answer({ ok: false, error: 'invalid_arguments' });
+        slack.views.push({ id: `V${slack.views.length + 1}`, ...body.view });
+        return answer({ ok: true, view: slack.views.at(-1) });
+      }
       if (method === 'auth.test') return answer({ ok: true, team_id: teamId, user_id: botUserId });
       if (method === 'assistant.threads.setStatus') {
         // Whether Slack shows it for an app that isn't an agent app is not known: off unless a test turns it on.

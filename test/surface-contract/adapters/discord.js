@@ -47,6 +47,9 @@ export async function make() {
       };
     },
     receive: get,
+    formShown: (body) => ({ data: body.data, values: Object.fromEntries(body.data.components.map((c) => [c.component.custom_id, c.component.value ?? ''])) }),
+    submit: (user, shown, values) => fake.submit(user, shown.data, values),
+    submitElsewhere: (user, shown) => fake.submit(user, shown.data, {}, { application_id: 'other' }),
     async hearInThread({ user, text }) {
       const { m: root } = await hearOne(() => fake.mention(user, 'start'));
       fake.channels.set(root.id, { id: root.id, type: 11, parent_id: '300' });

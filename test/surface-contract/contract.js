@@ -40,6 +40,7 @@ export function contract(label, make) {
       test('optional methods are functions when present', () => {
         for (const m of ['defer', 'finish', 'listen', 'working', 'react']) assert.ok(s[m] === undefined || typeof s[m] === 'function', m);
         assert.ok(s.whispersByDm === undefined || typeof s.whispersByDm === 'boolean');
+        assert.equal(Boolean(s.opens), Boolean(s.open), 'opens and open go together: a form (apps/gateway/src/forms)');
         assert.equal(Boolean(s.defer), Boolean(s.finish), 'defer and finish go together: finish() is how a deferred answer is given');
       });
 
@@ -215,6 +216,36 @@ export function contract(label, make) {
         if (s.defer) { const d = s.defer(m); assert.ok(d === null || typeof d === 'object'); }
         assert.equal(await h.press(user, 'x'.repeat(ACTION_MAX + 1), card), null);
         if (h.can?.maxActionId) assert.equal((await h.press(user, 'x'.repeat(ACTION_MAX), card))?.action.length, ACTION_MAX);
+      });
+    });
+
+    describe('forms', () => {
+      const form = { id: 'settings:some-id', title: 'The settings of a bot with a long name', fields: [
+        { id: 'name', label: 'Name', hint: 'What people see.', value: 'Fox', max: 40, required: true },
+        { id: 'job', label: 'Instructions', value: 'be <b> & "nice"\nalways', max: 4000, lines: true },
+        { id: 'greeting', label: 'Greeting', value: '', max: 500 },
+      ] };
+      const opened = async () => { const { incoming } = await h.hear('command', { user, text: 'settings' }); return { incoming, shown: h.formShown(await s.open(incoming, form)) }; };
+
+      test('only a command that came just now can open one, and what it says is what is there', async (t) => {
+        if (needs(t, s.open, 'no forms')) return;
+        const { incoming, shown } = await opened();
+        assert.equal(s.opens(incoming), true);
+        assert.equal(s.opens({ ...incoming }), false, 'the same words from elsewhere');
+        assert.equal(s.opens((await h.hear('dm', { user, text: 'settings' })).incoming), false);
+        assert.deepEqual(shown.values, { name: 'Fox', job: form.fields[1].value, greeting: '' });
+      });
+
+      test('what is sent comes back as an Incoming with the form, the person and the words', async (t) => {
+        if (needs(t, s.open, 'no forms')) return;
+        const { shown } = await opened();
+        const request = h.submit(user, shown, { greeting: 'Ahoy <you> & "all"' });
+        const m = await h.receive(request);
+        const { dedupeKey, ...rest } = m;
+        assert.deepEqual(rest, { kind: 'form', surface: s.name, workspaceId: rest.workspaceId, externalUserId: user, form: form.id, values: { name: 'Fox', job: form.fields[1].value, greeting: 'Ahoy <you> & "all"' } });
+        assert.equal((await h.receive(request)).dedupeKey, dedupeKey, 'the same delivery twice is one');
+        assert.notEqual((await h.receive(h.submit(user, shown, { greeting: 'Hi' }))).dedupeKey, dedupeKey);
+        assert.equal(await h.receive(h.submitElsewhere(user, shown)), null, 'one for another app');
       });
     });
 

@@ -46,7 +46,7 @@ export function createGateway(config, { surfaces = {}, route, log = () => {} } =
     }
     if (!incoming) return send(res, 200, surface.answer(null, null));
     if (!incoming.kind) return send(res, 200, incoming);
-    const deferred = surface.defer?.(incoming);
+    const deferred = route.opens?.(incoming) ? null : surface.defer?.(incoming);
     if (deferred) {
       // Not taken any more: the person has been told it failed, so doing it now would surprise them.
       if (!await sent(res, deferred)) return log('gone before it was answered', { surface: surface.name });
@@ -54,8 +54,10 @@ export function createGateway(config, { surfaces = {}, route, log = () => {} } =
       await surface.finish(incoming, done?.answer ?? null, !done, done?.check && { check: done.check }).catch((err) => log('could not answer', dbError(err)));
       return done?.later?.().catch((err) => log('could not answer', dbError(err)));
     }
-    const { answer, later } = await route(incoming);
-    send(res, 200, surface.answer(answer ?? null, incoming));
+    const { answer, errors, form, later } = await route(incoming);
+    // A form that doesn't open is told, in the same three seconds.
+    const opened = form && await surface.open(incoming, form).catch((err) => { log('could not open a form', { surface: surface.name, ...dbError(err) }); return null; });
+    send(res, 200, opened ?? surface.answer(form ? 'I couldn\'t open the form. Try again in a moment.' : answer ?? null, incoming, errors));
     await later?.().catch((err) => log('could not answer', dbError(err)));
   }
 }

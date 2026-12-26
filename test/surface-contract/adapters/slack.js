@@ -50,6 +50,9 @@ export async function make({ minimal = false } = {}) {
       };
     },
     receive: get,
+    formShown: () => { const view = fake.views.at(-1); return { view, values: Object.fromEntries(view.blocks.filter((b) => b.type === 'input').map((b) => [b.block_id, b.element.initial_value ?? ''])) }; },
+    submit: (user, shown, values) => fake.submit(user, shown.view, values),
+    submitElsewhere: (user, shown) => fake.submit(user, shown.view, {}, { api_app_id: 'A9' }),
     /** A message in a thread that already exists, in a room. */
     hearInThread: minimal ? undefined : async ({ user, text }) => {
       const root = fake.mention(user, 'start');
@@ -62,7 +65,7 @@ export async function make({ minimal = false } = {}) {
     async hear(what, { user, text, plain }) {
       if (minimal && what === 'mention') throw new Error('this adapter has no rooms to mention in');
       const url = `https://hooks.slack.com/commands/T1/${++n}/secret`;
-      const command = () => fake.sign(new URLSearchParams({ api_app_id: fake.appId, team_id: fake.teamId, command: '/archie', user_id: user, channel_id: 'C1', text, trigger_id: `t${++n}`, ...(plain ? {} : { response_url: url }) }).toString(), 'application/x-www-form-urlencoded');
+      const command = () => fake.sign(new URLSearchParams({ api_app_id: fake.appId, team_id: fake.teamId, command: '/archie', user_id: user, channel_id: 'C1', text, trigger_id: fake.trigger(), ...(plain ? {} : { response_url: url }) }).toString(), 'application/x-www-form-urlencoded');
       fake.admit(user);
       const request = { dm: () => fake.dmFrom(user, esc(text)), mention: () => fake.mention(user, esc(text)), command }[what]();
       urls.set(request, url);

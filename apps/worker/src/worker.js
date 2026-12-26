@@ -670,8 +670,9 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       } else if (c.kind === 'edit_bot') {
         // saved: the id of a bot whose text is saved already (asked_changes_press), so only its file is left to write.
         if (c.args.saved) await onboarding.syncBot(c.user_id, c.args.saved, { claim: claim.check });
-        else await onboarding.editBot(c.user_id, name, { [c.args.field]: c.args.value }, { claim: claim.check });
-        text = `Done: ${name}'s ${c.args.field === 'displayName' ? 'name' : c.args.field} is changed.`;
+        else await onboarding.editBot(c.user_id, name, c.args.changes ?? { [c.args.field]: c.args.value }, { claim: claim.check });
+        const changed = (c.args.changes ? Object.keys(c.args.changes) : [c.args.field]).map((f) => (f === 'displayName' ? 'name' : f)); // changes: several at once, from a form
+        text = `Done: ${name}'s ${changed.length > 1 ? `${changed.slice(0, -1).join(', ')} and ${changed.at(-1)} are` : `${changed[0]} is`} changed.`;
       } else {
         await claim.check();
         // Nothing new starts for it, and what was waiting is dropped, before its disk goes.

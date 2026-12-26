@@ -337,7 +337,7 @@ test('slack: archie writes in channels it is in, but never joins one, and lists 
   const { readFile } = await import('node:fs/promises');
   const source = await readFile(new URL('../src/index.js', import.meta.url), 'utf8');
   const called = new Set([...source.matchAll(/call\('([a-zA-Z.]+)'/g)].map((x) => x[1]));
-  for (const method of called) assert.ok(['files.info', 'chat.postMessage', 'chat.update', 'chat.postEphemeral', 'conversations.open', 'auth.test', 'assistant.threads.setStatus', 'reactions.add', 'conversations.history', 'conversations.replies', 'conversations.info', 'users.info', 'chat.getPermalink', 'users.conversations'].includes(method), method);
+  for (const method of called) assert.ok(['files.info', 'views.open', 'chat.postMessage', 'chat.update', 'chat.postEphemeral', 'conversations.open', 'auth.test', 'assistant.threads.setStatus', 'reactions.add', 'conversations.history', 'conversations.replies', 'conversations.info', 'users.info', 'chat.getPermalink', 'users.conversations'].includes(method), method);
   assert.doesNotMatch(source, /conversations\.join|conversations\.list/);
 });
 

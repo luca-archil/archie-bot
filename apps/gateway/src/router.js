@@ -4,6 +4,7 @@
 import { createConnectLink } from '@archie/web/access';
 import { COMMANDS } from './commands/index.js';
 import { peopleAsked, proposePeople } from './commands/people.js';
+import { FORMS } from './forms/index.js';
 import { PRESSES } from './presses/index.js';
 
 const DELETING = 'Your account is being deleted.';
@@ -24,11 +25,12 @@ const invitedOnly = (m) => `archie is only for people who were invited, for now.
  * @param {(who: { surface: string, externalUserId: string }) => boolean|Promise<boolean>} [o.watchAllowed]
  * @param {import('@archie/core').Command[]} [o.commands]
  * @param {import('@archie/core').Press[]} [o.presses]
+ * @param {import('./forms/index.js').FormKind[]} [o.forms]
  */
 /** The place a conversation is kept under: an own app's is its own, and each generation of it, so none shares a Claude session with the shared app or an older one. */
 const here = (m) => (m.via ? `${m.via}#${m.gen}` : m.workspaceId);
 
-export function createRouter({ db, surfaces, origin, botsOn, allowed = () => false, watchAllowed = allowed, toolsAllowed = () => false, people = false, commands = COMMANDS, presses = PRESSES }) {
+export function createRouter({ db, surfaces, origin, botsOn, allowed = () => false, watchAllowed = allowed, toolsAllowed = () => false, people = false, commands = COMMANDS, presses = PRESSES, forms = FORMS }) {
   const help = `You can write:\n${commands.map((c) => c.help).join('\n')}\nThen message me, starting with the bot's name.`;
   const rows = async (sql, params) => (await db.query(sql, params)).rows;
   const link = (m, accountSettings = false) => createConnectLink(db, { origin, surface: m.surface, workspaceId: m.workspaceId, externalUserId: m.externalUserId, accountSettings });
@@ -156,38 +158,61 @@ export function createRouter({ db, surfaces, origin, botsOn, allowed = () => fal
     const url = await link(m);
     return { answer: url ? `First connect your account and sign in to Claude here:\n${url}\nIt works once, for 15 minutes, and only for you.` : DELETING };
   };
+  /** The command somebody typed, and what they wrote after it. */
+  const commandOf = (text) => {
+    const [, verb = '', args = ''] = /^(\S+)\s*([\s\S]*)$/.exec(text) ?? [];
+    return { asked: commands.find((c) => c.name === verb || c.aliases?.includes(verb)), args };
+  };
+  /** Keeps what was decided, and the job it leads to, in one statement. True if this delivery decided. */
+  const keep = async (m, userId, answer, chore) => (chore ? (await rows(
+    `WITH active AS (SELECT id FROM users WHERE id = $3 AND deleting_at IS NULL FOR SHARE),
+        event AS (INSERT INTO surface_events (dedupe_key, answer, user_id) SELECT $1, $2, id FROM active ON CONFLICT DO NOTHING RETURNING 1)
+         INSERT INTO chores (user_id, kind, args, tell) SELECT $3, $4, $5::jsonb, $6::jsonb FROM event RETURNING 1`,
+    [m.dedupeKey, answer, userId, chore.kind, JSON.stringify(chore.args), JSON.stringify({ surface: m.surface, workspaceId: m.workspaceId, externalUserId: m.externalUserId })])).length > 0
+    : first(m, answer, userId));
   async function command(m) {
     // Also for one sent again: what it was answered then may not be for them any more.
-    const [, verb = '', args = ''] = /^(\S+)\s*([\s\S]*)$/.exec(m.text) ?? [];
-    const asked = commands.find((c) => c.name === verb || c.aliases?.includes(verb));
+    const { asked, args } = commandOf(m.text);
     const no = asked?.availableWhenClosed ? (!await allowed(m) ? invitedOnly(m) : null) : await refusal(m);
     if (no) { await first(m, no); return { answer: no, refused: true }; }
     if (asked?.name === 'watch' && !await watchAllowed(m)) return { answer: "Watches aren't open yet." };
     if (asked?.name === 'connect' && !await toolsAllowed(m)) return { answer: "Connecting your own tools isn't open yet." };
     const user = await userOf(m);
     if (user?.deleting_at) return { answer: DELETING };
-    const { answer, chore, secret } = await seen(m) ? {} : await decide(m, user, asked, args);
+    const { answer, chore, secret, form } = await seen(m) ? {} : await decide(m, user, asked, args);
+    if (form) return { form }; // nothing is kept: opening it changes nothing
     const userId = user?.id ?? null;
     if (answer) {
       // Links aren't stored: they let someone in. A repeated command gets a new one.
-      const mine = chore ? (await rows(
-        `WITH active AS (SELECT id FROM users WHERE id = $3 AND deleting_at IS NULL FOR SHARE),
-        event AS (INSERT INTO surface_events (dedupe_key, answer, user_id) SELECT $1, $2, id FROM active ON CONFLICT DO NOTHING RETURNING 1)
-         INSERT INTO chores (user_id, kind, args, tell) SELECT $3, $4, $5::jsonb, $6::jsonb FROM event RETURNING 1`,
-        [m.dedupeKey, answer, userId, chore.kind, JSON.stringify(chore.args), JSON.stringify({ surface: m.surface, workspaceId: m.workspaceId, externalUserId: m.externalUserId })])).length > 0
-        : await first(m, secret ? null : answer, userId);
-      if (mine) return { answer };
+      if (await keep(m, userId, secret ? null : answer, chore)) return { answer };
     }
     const before = await seen(m);
     if (before?.answer) return { answer: before.answer };
     if (asked?.privateLink && user) return { answer: (await decide(m, user, asked, args)).answer };
     return linkAnswer(m);
   }
+  const canOpen = (m) => surfaces[m.surface]?.opens?.(m) === true;
   /** What a command leads to. */
   async function decide(m, user, asked, args) {
     if (!asked) return { answer: help };
     if (!user || (!user.sandbox_id && asked.needsMachine !== false)) return { ...await linkAnswer(m), secret: true };
-    return asked.run({ user, args, bots: await bots(user.id), db, requestId: m.dedupeKey, origin, connect: (accountSettings) => link(m, accountSettings) });
+    return asked.run({ user, args, bots: await bots(user.id), db, requestId: m.dedupeKey, origin, connect: (accountSettings) => link(m, accountSettings), canOpen: canOpen(m) });
+  }
+
+  /** A form somebody filled in and sent. Who they are and whose bot it is, is looked up again: what comes with it is only words. */
+  async function form(m) {
+    const no = await refusal(m);
+    if (no) return { answer: no, refused: true };
+    const asked = forms.find((f) => f.handles(m.form));
+    const user = asked ? await userOf(m) : null;
+    if (!user) return { answer: 'I can\'t use that form any more. Open it again.' };
+    if (user.deleting_at) return { answer: DELETING };
+    const before = await seen(m);
+    if (before) return { answer: before.answer };
+    const { answer, errors, chore } = await asked.submit({ user, id: m.form, values: m.values, bots: await bots(user.id), db });
+    if (errors) return { answer, errors }; // not kept: it can be put right and sent again
+    if (await keep(m, user.id, answer, chore)) return { answer };
+    return { answer: (await seen(m))?.answer ?? DELETING };
   }
 
   /** Whoever may not press gets no answer. Done once, even when it fails: the person can press again. */
@@ -233,21 +258,26 @@ export function createRouter({ db, surfaces, origin, botsOn, allowed = () => fal
     const owners = await ownersCommand(incoming);
     if (owners) return owners;
     const typed = asCommand(incoming);
-    if (!typed) return ({ command, press, message })[incoming.kind](incoming);
+    if (!typed) return ({ command, press, message, form })[incoming.kind](incoming);
     const { answer, refused } = await command(typed);
     return answer ? { later: (o) => surfaces[incoming.surface].reply(incoming, answer, o), refused } : {};
   }
   /**
    * answer: for a command, shown to that person only. later: something to send after the request is answered. check: throws once they may not
    * use archie any more; asked before anything is sent and before each new try. What somebody is refused with goes out without it.
-   * @returns {Promise<{ answer?: string, later?: () => Promise<unknown>, check?: () => Promise<void> }>}
+   * form: a form to open in answer to this command, only when opens() said so for it. errors: with the answer to a form that was sent, what is wrong with which field.
+   * @returns {Promise<{ answer?: string, errors?: Record<string, string>, form?: import('./forms/index.js').Form, later?: () => Promise<unknown>, check?: () => Promise<void> }>}
    */
-  return async (incoming) => {
-    const { answer, later, refused } = await decided(incoming);
+  const route = async (incoming) => {
+    const { answer, errors, form: opened, later, refused } = await decided(incoming);
     if (refused) return { ...(answer ? { answer } : {}), ...(later ? { later } : {}) };
+    if (opened) return await allowed(incoming) ? { form: opened } : { answer: invitedOnly(incoming) };
     if (!answer && !later) return {};
     const check = async () => { if (!await allowed(incoming)) throw new Error('not invited'); };
-    if (answer) return await allowed(incoming) ? { answer, check } : { answer: invitedOnly(incoming) };
+    if (answer) return await allowed(incoming) ? { answer, ...(errors ? { errors } : {}), check } : { answer: invitedOnly(incoming) };
     return { check, later: async () => { await check(); return later({ check }); } };
   };
+  /** Is this a command that opens a form, where one can be opened? Such a command can't be answered with "we have it" first. */
+  const opens = (m) => m.kind === 'command' && commandOf(m.text).asked?.opensForm === true && canOpen(m);
+  return Object.assign(route, { opens });
 }

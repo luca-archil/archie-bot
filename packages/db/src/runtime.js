@@ -38,7 +38,7 @@ const READS = {
   gateway: {
     users: ['id', 'claude_signed_in', 'login_expired_at', 'sandbox_id', 'deleting_at', 'time_zone'],
     identities: ['user_id', 'surface', 'workspace_id', 'external_user_id', 'created_at'],
-    bots: ['id', 'user_id', 'name', 'job', 'display_name', 'avatar_id', 'avatar_png', 'ready_at', 'created_at', 'deleted_at'],
+    bots: ['id', 'user_id', 'name', 'job', 'display_name', 'personality', 'greeting', 'avatar_id', 'avatar_png', 'ready_at', 'created_at', 'deleted_at'],
     bot_discord_apps: ['bot_id', 'user_id', 'app_id', 'bot_user_id', 'version', 'status', 'sync_profile', 'synced_name', 'synced_avatar', 'guests', 'guests_rev', 'joins', 'joins_rev'],
     bot_slack_apps: SLACK_APP_READS,
     surface_events: ['dedupe_key', 'answer', 'user_id', 'created_at'],

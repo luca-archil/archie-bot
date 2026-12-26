@@ -89,6 +89,10 @@ archie tells you it may have done only part of the work and does not repeat it. 
 - **personality** and **greeting** can be cleared with `""` or `none`. A greeting is one line.
 - **instructions** can't be empty.
 
+Or change them all at once: `/archie settings <bot>` opens a form in Slack or Discord with what they say now. Change what you like and press
+**Save** (Slack) or **Submit** (Discord). Only you see it, and only your own bots open. With one bot you can leave out its name. In Slack a text over 3,000
+characters doesn't fit in the form: use `/archie edit` for that one.
+
 You can also ask the bot itself, in a direct message: "call yourself Captain", "greet people with Ahoy", "talk drier from now on".
 You get a card with the exact words, and nothing is saved before you press **Allow**. Nobody else can do this, and in a channel the bot
 only tells you to ask in a direct message. People see the new name; to pick the bot by name in archie's own chat, still write the one you made it with.

@@ -1,5 +1,5 @@
 // Slack behind the Surface interface (packages/core): check and normalize what Slack sends, and post replies.
-import { createHmac, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { NotFromSurface, ACTION_MAX, bytesOf, FILE_LIMITS, fileMarks, GONE, ICON, noFile, REACTIONS, repeating, senderName, sentFiles, split as cut, TOO_LARGE } from '@archie/core';
 import { hopeless, openSocket } from './live.js';
 import { DEAD, socketAddress } from './own.js';
@@ -13,6 +13,10 @@ const FAILED = 'Archie could not finish that. Try again in a moment.';
 export const TEXT_OUT = 3500;
 /** One block of a card. Slack takes no more. */
 const BLOCK = 3000;
+/** One field of a form, what is in it already included. */
+const FIELD = 3000;
+/** A form opens with an id that Slack takes for three seconds, so asking for it is given up a little before. */
+const OPEN_MS = 2000;
 
 /** The request didn't come from our Slack app, or can't be read. Answer 401 and nothing else. */
 export class NotFromSlack extends NotFromSurface {}
@@ -24,7 +28,7 @@ const escape = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/
 export const split = (text, max = TEXT_OUT) => cut(text, max);
 
 /** The Slack methods archie uses: none that joins a channel. */
-const METHODS = new Set(['chat.postMessage', 'chat.update', 'chat.postEphemeral', 'conversations.open', 'auth.test', 'assistant.threads.setStatus', 'reactions.add', 'conversations.history', 'conversations.info', 'conversations.replies', 'users.conversations', 'users.info', 'chat.getPermalink', 'files.info']);
+const METHODS = new Set(['chat.postMessage', 'chat.update', 'chat.postEphemeral', 'conversations.open', 'auth.test', 'assistant.threads.setStatus', 'reactions.add', 'conversations.history', 'conversations.info', 'conversations.replies', 'users.conversations', 'users.info', 'chat.getPermalink', 'files.info', 'views.open']);
 /** Slack takes these as a form only, not JSON. */
 const FORM = new Set(['conversations.history', 'conversations.info', 'conversations.replies', 'users.conversations', 'users.info', 'chat.getPermalink', 'files.info']);
 /** How many channel messages a mentioned bot is shown; in a thread, at most THREAD_MAX of the latest. */
@@ -68,7 +72,13 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
   const mayOpen = async (externalUserId) => (typeof allowed === 'function' ? await allowed({ surface: 'slack', externalUserId }) === true : allowed.includes(`slack:${externalUserId}`));
 
   const responseUrls = new WeakMap();
-  const answer = (text) => (text ? { response_type: 'ephemeral', text: escape(text) } : {});
+  const triggers = new WeakMap(); // a command -> what lets us open a form over it, for three seconds
+  const plain = (text) => ({ type: 'plain_text', text });
+  function answer(text, incoming, errors) {
+    // A form that was sent: what is wrong is shown at the field, anything else in the form's place.
+    if (incoming?.kind === 'form') return errors ? { response_action: 'errors', errors } : { response_action: 'update', view: { type: 'modal', title: plain('archie'), close: plain('Close'), blocks: sections(text || FAILED) } };
+    return text ? { response_type: 'ephemeral', text: escape(text) } : {};
+  }
 
   function withResponse(incoming, value) {
     if (incoming && typeof value === 'string') {
@@ -132,7 +142,7 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
     if (!botToken) throw new Error('no Slack bot token');
     if (started && method !== 'auth.test') { await started; await check?.(); } // the startup check, and its log line, come first; then the caller's claim is looked at again before the first request
     if (!METHODS.has(method)) throw Object.assign(new Error(`Slack: archie does not call ${method}`), { refused: true });
-    if (!['conversations.open', 'auth.test', 'users.info', 'users.conversations', 'files.info'].includes(method) && !CONVERSATION.test(body.channel ?? body.channel_id ?? '')) throw Object.assign(new Error('Slack: not a conversation id'), { refused: true });
+    if (!['conversations.open', 'auth.test', 'users.info', 'users.conversations', 'files.info', 'views.open'].includes(method) && !CONVERSATION.test(body.channel ?? body.channel_id ?? '')) throw Object.assign(new Error('Slack: not a conversation id'), { refused: true });
     for (let tries = 0; ; tries++) {
       if (own) await mayStill(check);
       await last?.();
@@ -188,10 +198,22 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
     }
   }
 
+  /** A form that was sent. */
+  function filled(p) {
+    const { callback_id: form, state } = p.view ?? {};
+    if (p.api_app_id !== appId || p.team?.id !== teamId || !p.user?.id || !p.view?.id || typeof form !== 'string' || !form) return null;
+    if (p.user.team_id && p.user.team_id !== teamId) return null;
+    const values = Object.fromEntries(Object.entries(state?.values ?? {}).filter(([, v]) => v?.text?.type === 'plain_text_input').map(([id, v]) => [id, String(v.text.value ?? '')]));
+    // The same words sent again are the same; put right and sent again, they are not.
+    const words = createHash('sha256').update(JSON.stringify(values)).digest('hex').slice(0, 16);
+    return { kind: 'form', dedupeKey: `slack:form:${p.view.id}:${words}`, surface: 'slack', workspaceId: teamId, externalUserId: p.user.id, form, values };
+  }
+
   /** A press of a button on one of our cards. */
   function press(payload) {
     let p;
     try { p = JSON.parse(payload); } catch { throw new NotFromSlack('not JSON'); }
+    if (p?.type === 'view_submission') return filled(p);
     const { channel_id: channelId, message_ts: messageId, thread_ts: threadId } = p?.container ?? {};
     const action = p?.actions?.length === 1 ? p.actions[0]?.action_id : null;
     if (p?.type !== 'block_actions' || p.api_app_id !== appId || p.team?.id !== teamId || !p.user?.id || !p.trigger_id || !channelId || !messageId) return null;
@@ -583,7 +605,9 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
         const f = new URLSearchParams(text);
         if (f.has('payload')) return press(f.get('payload'));
         if (f.get('api_app_id') !== appId || f.get('team_id') !== teamId || f.get('command') !== '/archie' || !f.get('user_id') || !f.get('trigger_id')) return null;
-        return withResponse({ kind: 'command', dedupeKey: `slack:command:${f.get('trigger_id')}`, surface: 'slack', workspaceId: teamId, externalUserId: f.get('user_id'), ...(f.get('channel_id') ? { channelId: f.get('channel_id') } : {}), text: unescape(f.get('text') ?? '').trim().slice(0, TEXT_IN) }, f.get('response_url'));
+        const command = withResponse({ kind: 'command', dedupeKey: `slack:command:${f.get('trigger_id')}`, surface: 'slack', workspaceId: teamId, externalUserId: f.get('user_id'), ...(f.get('channel_id') ? { channelId: f.get('channel_id') } : {}), text: unescape(f.get('text') ?? '').trim().slice(0, TEXT_IN) }, f.get('response_url'));
+        triggers.set(command, f.get('trigger_id'));
+        return command;
       }
       let body;
       try { body = JSON.parse(text); } catch { throw new NotFromSlack('not JSON'); }
@@ -609,6 +633,22 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
       },
     } : {}),
     answer,
+    opens: (incoming) => triggers.has(incoming),
+    /** A form over the chat (see apps/gateway/src/forms). It needs no scope. */
+    async open(incoming, { id, title, fields }) {
+      const tooLong = fields.filter((f) => f.value.length > FIELD); // cut off, it would be saved that way
+      await call('views.open', { trigger_id: triggers.get(incoming), view: {
+        type: 'modal', callback_id: id, title: plain(title.length > 24 ? `${title.slice(0, 23)}…` : title), submit: plain('Save'), close: plain('Cancel'),
+        blocks: [
+          ...fields.filter((f) => !tooLong.includes(f)).map((f) => ({
+            type: 'input', block_id: f.id, optional: !f.required, label: plain(f.label), ...(f.hint ? { hint: plain(f.hint) } : {}),
+            element: { type: 'plain_text_input', action_id: 'text', multiline: Boolean(f.lines), max_length: Math.min(f.max, FIELD), ...(f.value ? { initial_value: f.value } : {}) },
+          })),
+          ...(tooLong.length ? sections(`${tooLong.map((f) => f.label).join(' and ')}: too long for a form in Slack. Change it with /archie edit.`) : []),
+        ],
+      } }, { once: OPEN_MS });
+      return {};
+    },
     defer: (incoming) => incoming.kind === 'press' || responseUrls.has(incoming) ? {} : null,
     async finish(incoming, text, failed, o) {
       const message = failed ? FAILED : text;
