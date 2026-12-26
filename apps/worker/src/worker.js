@@ -53,12 +53,6 @@ const SAY = {
   key_pending: "Your API key is still being changed on your machine. Open this to finish that:",
 };
 const tokensOf = (result) => ['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheCreationTokens'].reduce((n, k) => n + (Number(result?.usage?.[k]) || 0), 0);
-const listed = (words) => (words.length > 1 ? `${words.slice(0, -1).join(', ')} and ${words.at(-1)}` : words[0]);
-/** What came of the form with a bot's tools (packages/connectors/src/connections.js: choose). */
-const chose = (name, { on, off, stopped }) => {
-  const done = [[on, 'on'], [off, 'off']].filter(([which]) => which.length).map(([which, how]) => `${listed(which)} ${which.length > 1 ? 'are' : 'is'} ${how}`).join(' and ');
-  return [done ? `${stopped ? '' : 'Done: '}${done} for ${name}.` : stopped ? `I couldn't change the tools of ${name}.` : `Nothing was left to change for ${name}.`, stopped && (done ? `The rest wasn't changed: ${stopped}` : stopped)].filter(Boolean).join(' ');
-};
 const NEW_BOT = {
   name_taken: (n) => `You already have a bot called ${n}.`, too_many_bots: () => 'You have the most bots you can have. Delete one first with /archie delete <name>.',
   no_machine: () => 'You need a machine first. Write to me and I\'ll send you a link.', bad_name: () => 'That name can\'t be used.', bad_job: () => 'Say what the bot should do.',
@@ -676,12 +670,12 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
         text = `${name} is ready. Write "${name}" and then what you need.`;
       } else if (c.kind === 'edit_bot') {
         // saved: the id of a bot whose text is saved already (asked_changes_press), so only its file is left to write.
-        const chosen = c.args.tools && await tools.choose(c.user_id, c.args.botId, c.args.tools, { claim: claim.check }); // from the form with a bot's tools
-        if (chosen) { /* its file says nothing of tools */ } else if (c.args.saved) await onboarding.syncBot(c.user_id, c.args.saved, { claim: claim.check });
+        // tools: the form with a bot's tools turned one off. That is saved and said; what is left is to take it out of the sandbox.
+        if (c.args.tools) { await claim.check(); await tools.catchUp(c.user_id); } else if (c.args.saved) await onboarding.syncBot(c.user_id, c.args.saved, { claim: claim.check });
         else if (c.args.changes) await onboarding.editBot(c.user_id, c.args.botId, c.args.changes, { claim: claim.check, was: c.args.was }); // from a form: this very bot, and only over what the form showed
         else await onboarding.editBot(c.user_id, name, { [c.args.field]: c.args.value }, { claim: claim.check });
         const changed = (c.args.changes ? Object.keys(c.args.changes) : [c.args.field]).map((f) => (f === 'displayName' ? 'name' : f)); // changes: several at once, from a form
-        text = chosen ? chose(name, chosen) : `Done: ${name}'s ${changed.length > 1 ? `${changed.slice(0, -1).join(', ')} and ${changed.at(-1)} are` : `${changed[0]} is`} changed.`;
+        text = c.args.tools ? null : `Done: ${name}'s ${changed.length > 1 ? `${changed.slice(0, -1).join(', ')} and ${changed.at(-1)} are` : `${changed[0]} is`} changed.`;
       } else {
         await claim.check();
         // Nothing new starts for it, and what was waiting is dropped, before its disk goes.
@@ -711,11 +705,11 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
           return;
         }
         status = 'failed';
-        text = c.kind === 'new_bot' ? `I couldn't make ${name}. Try again later with /archie new.` : c.kind === 'edit_bot' ? `I couldn't change ${name}. Try again later with /archie ${c.args.tools ? 'tools' : 'edit'}.` : `I couldn't finish deleting ${name}. It's switched off, but its files may still be there.`;
+        text = c.kind === 'new_bot' ? `I couldn't make ${name}. Try again later with /archie new.` : c.args.tools ? null /* whatever uses the sandbox next does it first */ : c.kind === 'edit_bot' ? `I couldn't change ${name}. Try again later with /archie edit.` : `I couldn't finish deleting ${name}. It's switched off, but its files may still be there.`;
       }
     }
     if (!(await rows("UPDATE chores SET status = $3, lease_until = NULL WHERE id = $1 AND claim_id = $2 AND status = 'running' RETURNING 1", [c.id, claim.id, status])).length) return;
-    await tellAsker(c, text);
+    if (text) await tellAsker(c, text);
   }
 
   function start(table, job, from, work) {

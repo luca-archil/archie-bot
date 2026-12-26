@@ -17,7 +17,7 @@ export function toolsHere({ relay = null, everyday = [] } = {}) {
   /** Held to a list of calls, or answered by archie itself, and no relay here to do that: it can't be connected, and no bot gets it. */
   const offHere = (host) => (!relay?.url && !!limitOf(host)) || (lookUpHost(host) && !(relay?.url && everyday.some((e) => new URL(e.url).hostname === host)));
   const ready = [...(relay?.url ? everyday : []), ...PRESETS.filter((p) => p.how === 'open' && !offHere(new URL(p.url).hostname))]
-    .map(({ name, label, url, about, sends }) => ({ name, label, url, about, ...(sends ? { sends } : {}) }));
+    .map(({ name, label, url, about, sends }) => ({ name, label, url: new URL(url).href, about, ...(sends ? { sends } : {}) }));
   return {
     offHere,
     /** Every call goes through the relay. */

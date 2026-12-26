@@ -1,4 +1,4 @@
-// The form with a bot's tools, from the command to the job, through the real gateway, router and adapters, with the rights the gateway has.
+// The form with a bot's tools, from the command to what is saved, through the real gateway, router and adapters, with the rights the gateway has.
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
@@ -6,6 +6,7 @@ import { randomBytes } from 'node:crypto';
 import { migrateUp } from '@archie/db';
 import { createDiscord } from '@archie/discord';
 import { createFakeDiscord } from '@archie/discord/fake';
+import { createConnections } from '@archie/connectors';
 import { createGateway } from '@archie/gateway';
 import { createRouter } from '@archie/gateway/router';
 import { createSlack } from '@archie/slack';
@@ -23,8 +24,9 @@ const ORIGIN = 'https://archie.example.com';
 async function start(t, { word = 'everyday', ...o } = {}) {
   const [slack, discord] = [createFakeSlack(), createFakeDiscord()];
   const surfaces = { slack: createSlack({ ...slack, allowed: () => true }), discord: createDiscord(discord) };
-  const w = { slack, discord, logged: [], may: true };
-  const route = createRouter({ db: asService(db, 'gateway'), surfaces, origin: ORIGIN, botsOn: true, allowed: () => true, toolsAllowed: () => w.may, tools: toolsFrom(word, ORIGIN), ...o });
+  const w = { slack, discord, logged: [], may: true, mayStill: true };
+  const gw = asService(db, 'gateway');
+  const route = createRouter({ db: { ...gw, transaction: (fn) => gw.transaction((tx) => fn({ query: async (sql, args) => { if (/INSERT INTO surface_events/.test(sql)) await w.beforeKept?.(tx, args); if (w.unlinked && /FROM identities/.test(sql)) return { rows: [] }; return tx.query(sql, args); } })) }, surfaces, origin: ORIGIN, botsOn: true, allowed: () => true, toolsAllowed: (m, tx) => (tx ? w.mayStill : w.may), tools: toolsFrom(word, ORIGIN), ...o });
   const server = createGateway({ missing: [] }, { surfaces, route, log: (...x) => w.logged.push(JSON.stringify(x)) });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -52,10 +54,12 @@ async function person(surface, who, tools = []) {
   return { user: user.id, bot: bot.id, ids };
 }
 const chores = async (user) => (await db.query('SELECT kind, args FROM chores WHERE user_id = $1 ORDER BY created_at', [user])).rows;
+/** What is on for the bot: name, and whether that counts at the relay. */
+const onFor = async (bot) => (await db.query('SELECT c.name, bc.with_approval AS yes FROM bot_connections bc JOIN connections c ON c.id = bc.connection_id WHERE bc.bot_id = $1 ORDER BY 1', [bot])).rows.map((r) => `${r.name}${r.yes ? '' : ' (no yes)'}`);
 const mine = [['docs', 'https://docs.example.com/mcp', true], ['plans', 'https://plans.example.com/secret-path', false], ['broken', 'https://broken.example.com/mcp', true, 'error']];
 const optionsOf = (form) => form.components[0].component.options;
 
-test('Discord: tools that are connected and ones that need no key stand in one list; what was changed becomes one job, without a key or an address', async (t) => {
+test('Discord: tools that are connected and ones that need no key stand in one list; what was changed is saved at once, without a key or an address', async (t) => {
   const w = await start(t);
   const who = id();
   const { user, bot, ids } = await person('discord', who, mine);
@@ -73,23 +77,88 @@ test('Discord: tools that are connected and ones that need no key stand in one l
   assert.match(link, /^\[Connect another tool\]\(https:\/\/archie\.example\.com\/#connect=/);
   assert.doesNotMatch(JSON.stringify(data), /secret-path/);
   assert.equal(await w.send(who, data), 'Nothing was changed.');
-  assert.equal(await w.send(who, data, { tools: `${ids.plans} +weather` }), "Turning on plans and Weather and turning off docs for notes. I'll message you when it's done.");
-  assert.deepEqual(await chores(user), [{ kind: 'edit_bot', args: { name: 'notes', botId: bot, tools: { on: [ids.plans], off: [ids.docs], add: ['weather'] } } }]);
-  assert.match(await w.send(who, data, { tools: '' }), /^Turning off docs for notes/);
+  assert.equal(await w.send(who, data, { tools: `${ids.plans} +weather` }), 'Done: plans and Weather are on and docs is off for notes.');
+  assert.deepEqual(await onFor(bot), ['broken', 'plans', 'weather']);
+  assert.deepEqual(await chores(user), [{ kind: 'edit_bot', args: { name: 'notes', botId: bot, tools: true } }], 'for the sandbox');
+  const { rows: [weather] } = await db.query("SELECT url, host, auth, status, secret_ref FROM connections WHERE user_id = $1 AND name = 'weather'", [user]);
+  assert.deepEqual(weather, { url: 'https://weather.archie-look-up/', host: 'weather.archie-look-up', auth: 'none', status: 'active', secret_ref: null });
+  assert.ok((await db.query('SELECT had_tools FROM bots WHERE id = $1', [bot])).rows[0].had_tools);
+  assert.ok((await db.query('SELECT taken_off_at FROM connections WHERE id = $1', [ids.docs])).rows[0].taken_off_at);
+  // The worker, with the rights it has, puts the sandbox right.
+  const applied = [];
+  await createConnections({ db: asService(db, 'worker'), vault: null, apply: async (u) => applied.push(u) }).catchUp(user);
+  assert.deepEqual(applied, [user]);
+  assert.match(await w.send(who, data, { tools: '' }), /changed since you opened the form/);
   assert.ok(!w.logged.some((l) => /plans|weather/.test(l)));
 });
 
-test('Discord: what was turned on or connected elsewhere since the form opened is left alone', async (t) => {
+test('a form shows one state of the tools: another key for one, or one turned on or off elsewhere, and it changes nothing', async (t) => {
+  const w = await start(t);
+  const who = id();
+  const { user, bot, ids } = await person('discord', who, mine);
+  const open = async () => (await w.toDiscord(w.discord.command(who, 'tools'))).data;
+  const stale = async (form, tools) => { const was = await onFor(bot); assert.match(await w.send(who, form, { tools }), /changed since you opened the form.*\/archie tools notes/); assert.deepEqual(await onFor(bot), was); };
+  let form = await open();
+  await db.query('INSERT INTO bot_connections (user_id, bot_id, connection_id, with_approval) VALUES ($1, $2, $3, true)', [user, bot, ids.plans]);
+  await stale(form, `${ids.docs} +weather`);
+  await db.query('DELETE FROM bot_connections WHERE connection_id = $1', [ids.plans]);
+  form = await open();
+  await db.query("UPDATE connections SET secret_ref = 'another' WHERE id = $1", [ids.plans]);
+  await stale(form, `${ids.docs} ${ids.plans}`);
+  // A well-known one that was connected with a key meanwhile is not the one the form offered.
+  form = await open();
+  await db.query("INSERT INTO connections (user_id, provider, name, url, host, auth, secret_ref) VALUES ($1, 'mcp:hotels', 'hotels', 'https://mcp.trivago.com/mcp', 'mcp.trivago.com', 'key', 'k')", [user]);
+  await stale(form, `${ids.docs} +trivago`);
+  const now = optionsOf(await open()).filter((o) => /trivago|hotels/.test(o.label));
+  assert.deepEqual(now.map((o) => o.label), ['hotels'], 'and it is not offered a second time');
+  assert.deepEqual(await chores(user), []);
+});
+
+test('Kiwi.com and the others that need no key: connected and on in one go, at the address the page uses', async (t) => {
+  const w = await start(t);
+  const who = id();
+  const { user, bot } = await person('discord', who);
+  const { data } = await w.toDiscord(w.discord.command(who, 'tools'));
+  const all = optionsOf(data).map((o) => o.value);
+  assert.ok(all.includes('+kiwi') && all.includes('+trivago'));
+  assert.match(await w.send(who, data, { tools: all.join(' ') }), /^Done: .*Kiwi\.com.* are on for notes\.$/);
+  assert.equal((await onFor(bot)).length, all.length);
+  assert.equal((await db.query("SELECT url FROM connections WHERE user_id = $1 AND name = 'kiwi'", [user])).rows[0].url, new URL('https://mcp.kiwi.com').href);
+  const { data: next } = await w.toDiscord(w.discord.command(who, 'tools'));
+  assert.ok(optionsOf(next).every((o) => o.default && !o.value.startsWith('+')) && optionsOf(next).some((o) => /^Kiwi\.com/.test(o.label)));
+});
+
+test('saved with the delivery and the last look at who may, or not at all', async (t) => {
   const w = await start(t);
   const who = id();
   const { user, bot, ids } = await person('discord', who, mine);
   const { data } = await w.toDiscord(w.discord.command(who, 'tools'));
-  await db.query('INSERT INTO bot_connections (user_id, bot_id, connection_id, with_approval) VALUES ($1, $2, $3, true)', [user, bot, ids.plans]);
-  assert.match(await w.send(who, data, { tools: `${ids.docs} +weather` }), /^Turning on Weather for notes/, 'plans was off in the form, and nobody touched it there');
-  assert.deepEqual((await chores(user))[0].args.tools, { on: [], off: [], add: ['weather'] });
-  await db.query("UPDATE connections SET status = 'revoked' WHERE id = $1", [ids.docs]);
-  assert.match(await w.send(who, data, { tools: '' }), /changed since you opened the form.*\/archie tools notes/);
-  assert.equal((await chores(user)).length, 1);
+  const tools = `${ids.plans} +weather`;
+  const nothing = async (why) => assert.deepEqual([await onFor(bot), await chores(user), (await db.query("SELECT 1 FROM connections WHERE user_id = $1 AND name = 'weather'", [user])).rows], [['broken', 'docs'], [], []], why);
+  w.mayStill = false;
+  assert.match(await w.send(who, data, { tools }), /isn't open yet/);
+  await nothing('no longer on the list for tools');
+  w.mayStill = true;
+  w.unlinked = true;
+  assert.match(await w.send(who, data, { tools }), /can't use that form any more/);
+  await nothing('their account in the chat was unlinked meanwhile');
+  w.unlinked = false;
+  w.beforeKept = async () => { throw new Error('stopped'); };
+  const r = w.discord.submit(who, data, { tools });
+  await w.toDiscord(r);
+  await until(() => w.discord.answerTo(r));
+  await nothing('stopped before the delivery was kept');
+  w.beforeKept = (tx, [key, , owner]) => tx.query('INSERT INTO surface_events (dedupe_key, answer, user_id) VALUES ($1, $2, $3)', [key, 'the first one', owner]);
+  await w.send(who, data, { tools });
+  await nothing('another delivery was first');
+  w.beforeKept = null;
+  await w.toDiscord(r);
+  await until(async () => (await onFor(bot)).includes('weather'));
+  // Turned off on the page, and the same delivery comes once more: it stays off.
+  await db.query('DELETE FROM bot_connections WHERE bot_id = $1', [bot]);
+  await w.toDiscord(r);
+  await new Promise((done) => { setTimeout(done, 100); });
+  assert.deepEqual([await onFor(bot), (await chores(user)).length], [[], 1]);
 });
 
 test('only for whoever may connect tools, and only their own bot', async (t) => {
@@ -121,7 +190,8 @@ test('Slack: the same list, with one button to the private page', async (t) => {
   assert.equal(buttons.length, 1);
   assert.match(buttons[0].url, /^https:\/\/archie\.example\.com\/#connect=/);
   await w.interact(w.slack.submit(who, view, { tools: `${ids.docs} +wikipedia` }));
-  assert.deepEqual(await chores(user), [{ kind: 'edit_bot', args: { name: 'notes', botId: bot, tools: { on: [], off: [], add: ['wikipedia'] } } }]);
+  await until(async () => (await onFor(bot)).includes('wikipedia'));
+  assert.deepEqual([await onFor(bot), await chores(user)], [['broken', 'docs', 'wikipedia'], []]);
 });
 
 test('without the relay no look-up is offered and nothing says it asks first; with the relay switched off there is no form', async (t) => {

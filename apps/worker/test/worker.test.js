@@ -202,26 +202,19 @@ test('a text saved by asking for it: the job writes the file from what is saved 
   assert.deepEqual(await now(), saved);
 });
 
-test("the form with a bot's tools: what it asked for is done by the connectors, and the owner is told what came of it", async (t) => {
-  const asked = [];
-  const results = [{ on: ['Weather', 'linear'], off: ['Books'], stopped: null }, { on: ['Weather'], off: [], stopped: 'It is too slow.' }, { on: [], off: [], stopped: 'It is too slow.' }, { on: [], off: [], stopped: null }];
-  const w = await start(t, { worker: { tools: { open: async () => true, direct: async () => false, choose: async (...x) => { asked.push(x.slice(0, 3)); return results[asked.length - 1]; } } } });
+test("the form with a bot's tools turned one off: it is taken out of the sandbox, tried again if need be, and nothing more is said", async (t) => {
+  let tries = 0;
+  const w = await start(t, { worker: { retryMs: 1, tools: { open: async () => true, direct: async () => false, catchUp: async (user) => { tries++; if (tries === 1) throw new Error('asleep'); done.push(user); } } } });
+  const done = [];
   const { id, who } = await w.person('notes');
   await w.work();
   await w.send(w.fake.dmFrom(who, 'hello', { ts: '3.1' }));
   await until(() => w.fake.texts(`D${who}`, '3.1').includes('did: hello'));
-  const { rows: [{ id: botId }] } = await db.query('SELECT id FROM bots WHERE user_id = $1', [id]);
   const before = w.fake.messages.length;
-  const tools = { on: [randomUUID()], off: [randomUUID()], add: ['weather'] };
-  const said = [];
-  for (const n of results.keys()) {
-    await db.query("INSERT INTO chores (user_id, kind, args, tell) VALUES ($1, 'edit_bot', $2, $3)", [id, { name: 'notes', botId, tools }, { surface: 'slack', workspaceId: 'T1', externalUserId: who }]);
-    await idle();
-    await until(() => w.fake.messages.length === before + n + 1);
-    said.push(w.fake.messages.at(-1).text);
-  }
-  assert.deepEqual(asked[0], [id, botId, tools]);
-  assert.deepEqual(said, ['Done: Weather and linear are on and Books is off for notes.', "Weather is on for notes. The rest wasn't changed: It is too slow.", "I couldn't change the tools of notes. It is too slow.", 'Nothing was left to change for notes.']);
+  await db.query("INSERT INTO chores (user_id, kind, args, tell) VALUES ($1, 'edit_bot', $2, $3)", [id, { name: 'notes', botId: randomUUID(), tools: true }, { surface: 'slack', workspaceId: 'T1', externalUserId: who }]);
+  await until(() => done.length);
+  await idle();
+  assert.deepEqual([tries, done, w.fake.messages.length], [2, [id], before]);
 });
 
 // Slack's "is thinking…" and Discord's typing show while the bot works, and go however the run ends.

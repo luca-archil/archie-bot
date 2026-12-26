@@ -99,7 +99,7 @@ Or change them all at once: `/archie settings <bot>` opens a form in Slack or Di
 characters doesn't fit in the form: use `/archie edit` for that one.
 
 `/archie tools <bot>` opens a form with the tools it can use: the ones you connected, and ones that need no key, like weather, Wikipedia or books. Pick
-the ones it may use, take away the ones it may not, and archie messages you when it's done. A tool that takes a key or a sign-in is connected on your
+the ones it may use and take away the ones it may not. It's saved when you send the form. A tool that takes a key or a sign-in is connected on your
 private page: the form has a link to it, and nothing secret is ever asked for in a chat.
 
 You can also ask the bot itself, in a direct message: "call yourself Captain", "greet people with Ahoy", "talk drier from now on".

@@ -38,7 +38,8 @@ import tools from './tools.js';
  * @property {(id: string) => boolean} handles
  * @property {boolean} [connects]   only for those who may connect their own tools
  * @property {(o: { user: { id: string }, id: string, values: Record<string, string>, bots: object[], db: object, tools?: object|null }) =>
- *   Promise<{ answer: string, errors?: Record<string, string>, chore?: { kind: string, args: object } }>} submit
+ *   Promise<{ answer?: string, errors?: Record<string, string>, chore?: { kind: string, args: object }, save?: (tx: object) => Promise<{ answer: string, chore?: object }> }>} submit
+ *   save: for what the gateway changes itself. It gets the transaction that also asks whether they may and keeps the delivery.
  */
 
 /** @type {FormKind[]} */

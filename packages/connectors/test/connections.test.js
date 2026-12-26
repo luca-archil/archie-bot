@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { connect, migrateUp } from '@archie/db';
+import { connect, KEYLESS_TOOLS, migrateUp, MOST_TOOLS } from '@archie/db';
 import { openTestDb } from '../../db/test/helpers.js';
 import { createConnections, EVERYDAY, MAX_TOOLS, offered, PRESETS, toolsHere } from '../src/index.js';
 import { fakeTool } from './fake-tool.js';
@@ -678,44 +678,6 @@ test('a tool somebody connected at a service\'s own address stays theirs: it nev
   await assert.rejects(c.add(w.sam.id, { name: 'tv', url: tv.url }, back), refused('name_taken'), 'also not one with a key at that very address');
 });
 
-test('from a form in chat: connected tools go on and off for one bot, and one that needs no key is connected on the way; one that wants more is not', async (t) => {
-  const w = await setup(t, { open: true });
-  await w.c.add(w.sam.id, KEYED, back);
-  await w.c.add(w.kim.id, KEYED, back);
-  const id = async (who) => (await w.db.query("SELECT id FROM connections WHERE user_id = $1 AND name = 'keyed'", [who.id])).rows[0].id;
-  const relay = { url: 'https://archie.test/relay/v1' };
-  const everyday = offered('someone@archie.test');
-  const at = createConnections({ db: w.db, vault: w.vault, open: async () => !w.closed, fetch: w.tool.fetch, relay, everyday });
-  const on = async (bot) => (await w.db.query('SELECT c.name, bc.with_approval AS yes FROM bot_connections bc JOIN connections c ON c.id = bc.connection_id WHERE bc.bot_id = $1 ORDER BY 1', [bot])).rows.map((r) => `${r.name} ${r.yes}`);
-  const { scout, writer } = w.sam.bots;
-  const asked = { on: [await id(w.sam)], add: ['weather', 'books'] };
-  const all = { on: ['keyed', 'Weather', 'Books'], off: [], stopped: null };
-  const labels = toolsHere({ relay, everyday }).ready.filter((r) => asked.add.includes(r.name)).map((r) => r.label);
-  assert.deepEqual(await at.choose(w.sam.id, scout, asked), { ...all, on: ['keyed', ...asked.add.map((n) => toolsHere({ relay, everyday }).ready.find((r) => r.name === n).label)] });
-  assert.equal(labels.length, 2);
-  assert.deepEqual(await on(scout), ['books true', 'keyed true', 'weather true']);
-  assert.equal((await at.choose(w.sam.id, scout, asked)).on.length, 3, 'again, as after a crash halfway');
-  assert.deepEqual([await on(scout), await on(writer)], [['books true', 'keyed true', 'weather true'], []]);
-  assert.deepEqual(await at.choose(w.sam.id, scout, { off: [await id(w.sam)] }), { on: [], off: ['keyed'], stopped: null });
-  assert.deepEqual(await on(scout), ['books true', 'weather true']);
-  // Somebody else's tool, somebody else's bot, a name that isn't offered.
-  for (const [bot, what] of [[scout, { on: [await id(w.kim)] }], [w.kim.bots.scout, { on: [await id(w.sam)] }], [scout, { add: ['linear'] }], [scout, { add: ['https://keyed.docs.dev/mcp'] }]]) {
-    const { stopped, ...rest } = await at.choose(w.sam.id, bot, what);
-    assert.ok(stopped);
-    assert.deepEqual(rest, { on: [], off: [] });
-  }
-  assert.deepEqual([await on(scout), await on(w.kim.bots.scout)], [['books true', 'weather true'], []]);
-  // Not open to them any more: off still works, on doesn't.
-  w.closed = true;
-  const half = await at.choose(w.sam.id, scout, { off: [(await w.db.query("SELECT id FROM connections WHERE name = 'books'")).rows[0].id], on: [await id(w.sam)] });
-  assert.equal(half.off.length, 1);
-  assert.match(half.stopped, /isn't open yet/);
-  assert.deepEqual(await on(scout), ['weather true']);
-  w.closed = false;
-  // Asked for in chat, nobody is sent to a sign-in and no key is asked for.
-  await assert.rejects(at.add(w.sam.id, NOTES, {}), refused('needs_page'));
-});
-
 test('what can be offered here follows the relay and the settings', () => {
   const everyday = offered('someone@archie.test');
   const names = (o) => toolsHere(o).ready.map((r) => r.name);
@@ -727,4 +689,13 @@ test('what can be offered here follows the relay and the settings', () => {
   const { counts } = toolsHere({ relay });
   assert.deepEqual([counts({ host: 'x.dev', approved: false }), counts({ host: 'x.dev', approved: true }), counts({ host: 'mcp.linear.app', approved: false })], [false, true, true]);
   assert.ok(toolsHere({}).counts({ host: 'x.dev', approved: false }));
+});
+
+test('the database knows the same tools without a key as this package: a new or changed one needs a migration (packages/db/src/bot-tools.js)', () => {
+  const ours = [...EVERYDAY.map((e) => ({ name: e.name, url: new URL(e.url).href, lookUp: true })), ...PRESETS.filter((p) => p.how === 'open').map((p) => ({ name: p.name, url: new URL(p.url).href, lookUp: false }))];
+  const by = (x, y) => x.name.localeCompare(y.name);
+  assert.deepEqual([...KEYLESS_TOOLS].sort(by), ours.sort(by));
+  assert.equal(MOST_TOOLS, MAX_TOOLS);
+  const ready = toolsHere({ relay: { url: 'https://archie.test/relay/v1' }, everyday: EVERYDAY }).ready;
+  assert.deepEqual(ready.map(({ name, url }) => ({ name, url })).sort(by), ours.map(({ name, url }) => ({ name, url })), 'and the form offers them at that very address');
 });

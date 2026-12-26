@@ -28,6 +28,9 @@ const invitedOnly = (m) => `archie is only for people who were invited, for now.
  * @param {import('@archie/core').Press[]} [o.presses]
  * @param {import('./forms/index.js').FormKind[]} [o.forms]
  */
+const NOT_OPEN = "Connecting your own tools isn't open yet.";
+const STALE = 'I can\'t use that form any more. Open it again.';
+
 /** The place a conversation is kept under: an own app's is its own, and each generation of it, so none shares a Claude session with the shared app or an older one. */
 const here = (m) => (m.via ? `${m.via}#${m.gen}` : m.workspaceId);
 
@@ -36,8 +39,8 @@ export function createRouter({ db, surfaces, origin, botsOn, allowed = () => fal
   const rows = async (sql, params) => (await db.query(sql, params)).rows;
   const link = (m, accountSettings = false) => createConnectLink(db, { origin, surface: m.surface, workspaceId: m.workspaceId, externalUserId: m.externalUserId, accountSettings });
   const bots = (userId) => rows('SELECT id, name, job, display_name, ready_at IS NOT NULL AS ready FROM bots WHERE user_id = $1 AND deleted_at IS NULL ORDER BY created_at, id', [userId]);
-  const userOf = async (m) => (await rows(`SELECT u.id, u.claude_signed_in, u.login_expired_at, u.sandbox_id, u.deleting_at FROM identities i JOIN users u ON u.id = i.user_id
-    WHERE i.surface = $1 AND i.workspace_id = $2 AND i.external_user_id = $3`, [m.surface, m.workspaceId, m.externalUserId]))[0] ?? null;
+  const userOf = async (m, q = db) => (await q.query(`SELECT u.id, u.claude_signed_in, u.login_expired_at, u.sandbox_id, u.deleting_at FROM identities i JOIN users u ON u.id = i.user_id
+    WHERE i.surface = $1 AND i.workspace_id = $2 AND i.external_user_id = $3`, [m.surface, m.workspaceId, m.externalUserId])).rows[0] ?? null;
   // What was decided about an event is written once, in the same statement as the run or chore it leads to. Until then a
   // repeated event is a new one; afterwards it starts nothing, whatever has changed since.
   const seen = async (m) => (await rows('SELECT answer FROM surface_events WHERE dedupe_key = $1', [m.dedupeKey]))[0] ?? null;
@@ -164,12 +167,13 @@ export function createRouter({ db, surfaces, origin, botsOn, allowed = () => fal
     const [, verb = '', args = ''] = /^(\S+)\s*([\s\S]*)$/.exec(text) ?? [];
     return { asked: commands.find((c) => c.name === verb || c.aliases?.includes(verb)), args };
   };
+  const tellOf = (m) => JSON.stringify({ surface: m.surface, workspaceId: m.workspaceId, externalUserId: m.externalUserId });
   /** Keeps what was decided, and the job it leads to, in one statement. True if this delivery decided. */
   const keep = async (m, userId, answer, chore) => (chore ? (await rows(
     `WITH active AS (SELECT id FROM users WHERE id = $3 AND deleting_at IS NULL FOR SHARE),
         event AS (INSERT INTO surface_events (dedupe_key, answer, user_id) SELECT $1, $2, id FROM active ON CONFLICT DO NOTHING RETURNING 1)
          INSERT INTO chores (user_id, kind, args, tell) SELECT $3, $4, $5::jsonb, $6::jsonb FROM event RETURNING 1`,
-    [m.dedupeKey, answer, userId, chore.kind, JSON.stringify(chore.args), JSON.stringify({ surface: m.surface, workspaceId: m.workspaceId, externalUserId: m.externalUserId })])).length > 0
+    [m.dedupeKey, answer, userId, chore.kind, JSON.stringify(chore.args), tellOf(m)])).length > 0
     : first(m, answer, userId));
   async function command(m) {
     // Also for one sent again: what it was answered then may not be for them any more.
@@ -177,7 +181,7 @@ export function createRouter({ db, surfaces, origin, botsOn, allowed = () => fal
     const no = asked?.availableWhenClosed ? (!await allowed(m) ? invitedOnly(m) : null) : await refusal(m);
     if (no) { await first(m, no); return { answer: no, refused: true }; }
     if (asked?.name === 'watch' && !await watchAllowed(m)) return { answer: "Watches aren't open yet." };
-    if (['connect', 'tools'].includes(asked?.name) && !await toolsAllowed(m)) return { answer: "Connecting your own tools isn't open yet." };
+    if (['connect', 'tools'].includes(asked?.name) && !await toolsAllowed(m)) return { answer: NOT_OPEN };
     const user = await userOf(m);
     if (user?.deleting_at) return { answer: DELETING };
     const { answer, chore, secret, form } = await seen(m) ? {} : await decide(m, user, asked, args);
@@ -200,19 +204,38 @@ export function createRouter({ db, surfaces, origin, botsOn, allowed = () => fal
     return asked.run({ user, args, bots: await bots(user.id), db, requestId: m.dedupeKey, origin, connect: (accountSettings) => link(m, accountSettings), canOpen: canOpen(m), tools });
   }
 
+  /**
+   * What a form changes here, whole or not at all: whoever sent it may still do that when it is saved (taking them off a list waits for this, or this for
+   * that), and the delivery is kept with it, so one that comes again never saves over what was changed since. null: another delivery of it was first.
+   */
+  async function saved(m, userId, asked, save) {
+    const again = new Error('delivered before');
+    return db.transaction(async (tx) => {
+      if (!await allowed(m, tx)) return { answer: invitedOnly(m), refused: true };
+      if (asked.connects && !await toolsAllowed(m, tx)) return { answer: NOT_OPEN };
+      if ((await userOf(m, tx))?.id !== userId) return { answer: STALE };
+      const { answer, chore } = await save(tx);
+      const { rows: [kept] } = await tx.query('INSERT INTO surface_events (dedupe_key, answer, user_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING RETURNING 1', [m.dedupeKey, answer, userId]);
+      if (!kept) throw again; // and what it saved is undone
+      if (chore) await tx.query('INSERT INTO chores (user_id, kind, args, tell) VALUES ($1, $2, $3::jsonb, $4::jsonb)', [userId, chore.kind, JSON.stringify(chore.args), tellOf(m)]);
+      return { answer };
+    }).catch((err) => { if (err === again) return null; throw err; });
+  }
+
   /** A form somebody filled in and sent. Who they are and whose bot it is, is looked up again: what comes with it is only words. */
   async function form(m) {
     const no = await refusal(m);
     if (no) return { answer: no, refused: true };
     const asked = forms.find((f) => f.handles(m.form));
     const user = asked ? await userOf(m) : null;
-    if (!user) return { answer: 'I can\'t use that form any more. Open it again.' };
+    if (!user) return { answer: STALE };
     if (user.deleting_at) return { answer: DELETING };
-    if (asked.connects && !await toolsAllowed(m)) return { answer: "Connecting your own tools isn't open yet." };
+    if (asked.connects && !await toolsAllowed(m)) return { answer: NOT_OPEN };
     const before = await seen(m);
     if (before) return { answer: before.answer };
-    const { answer, errors, chore } = await asked.submit({ user, id: m.form, values: m.values, bots: await bots(user.id), db, tools });
+    const { answer, errors, chore, save } = await asked.submit({ user, id: m.form, values: m.values, bots: await bots(user.id), db, tools });
     if (errors) return { answer, errors }; // not kept: it can be put right and sent again
+    if (save) return await saved(m, user.id, asked, save) ?? { answer: (await seen(m))?.answer ?? DELETING };
     if (await keep(m, user.id, answer, chore)) return { answer };
     return { answer: (await seen(m))?.answer ?? DELETING };
   }
