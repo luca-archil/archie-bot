@@ -232,6 +232,9 @@ test('release settings: the tool relay is said in every file, off, clean or on, 
   for (const separate of [true, false]) {
     for (const name of ['web', 'worker']) assert.equal(forApp(name, { ARCHIE_RELAY: 'on' }, [], separate).ARCHIE_RELAY, 'on');
     assert.equal('ARCHIE_RELAY' in forApp('gateway', { ARCHIE_RELAY: 'on' }, [], separate), false);
+    // It gets one word for its form with a bot's tools, from the launcher only, and never the contact in it.
+    const word = (env) => forApp('gateway', { ARCHIE_TOOLS_HERE: 'from-outside', ...env }, [], separate).ARCHIE_TOOLS_HERE;
+    assert.deepEqual([{}, { ARCHIE_RELAY: 'off' }, { ARCHIE_RELAY: 'clean' }, { ARCHIE_RELAY: 'on' }, { ARCHIE_RELAY: 'on', ARCHIE_CONTACT: 'ops@archie.example' }].map(word), [undefined, undefined, 'clean', 'on', 'everyday']);
   }
 });
 

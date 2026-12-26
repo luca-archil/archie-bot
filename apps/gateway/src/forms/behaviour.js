@@ -71,10 +71,10 @@ export default {
     if (to.channels === 'off') changes.push(changes.shift()); // after the two that need it
     return { save: async (tx) => {
       const { rows: [{ came }] } = await tx.query('SELECT bot_switches_set($1, $2, $3) AS came', [user.id, botId, JSON.stringify(changes)]);
-      if (came === 'gone') return 'That bot isn\'t there any more. Nothing was changed.';
-      if (came !== 'done') return `Something was changed somewhere else since you opened the form, so I changed nothing. Open it again with /archie behaviour ${bot.name}.`;
+      if (came === 'gone') return { answer: 'That bot isn\'t there any more. Nothing was changed.' };
+      if (came !== 'done') return { answer: `Something was changed somewhere else since you opened the form, so I changed nothing. Open it again with /archie behaviour ${bot.name}.` };
       const needs = changed.filter((f) => was[f.id] === 'off' && f.needs?.[app]).map((f) => f.needs[app]);
-      return [`Saved for ${bot.name}${APPS[app] ? ` in ${APPS[app]}` : ''}:`, ...changed.map((f) => `• ${f.label}: ${labelOf(f, to[f.id])}`), ...needs].join('\n');
+      return { answer: [`Saved for ${bot.name}${APPS[app] ? ` in ${APPS[app]}` : ''}:`, ...changed.map((f) => `• ${f.label}: ${labelOf(f, to[f.id])}`), ...needs].join('\n') };
     } };
   },
 };

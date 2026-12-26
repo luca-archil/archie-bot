@@ -3,12 +3,11 @@
 import { randomUUID } from 'node:crypto';
 import { notInAddress, toolKey, toolName, ToolError, toolUrl } from './address.js';
 import { EVERYDAY, lookUpAt, lookUpHost, lookUpOf } from './everyday.js';
-import { limitOf } from './limits.js';
 import { PRESETS } from './presets.js';
+import { FROM_THE_START, MAX_TOOLS, toolsHere } from './ready.js';
 import { safeFetch } from './safe-fetch.js';
 import { createSignIn } from './sign-in.js';
 
-export const MAX_TOOLS = 8;
 const PENDING_MS = 10 * 60_000;
 // A run lasts up to 10 minutes; its token should outlive it.
 const FRESH_MS = 15 * 60_000;
@@ -29,8 +28,7 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
   const pending = new Map(); // state -> a sign-in under way. Lost on a restart: they start again.
 
   const lookUpUrls = EVERYDAY.map((e) => e.url); // these don't count towards MAX_TOOLS, also one that isn't offered any more
-  /** Held to a list of calls, or answered by archie itself, and no relay here to do that: it can't be connected, and no bot gets it. */
-  const offHere = (host) => (!relay?.url && !!limitOf(host)) || (lookUpHost(host) && !(relay?.url && everyday.some((e) => new URL(e.url).hostname === host)));
+  const { offHere } = toolsHere({ relay, everyday });
 
   /** A card shows the owner the whole address, and doesn't ask with one that has more to it (relay/approvals.js): such a tool isn't connected, turned on or contacted. */
   const unshown = (url) => !!relay?.url && !!new URL(url).search;
@@ -41,7 +39,7 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
    * Any other, from before every tool went through it or from a time without it, is off there until the owner turns it on again.
    * These three went through it from the start, and stay as they were. $2: is there a relay. The rows: bc and c.
    */
-  const YES = "(NOT $2 OR bc.with_approval OR c.host IN ('mcp.linear.app', 'api.githubcopilot.com', 'mcp.notion.com'))";
+  const YES = `(NOT $2 OR bc.with_approval OR c.host IN (${FROM_THE_START.map((h) => `'${h}'`).join(', ')}))`;
 
   function needVault() { if (!vault) throw new ToolError('not_configured', "Tools can't be connected here yet."); }
   async function tool(userId, name) {
@@ -241,6 +239,9 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
         UPDATE connections SET taken_off_at = clock_timestamp() WHERE id = $3 AND user_id = $1`, [userId, bot.id, t.id]);
       await apply(userId); // also if it was off already: the last try may have stopped here
     },
+
+    /** What was turned off is taken out of their sandbox now, as after allow(…, false). For the form in chat, which saves by itself (bot_tools_set). Safe to repeat. */
+    catchUp: (userId) => apply(userId),
 
     /** Its key is gone from the vault at once. The row goes when that worked and the sandbox is known to be without it (settled). */
     async remove(userId, name) {

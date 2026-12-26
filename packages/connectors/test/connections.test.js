@@ -1,9 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { connect, migrateUp } from '@archie/db';
+import { connect, KEYLESS_TOOLS, migrateUp, MOST_TOOLS } from '@archie/db';
 import { openTestDb } from '../../db/test/helpers.js';
-import { createConnections, EVERYDAY, offered, PRESETS } from '../src/index.js';
-import { MAX_TOOLS } from '../src/connections.js';
+import { createConnections, EVERYDAY, MAX_TOOLS, offered, PRESETS, toolsHere } from '../src/index.js';
 import { fakeTool } from './fake-tool.js';
 
 const back = { redirectUri: 'https://archie.test/tools/back' };
@@ -677,4 +676,26 @@ test('a tool somebody connected at a service\'s own address stays theirs: it nev
   const tv = EVERYDAY.find((e) => e.name === 'tv');
   await w.db.query("INSERT INTO connections (user_id, provider, name, url, host, auth, secret_ref, status) VALUES ($1, 'mcp:tv', 'tv', $2, $3, 'key', 'x', 'active')", [w.sam.id, tv.url, new URL(tv.url).hostname]);
   await assert.rejects(c.add(w.sam.id, { name: 'tv', url: tv.url }, back), refused('name_taken'), 'also not one with a key at that very address');
+});
+
+test('what can be offered here follows the relay and the settings', () => {
+  const everyday = offered('someone@archie.test');
+  const names = (o) => toolsHere(o).ready.map((r) => r.name);
+  const relay = { url: 'https://archie.test/relay/v1' };
+  assert.ok(names({ relay, everyday }).includes('weather') && toolsHere({ relay, everyday }).relay);
+  assert.ok(!names({ relay, everyday: offered(null) }).includes('weather'));
+  assert.ok(!names({ everyday }).some((n) => everyday.some((e) => e.name === n)), 'look-ups are answered by the relay');
+  assert.deepEqual([toolsHere({ relay: { url: null } }).off, toolsHere({}).off], [true, false]);
+  const { counts } = toolsHere({ relay });
+  assert.deepEqual([counts({ host: 'x.dev', approved: false }), counts({ host: 'x.dev', approved: true }), counts({ host: 'mcp.linear.app', approved: false })], [false, true, true]);
+  assert.ok(toolsHere({}).counts({ host: 'x.dev', approved: false }));
+});
+
+test('the database knows the same tools without a key as this package: a new or changed one needs a migration (packages/db/src/bot-tools.js)', () => {
+  const ours = [...EVERYDAY.map((e) => ({ name: e.name, url: new URL(e.url).href, lookUp: true })), ...PRESETS.filter((p) => p.how === 'open').map((p) => ({ name: p.name, url: new URL(p.url).href, lookUp: false }))];
+  const by = (x, y) => x.name.localeCompare(y.name);
+  assert.deepEqual([...KEYLESS_TOOLS].sort(by), ours.sort(by));
+  assert.equal(MOST_TOOLS, MAX_TOOLS);
+  const ready = toolsHere({ relay: { url: 'https://archie.test/relay/v1' }, everyday: EVERYDAY }).ready;
+  assert.deepEqual(ready.map(({ name, url }) => ({ name, url })).sort(by), ours.map(({ name, url }) => ({ name, url })), 'and the form offers them at that very address');
 });

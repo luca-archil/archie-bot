@@ -14,6 +14,7 @@
 // The id and the values come from outside: whoever sends them is looked up again, and the bot must be theirs.
 import behaviour from './behaviour.js';
 import settings from './settings.js';
+import tools from './tools.js';
 
 /**
  * @typedef {object} Field
@@ -22,21 +23,25 @@ import settings from './settings.js';
  * @property {string} [hint]  at most 100
  * @property {string} value   what it says now
  * @property {number} [max]   the most characters it takes
- * @property {{ id: string, label: string }[]} [options]   one of these is picked instead of something typed: value is its id. At most 25, a label at most 75 characters
+ * @property {{ id: string, label: string, hint?: string }[]} [options]   one of these is picked instead of something typed: value is its id. At most 25, a label and a hint at most 75 characters
+ * @property {boolean} [several]  with options: any number of them, also none. value then, and what is sent: their ids, with a space between
  * @property {boolean} [lines]    may have several lines
  * @property {boolean} [required]
  *
  * @typedef {object} Form
  * @property {string} id      at most 100 characters: what was opened, to be looked up when it is sent
  * @property {string} title
- * @property {Field[]} fields   one to five
+ * @property {Field[]} fields   one to five; three with a note and a link
+ * @property {string} [note]    said below them. Ours, not somebody's words: it may be shown with markup
+ * @property {{ label: string, url: string }} [link]   to the private page, for what isn't given in a chat
  *
  * @typedef {object} FormKind
  * @property {(id: string) => boolean} handles
- * @property {(o: { user: { id: string }, id: string, values: Record<string, string>, bots: object[], db: object }) =>
- *   Promise<{ answer?: string, errors?: Record<string, string>, chore?: { kind: string, args: object }, save?: (tx: object) => Promise<string> }>} submit
- *   save: for what the gateway changes itself. It gets the transaction that also asks whether they may and keeps the delivery, and gives the answer.
+ * @property {boolean} [connects]   only for those who may connect their own tools
+ * @property {(o: { user: { id: string }, id: string, values: Record<string, string>, bots: object[], db: object, tools?: object|null }) =>
+ *   Promise<{ answer?: string, errors?: Record<string, string>, chore?: { kind: string, args: object }, save?: (tx: object) => Promise<{ answer: string, chore?: object }> }>} submit
+ *   save: for what the gateway changes itself. It gets the transaction that also asks whether they may and keeps the delivery.
  */
 
 /** @type {FormKind[]} */
-export const FORMS = [settings, behaviour];
+export const FORMS = [settings, behaviour, tools];

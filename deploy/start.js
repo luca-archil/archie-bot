@@ -38,6 +38,8 @@ const STOP_MS = 27_000; // the worker takes up to 25 s to finish what it is doin
  * two Slack and one Discord secret it uses to check and answer requests, and the Discord vault (key and file, read only).
  * It never gets the connector vault, the backup, the Anthropic key, the Slack or Discord client secrets, or the Archil key:
  * it only needs to know that a key is set (to say "not open yet"), so it is given a stand-in word, not the key.
+ * The same for the outside tools: the form with a bot's tools shows what can be offered here, so it is given one word for that
+ * (ARCHIE_TOOLS_HERE: clean, on or everyday), not the relay's setting and not the contact.
  * The worker and the web process use most of the environment and keep all of it.
  */
 export const GATEWAY_ENV = [
@@ -66,6 +68,8 @@ export const forApp = (name, all, more = [], separate = false) => {
   // With separate users the gateway does not get the Discord vault's key or place: it reads web's copy.
   const own = Object.fromEntries(Object.entries(env).filter(([k, v]) => (GATEWAY_ENV.includes(k) || more.includes(k)) && !SLACK_PROGRAM.test(k) && v !== undefined && !(separate && (k === 'ARCHIE_DISCORD_KEY' || k === 'ARCHIE_DISCORD_FILE'))));
   if (env.ARCHIL_API_KEY) own.ARCHIL_API_KEY = 'set-in-the-launcher'; // only its being set is looked at
+  if (env.ARCHIE_RELAY === 'clean') own.ARCHIE_TOOLS_HERE = 'clean';
+  if (env.ARCHIE_RELAY === 'on') own.ARCHIE_TOOLS_HERE = env.ARCHIE_CONTACT ? 'everyday' : 'on';
   return own;
 };
 
