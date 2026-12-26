@@ -2,7 +2,7 @@
 // read nor write these columns: it has these two routines, for one person's own bot. Migration 0051 is built from this text, and a test keeps them equal.
 export const BOT_SWITCHES_ROUTINES = Object.freeze(['bot_switches(uuid, uuid)', 'bot_switches_set(uuid, uuid, jsonb)']);
 
-const of = (app, more = '') => `'${app}', (SELECT jsonb_build_object('gen', a.version, ${more}
+const of = (app, more = '') => `'${app}', (SELECT jsonb_build_object('gen', a.version,${more}
       'guests', CASE WHEN a.guests THEN a.guests_level ELSE 'off' END, 'joins', CASE WHEN a.joins THEN a.joins_level ELSE 'off' END)
       FROM bot_${app}_apps a WHERE a.bot_id = b.id AND a.user_id = b.user_id AND a.status <> 'disabled')`;
 /** One that has a level: off, or on with that level. A level it has already on isn't turned on again. */
@@ -15,7 +15,7 @@ export const botSwitchesSql = () => `-- What a bot's switches are set to, for th
 CREATE FUNCTION bot_switches(p_user uuid, p_bot uuid) RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER AS $f$
   SELECT jsonb_build_object(
     'read_channels', CASE WHEN b.read_channels THEN 'on' ELSE 'off' END, 'web_search', CASE WHEN 'web_search' = ANY (b.guest_tools) THEN 'on' ELSE 'off' END,
-    ${of('slack', "'channels', CASE WHEN a.channels THEN 'on' ELSE 'off' END,")},
+    ${of('slack', " 'channels', CASE WHEN a.channels THEN 'on' ELSE 'off' END,")},
     ${of('discord')})
   FROM bots b JOIN users u ON u.id = b.user_id AND u.deleting_at IS NULL
   WHERE b.id = p_bot AND b.user_id = p_user AND b.deleted_at IS NULL AND b.ready_at IS NOT NULL;

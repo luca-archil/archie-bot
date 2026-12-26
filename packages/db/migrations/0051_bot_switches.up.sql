@@ -6,7 +6,7 @@ CREATE FUNCTION bot_switches(p_user uuid, p_bot uuid) RETURNS jsonb LANGUAGE sql
     'slack', (SELECT jsonb_build_object('gen', a.version, 'channels', CASE WHEN a.channels THEN 'on' ELSE 'off' END,
       'guests', CASE WHEN a.guests THEN a.guests_level ELSE 'off' END, 'joins', CASE WHEN a.joins THEN a.joins_level ELSE 'off' END)
       FROM bot_slack_apps a WHERE a.bot_id = b.id AND a.user_id = b.user_id AND a.status <> 'disabled'),
-    'discord', (SELECT jsonb_build_object('gen', a.version, 
+    'discord', (SELECT jsonb_build_object('gen', a.version,
       'guests', CASE WHEN a.guests THEN a.guests_level ELSE 'off' END, 'joins', CASE WHEN a.joins THEN a.joins_level ELSE 'off' END)
       FROM bot_discord_apps a WHERE a.bot_id = b.id AND a.user_id = b.user_id AND a.status <> 'disabled'))
   FROM bots b JOIN users u ON u.id = b.user_id AND u.deleting_at IS NULL

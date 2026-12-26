@@ -34,7 +34,8 @@ import settings from './settings.js';
  * @typedef {object} FormKind
  * @property {(id: string) => boolean} handles
  * @property {(o: { user: { id: string }, id: string, values: Record<string, string>, bots: object[], db: object }) =>
- *   Promise<{ answer: string, errors?: Record<string, string>, chore?: { kind: string, args: object } }>} submit
+ *   Promise<{ answer?: string, errors?: Record<string, string>, chore?: { kind: string, args: object }, save?: (tx: object) => Promise<string> }>} submit
+ *   save: for what the gateway changes itself. It gets the transaction that also asks whether they may and keeps the delivery, and gives the answer.
  */
 
 /** @type {FormKind[]} */

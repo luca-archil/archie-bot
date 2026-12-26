@@ -199,6 +199,21 @@ export function createRouter({ db, surfaces, origin, botsOn, allowed = () => fal
     return asked.run({ user, args, bots: await bots(user.id), db, requestId: m.dedupeKey, origin, connect: (accountSettings) => link(m, accountSettings), canOpen: canOpen(m), surface: m.surface });
   }
 
+  /**
+   * What a form changes here, whole or not at all: whoever sent it may still use archie when it is saved (taking them off the list waits for this, or this for
+   * that), and the delivery is kept with it, so one that comes again never saves over what was changed since. null: another delivery of it was first.
+   */
+  async function saved(m, userId, save) {
+    const again = new Error('delivered before');
+    return db.transaction(async (tx) => {
+      if (!await allowed(m, tx)) return { answer: invitedOnly(m), refused: true };
+      const answer = await save(tx);
+      const { rows: [kept] } = await tx.query('INSERT INTO surface_events (dedupe_key, answer, user_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING RETURNING 1', [m.dedupeKey, answer, userId]);
+      if (!kept) throw again; // and what it saved is undone
+      return { answer };
+    }).catch((err) => { if (err === again) return null; throw err; });
+  }
+
   /** A form somebody filled in and sent. Who they are and whose bot it is, is looked up again: what comes with it is only words. */
   async function form(m) {
     const no = await refusal(m);
@@ -209,8 +224,9 @@ export function createRouter({ db, surfaces, origin, botsOn, allowed = () => fal
     if (user.deleting_at) return { answer: DELETING };
     const before = await seen(m);
     if (before) return { answer: before.answer };
-    const { answer, errors, chore } = await asked.submit({ user, id: m.form, values: m.values, bots: await bots(user.id), db });
+    const { answer, errors, chore, save } = await asked.submit({ user, id: m.form, values: m.values, bots: await bots(user.id), db });
     if (errors) return { answer, errors }; // not kept: it can be put right and sent again
+    if (save) return await saved(m, user.id, save) ?? { answer: (await seen(m))?.answer ?? DELETING };
     if (await keep(m, user.id, answer, chore)) return { answer };
     return { answer: (await seen(m))?.answer ?? DELETING };
   }

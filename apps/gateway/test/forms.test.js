@@ -182,6 +182,47 @@ test('Discord: the switches of a bot open in a form and are saved at once', asyn
   assert.deepEqual(await chores(user), []);
 });
 
+test('switches are saved with the delivery and the last look at who may, or not at all', async (t) => {
+  const gw = asService(db, 'gateway');
+  let before = null; // runs in the saving transaction, just before the delivery is kept
+  const watched = { ...gw, transaction: (fn) => gw.transaction((tx) => fn({ query: async (sql, args) => { if (before && /INSERT INTO surface_events/.test(sql)) await before(tx, args); return tx.query(sql, args); } })) };
+  let removed = false;
+  const asked = [];
+  const w = await start(t, { db: watched, allowed: (m, tx) => { asked.push(!!tx); return !(tx && removed); } });
+  const who = id();
+  const user = await person('discord', who);
+  const now = await apps(user, 'discord');
+  const { data } = await w.toDiscord(w.discord.command(who, 'behaviour'));
+  const kept = async () => (await db.query('SELECT answer FROM surface_events WHERE user_id = $1', [user])).rows.length;
+  const deliver = async (r) => { await w.toDiscord(r); await until(() => w.discord.answerTo(r)); return w.discord.answerTo(r); };
+  const events = await kept();
+  // Taken off the list after the first look, while the save waited.
+  removed = true;
+  assert.match(await deliver(w.discord.submit(who, data, { web_search: 'on' })), /only for people who were invited/);
+  assert.ok(asked.includes(true), 'asked in the transaction that saves');
+  assert.deepEqual([(await now()).web_search, await kept()], ['off', events]);
+  removed = false;
+  // Stopped between the change and keeping the delivery: neither is there, and the next try does both.
+  before = async () => { throw new Error('stopped'); };
+  const r = w.discord.submit(who, data, { web_search: 'on' });
+  await deliver(r);
+  assert.deepEqual([(await now()).web_search, await kept()], ['off', events]);
+  before = null;
+  const again = { ...r };
+  await w.toDiscord(again);
+  await until(async () => (await now()).web_search === 'on');
+  assert.equal(await kept(), events + 1);
+  // Turned off on the page, and the same delivery comes once more: it stays off.
+  await db.query("UPDATE bots SET guest_tools = '{}' WHERE user_id = $1", [user]);
+  await w.toDiscord(again);
+  await new Promise((done) => { setTimeout(done, 100); });
+  assert.deepEqual([(await now()).web_search, await kept()], ['off', events + 1]);
+  // Two deliveries at once: the one that is second to be kept saves nothing.
+  before = (tx, [key, , owner]) => tx.query('INSERT INTO surface_events (dedupe_key, answer, user_id) VALUES ($1, $2, $3)', [key, 'the first one', owner]);
+  await deliver(w.discord.submit(who, data, { web_search: 'on' }));
+  assert.equal((await now()).web_search, 'off');
+});
+
 test('Slack: others and joining in take channels with them, and go off with them', async (t) => {
   const w = await start(t);
   const who = `U${id()}`;
