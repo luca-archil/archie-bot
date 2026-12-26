@@ -98,6 +98,11 @@ Or change them all at once: `/archie settings <bot>` opens a form in Slack or Di
 **Save** (Slack) or **Submit** (Discord). Only you see it, and only your own bots open. With one bot you can leave out its name. In Slack a text over 3,000
 characters doesn't fit in the form: use `/archie edit` for that one.
 
+`/archie behaviour <bot>` opens a second form, with what the bot may do: whether others can talk to it and how much, whether it joins in on its own and how much,
+whether it reads other channels when asked, and whether it searches the web for others. In Slack also whether it answers in channels. It shows the bot's own app in
+the service you are in; add `slack` or `discord` at the end for the other one. A change counts as soon as you send the form, and the answer says if the app still
+needs something in its own settings. In Slack, letting others in or letting it join in also turns its channels on, and turning channels off turns those two off.
+
 `/archie tools <bot>` opens a form with the tools it can use: the ones you connected, and ones that need no key, like weather, Wikipedia or books. Pick
 the ones it may use and take away the ones it may not. It's saved when you send the form. A tool that takes a key or a sign-in is connected on your
 private page: the form has a link to it, and nothing secret is ever asked for in a chat.

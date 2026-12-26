@@ -201,7 +201,7 @@ export function createRouter({ db, surfaces, origin, botsOn, allowed = () => fal
   async function decide(m, user, asked, args) {
     if (!asked) return { answer: help };
     if (!user || (!user.sandbox_id && asked.needsMachine !== false)) return { ...await linkAnswer(m), secret: true };
-    return asked.run({ user, args, bots: await bots(user.id), db, requestId: m.dedupeKey, origin, connect: (accountSettings) => link(m, accountSettings), canOpen: canOpen(m), tools });
+    return asked.run({ user, args, bots: await bots(user.id), db, requestId: m.dedupeKey, origin, connect: (accountSettings) => link(m, accountSettings), canOpen: canOpen(m), surface: m.surface, tools });
   }
 
   /**

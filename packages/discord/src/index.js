@@ -495,7 +495,7 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
         options: f.options.map((o) => ({ label: o.label, value: o.id, ...(o.hint ? { description: o.hint } : {}), default: f.value.split(' ').includes(o.id) })) });
       return { type: 9, data: { custom_id: form, title: title.slice(0, 45), components: [...fields.map((f) => ({
         type: 18, label: f.label, ...(f.hint ? { description: f.hint } : {}),
-        component: f.several ? several(f) : { type: 4, custom_id: f.id, style: f.lines ? 2 : 1, required: Boolean(f.required), max_length: Math.min(f.max, 4000), ...(f.value ? { value: f.value } : {}) },
+        component: f.several ? several(f) : f.options ? { type: 3, custom_id: f.id, required: true, options: f.options.map((o) => ({ label: o.label, value: o.id, default: o.id === f.value })) } : { type: 4, custom_id: f.id, style: f.lines ? 2 : 1, required: Boolean(f.required), max_length: Math.min(f.max, 4000), ...(f.value ? { value: f.value } : {}) },
       })), ...(note ? [{ type: 10, content: note }] : []), ...(link ? [{ type: 10, content: `[${link.label}](${link.url})` }] : [])] } }; // a form there has no buttons of its own
     },
     defer: (incoming) => (incoming.kind === 'press' ? { type: 6 } : { type: 5, data: { flags: ONLY_THEM } }),

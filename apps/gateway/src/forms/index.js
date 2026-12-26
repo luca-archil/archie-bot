@@ -7,11 +7,12 @@
 //   surface.opens(incoming) -> boolean             can a form be opened in answer to this very command? Asked before anything else is done.
 //   surface.open(incoming, form) -> Promise<body>  opens it. body is what the service's request is answered with. There are three seconds, from the command on.
 //
-// What a person sends comes back from receive() as an Incoming of kind 'form' with form (the id below) and values (field id -> text). Its
+// What a person sends comes back from receive() as an Incoming of kind 'form' with form (the id below) and values (field id -> text, or the id of what was picked). Its
 // answer is given like a command's, and answer() gets as a third argument what is wrong with which field, for a service that can show that
 // in the form. A field the service couldn't show, or that a person left alone, may be missing from values: it is not changed.
 //
 // The id and the values come from outside: whoever sends them is looked up again, and the bot must be theirs.
+import behaviour from './behaviour.js';
 import settings from './settings.js';
 import tools from './tools.js';
 
@@ -22,8 +23,8 @@ import tools from './tools.js';
  * @property {string} [hint]  at most 100
  * @property {string} value   what it says now
  * @property {number} [max]   the most characters it takes
- * @property {{ id: string, label: string, hint?: string }[]} [options]   these are picked from instead of something typed. At most 25, a label and a hint at most 75 characters
- * @property {boolean} [several]  with options: any number of them, also none. value, and what is sent: their ids, with a space between
+ * @property {{ id: string, label: string, hint?: string }[]} [options]   one of these is picked instead of something typed: value is its id. At most 25, a label and a hint at most 75 characters
+ * @property {boolean} [several]  with options: any number of them, also none. value then, and what is sent: their ids, with a space between
  * @property {boolean} [lines]    may have several lines
  * @property {boolean} [required]
  *
@@ -43,4 +44,4 @@ import tools from './tools.js';
  */
 
 /** @type {FormKind[]} */
-export const FORMS = [settings, tools];
+export const FORMS = [settings, behaviour, tools];

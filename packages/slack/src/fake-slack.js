@@ -70,6 +70,7 @@ export function createFakeSlack({ scopes = ['channels:history', 'chat:write', 'c
     submit: (user, view, values = {}, more) => sign(new URLSearchParams({ payload: JSON.stringify({ type: 'view_submission', api_app_id: appId, team: { id: teamId }, user: { id: user, team_id: teamId },
       view: { id: view.id, callback_id: view.callback_id, blocks: view.blocks, state: { values: Object.fromEntries(view.blocks.filter((b) => b.type === 'input').map((b) => [b.block_id, { text: b.element.type === 'multi_static_select'
         ? { type: 'multi_static_select', selected_options: values[b.block_id]?.split(' ').filter(Boolean).map((value) => ({ value })) ?? b.element.initial_options ?? [] }
+        : b.element.type === 'static_select' ? { type: 'static_select', selected_option: { value: values[b.block_id] ?? b.element.initial_option.value } }
         : { type: 'plain_text_input', value: (values[b.block_id] ?? b.element.initial_value) || null } }])) } }, ...more }) }).toString(), 'application/x-www-form-urlencoded'),
     /** `channel`: where it was typed; archie's direct message with them unless said. */
     command: (user, text, channel = `D${user}`) => (known(user), sign(new URLSearchParams({ api_app_id: appId, team_id: teamId, command: '/archie', user_id: user, channel_id: channel, text, trigger_id: slack.trigger() }).toString(), 'application/x-www-form-urlencoded')),

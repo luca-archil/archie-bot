@@ -8,7 +8,7 @@ test('0048 counts nothing that is on already as a yes given at the relay, and ta
   const db = await openTestDb();
   try {
     await migrateUp(db);
-    await migrateDown(db, { steps: 3 });
+    await migrateDown(db, { steps: 4 });
     const { rows: [user] } = await db.query('INSERT INTO users DEFAULT VALUES RETURNING id');
     const bots = [];
     for (const name of ['scout', 'writer']) bots.push((await db.query("INSERT INTO bots (user_id, name, job) VALUES ($1, $2, 'x') RETURNING id", [user.id, name])).rows[0].id);
@@ -22,7 +22,7 @@ test('0048 counts nothing that is on already as a yes given at the relay, and ta
     await migrateUp(db);
     assert.deepEqual((await db.query('SELECT with_approval, count(*)::int AS n FROM bot_connections GROUP BY 1')).rows, [{ with_approval: false, n: 10 }]);
     assert.deepEqual(await on(), before);
-    await migrateDown(db, { steps: 3 });
+    await migrateDown(db, { steps: 4 });
     assert.deepEqual(await on(), before);
   } finally { await db.close(); }
 });
