@@ -392,6 +392,24 @@ test('an account is not marked for deletion while a key is being put on record',
   assert.equal(marked, true);
 });
 
+test('a tool that is removed at the very moment it is connected again from the chat stays gone', { skip: !process.env.TEST_DATABASE_URL && 'needs two connections' }, async (t) => {
+  const w = await setup(t);
+  await w.c.add(w.sam.id, KEYED, back);
+  const { rows: [{ mark }] } = await w.db.query("UPDATE connections SET status = 'error' WHERE user_id = $1 RETURNING id::text || '.' || conn_gen AS mark", [w.sam.id]);
+  const other = await connect(process.env.TEST_DATABASE_URL);
+  t.after(() => other.close());
+  await other.exec(`SET search_path TO ${w.db.schema}; BEGIN`);
+  await other.query('DELETE FROM connections WHERE user_id = $1', [w.sam.id]);
+  let done = false;
+  const saving = assert.rejects(w.c.add(w.sam.id, { ...KEYED, key: 'a-newer-key', bot: w.sam.bots.scout, was: mark }, back), refused('changed')).finally(() => { done = true; });
+  await new Promise((r) => { setTimeout(r, 300); });
+  const waited = !done;
+  await other.exec('COMMIT');
+  await saving;
+  assert.ok(waited, 'it was in the middle of saving');
+  assert.deepEqual(await w.c.list(w.sam.id), []);
+});
+
 test('taking a tool from a bot again tries the sandbox again', async (t) => {
   const w = await setup(t);
   await w.c.add(w.sam.id, KEYED, back);

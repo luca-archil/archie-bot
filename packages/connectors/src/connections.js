@@ -96,14 +96,18 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
     try {
       ({ rows: [row] } = await db.transaction(async (tx) => {
         await may(tx);
-        return tx.query(`WITH c AS (INSERT INTO connections (user_id, provider, name, url, host, auth, secret_ref, status, expires_at)
+        const fits = 'connections.url = $3 AND ($3 <> ALL($8::text[]) OR connections.auth = $5)';
+        // One picked in the chat to connect again (was) is only ever updated: if it is removed at this very moment, it doesn't come back.
+        return tx.query(`WITH c AS (${was ? `UPDATE connections SET auth = $5, secret_ref = $6, status = 'error', expires_at = $7
+          FROM (SELECT id AS owner FROM users WHERE id = $1 AND deleting_at IS NULL FOR SHARE) u
+          WHERE connections.user_id = u.owner AND connections.provider = 'mcp:' || $2 AND connections.host = $4 AND connections.status = 'error' AND ${fits} AND ${MARK('connections')} = $9
+          RETURNING connections.id, connections.user_id, connections.secret_ref`
+    : `INSERT INTO connections (user_id, provider, name, url, host, auth, secret_ref, status, expires_at)
         SELECT id, 'mcp:' || $2, $2, $3, $4, $5, $6, 'error', $7 FROM users WHERE id = $1 AND deleting_at IS NULL
           AND ($3 = ANY($8::text[]) OR (SELECT count(*) FROM connections WHERE user_id = $1 AND provider LIKE 'mcp:%' AND provider <> 'mcp:' || $2 AND url <> ALL($8::text[])) < ${MAX_TOOLS})
-          AND ($9::text IS NULL OR $9 = '' OR EXISTS (SELECT 1 FROM connections w WHERE w.user_id = $1 AND w.provider = 'mcp:' || $2 AND ${MARK('w')} = $9))
         FOR SHARE OF users
         ON CONFLICT (user_id, provider) DO UPDATE SET auth = EXCLUDED.auth, secret_ref = EXCLUDED.secret_ref, status = 'error', expires_at = EXCLUDED.expires_at
-          WHERE connections.url = EXCLUDED.url AND connections.status <> 'revoked' AND ($3 <> ALL($8::text[]) OR connections.auth = EXCLUDED.auth)
-            AND ($9::text IS NULL OR ${MARK('connections')} = $9) RETURNING id, user_id, secret_ref),
+          WHERE $9::text IS NULL AND ${fits} AND connections.status <> 'revoked' RETURNING id, user_id, secret_ref`}),
         s AS (INSERT INTO connection_secrets (ref, user_id) SELECT secret_ref, user_id FROM c WHERE secret_ref IS NOT NULL)
         SELECT id FROM c`, [userId, name, url.href, url.hostname, auth, ref, expiresAt, lookUpUrls, was]);
       }));
