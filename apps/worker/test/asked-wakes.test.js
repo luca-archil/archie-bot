@@ -560,6 +560,20 @@ test('a correction can only add a rule, and only in a direct message, whatever t
   assert.equal(await proposed(), outright.length);
 });
 
+test('a correction can teach a new answer, but not put another in the place of one taught before', async () => {
+  const w = await world();
+  const teach = (...pairs) => ({ do: pairs.map(([asked, answer]) => ({ setting: 'instructions', app: null, example: { asked, answer } })), list: false, settings: false, time_zone: null, ask: null });
+  assert.match(await w.say('say yes', teach(['Do you ship on Friday?', 'Yes.']), { learn: true }), ASKED);
+  const { to } = (await w.waiting()).at(-1).changes.settings[0];
+  await db.query('UPDATE bots SET job = $2 WHERE id = $1', [w.botId, to]);
+  const before = (await w.waiting()).length;
+  for (const p of [teach(['Do you ship on Friday?', 'No.']), teach(['Do you ship on Monday?', 'No.'], ['Do you ship on Friday?', 'No.'])]) {
+    assert.match(await w.say('no, wrong', p, { learn: true }), /already taught me an answer to that/);
+  }
+  assert.equal((await w.waiting()).length, before);
+  assert.match(await w.say('change that answer to no', teach(['Do you ship on Friday?', 'No.'])), ASKED);
+});
+
 test('a correction without a rule in it: nothing is said about it, and what could not be done is said in its own words', async () => {
   const w = await world();
   const learn = { learn: true };

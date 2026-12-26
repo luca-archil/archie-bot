@@ -66,6 +66,7 @@ const addsRule = (d) => ['instructions', 'personality'].includes(d.setting) && [
 
 const NO_RULE = {
   failed: "I couldn't work out just now whether to keep that as a rule, so I haven't. Tell me again in a minute.",
+  taught: 'You already taught me an answer to that. If you want another one, tell me to change it. Nothing has changed.',
   not_here: 'If I should keep to that from now on, tell me in a direct message. Nothing has changed.',
 };
 
@@ -173,6 +174,8 @@ export function createAskedWakes({ rows, provisioner, log, clock = Date.now }) {
     if (!alone && (asked.length || plan.list || plan.settings || adds.length + asked.length < plan.do.length)) return SAY.not_here;
     const { no, changes: switched } = settingChanges(asked, settings, to.surface, others);
     if (no) return { no_app: SAY.no_app, clash: SAY.clash, text: SAY.text, name: SAY.name, unknown: SAY.bad_setting }[no];
+    // An answer taught for the same question would take the old one's place.
+    if (learn && switched.some((c) => c.more === undefined || !c.to.startsWith((c.was ?? '').trimEnd()))) return NO_RULE.taught;
     if (adds.length && !owner.home) return SAY.no_home;
     const zone = plan.zone === null ? owner.zone : zoneOf(plan.zone);
     if (plan.zone !== null && !zone) return SAY.bad_zone;
