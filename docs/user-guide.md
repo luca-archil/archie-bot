@@ -34,6 +34,11 @@ for it in a browser that is signed in already. The page names the account and as
 or **Sign in with Discord**. You need to have used a link once before. You stay signed in on that device for 30 days, so use only your own devices. If you
 lose one, sign in on another and press **Sign out everywhere** at the bottom of the page. Deleting your account, or adding another chat account to it, needs a sign-in from the last two hours.
 
+**On your phone's home screen.** Open archie's web page. On an iPhone, in Safari, choose Share and then **Add to Home Screen**, with **Open as Web App** on if it is shown. On Android, in Chrome, open the menu
+and choose **Add to home screen** or **Install app**. archie then opens from its own icon, without the browser's bars. On an iPhone,
+sign in first and add it then: a recent iPhone takes that sign-in along. After that the two are apart, so a link that you open in Safari later doesn't sign you in
+there: this is most useful where the page itself has a sign-in button.
+
 ## 2. Make and talk to a bot
 
 Make a bot with a name and a job:
@@ -216,7 +221,7 @@ it. Kiwi.com and trivago need no account. For Raindrop.io you paste a token, and
 example, "What's on my TickTick list for today?" or "Find a flight from Lisbon to Rome on Friday." Most of these can also change things, such as add a to-do or send an
 email, and Raindrop.io's token opens your whole account there. Fastmail lets you choose on its page how much to allow: reading is enough for questions. Once your
 operator has turned approvals on, archie asks you before each use of any of them. Some give less on
-a free plan: Granola only the last 30 days, Raindrop.io no search.
+a free plan: Granola only the last 30 days, and Raindrop.io no search by words or by meaning (text and semantic search need its Pro plan).
 
 **GitHub is read-only.** Your bots can look up and search issues and pull requests there, and nothing else, even if your token allows more. Reading a pull request includes its code changes. Make a
 fine-grained personal access token with read-only access to Issues and Pull requests, for only the repositories you want. GitHub is offered only once

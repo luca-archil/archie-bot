@@ -14,6 +14,7 @@ import { createMemoryStore } from '@archie/memory';
 import { API } from './api/index.js';
 import { accountPlace, addAccount, closeSession, closeSessions, dropOffer, findSession, isInvited, offerAccount, offeredAccount, openSession, redeemLink, startSignIn, takeState, KEPT_TTL_MS, SESSION_TTL_MS, STATE_TTL_MS } from './access.js';
 import { ToolError } from '@archie/connectors';
+import { drawnAvatar } from './drawn.js';
 import { Refused } from './onboarding.js';
 
 const SESSION = '__Host-archie_session';
@@ -41,12 +42,14 @@ const FILES = new Map(Object.entries({
   '/figures.js': [own('figures.js'), JS],
   '/personalities.js': [own('personalities.js'), JS],
   '/style.css': [own('style.css'), CSS],
+  '/manifest.webmanifest': [own('manifest.webmanifest'), 'application/manifest+json'],
   '/font.woff2': [dep('@fontsource-variable/bricolage-grotesque/files/bricolage-grotesque-latin-wght-normal.woff2'), 'font/woff2'],
   '/xterm.js': [dep('@xterm/xterm/lib/xterm.mjs'), JS],
   '/xterm-fit.js': [dep('@xterm/addon-fit/lib/addon-fit.mjs'), JS],
   '/xterm-links.js': [dep('@xterm/addon-web-links/lib/addon-web-links.mjs'), JS],
   '/xterm.css': [dep('@xterm/xterm/css/xterm.css'), CSS],
 }).map(([p, [url, type]]) => [p, { type, body: readFileSync(fileURLToPath(url)) }]));
+FILES.set('/icon.png', { type: 'image/png', body: drawnAvatar('computer', 'coral') }); // on a phone's home screen and on the browser tab
 
 const same = (a, b) => typeof a === 'string' && typeof b === 'string' && a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
 const cookie = (name, value, ms) => `${name}=${value}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=${Math.floor(ms / 1000)}`;
@@ -75,7 +78,7 @@ export function createWeb({ db, origin, oauth, onboarding, connections = null, d
   let relaying = 0; // relay requests being read or answered
   const terminals = new Set(); // every terminal connection, from its upgrade on: { session, end }
   const headers = {
-    'content-security-policy': `default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; font-src 'self'; connect-src 'self' ${origin.replace(/^http/, 'ws')}; `
+    'content-security-policy': `default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; font-src 'self'; manifest-src 'self'; connect-src 'self' ${origin.replace(/^http/, 'ws')}; `
       + "base-uri 'none'; form-action 'none'; frame-ancestors 'none'", // xterm adds its own <style>
     'referrer-policy': 'no-referrer',
     'x-content-type-options': 'nosniff',

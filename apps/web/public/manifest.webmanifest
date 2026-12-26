@@ -1,0 +1,15 @@
+{
+  "name": "archie",
+  "short_name": "archie",
+  "description": "Your bots and what they are connected to",
+  "id": "/",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#ff7a59",
+  "theme_color": "#1d1430",
+  "icons": [
+    { "src": "/icon.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/icon.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
