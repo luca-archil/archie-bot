@@ -242,7 +242,8 @@ export function contract(label, make) {
         const request = h.submit(user, shown, { greeting: 'Ahoy <you> & "all"' });
         const m = await h.receive(request);
         const { dedupeKey, ...rest } = m;
-        assert.deepEqual(rest, { kind: 'form', surface: s.name, workspaceId: rest.workspaceId, externalUserId: user, form: form.id, values: { name: 'Fox', job: form.fields[1].value, greeting: 'Ahoy <you> & "all"' } });
+        assert.deepEqual(rest, { kind: 'form', surface: s.name, workspaceId: rest.workspaceId, externalUserId: user, form: form.id, values: { ...rest.values, greeting: 'Ahoy <you> & "all"' } });
+        for (const f of form.fields) if (f.id in rest.values && f.id !== 'greeting') assert.equal(rest.values[f.id], f.value, 'one left alone may be missing');
         assert.equal((await h.receive(request)).dedupeKey, dedupeKey, 'the same delivery twice is one');
         assert.notEqual((await h.receive(h.submit(user, shown, { greeting: 'Hi' }))).dedupeKey, dedupeKey);
         assert.equal(await h.receive(h.submitElsewhere(user, shown)), null, 'one for another app');

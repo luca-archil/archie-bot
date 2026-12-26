@@ -15,8 +15,20 @@ export const TEXT_OUT = 3500;
 const BLOCK = 3000;
 /** One field of a form, what is in it already included. */
 const FIELD = 3000;
-/** A form opens with an id that Slack takes for three seconds, so asking for it is given up a little before. */
-const OPEN_MS = 2000;
+/** A form opens with an id that Slack takes for three seconds, counted from the command on: other waits are in it. */
+const OPEN_MS = 2500;
+const SHORT = ':[a-z0-9_+\'-]+:(?::skin-tone-[2-6]:)?';
+/**
+ * Is this field as it was shown? Slack may give an emoji back as its name (:tada:), and & < > as &amp; &lt; &gt; (its docs don't say), so those count
+ * as the same in the very place they stood. Only a name put where an emoji was shown can't be told from that emoji.
+ */
+function untouched(shown, sent) {
+  if (typeof shown !== 'string') return false;
+  const [was, now] = [shown.trim(), sent.replace(/\r\n?/g, '\n').trim()];
+  if (was === now || escape(was) === now) return true;
+  const like = (s) => new RegExp(`^${s.split(/(\p{RGI_Emoji})/v).map((x, i) => (i % 2 ? `(?:${x}|${SHORT})` : x.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&'))).join('')}$`, 'u');
+  return /\p{RGI_Emoji}/v.test(was) && [was, escape(was)].some((s) => like(s).test(now));
+}
 
 /** The request didn't come from our Slack app, or can't be read. Answer 401 and nothing else. */
 export class NotFromSlack extends NotFromSurface {}
@@ -61,7 +73,7 @@ const FILES_AT = 'https://files.slack.com';
  *   face() gives the bot (BotIdentity) for a message that comes without one, so that everybody sees the same picture.
  *   allowed: config.allowed, like ['slack:U0123ABC'], or a function like allowList() gives, asked each time; the gateway needs both secrets, the worker only the token
  */
-export function createSlack({ appId, teamId, allowed, signingSecret, botToken, appToken, own = null, fetch = globalThis.fetch, now = Date.now, statusMs = 90_000, log = null, live = {} }) {
+export function createSlack({ appId, teamId, allowed, signingSecret, botToken, appToken, own = null, fetch = globalThis.fetch, now = Date.now, statusMs = 90_000, openMs = OPEN_MS, log = null, live = {} }) {
   if (!appId || !teamId) throw new TypeError('Slack needs the app id and the workspace id');
   if (own) {
     if (signingSecret || !botToken || !/^[0-9a-f-]{36}$/.test(own.botId ?? '') || !/^[0-9a-f-]{36}$/.test(own.userId ?? '') || !Number.isInteger(own.gen) || typeof own.fence !== 'function' || !/^[UW][A-Z0-9]+$/.test(own.botUserId ?? '')) throw new TypeError('an app of one bot needs its bot, owner, generation, bot user, fence and token');
@@ -203,7 +215,8 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
     const { callback_id: form, state } = p.view ?? {};
     if (p.api_app_id !== appId || p.team?.id !== teamId || !p.user?.id || !p.view?.id || typeof form !== 'string' || !form) return null;
     if (p.user.team_id && p.user.team_id !== teamId) return null;
-    const values = Object.fromEntries(Object.entries(state?.values ?? {}).filter(([, v]) => v?.text?.type === 'plain_text_input').map(([id, v]) => [id, String(v.text.value ?? '')]));
+    const values = Object.fromEntries(Object.entries(state?.values ?? {}).filter(([, v]) => v?.text?.type === 'plain_text_input').map(([id, v]) => [id, String(v.text.value ?? '')])
+      .filter(([id, value]) => !untouched(p.view.blocks?.find((b) => b?.block_id === id)?.element?.initial_value, value)));
     // The same words sent again are the same; put right and sent again, they are not.
     const words = createHash('sha256').update(JSON.stringify(values)).digest('hex').slice(0, 16);
     return { kind: 'form', dedupeKey: `slack:form:${p.view.id}:${words}`, surface: 'slack', workspaceId: teamId, externalUserId: p.user.id, form, values };
@@ -599,6 +612,7 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
      * @returns {Promise<null | { challenge: string } | import('@archie/core').Incoming>}  null: nothing to do
      */
     async receive({ headers, raw }) {
+      const until = performance.now() + openMs;
       verify(headers, raw);
       const text = raw.toString('utf8');
       if (String(headers['content-type'] ?? '').startsWith('application/x-www-form-urlencoded')) {
@@ -606,7 +620,7 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
         if (f.has('payload')) return press(f.get('payload'));
         if (f.get('api_app_id') !== appId || f.get('team_id') !== teamId || f.get('command') !== '/archie' || !f.get('user_id') || !f.get('trigger_id')) return null;
         const command = withResponse({ kind: 'command', dedupeKey: `slack:command:${f.get('trigger_id')}`, surface: 'slack', workspaceId: teamId, externalUserId: f.get('user_id'), ...(f.get('channel_id') ? { channelId: f.get('channel_id') } : {}), text: unescape(f.get('text') ?? '').trim().slice(0, TEXT_IN) }, f.get('response_url'));
-        triggers.set(command, f.get('trigger_id'));
+        triggers.set(command, { id: f.get('trigger_id'), until });
         return command;
       }
       let body;
@@ -636,8 +650,13 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
     opens: (incoming) => triggers.has(incoming),
     /** A form over the chat (see apps/gateway/src/forms). It needs no scope. */
     async open(incoming, { id, title, fields }) {
+      const { id: trigger, until } = triggers.get(incoming);
+      const late = Object.assign(new Error('Slack: too late to open a form'), { refused: true });
+      const inTime = async () => { if (performance.now() >= until) throw late; };
+      await inTime();
       const tooLong = fields.filter((f) => f.value.length > FIELD); // cut off, it would be saved that way
-      await call('views.open', { trigger_id: triggers.get(incoming), view: {
+      let timer;
+      const asked = call('views.open', { trigger_id: trigger, view: {
         type: 'modal', callback_id: id, title: plain(title.length > 24 ? `${title.slice(0, 23)}…` : title), submit: plain('Save'), close: plain('Cancel'),
         blocks: [
           ...fields.filter((f) => !tooLong.includes(f)).map((f) => ({
@@ -646,7 +665,9 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
           })),
           ...(tooLong.length ? sections(`${tooLong.map((f) => f.label).join(' and ')}: too long for a form in Slack. Change it with /archie edit.`) : []),
         ],
-      } }, { once: OPEN_MS });
+      } }, { once: Math.max(1, Math.ceil(until - performance.now())), last: inTime });
+      // Whatever it waits for, like the question at startup what this installation may do.
+      await Promise.race([asked, new Promise((_, no) => { timer = setTimeout(no, Math.max(0, until - performance.now()), late); })]).finally(() => clearTimeout(timer));
       return {};
     },
     defer: (incoming) => incoming.kind === 'press' || responseUrls.has(incoming) ? {} : null,

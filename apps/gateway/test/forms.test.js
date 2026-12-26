@@ -43,6 +43,7 @@ test('Discord: the command is answered with the form, and what is sent becomes o
   const w = await start(t);
   const who = id();
   const user = await person('discord', who);
+  const { rows: [{ id: botId }] } = await db.query('SELECT id FROM bots WHERE user_id = $1', [user]);
   const { type, data } = await w.toDiscord(w.discord.command(who, 'settings'));
   assert.equal(type, 9);
   assert.ok(data.title === 'Settings of notes' && data.custom_id.length <= 100 && data.components.length <= 5);
@@ -53,7 +54,7 @@ test('Discord: the command is answered with the form, and what is sent becomes o
   await until(() => w.discord.answerTo(r));
   assert.equal(w.discord.answerTo(r), "Changing notes's name and instructions. I'll message you when it's done.");
   await w.toDiscord(r); // delivered twice
-  const want = [{ kind: 'edit_bot', args: { name: 'notes', changes: { displayName: 'Fox', instructions: 'be a fox\nalways' } }, tell: { surface: 'discord', workspaceId: '', externalUserId: who } }];
+  const want = [{ kind: 'edit_bot', args: { name: 'notes', botId, changes: { displayName: 'Fox', instructions: 'be a fox\nalways' }, was: { displayName: null, instructions: 'be notes' } }, tell: { surface: 'discord', workspaceId: '', externalUserId: who } }];
   assert.deepEqual(await chores(user), want);
   const same = w.discord.submit(who, data);
   await w.toDiscord(same);
@@ -63,7 +64,11 @@ test('Discord: the command is answered with the form, and what is sent becomes o
   await w.toDiscord(emoji);
   await until(() => w.discord.answerTo(emoji));
   assert.match(w.discord.answerTo(emoji), /personality/, 'one emoji for another is a change');
-  assert.equal((await chores(user)).length, 2);
+  const literal = w.discord.submit(who, data, { personality: 'Calm &amp; kind 🎉' });
+  await w.toDiscord(literal);
+  await until(() => w.discord.answerTo(literal));
+  assert.match(w.discord.answerTo(literal), /personality/, 'and so is a literal &amp;: Discord gives back what was typed');
+  assert.equal((await chores(user)).length, 3);
 });
 
 test('Slack: errors are shown at their fields and nothing is saved; put right, it is', async (t) => {
@@ -94,6 +99,8 @@ test('Slack: a text that comes back with an emoji as its name, or escaped, was n
     assert.match(JSON.stringify(await w.interact(w.slack.submit(who, w.slack.views.at(-1), { personality }))), /Nothing was changed/);
   }
   assert.deepEqual(await chores(user), []);
+  for (const personality of ['Calm & kind', 'Calm & :tada: kind', 'Very calm & kind :tada:']) await w.interact(w.slack.submit(who, w.slack.views.at(-1), { personality }));
+  assert.equal((await chores(user)).length, 3, 'anything else is a change');
 });
 
 test('Slack: a text that does not fit is left out and stays; a form that does not open is told', async (t) => {

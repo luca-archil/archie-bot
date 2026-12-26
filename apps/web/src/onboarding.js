@@ -325,9 +325,10 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, relay
      * Change a bot's persona: any of displayName, personality, instructions, greeting. All are checked first and nothing is
      * saved if one is wrong. Saved in the database, then AGENTS.md on the bot's disk is rewritten from what is saved, so
      * saying it again after a failure ends the same. bot: its name (or id). Someone else's bot is a bot that isn't there.
-     * Throws Refused: no_such_bot, bad_field, bad_value, bad_name, too_long.
+     * was: what each of these fields said (as in the row) when the change was asked for. If one says something else by now, other than what is being saved, nothing is.
+     * Throws Refused: no_such_bot, bad_field, bad_value, bad_name, too_long, changed_since.
      */
-    editBot: (userId, botName, changes, { claim } = {}) => only(userId, 'edit', async () => {
+    editBot: (userId, botName, changes, { claim, was } = {}) => only(userId, 'edit', async () => {
       await claim?.();
       const entries = Object.entries(changes && typeof changes === 'object' && !Array.isArray(changes) ? changes : {});
       if (!entries.length) throw new Refused('bad_field');
@@ -338,6 +339,11 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, relay
         for (const [field, value] of entries) {
           const problem = personaProblem(field, value, others);
           if (problem) throw new Refused(problem);
+        }
+        if (was) {
+          const { rows: [now] } = await tx.query('SELECT display_name, personality, greeting, job FROM bots WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL FOR UPDATE', [bot.id, userId]);
+          if (!now) throw new Refused('no_such_bot');
+          if (entries.some(([field, value]) => ![was[field] ?? null, personaValue(value)].includes(now[PERSONA_FIELDS[field]]))) throw new Refused('changed_since');
         }
         const sets = entries.map(([field], i) => `${PERSONA_FIELDS[field]} = $${i + 3}`).join(', ');
         await tx.query(`UPDATE bots SET ${sets} WHERE id = $1 AND user_id = $2`, [bot.id, userId, ...entries.map(([, value]) => personaValue(value))]);

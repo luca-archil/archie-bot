@@ -512,3 +512,22 @@ test('slack: files that came with earlier messages in a channel are numbered aft
   assert.equal(full.length, 8);
   assert.match(await slack.recent(at), /\(a file you weren't given: one\.png\)/);
 });
+
+test('slack: a form is given up in time, counting what it had to wait for first, and is not asked for after that', async () => {
+  const slow = createFakeSlack();
+  let go; const asked = new Promise((r) => { go = r; });
+  const methods = [];
+  const surface = createSlack({ ...slow, allowed: () => true, openMs: 100, log: () => {}, async fetch(url, init) {
+    methods.push(url.split('/').at(-1));
+    if (url.endsWith('auth.test')) await asked;
+    return slow.fetch(url, init);
+  } });
+  const r = slow.command('U1', 'settings');
+  const incoming = await surface.receive({ headers: r.headers, raw: Buffer.from(r.body) });
+  const form = { id: 'settings:x', title: 'x', fields: [{ id: 'name', label: 'Name', value: '', max: 40 }] };
+  await assert.rejects(surface.open(incoming, form), /too late/);
+  go();
+  await new Promise((done) => { setTimeout(done, 30); });
+  assert.deepEqual(methods, ['auth.test']);
+  await assert.rejects(surface.open(incoming, form), /too late/);
+});

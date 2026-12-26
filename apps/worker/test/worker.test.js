@@ -179,13 +179,27 @@ test('a text saved by asking for it: the job writes the file from what is saved 
   const told = () => w.fake.messages.slice(before).map((m) => m.text);
   await until(() => told().length === 2);
   assert.deepEqual(told(), ["Done: notes's personality is changed.", "I can't find notes any more."]);
-  // Several at once, from a form.
-  await db.query("INSERT INTO chores (user_id, kind, args, tell) VALUES ($1, 'edit_bot', $2, $3)", [id, { name: 'notes', changes: { displayName: 'Fox', greeting: 'Hi', instructions: 'be a fox' } }, { surface: 'slack', workspaceId: 'T1', externalUserId: who }]);
-  await idle();
-  await until(() => told().length === 3);
-  assert.match(told()[2], /^Done: notes's (name|greeting|instructions), (name|greeting|instructions) and (name|greeting|instructions) are changed\.$/);
-  const { rows: [now] } = await db.query('SELECT display_name, greeting, job, personality FROM bots WHERE id = $1', [botId]);
-  assert.deepEqual(now, { display_name: 'Fox', greeting: 'Hi', job: 'be a fox', personality: 'Formal.' });
+  // Several at once, from a form: this very bot, and only over what the form showed.
+  const form = async (args) => {
+    const n = told().length;
+    await db.query("INSERT INTO chores (user_id, kind, args, tell) VALUES ($1, 'edit_bot', $2, $3)", [id, { name: 'notes', botId, ...args }, { surface: 'slack', workspaceId: 'T1', externalUserId: who }]);
+    await idle();
+    await until(() => told().length === n + 1);
+    return told().at(-1);
+  };
+  const now = async () => (await db.query('SELECT display_name, greeting, job, personality FROM bots WHERE id = $1', [botId])).rows[0];
+  const { job: instructions } = await now();
+  const first = { changes: { displayName: 'Fox', greeting: 'Hi', instructions: 'be a fox' }, was: { displayName: null, greeting: null, instructions } };
+  assert.match(await form(first), /^Done: notes's (name|greeting|instructions), (name|greeting|instructions) and (name|greeting|instructions) are changed\.$/);
+  const saved = { display_name: 'Fox', greeting: 'Hi', job: 'be a fox', personality: 'Formal.' };
+  assert.deepEqual(await now(), saved);
+  assert.match(await form(first), /^Done/, 'again, as after a crash halfway: it is saved already');
+  // The page changed it while this waited: the newer words stay, and so does everything else in the form.
+  assert.match(await form({ changes: { greeting: 'Old', personality: 'Old' }, was: { greeting: 'Hi', personality: 'Cheerful.' } }), /changed somewhere else.*settings notes/);
+  assert.deepEqual(await now(), saved);
+  // A bot that was replaced by one of the same name.
+  assert.equal(await form({ botId: randomUUID(), changes: { greeting: 'Old' }, was: { greeting: 'Hi' } }), "I can't find notes any more.");
+  assert.deepEqual(await now(), saved);
 });
 
 // Slack's "is thinking…" and Discord's typing show while the bot works, and go however the run ends.

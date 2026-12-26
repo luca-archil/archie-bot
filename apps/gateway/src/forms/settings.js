@@ -21,20 +21,11 @@ const WHY = {
 /** As it is compared: services change line ends, and leave out white space around a text. */
 const tidy = (text) => String(text ?? '').replace(/\r\n?/g, '\n').trim();
 const stamp = (text) => createHash('sha256').update(text).digest('base64url').slice(0, STAMP);
-const EMOJI = /:[a-z0-9_+'-]+:|\p{Extended_Pictographic}|\p{Emoji_Modifier}|\p{Regional_Indicator}|\u200d|\ufe0f/gu;
-/**
- * Slack may give an emoji back as its name (:tada:), and & < > as &amp; &lt; &gt; (its docs don't say). A text where nothing else is
- * different is one nobody touched. One emoji put in another's place there isn't noticed; a service that gives emoji back as they are isn't affected.
- */
-const written = (now, sent) => {
-  const named = /:[a-z0-9_+'-]+:/.test(sent) && !/\p{Extended_Pictographic}/u.test(sent) && /[\p{Extended_Pictographic}\p{Regional_Indicator}]/u.test(now);
-  const plain = sent.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
-  return [sent, plain].some((s) => s === now || (named && s.replace(EMOJI, '') === now.replace(EMOJI, '')));
-};
 
 const saved = async (db, userId, botId) => {
   const { rows: [b] } = await db.query('SELECT id, name, display_name, personality, greeting, job FROM bots WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL AND ready_at IS NOT NULL', [botId, userId]);
-  return b && { name: b.name, texts: { name: tidy(b.display_name || b.name), personality: tidy(b.personality), greeting: tidy(b.greeting), instructions: tidy(b.job) } };
+  // was: as it is in the database, for the worker to compare when it saves.
+  return b && { name: b.name, was: { displayName: b.display_name, personality: b.personality, greeting: b.greeting, instructions: b.job }, texts: { name: tidy(b.display_name || b.name), personality: tidy(b.personality), greeting: tidy(b.greeting), instructions: tidy(b.job) } };
 };
 const listed = (words) => (words.length > 1 ? `${words.slice(0, -1).join(', ')} and ${words.at(-1)}` : words[0]);
 
@@ -64,7 +55,7 @@ export default {
       const sent = tidy(values[f.id]);
       const opened = stamps.slice(i * STAMP, (i + 1) * STAMP);
       // Left as it was when the form opened: not a change, also when it was changed somewhere else since.
-      if (sent === now || stamp(sent) === opened || (stamp(now) === opened && written(now, sent))) continue;
+      if (sent === now || stamp(sent) === opened) continue;
       const text = f.id === 'personality' ? personalityNamed(sent) ?? sent : sent;
       const problem = personaProblem(f.field, text, others);
       if (stamp(now) !== opened) errors[f.id] = 'This was changed somewhere else since you opened the form. Copy your text, and open the form again.';
@@ -75,6 +66,7 @@ export default {
       return { errors, answer: `Nothing was changed.\n${FIELDS.filter((f) => errors[f.id]).map((f) => `${f.label}: ${errors[f.id]}`).join('\n')}\nOpen the form again with /archie settings ${bot.name}.` };
     }
     if (!words.length) return { answer: 'Nothing was changed.' };
-    return { answer: `Changing ${bot.name}'s ${listed(words)}. I'll message you when it's done.`, chore: { kind: 'edit_bot', args: { name: bot.name, changes } } };
+    const was = Object.fromEntries(Object.keys(changes).map((field) => [field, bot.was[field]]));
+    return { answer: `Changing ${bot.name}'s ${listed(words)}. I'll message you when it's done.`, chore: { kind: 'edit_bot', args: { name: bot.name, botId, changes, was } } };
   },
 };
