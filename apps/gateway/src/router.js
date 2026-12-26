@@ -13,7 +13,7 @@ const DELETING = 'Your account is being deleted.';
 export const MAX_QUEUED = 20; // per user
 
 const CLOSED = "archie isn't open yet: bots and signing in to Claude are still switched off. I'll be more use soon.";
-const invitedOnly = (m) => `archie is only for people who were invited, for now. Whoever runs it can add you, as ${m.surface}:${m.externalUserId}.`;
+const invitedOnly = (m) => (linksHere(m) ? `archie is only for people who were invited, for now. Whoever runs it can add you, as ${m.surface}:${m.externalUserId}.` : 'Here archie only answers its owner.');
 
 /**
  * @param {object} o
@@ -29,10 +29,11 @@ const invitedOnly = (m) => `archie is only for people who were invited, for now.
  * @param {import('@archie/core').Press[]} [o.presses]
  * @param {import('./forms/index.js').FormKind[]} [o.forms]
  */
-/** A sign-in link is for an account on Slack or Discord. Anywhere else (only the owner is there) archie says where its page is. */
-const linksHere = (m) => SIGN_IN_SURFACES.includes(m.surface);
 const NOT_OPEN = "Connecting your own tools isn't open yet.";
 const STALE = 'I can\'t use that form any more. Open it again.';
+
+/** A sign-in link is for an account on Slack or Discord. Anywhere else (only the owner is there) archie says where its page is. */
+const linksHere = (m) => SIGN_IN_SURFACES.includes(m.surface);
 
 /** The place a conversation is kept under: an own app's is its own, and each generation of it, so none shares a Claude session with the shared app or an older one. */
 const here = (m) => (m.via ? `${m.via}#${m.gen}` : m.workspaceId);

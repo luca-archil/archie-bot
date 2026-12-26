@@ -137,6 +137,8 @@ test('where nobody can sign in with their account, archie says where its page is
   await (await route(m('message', 'hello again'))).later();
   assert.deepEqual(told, ["Your bots need something from you first. Open archie's page: https://archie.example.com"]);
   assert.equal(await count('connect_links'), links);
+  const closed = createRouter({ db: asService(db, 'gateway'), surfaces: { telegram }, origin: 'https://archie.example.com', botsOn: true });
+  assert.equal((await closed(m('command', 'list'))).answer, 'Here archie only answers its owner.', 'nobody can be added there');
 });
 
 test('in a one-to-one direct message on Discord, connect and sign-in can be typed, and the link comes back there only', async (t) => {
