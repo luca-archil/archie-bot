@@ -759,6 +759,34 @@ test('a preset fills in the form and says how it connects, and one already conne
   assert.deepEqual([page.$('tool-name').value, page.$('tool-url').value], ['', ''], 'one to type in starts empty');
 });
 
+test('an everyday look-up is added with one press, goes from the list, and says what is sent where', async () => {
+  const everyday = [{ name: 'books', label: 'Books', url: 'https://openlibrary.org/', about: 'Find books.', sends: 'It goes to Open Library.' }, { name: 'tv', label: 'TV shows', url: 'https://api.tvmaze.com/', about: 'Look up a show.', sends: 'It goes to TVmaze.' }];
+  const server = { tools: [], open: true };
+  const answers = {};
+  const { page, find } = await openTools(server, answers);
+  assert.equal(page.$('everyday').hidden, true, 'none are offered here');
+  answers.tools = () => ({ body: structuredClone({ open: server.open, tools: server.tools, everyday }) });
+  page.$('tools-retry').onclick();
+  await settle();
+  const offered = () => page.$('everyday-list').children;
+  assert.equal(page.$('everyday').hidden, false);
+  assert.match(textOf(offered()[0]), /Books.*Find books\. It goes to Open Library\./s);
+  assert.deepEqual(offered().map((li) => li.children[1].ariaLabel), ['Add: Books', 'Add: TV shows']);
+  const asked = [];
+  answers.change = (path) => { asked.push(path); server.tools = [{ name: 'books', url: everyday[0].url, auth: 'none', state: 'ready', bots: [], everyday: everyday[0].sends }]; return { body: { tool: { name: 'books', auth: 'none' } } }; };
+  offered()[0].children[1].onclick();
+  await settle();
+  assert.deepEqual(offered().map((li) => li.children[1].ariaLabel), ['Add: TV shows']);
+  assert.equal(find((e) => e.className === 'at').textContent, 'Looked up by archie itself');
+  assert.match(find((e) => e.className === 'hint').textContent, /without asking you each time\. It goes to Open Library/);
+  assert.ok(find((e) => e.type === 'checkbox') && !find((e) => e.checked), 'off for every bot');
+  assert.deepEqual(asked, ['/api/connections']);
+  server.open = false;
+  page.$('tools-retry').onclick();
+  await settle();
+  assert.equal(page.$('everyday').hidden, true, 'tools are not open to them');
+});
+
 test('a tool no bot can use here yet is not called connected and ready, and what was said about a key goes once it is connected', async () => {
   const github = { name: 'github', label: 'GitHub', url: 'https://api.githubcopilot.com/mcp/', how: 'key', key: 'A token.' };
   for (const off of [false, true]) {

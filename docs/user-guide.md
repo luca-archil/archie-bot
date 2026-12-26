@@ -222,6 +222,22 @@ your operator has turned approvals on. Other people can't have your bots use it 
 and nothing from apps connected to Notion, such as Slack. Notion's own sign-in page may ask for more than that, because it has no read-only choice. Like GitHub, it is offered only once your
 operator has turned approvals on, and your bots can't use it for other people.
 
+**Everyday look-ups.** The Tools page also lists things archie can look up itself, with no account and no key: books, TV shows and exchange rates, and also
+weather, Wikipedia and films if your operator has given a contact for them. They are there once your operator has turned approvals on. Press **Add**, then
+choose which of your bots may use it: each one is off for every bot until you do. Then just ask, for example:
+
+- "Do I need an umbrella in Lisbon tomorrow?"
+- "What does Wikipedia say about octopus intelligence?"
+- "Find me a book like The Left Hand of Darkness."
+- "When is the next episode of Severance?"
+- "How much is 250 dollars in euros?"
+
+archie **doesn't ask you before each of these**. They only read public information and can't change anything. What your bot looks up does go to the service
+behind it: the place to Wikipedia and MET Norway, articles and films (with the year, if given) to Wikipedia, books to Open Library, shows to TVmaze, and the two currencies and the day (not the amount) to
+Frankfurter. archie doesn't add your name or account, but whatever is in the words your bot looks up goes along, also a name or something private
+if you put it there. To stop it, turn the look-up off for a bot, or disconnect it. Weather goes up to 9 days ahead, exchange rates are reference
+rates and not what your bank charges, and your bots can't use look-ups for other people. They don't count towards the 8 tools you can connect.
+
 A tool whose key can't be read back fails only that tool: your other tools and
 bots keep working, and the bot tells you it needs you.
 
@@ -231,7 +247,7 @@ something it needs isn't working and that you can ask it in a direct message. Ot
 sandbox version, a direct message doesn't give the reason either and only sends you to **Connections**.
 
 **Approve a tool call.** This works once your operator has turned approvals on. From then on archie asks you before
-**every** call a bot makes with a tool, look-ups included, and there is no "always allow". That goes for every tool you connect:
+**every** call a bot makes with a tool, even one that only reads, and there is no "always allow". Only the everyday look-ups above don't ask. That goes for every tool you connect:
 Linear, GitHub and Notion, others such as Exa and Honeycomb, and your own MCP server. A new tool is off for all your bots until you turn it on for one. If you
 connected a tool other than Linear, GitHub or Notion earlier, it is off too: turn it on again for the bots that may use it, on the Tools page. An address with a ? in it can't
 be connected, because the card can't show it safely. Until approvals are on, bots use tools without
