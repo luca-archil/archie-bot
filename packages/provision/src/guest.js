@@ -166,11 +166,12 @@ const LINEAR_ENV = [`MCP_TOOL_TIMEOUT=${GUEST_ASKS_CAP_MS}`, 'ENABLE_TOOL_SEARCH
  * @param {object} o.bot   its texts, joinsLevel: how chatty it is when joining, reads: 'ask' or 'last' when it may ask to see channels (READS), and tools: what others may use through it (never when joining)
  *   With linear among them, guestInput() has to be given linear: { url, token }, the relay and a grant for it.
  * @param {boolean} [o.joining]   nobody asked the bot: it may join in or not
- * @param {string} [o.system]    archie's own question instead of the bot's instructions: then without any tool
+ * @param {string} [o.system]    archie's own question instead of the bot's instructions: then without any tool, or only the web search with
+ * @param {boolean} [o.search]
  * @param {boolean} [o.ownKey]   the owner uses an API key, which Archil adds on the way out; otherwise their Claude sign-in
  * @param {string} [o.home]      the owner's home folder
  */
-export const guestArgv = ({ bot, joining = false, system, ownKey = false, home = GUEST.home }) => (system ? argv({ bot: {}, joining: true, system, ownKey, home }) : argv({ bot, joining, system: joining ? guestPrompt(bot, joinRules(bot.joinsLevel)) : guestPrompt(bot), ownKey, home }));
+export const guestArgv = ({ bot, joining = false, system, search = false, ownKey = false, home = GUEST.home }) => (system ? argv({ bot: search ? { tools: ['web_search'] } : {}, joining: !search, system, ownKey, home }) : argv({ bot, joining, system: joining ? guestPrompt(bot, joinRules(bot.joinsLevel)) : guestPrompt(bot), ownKey, home }));
 const argv = ({ bot, joining, system, ownKey, home }) => [...ENV, ...(!joining && bot.tools?.includes('linear') ? LINEAR_ENV : []),
   ...(ownKey ? [`ANTHROPIC_API_KEY=${KEY_PLACEHOLDER}`] : ['sh', '-c', WITH_LOGIN, 'sh', home, READ_TOKEN]),
   ...as(GUEST_USER), 'sh', '-c', !joining && bot.tools?.includes('linear') ? WITH_TOOLS : IN_EMPTY_HOME, 'sh',

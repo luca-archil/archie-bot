@@ -15,7 +15,7 @@ import { createAskedMemory, memoryNote, previewWithoutMemory, takeMemory } from 
 import { createAskedWakes, previewWithoutWakes, takeWakes, wakesNote } from './asked-wakes.js';
 import { voiceNote } from './voice.js';
 import { channelReader, ROUND_MS, ROUNDS } from './channels.js';
-import { createCheckIns, passed } from './check-ins.js';
+import { createCheckIns } from './check-ins.js';
 import { createCleanTools } from './clean-tools.js';
 import { cantOpen, dropGone, fetchFiles, saidWith, tooMany, wordsOf } from './files.js';
 import { createGuests } from './guests.js';
@@ -120,7 +120,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
   const others = { rows, provisioner, surfaceOf, invited: (userId) => isInvited(db, userId, allowed), LEASE, log };
   const talk = createTalk({ rows });
   const [guests, joins] = [createGuests({ ...others, talk, grants }), createJoins({ ...others, talk })];
-  const checkIns = createCheckIns({ ...others, talk });
+  const checkIns = createCheckIns({ ...others, talk, allowed });
   const askedWakes = createAskedWakes({ rows, provisioner, log });
   const askedMemory = createAskedMemory({ rows, provisioner, talk, log });
   const busy = new Set();
@@ -259,13 +259,6 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       return;
     }
     await claim.check();
-    // An idea of the bot's own (check-ins.js): only what it has to say in the end is sent, never a notice of archie's.
-    const checkIn = !asked && run.event?.checkIn === true;
-    let silent = checkIn;
-    if (checkIn && !await checkIns.fits(run, { starting: true })) {
-      await end(run, claim, { status: 'cancelled', reason: 'check-in no longer fits' });
-      return;
-    }
     const decision = await each('beforeRun', run);
     if (decision?.notBefore) {
       // Not a try. Never at once again, so that a date that has passed can't keep the worker busy.
@@ -350,7 +343,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     };
     /** Before the answer: Discord would show typing under it until the next repeat. */
     const stopWorking = async () => { const stop = working.stop; working.stop = null; await stop?.(); };
-    const tell = async (text, o) => { if (silent) return null; try { await answer(text, o); return null; } catch (err) { if (over(err)) throw err; log('reply not delivered', { run: run.id, ...dbError(err) }); return 'reply not delivered'; } };
+    const tell = async (text, o) => { try { await answer(text, o); return null; } catch (err) { if (over(err)) throw err; log('reply not delivered', { run: run.id, ...dbError(err) }); return 'reply not delivered'; } };
 
     /** Something on the way to the answer: it may fail, but isn't sent for a run that is someone else's by now. */
     const aside = async (send) => {
@@ -413,7 +406,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     }
     let still = surface.current && (() => surface.current(to)); // may Claude be given the context?
     const notes = `${reactable ? reactionNote() : ''}${mayAsk ? `${wakesNote()}${memoryNote()}` : ''}`; // with every start: only the last reply counts for them
-    const bare = { ...run.event, ...(written && { text: wrote }), files: undefined, checkIn: undefined };
+    const bare = { ...run.event, ...(written && { text: wrote }), files: undefined };
     let said = notes || reader ? { ...bare, text: `${bare.text}${notes}${reader?.note ?? ''}` } : bare; // without what was read
     // And what was said with the bot there lately: every message starts from that, a new conversation too. In one that goes on, only what its session doesn't have.
     const remembers = asked && provisioner.takesContext && run.event?.kind === 'message' && place;
@@ -516,7 +509,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
         return;
       }
       const why = err instanceof ImageNotApprovedError ? 'old_machine' : err.code === 'key_pending' ? 'key_pending' : 'failed';
-      const link = !silent && ['old_machine', 'key_pending'].includes(why);
+      const link = ['old_machine', 'key_pending'].includes(why);
       if (link) await claim.check();
       const sent = link && await sendLink(run, SAY[why], claim).catch((e) => { if (e instanceof ClaimLost) throw e; log('link not sent', dbError(e)); return false; });
       await tell(!link ? SAY[why] : `I can't work right now. ${sent ? "I've sent you a direct message about it." : 'Open archie\'s page to see what your machine needs.'}`); // said only when it was sent
@@ -524,7 +517,6 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       return;
     }
     let result = out.result && before.suggestions.length ? { ...out.result, suggestions: [...before.suggestions, ...(Array.isArray(out.result.suggestions) ? out.result.suggestions : [])] } : out.result;
-    if (checkIn && result) result = { ...result, suggestions: [] }; // only the owner's words may become something it remembers of them
     await claim.check();
     const signedOut = !!result?.loginExpired;
     const now = new Date();
@@ -548,11 +540,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     // What is remembered and what was forgotten too. That is only ever in this answer: neither is kept as something that was said.
     const recalled = mayAsk && memory.asked && result?.status === 'succeeded' ? await askedMemory.handle(run, claim, async () => surface.fence?.()) : null;
     const spoken = [taken.text, changed].filter(Boolean).join('\n\n');
-    let words = [spoken, recalled?.says].filter(Boolean).join('\n\n') || (reactable && result?.status === 'succeeded' && taken.names.length ? taken.names.map((n) => REACTIONS[n]).join(' ') : '');
-    if (checkIn) {
-      if (!ok || passed(words) || !await checkIns.fits(run)) words = ''; // then nothing is kept as said either
-      else { await claim.check(); await checkIns.said(run); silent = false; }
-    }
+    const words = [spoken, recalled?.says].filter(Boolean).join('\n\n') || (reactable && result?.status === 'succeeded' && taken.names.length ? taken.names.map((n) => REACTIONS[n]).join(' ') : '');
     let undelivered;
     let gone = false;
     try { undelivered = short ? (asked ? await tell(short) : null) : words ? await tell(words, guarded) : await tell(reader && ok && result.reply ? SAY.no_answer : SAY.failed); } catch (err) {
@@ -618,7 +606,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     }
     const closed = await rows("UPDATE runs SET status = 'failed', error = 'interrupted', finished_at = now(), lease_until = NULL WHERE id = $1 AND claim_id = $2 AND status = 'running' AND lease_until > now() RETURNING 1", [run.id, claim.id]);
     if (!closed.length) return;
-    if (!run.event?.checkIn && await surfaceOf(run.to ?? {})) await sayTo(run, (o) => post(run.to, SAY.interrupted, o)).catch((err) => log('could not tell', { run: run.id, ...dbError(err) }));
+    if (await surfaceOf(run.to ?? {})) await sayTo(run, (o) => post(run.to, SAY.interrupted, o)).catch((err) => log('could not tell', { run: run.id, ...dbError(err) }));
     await each('afterRun', run, { status: 'failed', reason: 'interrupted' });
   }
 
