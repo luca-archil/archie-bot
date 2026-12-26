@@ -221,7 +221,7 @@ choose which of your bots may use it: each one is off for every bot until you do
 - "How much is 250 dollars in euros?"
 
 archie **doesn't ask you before each of these**. They only read public information and can't change anything. What your bot looks up does go to the service
-behind it: the place to Wikipedia and MET Norway, articles and films (with the year, if given) to Wikipedia, books to Open Library, shows to TVmaze, and the two currencies (not the amount) to
+behind it: the place to Wikipedia and MET Norway, articles and films (with the year, if given) to Wikipedia, books to Open Library, shows to TVmaze, and the two currencies and the day (not the amount) to
 Frankfurter. archie doesn't add your name or account, but whatever is in the words your bot looks up goes along, also a name or something private
 if you put it there. To stop it, turn the look-up off for a bot, or disconnect it. Weather goes up to 9 days ahead, exchange rates are reference
 rates and not what your bank charges, and your bots can't use look-ups for other people. They don't count towards the 8 tools you can connect.

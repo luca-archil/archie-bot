@@ -81,7 +81,7 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
           AND ($3 = ANY($8::text[]) OR (SELECT count(*) FROM connections WHERE user_id = $1 AND provider LIKE 'mcp:%' AND provider <> 'mcp:' || $2 AND url <> ALL($8::text[])) < ${MAX_TOOLS})
         FOR SHARE OF users
         ON CONFLICT (user_id, provider) DO UPDATE SET auth = EXCLUDED.auth, secret_ref = EXCLUDED.secret_ref, status = 'error', expires_at = EXCLUDED.expires_at
-          WHERE connections.url = EXCLUDED.url AND connections.status <> 'revoked' RETURNING id, user_id, secret_ref),
+          WHERE connections.url = EXCLUDED.url AND connections.status <> 'revoked' AND ($3 <> ALL($8::text[]) OR connections.auth = EXCLUDED.auth) RETURNING id, user_id, secret_ref),
         s AS (INSERT INTO connection_secrets (ref, user_id) SELECT secret_ref, user_id FROM c WHERE secret_ref IS NOT NULL)
         SELECT id FROM c`, [userId, name, url.href, url.hostname, auth, ref, expiresAt, lookUpUrls]);
       }));
@@ -184,8 +184,9 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
       await onlyIfOpen(userId);
       needVault();
       const name = toolName(n);
-      const own = lookUpAt(u); // it takes the place of nothing but itself (check)
-      const url = own ? new URL(own.url) : toolUrl(u, { reserved });
+      const url = toolUrl(u, { reserved });
+      const own = lookUpAt(url.href); // however it was typed. It takes the place of nothing but itself (check)
+      if (!own && lookUpHost(url.hostname)) throw new ToolError('bad_address', "That address can't be used for a tool.");
       if (offHere(url.hostname)) throw new ToolError('not_yet', "That tool can't be connected here yet.");
       if (unshown(url)) throw new ToolError(...EXTRA);
       await check(userId, name, url);

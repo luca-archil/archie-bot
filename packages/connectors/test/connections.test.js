@@ -640,6 +640,32 @@ test('everyday look-ups are there only with the relay and what the service needs
   assert.equal((await some.list(w.sam.id)).find((x) => x.name === 'weather').everyday, weather.sends, 'still known as a look-up');
 });
 
+test('nothing but the look-up itself can be saved at its address, however that is typed', async (t) => {
+  const w = await setup(t);
+  const c = createConnections({ db: w.db, vault: w.vault, open: async () => true, fetch: async () => assert.fail('nothing is asked'), relay: { url: 'https://archie.test/relay/v1' }, everyday: offered('ops@archie.example') });
+  const { url } = EVERYDAY.find((e) => e.name === 'books');
+  await c.add(w.sam.id, { name: 'books', url }, back);
+  await c.allow(w.sam.id, 'books', 'scout', true);
+  for (const typed of [url.slice(0, -1), url.toUpperCase(), ` ${url} `, `${url}#x`, `${url}./`, url.replace('https://', 'https:')]) {
+    await c.add(w.sam.id, { name: 'books', url: typed, key: 'sams-own-key-1' }, back);
+    const [row] = await c.list(w.sam.id);
+    assert.deepEqual([row.url, row.auth, !!row.everyday, row.bots, w.sealed.size], [url, 'none', true, ['scout'], 0], typed);
+  }
+  for (const typed of [`${url}mcp`, `${url}?x=1`, `${url.slice(0, -1)}:8443/`]) for (const name of ['books', 'mine']) {
+    await assert.rejects(c.add(w.sam.id, { name, url: typed, key: 'sams-own-key-1' }, back), refused('bad_address'), typed);
+  }
+  assert.equal((await c.list(w.sam.id)).length, 1);
+  // One with a key that got there between the first look and the write: the write itself leaves it as it is.
+  const tv = EVERYDAY.find((e) => e.name === 'tv');
+  let first = true;
+  const claim = async (tx) => {
+    if (first) await tx.query("INSERT INTO connections (user_id, provider, name, url, host, auth, secret_ref, status) VALUES ($1, 'mcp:tv', 'tv', $2, $3, 'key', 'x', 'active')", [w.sam.id, tv.url, new URL(tv.url).hostname]);
+    first = false;
+  };
+  await assert.rejects(c.add(w.sam.id, { name: 'tv', url: tv.url }, { ...back, claim }), refused('changed'));
+  assert.equal((await c.list(w.sam.id)).find((x) => x.name === 'tv').auth, 'key');
+});
+
 test('a tool somebody connected at a service\'s own address stays theirs: it never turns into a look-up, and neither does its key or its bots', async (t) => {
   const w = await setup(t);
   const c = createConnections({ db: w.db, vault: w.vault, open: async () => true, fetch: w.tool.fetch, relay: { url: 'https://archie.test/relay/v1' }, everyday: offered('ops@archie.example') });
