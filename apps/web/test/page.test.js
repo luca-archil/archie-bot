@@ -728,14 +728,16 @@ test('after a failed save the problem stays in sight: the focus goes back withou
 test('a preset fills in the form and says how it connects, and one already connected is not offered', async () => {
   const presets = [{ name: 'linear', label: 'Linear', url: 'https://mcp.linear.app/mcp', how: 'sign_in' },
     { name: 'github', label: 'GitHub', url: 'https://api.githubcopilot.com/mcp/', how: 'key', key: 'A personal access token from GitHub settings.' },
-    { name: 'docs2', label: 'Docs', url: 'https://docs.example/other', how: 'sign_in' }];
+    { name: 'docs2', label: 'Docs', url: 'https://docs.example/other', how: 'sign_in' },
+    { name: 'flights', label: 'Flights Inc (flights)', url: 'https://flights.example/mcp', how: 'open', personal: true }];
   const answers = {};
   const { page } = await openTools({ tools: [structuredClone(docs)] }, answers);
   answers.tools = () => ({ body: { open: true, tools: [structuredClone(docs)], presets } });
   page.$('tools-retry').onclick();
   await settle();
-  const offered = page.$('tool-preset-list').children;
-  assert.deepEqual(offered.map((b) => b.value), ['', 'linear', 'github'], 'docs.example is connected already');
+  const [own, ...groups] = page.$('tool-preset-list').children;
+  assert.equal(own.value, '');
+  assert.deepEqual(groups.map((g) => [g.label, g.children.map((o) => o.value)]), [['For yourself', ['flights']], ['For work', ['linear', 'github']]], 'docs.example is connected already');
   const pick = (value) => { page.$('tool-preset-list').value = value; page.$('tool-preset-list').onchange(); };
   assert.equal(page.$('tool-presets').hidden, false);
   let asked = 0;
@@ -746,6 +748,9 @@ test('a preset fills in the form and says how it connects, and one already conne
   pick('linear');
   assert.equal(page.$('tool-name').value, 'linear');
   assert.match(page.$('tool-key-where').textContent, /sign in on Linear’s own page/);
+  pick('flights');
+  assert.equal(page.$('tool-key-where').textContent, 'Flights Inc needs no account and no key. Leave the key empty.');
+  pick('linear');
   await settle();
   assert.equal(asked, 0, 'a pick connects nothing by itself');
   page.$('tool-url').oninput();

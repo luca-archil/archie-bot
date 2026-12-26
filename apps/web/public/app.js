@@ -1879,7 +1879,13 @@ function drawPresets() {
   show('tool-presets', left.length > 0);
   if ($('tool-preset-list').dataset.drawn === now) return;
   $('tool-preset-list').dataset.drawn = now;
-  $('tool-preset-list').replaceChildren(option('', 'Another one: I’ll type it in'), ...left.map((p) => option(p.name, p.label)));
+  const group = (label, some) => {
+    const box = Object.assign(document.createElement('optgroup'), { label });
+    box.append(...some.map((p) => option(p.name, p.label)));
+    return some.length ? [box] : [];
+  };
+  $('tool-preset-list').replaceChildren(option('', 'Another one: I’ll type it in'),
+    ...group('For yourself', left.filter((p) => p.personal)), ...group('For work', left.filter((p) => !p.personal)));
   $('tool-preset-list').value = left.some((p) => p.name === $('tool-name').value) ? $('tool-name').value : '';
   $('tool-preset-list').onchange = () => pickPreset(left.find((p) => p.name === $('tool-preset-list').value));
 }
@@ -1890,7 +1896,9 @@ function pickPreset(p) {
   $('tool-key').value = '';
   show('tool-key-where', !!p);
   if (!p) return;
-  $('tool-key-where').textContent = p.how === 'key' ? `${p.label} needs a key. ${p.key ?? ''}`.trim() : `You’ll sign in on ${p.label}’s own page. Leave the key empty.`;
+  const name = p.label.replace(/ \(.*/, ''); // without what it is for
+  $('tool-key-where').textContent = p.how === 'key' ? `${name} needs a key. ${p.key ?? ''}`.trim()
+    : p.how === 'open' ? `${name} needs no account and no key. Leave the key empty.` : `You’ll sign in on ${name}’s own page. Leave the key empty.`;
 }
 function renderTools() {
   const { open, list, failed, off } = tools ?? {};
