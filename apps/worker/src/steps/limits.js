@@ -1,5 +1,5 @@
 import { dbError } from '@archie/db';
-import { firstAllowed } from '@archie/core';
+import { firstAllowed, SIGN_IN_SURFACES } from '@archie/core';
 import { createConnectLink } from '@archie/web/access';
 
 const RETRY_UNKNOWN_MS = 15 * 60_000;
@@ -35,9 +35,9 @@ export function createLimitNotifier({ db, surfaces, origin, allowed = () => fals
       target = await firstAllowed(rows, (identity) => surfaces[identity.surface], allowed);
       if (!target) return false;
       if (notice.kind === 'login_expired') {
-        const link = await createConnectLink(db, { ...target, origin });
+        const link = SIGN_IN_SURFACES.includes(target.surface) ? await createConnectLink(db, { ...target, origin }) : origin;
         if (!link) return false;
-        text += `
+        text += link === origin ? `\n${origin}` : `
 ${link}
 It works once, for 15 minutes, and only for you.`;
       }

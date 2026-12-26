@@ -192,6 +192,37 @@ test('a list that came back can be corrected first: it stays held through that, 
   } finally { await db.close(); }
 });
 
+test('on Telegram and the page only an account linked to the owner counts, also while the list is held, and it ends with the owner', async () => {
+  const { db, may, tools, propose } = await setup();
+  try {
+    const { rows: [{ user_id: owner }] } = await db.query("SELECT user_id FROM identities WHERE external_user_id = 'UOWNER'");
+    const { rows: [ann] } = await db.query('INSERT INTO users DEFAULT VALUES RETURNING id');
+    const link = (user, surface, id, at = '') => db.query('INSERT INTO identities (user_id, surface, workspace_id, external_user_id) VALUES ($1, $2, $3, $4)', [user, surface, at, id]);
+    await link(ann.id, 'slack', 'UANN', 'T1');
+    assert.equal(await may(`web:${owner}`), false, 'nothing is linked yet');
+    await link(owner, 'web', owner);
+    await link(owner, 'telegram', '77');
+    await link(ann.id, 'web', ann.id);
+    await link(ann.id, 'telegram', '78');
+    const asked = async () => Promise.all([`web:${owner}`, 'telegram:77', `web:${ann.id}`, 'telegram:78', 'telegram:79', 'telegram:', 'telegram', 'web:UOWNER'].map(may));
+    const only = [true, true, false, false, false, false, false, false];
+    assert.deepEqual(await asked(), only);
+    assert.equal(await tools('telegram:77'), true);
+    assert.equal(await tools('telegram:78'), false, 'Ann may connect tools, but not from there');
+    assert.equal(await may('discord:77'), false, 'the same id elsewhere is somebody else');
+    assert.equal((await propose('allow', 'telegram:78')).status, 'bad_request');
+    await db.query('UPDATE people_policy SET held = true');
+    assert.deepEqual(await asked(), only);
+    // The same id in another workspace is not the owner's account.
+    await db.query("UPDATE people_policy SET owner_workspace = 'T2'");
+    assert.equal(await may('telegram:77'), false);
+    await db.query("UPDATE people_policy SET owner_workspace = 'T1', owner = 'slack:UANN'");
+    assert.deepEqual(await asked(), [false, false, true, true, false, false, false, false], 'another owner');
+    await db.query('DELETE FROM people_policy');
+    assert.deepEqual(await asked(), Array(8).fill(false));
+  } finally { await db.close(); }
+});
+
 test('one message makes one proposal: delivered again it gets the same one, and never takes the place of a newer one', async () => {
   const { db, propose, confirm } = await setup();
   try {

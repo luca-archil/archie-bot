@@ -1,7 +1,7 @@
 // Who may use archie web: one-time connect links, the OAuth round trip that proves the person is who the link was
 // made for, and the short session that follows. The database sees only hashes of the random values.
 import { createHash, randomBytes } from 'node:crypto';
-import { SURFACES } from '@archie/core';
+import { SIGN_IN_SURFACES } from '@archie/core';
 
 export const LINK_TTL_MS = 15 * 60_000;
 export const STATE_TTL_MS = 10 * 60_000;
@@ -19,7 +19,7 @@ const inMs = (ms) => new Date(Date.now() + ms).toISOString();
  * The secret part comes after "#", so it reaches no server log, and opening or previewing the page doesn't use it up.
  */
 export async function createConnectLink(db, { origin, surface, workspaceId = '', externalUserId, accountSettings = false }) {
-  if (!SURFACES.includes(surface)) throw new TypeError(`unknown surface: ${surface}`);
+  if (!SIGN_IN_SURFACES.includes(surface)) throw new TypeError(`unknown surface: ${surface}`);
   if (!externalUserId || (surface === 'slack' && !workspaceId)) throw new TypeError('a link needs the account it is for');
   await db.query("DELETE FROM connect_links WHERE expires_at < now() - interval '1 day'");
   const t = token();

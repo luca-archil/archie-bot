@@ -121,6 +121,24 @@ test('/archie connect gives a private link to the page, where the key is typed',
   assert.equal(await count('surface_events', "dedupe_key = $1 AND answer LIKE '%#connect=%'", [`d:${who}:1`]), 0, 'the link is not kept');
 });
 
+test('where nobody can sign in with their account, archie says where its page is instead of making a link', async () => {
+  const [who, links] = [id(), await count('connect_links')];
+  const user = await person('telegram', who);
+  const told = [];
+  const telegram = { ...fakeDiscord(), name: 'telegram', reply: async (to, text) => { told.push(text); } };
+  const route = createRouter({ db: asService(db, 'gateway'), surfaces: { telegram }, origin: 'https://archie.example.com', botsOn: true, allowed: () => true, toolsAllowed: () => true });
+  let n = 0;
+  const m = (kind, text) => ({ kind, dedupeKey: `t:${who}:${n += 1}`, surface: 'telegram', workspaceId: '', externalUserId: who, text, channelId: who, threadId: who, private: true });
+  for (const text of ['connect', 'sign-in', 'delete-account']) assert.equal((await route(m('command', text))).answer, "You do that on archie's page: https://archie.example.com", text);
+  assert.match((await route(m('command', 'list'))).answer, /notes/);
+  await route(m('message', 'hello'));
+  assert.equal(await count('runs', 'user_id = $1', [user]), 1, 'a bot answers there');
+  await db.query('UPDATE users SET claude_signed_in = false WHERE id = $1', [user]);
+  await (await route(m('message', 'hello again'))).later();
+  assert.deepEqual(told, ["Your bots need something from you first. Open archie's page: https://archie.example.com"]);
+  assert.equal(await count('connect_links'), links);
+});
+
 test('in a one-to-one direct message on Discord, connect and sign-in can be typed, and the link comes back there only', async (t) => {
   const w = await start(t);
   const who = id();

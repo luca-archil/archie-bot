@@ -1,6 +1,7 @@
 // What to do with something a person wrote to archie: start a run for the right bot, or answer them directly.
 // It knows nothing about a particular chat service. Everything that must not be lost is in the database before the
 // service gets its answer; posting comes after that, in `later`.
+import { SIGN_IN_SURFACES } from '@archie/core';
 import { createConnectLink } from '@archie/web/access';
 import { COMMANDS } from './commands/index.js';
 import { peopleAsked, proposePeople } from './commands/people.js';
@@ -28,6 +29,8 @@ const invitedOnly = (m) => `archie is only for people who were invited, for now.
  * @param {import('@archie/core').Press[]} [o.presses]
  * @param {import('./forms/index.js').FormKind[]} [o.forms]
  */
+/** A sign-in link is for an account on Slack or Discord. Anywhere else (only the owner is there) archie says where its page is. */
+const linksHere = (m) => SIGN_IN_SURFACES.includes(m.surface);
 const NOT_OPEN = "Connecting your own tools isn't open yet.";
 const STALE = 'I can\'t use that form any more. Open it again.';
 
@@ -88,6 +91,7 @@ export function createRouter({ db, surfaces, origin, botsOn, allowed = () => fal
     if (user) await rememberDm(m, user);
     const ready = all.filter((b) => b.ready);
     if ((!user?.claude_signed_in && !user?.login_expired_at) || !all.length) {
+      if (!linksHere(m)) return say(`Your bots need something from you first. Open archie's page: ${origin}`);
       const url = await link(m); // before first(): if it fails, the event must still count as new when it is sent again
       if (!url) return say(DELETING);
       if (!await first(m, null, user?.id)) return {};
@@ -159,6 +163,7 @@ export function createRouter({ db, surfaces, origin, botsOn, allowed = () => fal
   }
 
   const linkAnswer = async (m) => {
+    if (!linksHere(m)) return { answer: `You do that on archie's page: ${origin}` };
     const url = await link(m);
     return { answer: url ? `First connect your account and sign in to Claude here:\n${url}\nIt works once, for 15 minutes, and only for you.` : DELETING };
   };
@@ -200,8 +205,8 @@ export function createRouter({ db, surfaces, origin, botsOn, allowed = () => fal
   /** What a command leads to. */
   async function decide(m, user, asked, args) {
     if (!asked) return { answer: help };
-    if (!user || (!user.sandbox_id && asked.needsMachine !== false)) return { ...await linkAnswer(m), secret: true };
-    return asked.run({ user, args, bots: await bots(user.id), db, requestId: m.dedupeKey, origin, connect: (accountSettings) => link(m, accountSettings), canOpen: canOpen(m), surface: m.surface, tools });
+    if (!user || (!user.sandbox_id && asked.needsMachine !== false) || (asked.privateLink && !linksHere(m))) return { ...await linkAnswer(m), secret: true };
+    return asked.run({ user, args, bots: await bots(user.id), db, requestId: m.dedupeKey, origin, connect: async (accountSettings) => (linksHere(m) ? link(m, accountSettings) : origin), canOpen: canOpen(m), surface: m.surface, tools });
   }
 
   /**

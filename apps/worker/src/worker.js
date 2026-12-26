@@ -7,7 +7,7 @@ import { dbError } from '@archie/db';
 // person: it may have done half its work, so it isn't simply run again. Until then the bot's next message waits.
 // Making or deleting a bot is safe to repeat, so that is.
 import { randomUUID } from 'node:crypto';
-import { botIdentity, FILE_LIMITS, previewText, previewWithoutRequests, reactionNote, REACTIONS, renderAgents, takeReactions } from '@archie/core';
+import { botIdentity, FILE_LIMITS, previewText, previewWithoutRequests, reactionNote, REACTIONS, renderAgents, SIGN_IN_SURFACES, takeReactions } from '@archie/core';
 import { ImageNotApprovedError, MachineLimitError, UnresolvedRunError } from '@archie/provision';
 import { Refused } from '@archie/web';
 import { createConnectLink, isInvited } from '@archie/web/access';
@@ -160,6 +160,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     try { return await fn({ id: claimId, signal: lost.signal, check }); } finally { clearInterval(beat); }
   }
   const signInLink = async (userId, { surface, workspaceId, externalUserId = null }) => {
+    if (!SIGN_IN_SURFACES.includes(surface)) return null;
     const [who] = await rows(`SELECT external_user_id AS id FROM identities WHERE user_id = $1 AND surface = $2 AND workspace_id = $3
       AND ($4::text IS NULL OR external_user_id = $4) ORDER BY created_at LIMIT 1`, [userId, surface, workspaceId, externalUserId]);
     if (!who) return null;
