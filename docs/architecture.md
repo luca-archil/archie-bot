@@ -11,7 +11,7 @@ is assumed to be a separate service (undecided item 2 below), so nothing here im
 | `packages/core` | Domain types (User, Identity, Bot, Connection, Trigger, Run), `Surface` and `Provider` interfaces, config loading | step 1 |
 | `packages/db` | Postgres schema as plain-SQL up/down migrations, migrator + CLI | step 1 |
 | `apps/gateway` | Stateless HTTP service for chat surfaces: checks what Slack sends, finds the person's bot and queues a run, or answers them | step 6; Discord 7 |
-| `packages/slack` | Slack behind the `Surface` interface, and a fake Slack for tests | step 6 |
+| `packages/slack` | Slack behind the `Surface` interface, and a fake Slack for tests. What a bot says goes from Markdown to Slack's own markup (`format.js`), links with their address written out; cards and forms stay as written | step 6 |
 | `apps/web` | The page where a person connects their chat account, signs in to Claude on their own machine and makes a first bot ([apps/web/README.md](../apps/web/README.md)) | step 5 |
 | `apps/worker` | Takes runs off the queue, runs the bot and posts the reply; makes and deletes bots asked for in chat | step 6 |
 | `deploy/start.js` | Gateway, worker and web behind one port in the Archil disk service, with a separate Postgres app | hosting |
