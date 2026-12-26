@@ -134,7 +134,7 @@ async function start(t, { gatePassed = true, withVault = true, configured = true
   };
   const signIn = async (who = { surface: 'slack', workspaceId: 'T1', externalUserId: `U${randomBytes(4).toString('hex')}` }) => {
     const r = await back(await begin(await link(who)), `code.${who.workspaceId ?? ''}.${who.externalUserId}`);
-    assert.equal(r.to, '/');
+    assert.match(r.to, IN);
     return { cookie: r.session };
   };
   const state = async (me) => (await fetch(`${origin}/api/state`, { headers: me })).json();
@@ -182,6 +182,26 @@ async function everythingStored() {
   return text;
 }
 
+const IN = /^\/#in=[\w-]+$/; // back from signing in, with the state of that sign-in
+
+test('a link to one tool: whoever is signed in to that archie goes straight on, anyone else signs in first', async (t) => {
+  const w = await start(t);
+  const [mine, theirs] = ['1', '2'].map((n) => ({ surface: 'slack', workspaceId: 'T1', externalUserId: `U${n}${randomBytes(4).toString('hex').toUpperCase()}` }));
+  const [me, them] = [await w.signIn(mine), await w.signIn(theirs)];
+  const url = await w.link({ ...mine, tool: { name: 'linear', bot: 'notes' } });
+  const [, token, rest] = /#connect=([\w-]+)&(.*)$/.exec(url);
+  assert.equal(rest, 'tool=linear&bot=notes');
+  const go = async (who, body = {}) => (await w.post('/api/connect', { token, tool: true, ...body }, who)).json();
+  assert.deepEqual(await go(me), { here: true, surface: 'slack' });
+  for (const who of [them, {}, { cookie: '__Host-archie_session=nobody' }]) {
+    const r = await go(who);
+    assert.deepEqual([r.here, r.surface, new URL(r.url).hostname], [undefined, 'slack', 'slack.com'], 'the link of somebody else opens nothing here');
+  }
+  assert.ok((await go(me, { tool: undefined })).url, 'an ordinary link always signs in');
+  await db.query("UPDATE connect_links SET expires_at = now() - interval '1 second'");
+  assert.deepEqual([await go(me), await go(them)], [{ error: 'link_expired' }, { error: 'link_expired' }]);
+});
+
 test('a person connects, signs in to Claude and makes a bot; nothing they typed, saw or hold is in the database or the logs', async (t) => {
   const w = await start(t);
   const who = { surface: 'slack', workspaceId: 'T1', externalUserId: 'U1' };
@@ -191,7 +211,7 @@ test('a person connects, signs in to Claude and makes a bot; nothing they typed,
   assert.equal(asked.origin + asked.pathname, 'https://slack.com/openid/connect/authorize');
   assert.deepEqual([asked.searchParams.get('client_id'), asked.searchParams.get('team'), asked.searchParams.get('redirect_uri')], ['slack-id', 'T1', `${w.origin}/auth/callback`]);
   const { to, session, set } = await w.back(begun, 'code.T1.U1');
-  assert.equal(to, '/');
+  assert.equal(to, `/#in=${begun.state}`);
   assert.match(set, /; Path=\/; Secure; HttpOnly; SameSite=Lax/);
   const me = { cookie: session };
   assert.equal((await w.state(me)).machine, 'none');
@@ -336,7 +356,7 @@ test('a second chat account joins the same archie only after a yes, in the brows
   const refused = await come(kim, apart, link);
   assert.deepEqual([refused.to, refused.offer, refused.session], ['/?problem=separate_account', undefined, undefined]);
   assert.equal(await owner(apart), own);
-  assert.equal((await come({ cookie: '' }, apart, link)).to, '/');
+  assert.match((await come({ cookie: '' }, apart, link)).to, IN);
 
   // It got its own archie, or they logged out, while the question was open.
   for (const meanwhile of ['taken', 'out']) {
@@ -1734,7 +1754,7 @@ test('an ordinary sign-in and the owner\'s for a change can be under way in one 
   const r = await fetch(`${w.origin}/auth/callback?${new URLSearchParams({ state: 'people.slack.x', code })}`, { redirect: 'manual', headers: { cookie: both } });
   assert.equal(r.headers.get('location'), '/#people');
   assert.deepEqual(r.headers.getSetCookie().map((c) => c.split('=')[0]).sort(), ['__Host-archie_people', '__Host-archie_people_state']);
-  assert.equal((await w.back({ state: mine.state, cookie: both }, code)).to, '/');
+  assert.match((await w.back({ state: mine.state, cookie: both }, code)).to, IN);
 });
 
 test('a session goes with the chat account it was opened with, though another of theirs may stay', async (t) => {
@@ -1852,7 +1872,7 @@ test('an answer to another sign-in does not end the one under way in this browse
     const r = await fetch(`${w.origin}/auth/callback?${new URLSearchParams({ state, code })}`, { redirect: 'manual', headers: { cookie: mine.cookie } });
     assert.deepEqual([r.headers.get('location'), r.headers.getSetCookie()], ['/?problem=start_again', []]);
   }
-  assert.equal((await w.back(mine, code)).to, '/');
+  assert.match((await w.back(mine, code)).to, IN);
 });
 
 /** A server where the owner can sign in without a link: Slack's UOWN of T1, with Discord's 777 in the same archie. UANN is allowed and isn't the owner. */

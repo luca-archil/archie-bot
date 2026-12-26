@@ -75,6 +75,7 @@ const named = (to, text) => (to?.as?.shown ? `**${String(to.as.name).replace(/[\
 const parts = (text) => [TEXT_OUT, TEXT_OUT / 2].map((n) => split(text, n)).find((x) => x.every((p) => plain(p).length <= TEXT_OUT));
 /** What fits in one message, for where there can be only one. */
 const fit = (text) => { const [head, ...more] = parts(text); return plain(more.length ? `${parts(text.slice(0, TEXT_OUT / 2 - 1))[0]}…` : head); };
+const linkButton = (link) => (link ? { components: [{ type: 1, components: [{ type: 2, style: 5, label: link.label, url: link.url }] }] } : {});
 const body = (content, more) => ({ content, allowed_mentions: NO_PINGS, flags: NO_EMBEDS, ...more });
 /** o.mention: the one person whose name goes first and who is told. Nobody else is, whatever the words are. */
 const mentioning = (who) => { if (!/^\d{1,20}$/.test(who)) throw Object.assign(new TypeError('not a Discord id'), { refused: true }); return [`<@${who}> `, { allowed_mentions: { parse: [], users: [who] } }]; };
@@ -487,16 +488,16 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
       return remember({ kind: 'press', dedupeKey: `discord:press:${i.id}`, ...from, action, message: { channelId: i.message.channel_id, messageId: i.message.id, card: true } }, i.token);
     },
     /** Only for what we ignore. The rest has three seconds to be answered, so that is done first. */
-    answer: (text) => ({ type: 4, data: body(fit(text || FAILED), { flags: NO_EMBEDS | ONLY_THEM }) }),
+    answer: (text, incoming, errors, link) => ({ type: 4, data: body(fit(text || FAILED), { flags: NO_EMBEDS | ONLY_THEM, ...linkButton(link) }) }),
     opens: (incoming) => commands.has(incoming),
     /** A form over the chat (see apps/gateway/src/forms). Nothing is asked of Discord: the form is the answer to the command. */
-    async open(incoming, { id: form, title, fields, note, link }) {
+    async open(incoming, { id: form, title, fields, note }) {
       const several = (f) => ({ type: 3, custom_id: f.id, required: false, min_values: 0, max_values: f.options.length,
         options: f.options.map((o) => ({ label: o.label, value: o.id, ...(o.hint ? { description: o.hint } : {}), default: f.value.split(' ').includes(o.id) })) });
       return { type: 9, data: { custom_id: form, title: title.slice(0, 45), components: [...fields.map((f) => ({
         type: 18, label: f.label, ...(f.hint ? { description: f.hint } : {}),
-        component: f.several ? several(f) : f.options ? { type: 3, custom_id: f.id, required: true, options: f.options.map((o) => ({ label: o.label, value: o.id, default: o.id === f.value })) } : { type: 4, custom_id: f.id, style: f.lines ? 2 : 1, required: Boolean(f.required), max_length: Math.min(f.max, 4000), ...(f.value ? { value: f.value } : {}) },
-      })), ...(note ? [{ type: 10, content: note }] : []), ...(link ? [{ type: 10, content: `[${link.label}](${link.url})` }] : [])] } }; // a form there has no buttons of its own
+        component: f.several ? several(f) : f.options ? { type: 3, custom_id: f.id, required: !!f.value, ...(f.value ? {} : { min_values: 0 }), options: f.options.map((o) => ({ label: o.label, value: o.id, ...(o.hint ? { description: o.hint } : {}), default: o.id === f.value })) } : { type: 4, custom_id: f.id, style: f.lines ? 2 : 1, required: Boolean(f.required), max_length: Math.min(f.max, 4000), ...(f.value ? { value: f.value } : {}) },
+      })), ...(note ? [{ type: 10, content: note }] : [])] } };
     },
     defer: (incoming) => (incoming.kind === 'press' ? { type: 6 } : { type: 5, data: { flags: ONLY_THEM } }),
     async finish(incoming, text, failed = false, o) {
@@ -509,7 +510,7 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
       for (let tries = 0; ; tries++) {
         await o?.check?.();
         try {
-          return void await (pressed ? call('POST', hook, body(FAILED, { flags: NO_EMBEDS | ONLY_THEM }), o) : call('PATCH', `${hook}/messages/@original`, body(fit(text || FAILED)), o));
+          return void await (pressed ? call('POST', hook, body(FAILED, { flags: NO_EMBEDS | ONLY_THEM }), o) : call('PATCH', `${hook}/messages/@original`, body(fit(text || FAILED), linkButton(o?.link)), o));
         } catch (err) {
           if (tries >= 3 || err.slow || (pressed && !err.refused)) throw err;
           await new Promise((r) => { setTimeout(r, 250 * 4 ** tries); });

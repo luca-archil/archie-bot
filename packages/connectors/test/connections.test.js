@@ -686,6 +686,9 @@ test('what can be offered here follows the relay and the settings', () => {
   assert.ok(!names({ relay, everyday: offered(null) }).includes('weather'));
   assert.ok(!names({ everyday }).some((n) => everyday.some((e) => e.name === n)), 'look-ups are answered by the relay');
   assert.deepEqual([toolsHere({ relay: { url: null } }).off, toolsHere({}).off], [true, false]);
+  const { connects } = toolsHere({ relay, everyday });
+  assert.ok(connects.length && connects.every((c) => ['key', 'sign_in'].includes(c.how) && c.host && !Object.hasOwn(c, 'url')));
+  assert.ok(!connects.some((c) => names({ relay, everyday }).includes(c.name)), 'those need nothing');
   const { counts } = toolsHere({ relay });
   assert.deepEqual([counts({ host: 'x.dev', approved: false }), counts({ host: 'x.dev', approved: true }), counts({ host: 'mcp.linear.app', approved: false })], [false, true, true]);
   assert.ok(toolsHere({}).counts({ host: 'x.dev', approved: false }));

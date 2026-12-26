@@ -17,8 +17,9 @@ const inMs = (ms) => new Date(Date.now() + ms).toISOString();
 /**
  * A one-time link for one Slack or Discord account, for a DM to that person only: the first sign-in, or a new one.
  * The secret part comes after "#", so it reaches no server log, and opening or previewing the page doesn't use it up.
+ * tool: { name, bot }, what the page goes on to connect, and for which bot. No name: one they type in there.
  */
-export async function createConnectLink(db, { origin, surface, workspaceId = '', externalUserId, accountSettings = false }) {
+export async function createConnectLink(db, { origin, surface, workspaceId = '', externalUserId, accountSettings = false, tool = null }) {
   if (!SURFACES.includes(surface)) throw new TypeError(`unknown surface: ${surface}`);
   if (!externalUserId || (surface === 'slack' && !workspaceId)) throw new TypeError('a link needs the account it is for');
   await db.query("DELETE FROM connect_links WHERE expires_at < now() - interval '1 day'");
@@ -31,7 +32,18 @@ export async function createConnectLink(db, { origin, surface, workspaceId = '',
      INSERT INTO connect_links (token_hash, surface, workspace_id, external_user_id, expires_at, account_settings)
      SELECT $1, $2, $3, $4, $5, $6 WHERE NOT EXISTS (SELECT 1 FROM known WHERE deleting_at IS NOT NULL)
      RETURNING 1`, [hash(t), surface, surface === 'discord' ? '' : workspaceId, externalUserId, inMs(LINK_TTL_MS), accountSettings]);
-  return rows.length ? `${origin}/#connect=${t}` : null;
+  return rows.length ? `${origin}/#connect=${t}${tool ? `&tool=${tool.name}&bot=${tool.bot}` : ''}` : null;
+}
+
+/**
+ * The surface a link is from, for someone who is signed in to the very archie it is for: they need no other sign-in. It lets nobody in, so it
+ * doesn't use the link up, and a used one still counts until its time is over.
+ */
+export async function linkOf(db, linkToken, userId) {
+  if (typeof linkToken !== 'string' || !TOKEN_RE.test(linkToken)) return null;
+  const { rows } = await db.query(`SELECT l.surface FROM connect_links l JOIN identities i USING (surface, workspace_id, external_user_id)
+    WHERE l.token_hash = $1 AND l.expires_at > now() AND i.user_id = $2`, [hash(linkToken), userId]);
+  return rows[0]?.surface ?? null;
 }
 
 /** Begin the OAuth round trip for a live link. null if it is unknown, used or expired. */

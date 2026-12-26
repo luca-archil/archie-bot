@@ -12,7 +12,7 @@ import { WebSocketServer } from 'ws';
 import { SURFACES } from '@archie/core';
 import { createMemoryStore } from '@archie/memory';
 import { API } from './api/index.js';
-import { accountPlace, addAccount, closeSession, closeSessions, dropOffer, findSession, isInvited, offerAccount, offeredAccount, openSession, redeemLink, startSignIn, takeState, KEPT_TTL_MS, SESSION_TTL_MS, STATE_TTL_MS } from './access.js';
+import { accountPlace, addAccount, closeSession, closeSessions, dropOffer, findSession, isInvited, linkOf, offerAccount, offeredAccount, openSession, redeemLink, startSignIn, takeState, KEPT_TTL_MS, SESSION_TTL_MS, STATE_TTL_MS } from './access.js';
 import { ToolError } from '@archie/connectors';
 import { drawnAvatar } from './drawn.js';
 import { Refused } from './onboarding.js';
@@ -175,12 +175,14 @@ export function createWeb({ db, origin, oauth, onboarding, connections = null, d
     }
     const user = await redeemLink(db, link, who.name);
     if (!user) return back('link_expired');
-    if (had?.kept && had.user === user && !link.accountSettings) return back(null); // a link doesn't shorten it
+    // The page may have kept what to do next with this very sign-in: the state tells it that this is the one. It is used up by now.
+    const next = link.accountSettings ? '/#account' : `/#in=${state}`;
+    if (had?.kept && had.user === user && !link.accountSettings) return back(null, [], next); // a link doesn't shorten it
     const session = await openSession(db, user, link);
     if (!session) return back('link_expired');
     if (had?.kept) await end(had.id); // it would go on for weeks with nobody to end it
     log('signed in', { user });
-    return back(null, [cookie(SESSION, session, SESSION_TTL_MS)], link.accountSettings ? '/#account' : '/');
+    return back(null, [cookie(SESSION, session, SESSION_TTL_MS)], next);
   }
 
   /** Back from a tool's own sign-in. It only counts for the signed-in person who started it. */
@@ -292,10 +294,14 @@ export function createWeb({ db, origin, oauth, onboarding, connections = null, d
     }
     if (req.headers.origin !== origin) return send(res, 403, { error: 'bad_request' });
     if (at === 'POST /api/connect') {
-      const started = await startSignIn(db, (await json(req)).token);
+      const { token, tool } = await json(req);
+      const user = tool === true ? await userOf(req) : null; // a link to one tool: whoever is signed in to that archie already goes straight on
+      const here = user && await linkOf(db, token, user);
+      if (here) return send(res, 200, { here: true, surface: here });
+      const started = await startSignIn(db, token);
       if (!started) throw new Refused('link_expired');
       if (!oauth.configured(started.surface)) throw new Refused('not_configured');
-      return send(res, 200, { url: oauth.authorizeUrl(started.surface, started) }, { 'set-cookie': cookie(STATE, started.state, STATE_TTL_MS) });
+      return send(res, 200, { url: oauth.authorizeUrl(started.surface, started), surface: started.surface }, { 'set-cookie': cookie(STATE, started.state, STATE_TTL_MS) });
     }
     if (owner && at === 'POST /api/sign-in') {
       const { surface } = await json(req);
