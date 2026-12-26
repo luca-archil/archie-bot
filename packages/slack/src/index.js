@@ -225,7 +225,7 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
     const { callback_id: form, state } = p.view ?? {};
     if (p.api_app_id !== appId || p.team?.id !== teamId || !p.user?.id || !p.view?.id || typeof form !== 'string' || !form) return null;
     if (p.user.team_id && p.user.team_id !== teamId) return null;
-    const values = Object.fromEntries(Object.entries(state?.values ?? {}).filter(([, v]) => v?.text?.type === 'plain_text_input').map(([id, v]) => [id, String(v.text.value ?? '')])
+    const values = Object.fromEntries(Object.entries(state?.values ?? {}).filter(([, v]) => ['plain_text_input', 'multi_static_select'].includes(v?.text?.type)).map(([id, v]) => [id, v.text.type === 'multi_static_select' ? (v.text.selected_options ?? []).map((o) => o?.value).join(' ') : String(v.text.value ?? '')])
       .filter(([id, value]) => !untouched(p.view.blocks?.find((b) => b?.block_id === id)?.element?.initial_value, value)));
     // The same words sent again are the same; put right and sent again, they are not.
     const words = createHash('sha256').update(JSON.stringify(values)).digest('hex').slice(0, 16);
@@ -659,21 +659,28 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
     answer,
     opens: (incoming) => triggers.has(incoming),
     /** A form over the chat (see apps/gateway/src/forms). It needs no scope. */
-    async open(incoming, { id, title, fields }) {
+    async open(incoming, { id, title, fields, note, link }) {
       const { id: trigger, until } = triggers.get(incoming);
       const late = Object.assign(new Error('Slack: too late to open a form'), { refused: true });
       const inTime = async () => { if (performance.now() >= until) throw late; };
       await inTime();
       const tooLong = fields.filter((f) => f.value.length > FIELD); // cut off, it would be saved that way
+      const several = (f) => {
+        const all = f.options.map((o) => ({ text: plain(o.label), value: o.id, ...(o.hint ? { description: plain(o.hint) } : {}) }));
+        const on = all.filter((o) => f.value.split(' ').includes(o.value));
+        return { type: 'multi_static_select', action_id: 'text', options: all, ...(on.length ? { initial_options: on } : {}) };
+      };
       let timer;
       const asked = call('views.open', { trigger_id: trigger, view: {
         type: 'modal', callback_id: id, title: plain(title.length > 24 ? `${title.slice(0, 23)}…` : title), submit: plain('Save'), close: plain('Cancel'),
         blocks: [
           ...fields.filter((f) => !tooLong.includes(f)).map((f) => ({
             type: 'input', block_id: f.id, optional: !f.required, label: plain(f.label), ...(f.hint ? { hint: plain(f.hint) } : {}),
-            element: { type: 'plain_text_input', action_id: 'text', multiline: Boolean(f.lines), max_length: Math.min(f.max, FIELD), ...(f.value ? { initial_value: f.value } : {}) },
+            element: f.several ? several(f) : { type: 'plain_text_input', action_id: 'text', multiline: Boolean(f.lines), max_length: Math.min(f.max, FIELD), ...(f.value ? { initial_value: f.value } : {}) },
           })),
           ...(tooLong.length ? sections(`${tooLong.map((f) => f.label).join(' and ')}: too long for a form in Slack. Change it with /archie edit.`) : []),
+          ...(note ? sections(note) : []),
+          ...(link ? [{ type: 'actions', elements: [{ type: 'button', action_id: 'page', text: plain(link.label), url: link.url }] }] : []), // Slack tells us of the press too, which receive() ignores
         ],
       } }, { once: Math.max(1, Math.ceil(until - performance.now())), last: inTime });
       // Whatever it waits for, like the question at startup what this installation may do.

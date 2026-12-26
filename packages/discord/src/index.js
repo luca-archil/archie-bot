@@ -479,7 +479,7 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
       }
       if (i.type === 5) {
         if (typeof i.data?.custom_id !== 'string' || !i.data.custom_id || !Array.isArray(i.data.components)) return null;
-        const values = Object.fromEntries(i.data.components.map((c) => c?.component).filter((c) => c?.type === 4 && typeof c.custom_id === 'string').map((c) => [c.custom_id, String(c.value ?? '')]));
+        const values = Object.fromEntries(i.data.components.map((c) => c?.component).filter((c) => [3, 4].includes(c?.type) && typeof c.custom_id === 'string').map((c) => [c.custom_id, c.type === 3 ? (c.values ?? []).join(' ') : String(c.value ?? '')]));
         return remember({ kind: 'form', dedupeKey: `discord:form:${i.id}`, ...from, form: i.data.custom_id, values }, i.token);
       }
       const action = i.data?.custom_id;
@@ -490,11 +490,13 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
     answer: (text) => ({ type: 4, data: body(fit(text || FAILED), { flags: NO_EMBEDS | ONLY_THEM }) }),
     opens: (incoming) => commands.has(incoming),
     /** A form over the chat (see apps/gateway/src/forms). Nothing is asked of Discord: the form is the answer to the command. */
-    async open(incoming, { id: form, title, fields }) {
-      return { type: 9, data: { custom_id: form, title: title.slice(0, 45), components: fields.map((f) => ({
+    async open(incoming, { id: form, title, fields, note, link }) {
+      const several = (f) => ({ type: 3, custom_id: f.id, required: false, min_values: 0, max_values: f.options.length,
+        options: f.options.map((o) => ({ label: o.label, value: o.id, ...(o.hint ? { description: o.hint } : {}), default: f.value.split(' ').includes(o.id) })) });
+      return { type: 9, data: { custom_id: form, title: title.slice(0, 45), components: [...fields.map((f) => ({
         type: 18, label: f.label, ...(f.hint ? { description: f.hint } : {}),
-        component: { type: 4, custom_id: f.id, style: f.lines ? 2 : 1, required: Boolean(f.required), max_length: Math.min(f.max, 4000), ...(f.value ? { value: f.value } : {}) },
-      })) } };
+        component: f.several ? several(f) : { type: 4, custom_id: f.id, style: f.lines ? 2 : 1, required: Boolean(f.required), max_length: Math.min(f.max, 4000), ...(f.value ? { value: f.value } : {}) },
+      })), ...(note ? [{ type: 10, content: note }] : []), ...(link ? [{ type: 10, content: `[${link.label}](${link.url})` }] : [])] } }; // a form there has no buttons of its own
     },
     defer: (incoming) => (incoming.kind === 'press' ? { type: 6 } : { type: 5, data: { flags: ONLY_THEM } }),
     async finish(incoming, text, failed = false, o) {

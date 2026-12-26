@@ -3,12 +3,11 @@
 import { randomUUID } from 'node:crypto';
 import { notInAddress, toolKey, toolName, ToolError, toolUrl } from './address.js';
 import { EVERYDAY, lookUpAt, lookUpHost, lookUpOf } from './everyday.js';
-import { limitOf } from './limits.js';
 import { PRESETS } from './presets.js';
+import { FROM_THE_START, MAX_TOOLS, toolsHere } from './ready.js';
 import { safeFetch } from './safe-fetch.js';
 import { createSignIn } from './sign-in.js';
 
-export const MAX_TOOLS = 8;
 const PENDING_MS = 10 * 60_000;
 // A run lasts up to 10 minutes; its token should outlive it.
 const FRESH_MS = 15 * 60_000;
@@ -29,8 +28,7 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
   const pending = new Map(); // state -> a sign-in under way. Lost on a restart: they start again.
 
   const lookUpUrls = EVERYDAY.map((e) => e.url); // these don't count towards MAX_TOOLS, also one that isn't offered any more
-  /** Held to a list of calls, or answered by archie itself, and no relay here to do that: it can't be connected, and no bot gets it. */
-  const offHere = (host) => (!relay?.url && !!limitOf(host)) || (lookUpHost(host) && !(relay?.url && everyday.some((e) => new URL(e.url).hostname === host)));
+  const { offHere, ready } = toolsHere({ relay, everyday });
 
   /** A card shows the owner the whole address, and doesn't ask with one that has more to it (relay/approvals.js): such a tool isn't connected, turned on or contacted. */
   const unshown = (url) => !!relay?.url && !!new URL(url).search;
@@ -41,7 +39,7 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
    * Any other, from before every tool went through it or from a time without it, is off there until the owner turns it on again.
    * These three went through it from the start, and stay as they were. $2: is there a relay. The rows: bc and c.
    */
-  const YES = "(NOT $2 OR bc.with_approval OR c.host IN ('mcp.linear.app', 'api.githubcopilot.com', 'mcp.notion.com'))";
+  const YES = `(NOT $2 OR bc.with_approval OR c.host IN (${FROM_THE_START.map((h) => `'${h}'`).join(', ')}))`;
 
   function needVault() { if (!vault) throw new ToolError('not_configured', "Tools can't be connected here yet."); }
   async function tool(userId, name) {
@@ -155,6 +153,22 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
 
   const onlyIfOpen = async (userId, tx) => { if (!await open(userId, tx)) throw new ToolError('not_open', "Connecting your own tools isn't open yet."); };
 
+  /** t: a row of connections, botId: a bot, both this person's. */
+  async function turn(userId, t, botId, on) {
+    if (on) {
+      await onlyIfOpen(userId);
+      if (unshown(t.url)) throw new ToolError(...EXTRA);
+      // had_tools stays, also once it is off again: what it said since then may come from there (packages/db/src/talk.js).
+      // A yes given at the relay is kept as one, also over an older yes for the same bot.
+      await db.query(`WITH had AS (UPDATE bots SET had_tools = true WHERE id = $2 AND user_id = $1 AND NOT had_tools) INSERT INTO bot_connections (user_id, bot_id, connection_id, with_approval) VALUES ($1, $2, $3, $4)
+        ON CONFLICT (bot_id, connection_id) DO UPDATE SET with_approval = true WHERE EXCLUDED.with_approval AND NOT bot_connections.with_approval`, [userId, botId, t.id, !!relay?.url]);
+      return; // the bot's next run gets it
+    }
+    await db.query(`WITH off AS (DELETE FROM bot_connections WHERE user_id = $1 AND bot_id = $2 AND connection_id = $3)
+      UPDATE connections SET taken_off_at = clock_timestamp() WHERE id = $3 AND user_id = $1`, [userId, botId, t.id]);
+    await apply(userId); // also if it was off already: the last try may have stopped here
+  }
+
   return {
     /** May they connect tools? Someone who may not any more can still turn off and disconnect what they have. */
     open,
@@ -199,6 +213,7 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
       const seen = await signIn.look(url.href);
       await claim?.();
       if (seen.open) return save(userId, { name, url, auth: 'none' }, claim);
+      if (!redirectUri) throw new ToolError('needs_page', 'It wants a key or a sign-in. Connect it on your private page: /archie connect.'); // asked for in chat, where neither is taken
       if (!seen.signIn) throw new ToolError('needs_key', 'That tool needs a key or token. Make one in its settings and connect it with that.');
       const s = await signIn.start(seen.signIn, { redirectUri });
       await claim?.();
@@ -228,18 +243,44 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
       const t = await tool(userId, name);
       const { rows: [bot] } = await db.query('SELECT id FROM bots WHERE user_id = $1 AND name = $2 AND deleted_at IS NULL', [userId, botName]);
       if (!bot) throw new ToolError('no_such_bot', "You don't have a bot with that name.");
-      if (on) {
-        await onlyIfOpen(userId);
-        if (unshown(t.url)) throw new ToolError(...EXTRA);
-        // had_tools stays, also once it is off again: what it said since then may come from there (packages/db/src/talk.js).
-        // A yes given at the relay is kept as one, also over an older yes for the same bot.
-        await db.query(`WITH had AS (UPDATE bots SET had_tools = true WHERE id = $2 AND user_id = $1 AND NOT had_tools) INSERT INTO bot_connections (user_id, bot_id, connection_id, with_approval) VALUES ($1, $2, $3, $4)
-          ON CONFLICT (bot_id, connection_id) DO UPDATE SET with_approval = true WHERE EXCLUDED.with_approval AND NOT bot_connections.with_approval`, [userId, bot.id, t.id, !!relay?.url]);
-        return; // the bot's next run gets it
+      await turn(userId, t, bot.id, on);
+    },
+
+    /**
+     * A bot's tools as its owner sent them in a form in chat (apps/gateway/src/forms/tools.js). Nothing here takes a key or a sign-in: what isn't connected
+     * yet can only be one of those that need neither. Safe to repeat.
+     * @param {{ on?: string[], off?: string[], add?: string[] }} asked  on and off: ids of connections. add: names from ready.js, connected first if need be
+     * @returns {Promise<{ on: string[], off: string[], stopped: string|null }>}  what they are called; stopped: why the rest wasn't done
+     */
+    async choose(userId, botId, { on = [], off = [], add = [] }, { claim } = {}) {
+      const done = { on: [], off: [], stopped: null };
+      const labels = new Map(ready.map((r) => [r.url, r.label]));
+      const one = async (where, value) => (await db.query(`SELECT id, name, url, status FROM connections WHERE user_id = $1 AND ${where} = $2 AND provider LIKE 'mcp:%' AND status <> 'revoked'`, [userId, value])).rows[0];
+      const set = async (t, to) => {
+        await claim?.();
+        const { rows } = await db.query('SELECT 1 FROM bots WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL', [botId, userId]);
+        if (!rows.length) throw new ToolError('no_such_bot', "I can't find that bot any more.");
+        await turn(userId, t, botId, to);
+        done[to ? 'on' : 'off'].push(labels.get(t.url) ?? t.name);
+      };
+      try {
+        for (const id of off) { const t = await one('id', id); if (t) await set(t, false); } // one that is disconnected is off
+        for (const id of on) {
+          const t = await one('id', id);
+          if (!t) throw new ToolError('not_found', "One of those tools isn't connected any more.");
+          await set(t, true);
+        }
+        for (const name of add) {
+          const r = ready.find((x) => x.name === name);
+          if (!r) throw new ToolError('not_yet', "One of those tools can't be connected here now.");
+          if ((await one('url', r.url))?.status !== 'active') await this.add(userId, { name, url: r.url }, { claim });
+          await set(await one('url', r.url), true);
+        }
+      } catch (err) {
+        if (!(err instanceof ToolError)) throw err;
+        done.stopped = err.message;
       }
-      await db.query(`WITH off AS (DELETE FROM bot_connections WHERE user_id = $1 AND bot_id = $2 AND connection_id = $3)
-        UPDATE connections SET taken_off_at = clock_timestamp() WHERE id = $3 AND user_id = $1`, [userId, bot.id, t.id]);
-      await apply(userId); // also if it was off already: the last try may have stopped here
+      return done;
     },
 
     /** Its key is gone from the vault at once. The row goes when that worked and the sandbox is known to be without it (settled). */

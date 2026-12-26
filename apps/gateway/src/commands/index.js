@@ -3,6 +3,7 @@ import create from './new.js';
 import list from './list.js';
 import edit from './edit.js';
 import settings from './settings.js';
+import tools from './tools.js';
 import remove from './delete.js';
 import deleteAccount from './delete-account.js';
 import connect from './connect.js';
@@ -12,4 +13,4 @@ import task from './task.js';
 import watch from './watch.js';
 import memory, { forgetCommand as forget } from './memory.js';
 
-export const COMMANDS = [create, list, settings, edit, remove, connect, signIn, deleteAccount, schedule, task, watch, memory, forget];
+export const COMMANDS = [create, list, settings, tools, edit, remove, connect, signIn, deleteAccount, schedule, task, watch, memory, forget];

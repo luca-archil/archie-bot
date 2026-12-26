@@ -98,6 +98,10 @@ Or change them all at once: `/archie settings <bot>` opens a form in Slack or Di
 **Save** (Slack) or **Submit** (Discord). Only you see it, and only your own bots open. With one bot you can leave out its name. In Slack a text over 3,000
 characters doesn't fit in the form: use `/archie edit` for that one.
 
+`/archie tools <bot>` opens a form with the tools it can use: the ones you connected, and ones that need no key, like weather, Wikipedia or books. Pick
+the ones it may use, take away the ones it may not, and archie messages you when it's done. A tool that takes a key or a sign-in is connected on your
+private page: the form has a link to it, and nothing secret is ever asked for in a chat.
+
 You can also ask the bot itself, in a direct message: "call yourself Captain", "greet people with Ahoy", "talk drier from now on".
 You get a card with the exact words, and nothing is saved before you press **Allow**. Nobody else can do this, and in a channel the bot
 only tells you to ask in a direct message. People see the new name; to pick the bot by name in archie's own chat, still write the one you made it with.

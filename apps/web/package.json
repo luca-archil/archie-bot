@@ -7,7 +7,8 @@
     ".": "./src/index.js",
     "./access": "./src/access.js",
     "./personalities": "./public/personalities.js",
-    "./projection": "./src/projection.js"
+    "./projection": "./src/projection.js",
+    "./tools-here": "./src/tools-here.js"
   },
   "dependencies": {
     "@archie/connectors": "0.0.0",

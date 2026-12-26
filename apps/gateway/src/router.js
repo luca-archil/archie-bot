@@ -23,6 +23,7 @@ const invitedOnly = (m) => `archie is only for people who were invited, for now.
  * @param {(who: { surface: string, externalUserId: string }) => boolean|Promise<boolean>} [o.allowed]   allowList() in packages/core; without it, nobody
  * @param {(who: { surface: string, externalUserId: string }) => boolean|Promise<boolean>} [o.toolsAllowed]   who may connect their own tools; without it, nobody
  * @param {(who: { surface: string, externalUserId: string }) => boolean|Promise<boolean>} [o.watchAllowed]
+ * @param {ReturnType<import('@archie/connectors').toolsHere>|null} [o.tools]   which can be offered here, for the form; without it, none
  * @param {import('@archie/core').Command[]} [o.commands]
  * @param {import('@archie/core').Press[]} [o.presses]
  * @param {import('./forms/index.js').FormKind[]} [o.forms]
@@ -30,7 +31,7 @@ const invitedOnly = (m) => `archie is only for people who were invited, for now.
 /** The place a conversation is kept under: an own app's is its own, and each generation of it, so none shares a Claude session with the shared app or an older one. */
 const here = (m) => (m.via ? `${m.via}#${m.gen}` : m.workspaceId);
 
-export function createRouter({ db, surfaces, origin, botsOn, allowed = () => false, watchAllowed = allowed, toolsAllowed = () => false, people = false, commands = COMMANDS, presses = PRESSES, forms = FORMS }) {
+export function createRouter({ db, surfaces, origin, botsOn, allowed = () => false, watchAllowed = allowed, toolsAllowed = () => false, people = false, tools = null, commands = COMMANDS, presses = PRESSES, forms = FORMS }) {
   const help = `You can write:\n${commands.map((c) => c.help).join('\n')}\nThen message me, starting with the bot's name.`;
   const rows = async (sql, params) => (await db.query(sql, params)).rows;
   const link = (m, accountSettings = false) => createConnectLink(db, { origin, surface: m.surface, workspaceId: m.workspaceId, externalUserId: m.externalUserId, accountSettings });
@@ -176,7 +177,7 @@ export function createRouter({ db, surfaces, origin, botsOn, allowed = () => fal
     const no = asked?.availableWhenClosed ? (!await allowed(m) ? invitedOnly(m) : null) : await refusal(m);
     if (no) { await first(m, no); return { answer: no, refused: true }; }
     if (asked?.name === 'watch' && !await watchAllowed(m)) return { answer: "Watches aren't open yet." };
-    if (asked?.name === 'connect' && !await toolsAllowed(m)) return { answer: "Connecting your own tools isn't open yet." };
+    if (['connect', 'tools'].includes(asked?.name) && !await toolsAllowed(m)) return { answer: "Connecting your own tools isn't open yet." };
     const user = await userOf(m);
     if (user?.deleting_at) return { answer: DELETING };
     const { answer, chore, secret, form } = await seen(m) ? {} : await decide(m, user, asked, args);
@@ -196,7 +197,7 @@ export function createRouter({ db, surfaces, origin, botsOn, allowed = () => fal
   async function decide(m, user, asked, args) {
     if (!asked) return { answer: help };
     if (!user || (!user.sandbox_id && asked.needsMachine !== false)) return { ...await linkAnswer(m), secret: true };
-    return asked.run({ user, args, bots: await bots(user.id), db, requestId: m.dedupeKey, origin, connect: (accountSettings) => link(m, accountSettings), canOpen: canOpen(m) });
+    return asked.run({ user, args, bots: await bots(user.id), db, requestId: m.dedupeKey, origin, connect: (accountSettings) => link(m, accountSettings), canOpen: canOpen(m), tools });
   }
 
   /** A form somebody filled in and sent. Who they are and whose bot it is, is looked up again: what comes with it is only words. */
@@ -207,9 +208,10 @@ export function createRouter({ db, surfaces, origin, botsOn, allowed = () => fal
     const user = asked ? await userOf(m) : null;
     if (!user) return { answer: 'I can\'t use that form any more. Open it again.' };
     if (user.deleting_at) return { answer: DELETING };
+    if (asked.connects && !await toolsAllowed(m)) return { answer: "Connecting your own tools isn't open yet." };
     const before = await seen(m);
     if (before) return { answer: before.answer };
-    const { answer, errors, chore } = await asked.submit({ user, id: m.form, values: m.values, bots: await bots(user.id), db });
+    const { answer, errors, chore } = await asked.submit({ user, id: m.form, values: m.values, bots: await bots(user.id), db, tools });
     if (errors) return { answer, errors }; // not kept: it can be put right and sent again
     if (await keep(m, user.id, answer, chore)) return { answer };
     return { answer: (await seen(m))?.answer ?? DELETING };

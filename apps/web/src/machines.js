@@ -1,6 +1,6 @@
 // The parts that work on people's machines, put together from the settings. archie web and the worker share them.
 import { allowList, ownAppsOn } from '@archie/core';
-import { approveHook, createApprovals, createConnections, createEveryday, createGrants, createRelay, IN_DATABASE, offered } from '@archie/connectors';
+import { approveHook, createApprovals, createConnections, createEveryday, createGrants, createRelay, IN_DATABASE } from '@archie/connectors';
 import { inspectToken } from '@archie/discord';
 import { inspectTokens } from '@archie/slack';
 import { createArchilApi, createPgLocks, createPgRoom, createPgStore, createProvisioner } from '@archie/provision';
@@ -8,6 +8,7 @@ import { isInvited } from './access.js';
 import { createDiscordApps } from './discord-apps.js';
 import { claudeKeyFrom, createOnboarding } from './onboarding.js';
 import { createSlackApps } from './slack-apps.js';
+import { everydayOf, relayOf } from './tools-here.js';
 import { openVault } from './vault.js';
 
 // Set by the launcher when the programs run as separate users: the group that may read each vault file.
@@ -27,11 +28,10 @@ export async function createMachines({ config, env, db, log, serves = false, peo
   // ARCHIE_RELAY=clean comes between off and on: the relay without an address, so nobody has tools and no key can go into a sandbox,
   // while the worker takes the old ones out of every sandbox (apps/worker/src/clean-tools.js).
   const relayOn = env.ARCHIE_RELAY === 'on';
-  const relayUrl = relayOn && /^(https:\/\/|http:\/\/127\.0\.0\.1:)/.test(config.web.origin ?? '') ? new URL('/relay/v1', config.web.origin).href : null;
+  const relayAt = relayOf(env, config.web.origin);
+  const relayUrl = relayAt?.url ?? null;
   if (relayOn && !relayUrl) log('ARCHIE_RELAY is on without an https address for the web app: connected tools are off');
-  // Weather, Wikipedia and films come from services that want a way to reach whoever asks. Unset: those aren't offered, and nothing is made up.
-  const contact = env.ARCHIE_CONTACT || null;
-  const connections = createConnections({ db, vault, everyday: offered(contact), relay: relayOn || env.ARCHIE_RELAY === 'clean' ? { url: relayUrl } : null, open: (user, tx = db) => isInvited(tx, user, toolsAllowed), reserved: config.web.origin ? [new URL(config.web.origin).hostname] : [], apply: (user) => {
+  const connections = createConnections({ db, vault, everyday: everydayOf(env), relay: relayAt, open: (user, tx = db) => isInvited(tx, user, toolsAllowed), reserved: config.web.origin ? [new URL(config.web.origin).hostname] : [], apply: (user) => {
     if (!provisioner) throw new Error('machines are off');
     return provisioner.applyTools(user);
   } });
@@ -50,7 +50,7 @@ export async function createMachines({ config, env, db, log, serves = false, peo
   const grants = createGrants({ db, eligible, lists });
   // Nothing is waiting after a restart: what was pending or approved but unused ends, and presses on those cards fail closed.
   const approvals = createApprovals({ db, eligible, lists }); // the last gate before a call is sent asks again
-  const relay = vault && relayOn ? createRelay({ grants, key: (row, options) => connections.key(row, options), approve: approveHook({ approvals, log }), names: provisioner?.closesNotes === true, everyday: createEveryday({ contact }), log }) : null;
+  const relay = vault && relayOn ? createRelay({ grants, key: (row, options) => connections.key(row, options), approve: approveHook({ approvals, log }), names: provisioner?.closesNotes === true, everyday: createEveryday({ contact: env.ARCHIE_CONTACT || null }), log }) : null;
   // Only the process that serves the relay ends what was waiting on it: the worker starting again must not end approvals the web process is still holding.
   if (relay && serves) await approvals.endAll();
   return { vault, discordVault, provisioner, connections, discordApps, slackApps, grants, relay, onboarding: createOnboarding({ db, provisioner, vault, log, relay: !!relay && !!relayUrl }) };
