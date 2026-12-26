@@ -17,7 +17,7 @@ const BLOCK = 3000;
 const FIELD = 3000;
 /** A form opens with an id that Slack takes for three seconds, counted from the command on: other waits are in it. */
 const OPEN_MS = 2500;
-const SHORT = ':[a-z0-9_+\'-]+:(?::skin-tone-[2-6]:)?';
+const SHORT = /:[a-z0-9_+'-]+:(?::skin-tone-[2-6]:)?/y;
 /**
  * Is this field as it was shown? Slack may give an emoji back as its name (:tada:), and & < > as &amp; &lt; &gt; (its docs don't say), so those count
  * as the same in the very place they stood. Only a name put where an emoji was shown can't be told from that emoji.
@@ -26,8 +26,18 @@ function untouched(shown, sent) {
   if (typeof shown !== 'string') return false;
   const [was, now] = [shown.trim(), sent.replace(/\r\n?/g, '\n').trim()];
   if (was === now || escape(was) === now) return true;
-  const like = (s) => new RegExp(`^${s.split(/(\p{RGI_Emoji})/v).map((x, i) => (i % 2 ? `(?:${x}|${SHORT})` : x.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&'))).join('')}$`, 'u');
-  return /\p{RGI_Emoji}/v.test(was) && [was, escape(was)].some((s) => like(s).test(now));
+  // One walk from left to right, never back: this is text from outside.
+  const like = (text) => {
+    let at = 0;
+    for (const [i, part] of text.split(/(\p{RGI_Emoji})/v).entries()) {
+      SHORT.lastIndex = at;
+      if (now.startsWith(part, at)) at += part.length;
+      else if (i % 2 && SHORT.test(now)) at = SHORT.lastIndex;
+      else return false;
+    }
+    return at === now.length;
+  };
+  return like(was) || like(escape(was));
 }
 
 /** The request didn't come from our Slack app, or can't be read. Answer 401 and nothing else. */

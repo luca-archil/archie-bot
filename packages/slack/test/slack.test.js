@@ -531,3 +531,22 @@ test('slack: a form is given up in time, counting what it had to wait for first,
   assert.deepEqual(methods, ['auth.test']);
   await assert.rejects(surface.open(incoming, form), /too late/);
 });
+
+test('slack: a field of a form nobody touched is left out, and comparing a long one takes no time', async () => {
+  const slack = createFakeSlack();
+  const surface = createSlack({ ...slack, allowed: () => true, log: () => {} });
+  const values = async (value, sent) => {
+    const r = slack.command('U1', 'settings');
+    const incoming = await surface.receive({ headers: r.headers, raw: Buffer.from(r.body) });
+    await surface.open(incoming, { id: 'settings:x', title: 'x', fields: [{ id: 'job', label: 'Job', value, max: 3000 }] });
+    const s = slack.submit('U1', slack.views.at(-1), { job: sent });
+    return (await surface.receive({ headers: s.headers, raw: Buffer.from(s.body) })).values;
+  };
+  assert.deepEqual(await values('a & 👍🏽🎉 b', 'a &amp; :+1::skin-tone-4::tada: b'), {});
+  assert.deepEqual(await values('a 👍🏽🎉 b', 'a 👍🏽:tada: b'), {});
+  for (const other of ['a :tada: b', 'a 👍🏽🎉 b c', 'a 👍🏽🎉', 'a 👍🎉 b']) assert.deepEqual(await values('a 👍🏽🎉 b', other), { job: other });
+  const long = `${':a::skin-tone-2:'.repeat(180)}!`;
+  const began = performance.now();
+  assert.deepEqual(await values('🎉'.repeat(300), long), { job: long });
+  assert.ok(performance.now() - began < 1000);
+});
