@@ -31,7 +31,7 @@ async function open(answers, browser = new Set()) {
   const AbortSignal = { timeout: () => ({ ended: new Promise((_, no) => { giveUp = () => no(new Error('timed out')); }) }) };
   const fetch = async (path, { signal, body: sent } = {}) => {
     signal?.ended.catch(() => {}); // only the wait that is raced below may fail
-    const { status = 200, body = {} } = path === '/api/bots' ? await answers.bots(sent && JSON.parse(sent)) : path === '/api/adding' ? await answers.adding() : path.startsWith('/api/people') ? await answers.people(path) : path === '/api/logout' ? await answers.logout?.() ?? {} : path === '/api/state' ? await Promise.race([answers.state(), ...(signal ? [signal.ended] : [])])  : path === '/api/connections/list' ? await answers.tools?.() ?? { body: { open: false, tools: [] } } : path.startsWith('/api/connections') ? await answers.change(path) : await Promise.race([answers.other?.(path, sent && JSON.parse(sent)), ...(signal ? [signal.ended] : [])]) ?? {};
+    const { status = 200, body = {} } = path === '/api/bots' ? await answers.bots(sent && JSON.parse(sent)) : path === '/api/adding' ? await answers.adding() : path.startsWith('/api/people') ? await answers.people(path) : path === '/api/logout' ? await answers.logout?.() ?? {} : path === '/api/state' ? await Promise.race([answers.state(), ...(signal ? [signal.ended] : [])])  : path === '/api/connections/list' ? await answers.tools?.() ?? { body: { open: false, tools: [] } } : path.startsWith('/api/connections') ? await answers.change(path, sent && JSON.parse(sent)) : await Promise.race([answers.other?.(path, sent && JSON.parse(sent)), ...(signal ? [signal.ended] : [])]) ?? {};
     return { ok: status === 200, status, json: async () => body };
   };
   const on = {};
@@ -41,6 +41,7 @@ async function open(answers, browser = new Set()) {
   const been = [{ state: null, url: undefined }]; // the browser's history, and which entry it is at
   let at = 0;
   const heard = {};
+  const went = []; // the other sites it was sent to
   const history = {
     replaceState(state, _, url = been[at].url) { been[at] = { state: structuredClone(state), url }; },
     pushState(state, _, url = been[at].url) { been.splice(++at, Infinity, { state: structuredClone(state), url }); },
@@ -58,10 +59,10 @@ async function open(answers, browser = new Set()) {
   answers.opened?.({ show }); // for a test that acts before the page has finished opening
   await new AsyncFunction('PERSONALITIES', 'window', 'figures', 'requestAnimationFrame', 'document', 'BroadcastChannel', 'location', 'history', 'fetch', 'setTimeout', 'clearTimeout', 'AbortSignal', 'navigator', 'sessionStorage', script)(
     PERSONALITIES, window, figures, () => {}, document, BroadcastChannel,
-    { hash: answers.hash ?? '', search: answers.search ?? '', origin: 'https://archie.test' }, history, fetch, (fn, ms, ...args) => { waits.set(++n, { ms, fn: () => fn(...args) }); return n; }, (id) => { waits.delete(id); }, AbortSignal, { locks: { request: async (...args) => args.at(-1)() } }, sessionStorage);
+    { hash: answers.hash ?? '', search: answers.search ?? '', origin: 'https://archie.test', assign: (to) => { went.push(to); } }, history, fetch, (fn, ms, ...args) => { waits.set(++n, { ms, fn: () => fn(...args) }); return n; }, (id) => { waits.delete(id); }, AbortSignal, { locks: { request: async (...args) => args.at(-1)() } }, sessionStorage);
   const due = () => [...waits.values()].map((w) => w.ms);
   const clock = () => { const now = [...waits.values()]; waits.clear(); for (const w of now) w.fn(); };
-  return { $, document, been, walk, at: () => at, show, due, clock, giveUp: () => giveUp(), shown: () => ['memory', 'memory-facts', 'memory-suggestions'].map((id) => textOf($(id))).join(' ') };
+  return { $, document, went, kept, been, walk, at: () => at, show, due, clock, giveUp: () => giveUp(), shown: () => ['memory', 'memory-facts', 'memory-suggestions'].map((id) => textOf($(id))).join(' ') };
 }
 const stateOf = (name) => ({ body: {
   machine: 'ready', chats: [{ surface: 'slack', workspaceId: 'T1', id: 'U1' }], claude: { auth: 'login', signedIn: true, checkedAt: null }, bots: [{ id: 'b-notes', name: 'notes', job: 'x', ready: true }], maxBots: 3, signInOpen: true, ownKeyOpen: false, templates: [{ id: 'notes', title: 'Notes', job: 'x' }],
@@ -814,6 +815,105 @@ test('a tool no bot can use here yet is not called connected and ready, and what
     await settle();
     assert.match(page.$('notice').textContent, off ? /^notion is connected, but your bots can’t use it here yet\.$/ : /^notion is connected\. Choose which bots may use it\.$/);
   }
+});
+
+const PICKS = [{ name: 'linear', label: 'Linear (issues)', url: 'https://mcp.linear.app/mcp', how: 'sign_in' }, { name: 'github', label: 'GitHub', url: 'https://api.githubcopilot.com/mcp/', how: 'key', key: 'A token.' }];
+const LINEAR = 'https://linear.app/authorize?state=x';
+/** A page that was opened from the button in the chat, with what it asked the server. */
+async function fromChat(o, answers = {}) {
+  const picked = ({ tool }) => { const p = PICKS.find((x) => x.name === tool); return { body: p ? { name: p.name, url: p.url, key: p.how === 'key' } : {} }; };
+  const w = { asked: [], tools: [], picked, ...o };
+  w.page = await open({ state: () => stateOf('Sam'), tools: () => ({ body: { open: true, tools: structuredClone(w.tools), presets: PICKS } }),
+    other: (path, body) => { w.asked.push([path, body]); return path === '/api/connect' ? { body: w.connect } : null; },
+    change: (path, body) => {
+      if (path === '/api/connections/picked') return w.picked(body);
+      w.asked.push([path, body]);
+      if (body.name === 'linear') return { body: { signIn: LINEAR } };
+      w.tools = [{ name: body.name, url: body.url, auth: 'key', state: 'ready', bots: body.bot === 'b-notes' ? ['notes'] : [] }];
+      return { body: {} };
+    }, ...answers });
+  await settle();
+  w.changes = () => w.asked.filter(([path]) => path.startsWith('/api/connections'));
+  w.said = () => textOf(w.page.$('notice')).replace(/\s+/g, ' ').trim();
+  return w;
+}
+const TO_LINEAR = '#connect=tok_1-a&tool=linear&was=&bot=b-notes';
+
+test('from the chat straight to a tool\'s own sign-in, and back: what the server says of it, with the way back to the chat', async () => {
+  const w = await fromChat({ connect: { here: true, surface: 'slack' } }, { hash: TO_LINEAR });
+  assert.deepEqual(w.asked.filter(([path]) => path.startsWith('/api/connect')), [['/api/connect', { token: 'tok_1-a', tool: true }], ['/api/connections', { name: 'linear', url: PICKS[0].url, bot: 'b-notes', was: '' }]]);
+  assert.deepEqual(w.page.went, [LINEAR]);
+  assert.equal(w.page.been.at(-1).url, '/', 'the link is not in the address bar');
+  const kept = Object.fromEntries(w.page.kept);
+  const tool = (bots) => ({ name: 'linear', url: PICKS[0].url, auth: 'sign_in', state: 'ready', bots });
+  for (const [bots, said] of [[['notes'], /^linear is connected, and notes can use it from its next message\. Back to Slack$/], [[], /^linear is connected\. Choose which bots may use it\. Back to Slack$/]]) {
+    const back = await fromChat({ tools: [tool(bots)] }, { hash: '#tools', kept });
+    assert.deepEqual(back.changes(), [], 'coming back changes nothing: the server did it with the sign-in');
+    assert.match(back.said(), said);
+    assert.equal(within(back.page.$('notice')).find((el) => el.href).href, 'https://app.slack.com/client/T1');
+    assert.equal(back.page.kept.size, 0);
+  }
+});
+
+test('a button from the chat does nothing when the server says it is not theirs or not that tool any more', async () => {
+  const connect = { here: true, surface: 'slack' };
+  const other = () => { const s = stateOf('Kim'); s.body.bots[0].id = 'b-kims'; return s; };
+  const picked = (seen) => (body) => { seen.push(body); return { status: 409, body: { error: 'changed' } }; };
+  const elsewhere = [{ name: 'github', url: 'https://github.example.com/mcp', auth: 'key', state: 'failed', bots: [] }];
+  for (const [o, answers] of [[{}, { hash: TO_LINEAR, state: other }], [{ tools: elsewhere }, { hash: '#connect=tok&tool=github&was=&bot=b-notes' }], [{}, { hash: '#connect=tok&tool=gone&was=&bot=b-notes' }]]) {
+    const seen = [];
+    const w = await fromChat({ connect, picked: picked(seen), ...o }, answers);
+    assert.deepEqual(seen.map((b) => [b.was, b.bot]), [['', 'b-notes']]);
+    assert.deepEqual([w.changes(), w.page.went, w.page.$('tool-url').value], [[], [], '']);
+    assert.match(w.said(), /have changed since you opened that form, or you’re signed in here as somebody else/);
+  }
+  // They connect something else by hand instead: that isn't for the bot.
+  const w = await fromChat({ connect }, { hash: '#connect=tok&tool=github&was=&bot=b-notes' });
+  w.page.$('tool-url').value = 'https://github.example.com/mcp';
+  w.page.$('tool-key').value = 'a-long-enough-key';
+  w.page.$('tool-form').onsubmit({ preventDefault() {} });
+  await settle();
+  assert.deepEqual([w.changes().length, 'bot' in w.changes()[0][1]], [1, false]);
+});
+
+test('whoever isn\'t signed in does that first; the page goes on only when it is back from that very sign-in', async () => {
+  const url = 'https://slack.com/openid/connect/authorize?state=st-1';
+  const w = await fromChat({ connect: { url, surface: 'slack' } }, { hash: TO_LINEAR });
+  assert.deepEqual([w.page.went, w.changes()], [[url], []]);
+  const kept = Object.fromEntries(w.page.kept);
+  const back = await fromChat({}, { hash: '#in=st-1', kept });
+  assert.deepEqual([back.changes().length, back.page.went], [1, [LINEAR]]);
+  for (const o of [{ hash: '#in=st-2', kept }, { hash: '#in=st-1' }, { hash: '', kept }]) {
+    const other = await fromChat({}, o);
+    assert.deepEqual([other.changes(), other.page.went, other.page.kept.size], [[], [], 0]);
+  }
+  const over = await open({ hash: TO_LINEAR, other: () => ({ status: 409, body: { error: 'link_expired' } }) });
+  assert.deepEqual([over.went, over.$('welcome').hidden], [[], false]);
+});
+
+test('from the chat to the key of a tool, or to an address: the form is ready, and what is connected there is on for that bot', async () => {
+  const connect = { here: true, surface: 'discord' };
+  for (const name of ['github', '']) {
+    const w = await fromChat({ connect }, { hash: `#connect=tok&tool=${name}&was=&bot=b-notes` });
+    assert.deepEqual([w.changes(), w.page.went], [[], []], 'nothing before they press Connect');
+    if (name) assert.deepEqual([w.page.$('tool-name').value, w.page.$('tool-url').value, w.page.$('tool-key').value], ['github', PICKS[1].url, '']);
+    else { w.page.$('tool-name').value = 'mine'; w.page.$('tool-url').value = 'https://mine.example/mcp'; }
+    w.page.$('tool-key').value = 'a-long-enough-key';
+    w.page.$('tool-form').onsubmit({ preventDefault() {} });
+    await settle();
+    assert.deepEqual(w.changes().map(([path, body]) => [path, body.name, body.bot]), [['/api/connections', name || 'mine', 'b-notes']]);
+    assert.match(w.said(), /can use it from its next message\. We haven’t tried your key\. Back to Discord/);
+  }
+  // One that needs them again: the server's address for that very connection, not the well-known one by that name.
+  const mine = { name: 'github', url: 'https://github.example.com/mcp' };
+  const again = await fromChat({ connect, tools: [{ ...mine, auth: 'key', state: 'failed', bots: [] }], picked: () => ({ body: { ...mine, key: true, again: true } }) }, { hash: '#connect=tok&tool=github&was=c-1.7&bot=b-notes' });
+  assert.equal(again.page.$('tool-url').value, mine.url);
+  again.page.$('tool-key').value = 'a-long-enough-key';
+  again.page.$('tool-form').onsubmit({ preventDefault() {} });
+  await settle();
+  assert.deepEqual(again.changes(), [['/api/connections', { ...mine, key: 'a-long-enough-key', bot: 'b-notes', was: 'c-1.7' }]]);
+  const done = await fromChat({ connect, tools: [{ name: 'github', url: PICKS[1].url, auth: 'key', state: 'ready', bots: [] }] }, { hash: '#connect=tok&tool=github&was=&bot=b-notes' });
+  assert.deepEqual(done.changes(), [], 'connected already: a link pressed twice changes nothing');
 });
 
 test('the owner sees the change and the list after signing in for it, and it counts only when they press the button', async () => {

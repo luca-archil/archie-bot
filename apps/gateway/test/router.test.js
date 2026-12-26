@@ -137,6 +137,10 @@ test('on its own page archie says where to do it instead of making a link', asyn
   await db.query('UPDATE users SET claude_signed_in = false WHERE id = $1', [user]);
   await (await route(m('message', 'hello again'))).later();
   assert.deepEqual(told, ["Your bots need something from you first. Open archie's page: https://archie.example.com"]);
+  const form = { handles: () => true, connects: true, submit: async () => ({ answer: 'Next.' }), link: async () => ({ label: 'Connect it', tool: { name: 'x', was: '', bot: 'b' } }) };
+  const formed = createRouter({ db: asService(db, 'gateway'), surfaces: { web }, origin: 'https://archie.example.com', botsOn: true, allowed: () => true, toolsAllowed: () => true, forms: [form] });
+  const sent = await formed({ ...m('form'), form: 'x', values: {} });
+  assert.deepEqual([sent.answer, sent.link], ['Next.', { label: 'Connect it', url: 'https://archie.example.com' }], 'the button under a form too');
   assert.equal(await count('connect_links'), links);
   const closed = createRouter({ db: asService(db, 'gateway'), surfaces: { web }, origin: 'https://archie.example.com', botsOn: true });
   assert.equal((await closed(m('command', 'list'))).answer, 'Here archie only answers its owner.', 'nobody can be added there');

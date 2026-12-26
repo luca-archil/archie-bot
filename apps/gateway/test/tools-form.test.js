@@ -71,11 +71,11 @@ test('Discord: tools that are connected and ones that need no key stand in one l
   assert.deepEqual(options.slice(0, 2).map((o) => [o.value, o.label, o.default]), [[ids.docs, 'docs', true], [ids.plans, 'plans', false]]);
   assert.ok(options.slice(2).every((o) => o.value.startsWith('+') && !o.default));
   assert.ok(options.some((o) => o.value === '+weather') && options.some((o) => o.value === '+wikipedia'));
-  const [note, link] = data.components.slice(1).map((c) => c.content);
+  const [note, ...rest] = data.components.map((c) => c.content).filter(Boolean);
   assert.ok(note.length <= 3500);
-  assert.match(note, /waits for your Allow[\s\S]*without asking you each time[\s\S]*MET Norway[\s\S]*private page: broken\./);
-  assert.match(link, /^\[Connect another tool\]\(https:\/\/archie\.example\.com\/#connect=/);
-  assert.doesNotMatch(JSON.stringify(data), /secret-path/);
+  assert.match(note, /waits for your Allow[\s\S]*without asking you each time[\s\S]*MET Norway/);
+  assert.deepEqual(rest, []);
+  assert.doesNotMatch(JSON.stringify(data), /secret-path|#connect=/);
   assert.equal(await w.send(who, data), 'Nothing was changed.');
   assert.equal(await w.send(who, data, { tools: `${ids.plans} +weather` }), 'Done: plans and Weather are on and docs is off for notes.');
   assert.deepEqual(await onFor(bot), ['broken', 'plans', 'weather']);
@@ -176,19 +176,82 @@ test('only for whoever may connect tools, and only their own bot', async (t) => 
   assert.deepEqual([await chores(user), await chores(them)], [[], []]);
 });
 
-test('Slack: the same list, with one button to the private page', async (t) => {
+const linkIn = (text) => /https:\/\/archie\.example\.com\/#connect=([\w-]+)&tool=([a-z0-9-]*)&was=([a-f0-9.-]*)&bot=([a-z0-9-]+)/.exec(text);
+const links = async () => (await db.query('SELECT count(*)::int AS n FROM connect_links')).rows[0].n;
+
+test('a tool that takes a key or a sign-in is picked in the form, and the answer has one button straight to it; the link is never kept', async (t) => {
+  const w = await start(t);
+  const who = id();
+  const { user, bot, ids } = await person('discord', who, [...mine, ['github', 'https://api.githubcopilot.com/mcp/', true]]);
+  const { data } = await w.toDiscord(w.discord.command(who, 'tools notes'));
+  const field = data.components[1].component;
+  assert.deepEqual([field.custom_id, field.required, field.min_values], ['connect', false, 0]);
+  const names = field.options.map((o) => o.value);
+  assert.ok(names.length <= 25 && field.options.every((o) => o.label.length <= 100 && !o.default));
+  assert.ok(names.includes('linear') && !names.includes('github') && !names.includes('weather'), 'neither what is connected nor what needs nothing');
+  assert.deepEqual([names[0], names.at(-1)], ['broken', '+'], 'first the one that needs them again');
+  const before = await links();
+  /** What is said, and the one button with it. */
+  const pick = async (values) => {
+    const r = w.discord.submit(who, data, values);
+    await w.toDiscord(r);
+    await until(() => w.discord.answerTo(r));
+    const buttons = (w.discord.buttonsOf(r) ?? []).flatMap((row) => row.components);
+    return { said: w.discord.answerTo(r), buttons, link: buttons.length ? linkIn(buttons[0].url) : null, again: r };
+  };
+  const linear = await pick({ connect: 'linear' });
+  assert.match(linear.said, /^The button takes you to Linear's own page to sign in\. Then notes can use it\.[\s\S]*15 minutes\.$/);
+  assert.doesNotMatch(linear.said, /https?:/);
+  assert.deepEqual([linear.buttons.length, linear.buttons[0].style, linear.link.slice(2)], [1, 5, ['linear', '', bot]]);
+  assert.deepEqual((await pick({ connect: '+' })).link.slice(2), ['', '', bot]);
+  const broken = await pick({ connect: 'broken' });
+  assert.match(broken.said, /sign in again or give a new key, never here/);
+  const { rows: [{ id: brokenId, conn_gen: gen }] } = await db.query("SELECT id, conn_gen FROM connections WHERE user_id = $1 AND name = 'broken'", [user]);
+  assert.deepEqual(broken.link.slice(2), ['broken', `${brokenId}.${gen}`, bot]);
+  assert.equal((await pick({ connect: 'somebody-elses' })).link, null, 'only what the form offers');
+  assert.equal(await links(), before + 3);
+  const key = await w.toDiscord(w.discord.command(who, 'tools notes')).then((r) => r.data.components[1].component.options.find((o) => /Takes a key/.test(o.description)));
+  assert.match((await pick({ connect: key.value })).said, /needs a key\. The button opens your private page right where you paste it\. Never send a key in a chat\./);
+  // With a change: that is saved as well. The very same delivery again gets a link of its own, and saves nothing twice.
+  const both = await pick({ tools: `${ids.docs} ${ids.github} ${ids.plans}`, connect: 'linear' });
+  assert.match(both.said, /^Done: plans is on for notes\.\n\nThe button takes you to Linear/);
+  assert.deepEqual(await onFor(bot), ['broken', 'docs', 'github', 'plans']);
+  await w.toDiscord(both.again);
+  let second;
+  await until(() => { second = linkIn(w.discord.buttonsOf(both.again)?.[0]?.components[0].url); return second && second[1] !== both.link[1]; });
+  // The form is an old one by now: nothing is done, and there is no button.
+  const old = await pick({ connect: 'linear' });
+  assert.match(old.said, /Nothing was changed now/);
+  assert.deepEqual(old.buttons, []);
+  // So it is when only what can be connected is another one: that name at another address, or signed in to again meanwhile.
+  const { data: fresh } = await w.toDiscord(w.discord.command(who, 'tools notes'));
+  await db.query("UPDATE connections SET secret_ref = 'x' WHERE id = $1", [brokenId]);
+  const late = w.discord.submit(who, fresh, { connect: 'broken' });
+  await w.toDiscord(late);
+  await until(() => w.discord.answerTo(late));
+  assert.match(w.discord.answerTo(late), /Nothing was changed now/);
+  assert.deepEqual(w.discord.buttonsOf(late) ?? [], []);
+  const { rows } = await db.query('SELECT answer FROM surface_events WHERE answer IS NOT NULL');
+  assert.ok(rows.length && !rows.some((r) => /#connect=/.test(r.answer)));
+  assert.ok(!w.logged.some((l) => /#connect=/.test(l)));
+});
+
+test('Slack: the same list, with a button to the tool that was picked', async (t) => {
   const w = await start(t);
   const who = `U${id()}`;
   const { user, bot, ids } = await person('slack', who, mine);
   await w.command(w.slack.command(who, 'tools notes'));
   await until(() => w.slack.views?.length);
   const view = w.slack.views.at(-1);
-  const [field] = view.blocks.filter((b) => b.type === 'input');
+  const [field, connect] = view.blocks.filter((b) => b.type === 'input');
   assert.ok(field.optional && field.element.options.every((o) => o.text.text.length <= 75 && o.value.length <= 75 && o.description.text.length <= 75));
   assert.deepEqual(field.element.initial_options.map((o) => o.value), [ids.docs]);
-  const buttons = view.blocks.filter((b) => b.type === 'actions').flatMap((b) => b.elements);
-  assert.equal(buttons.length, 1);
-  assert.match(buttons[0].url, /^https:\/\/archie\.example\.com\/#connect=/);
+  const buttonsIn = (blocks) => blocks.filter((b) => b.type === 'actions').flatMap((b) => b.elements);
+  assert.deepEqual([connect.optional, connect.element.initial_option, buttonsIn(view.blocks)], [true, undefined, []]);
+  assert.ok(connect.element.options.every((o) => o.text.text.length <= 75 && (o.description?.text.length ?? 0) <= 75));
+  const { view: said } = await w.interact(w.slack.submit(who, view, { connect: 'linear' }));
+  assert.equal(buttonsIn(said.blocks).length, 1);
+  assert.deepEqual(linkIn(buttonsIn(said.blocks)[0].url).slice(2), ['linear', '', bot]);
   await w.interact(w.slack.submit(who, view, { tools: `${ids.docs} +wikipedia` }));
   await until(async () => (await onFor(bot)).includes('wikipedia'));
   assert.deepEqual([await onFor(bot), await chores(user)], [['broken', 'docs', 'wikipedia'], []]);
