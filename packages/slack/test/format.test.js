@@ -15,15 +15,41 @@ test('Markdown becomes what Slack shows, never longer; code and what only looks 
     ['[https://a.example](https://a.example)', 'https://a.example'],
     ['```js\n- **a** # b\n```\n**b**', '```\n- **a** # b\n```\n*b*'],
     ['use `**kwargs**` or **`x`**', 'use `**kwargs**` or *`x`*'],
+    ['[download](https://example.test/a;**b**) and [**x**](https://example.test/~~c~~)', 'download (https://example.test/a;**b**) and *x* (https://example.test/~~c~~)'],
+    ['see https://example.test/;**b** and **https://a.example**, [see https://a.example/;**x**](https://b.example/;**y**)', 'see https://example.test/;**b** and *https://a.example*, see https://a.example/;**x** (https://b.example/;**y**)'],
+    ['# The files in src/**/a.js\n# **Now** src/**/a.js\n# See [x](https://a.example/**)', 'The files in src/**/a.js\n*Now* src/**/a.js\nSee x (https://a.example/**)'],
     ['```\n**never closed**', '```\n**never closed**'],
   ]) {
     assert.equal(slackText(from), to);
     assert.ok(to.length <= from.length, from);
   }
-  for (const same of ['*bold* and _italic_ already', 'src/**/a.js and lib/**/b.js', '2 ** 3 ** 4', 'a **b', '__init__', '#channel', '[x] done', '[a](javascript:x)', '---', '', 'odd \uE000 **x**']) assert.equal(slackText(same), same);
+  for (const same of ['*bold* and _italic_ already', 'src/**/a.js and lib/**/b.js', '2 ** 3 ** 4', 'a **b', '__init__', '#channel', '[x] done', '[a](javascript:x)', '---', '', 'odd \uE000 **x**', 'odd \uE001 **x**']) assert.equal(slackText(same), same);
   const start = Date.now();
-  for (const long of ['['.repeat(4000), '**a'.repeat(1300), '# '.repeat(2000), ' '.repeat(4000), `# a${' '.repeat(3990)}b`, '[a](https://'.repeat(330), `[a](https://${'('.repeat(3900)}`]) slackText(long);
+  for (const long of ['['.repeat(4000), '**a'.repeat(1300), '# '.repeat(2000), ' '.repeat(4000), `# a${' '.repeat(3990)}b`, '[a](https://'.repeat(330), `[a](https://${'('.repeat(3900)}`, `https://${'*'.repeat(3900)}`, 'https://'.repeat(500), '[https://'.repeat(440)]) slackText(long);
   assert.ok(Date.now() - start < 1000, 'no text keeps it busy');
+});
+
+test('a code block longer than one message is code in each of them, and so in blocks', async () => {
+  const fake = createFakeSlack();
+  const slack = createSlack({ ...fake, fetch: fake.fetch });
+  const lines = Array.from({ length: 400 }, (_, i) => `- **line ${i}** of it`);
+  const text = `**Before**\n\`\`\`js\n${lines.join('\n')}\n\`\`\`\n**After**`;
+  const parts = slack.parts(text);
+  assert.ok(parts.length > 2 && parts.every((p) => p.length <= 3500));
+  for (const part of parts) await slack.reply({ channelId: 'C1', threadId: '1.1' }, part);
+  const sent = fake.messages.slice(-parts.length).map((m) => m.text);
+  await slack.reply({ channelId: 'C1', threadId: '1.1' }, parts[0], { small: 'x' });
+  const blocks = fake.messages.at(-1).blocks.filter((b) => b.type === 'section').map((b) => b.text.text);
+  assert.ok(blocks.length > 1);
+  for (const [shown, of] of [[sent, lines], [blocks, [parts[0].split('```')[1].replace(/^js/, '')]]]) {
+    assert.ok(shown.every((s) => s.split('```').length % 2 === 1), 'every one opens and closes its own');
+    const code = shown.map((s) => s.split('```')[1]).join('');
+    assert.equal(code.replace(/\s/g, ''), of.join('').replace(/\s/g, ''), 'sign for sign; a cut may fall on any space');
+    assert.ok(shown[0].startsWith('*Before*\n```\n'));
+  }
+  assert.ok(sent.at(-1).endsWith('```\n*After*'));
+  const plain = 'word '.repeat(2000);
+  assert.ok(slack.parts(plain).every((p) => p.length <= 3500 && !p.includes('`')));
 });
 
 test('in answers and their previews, not on a card, which shows exactly what is agreed to; no text can ping or hide an address', async () => {

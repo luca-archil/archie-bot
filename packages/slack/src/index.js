@@ -2,7 +2,7 @@
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { NotFromSurface, ACTION_MAX, bytesOf, FILE_LIMITS, fileMarks, GONE, ICON, noFile, REACTIONS, repeating, senderName, sentFiles, split as cut, TOO_LARGE } from '@archie/core';
 import { hopeless, openSocket } from './live.js';
-import { slackText } from './format.js';
+import { slackParts, slackText } from './format.js';
 import { DEAD, socketAddress } from './own.js';
 
 export { FILE_SCOPE, inspectTokens, OWN_SCOPES, ownAppLink, ownManifest, ownTokenName, packTokens, unpackTokens } from './own.js';
@@ -254,7 +254,7 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
   }
 
   /** Text as blocks. Escaping can make it five times as long. */
-  const sections = (text, as = escape) => [BLOCK, BLOCK / 5].map((n) => split(text, n).map(as)).find((x) => x.every((part) => part.length <= BLOCK)).map((part) => ({ type: 'section', text: { type: 'mrkdwn', text: part } }));
+  const sections = (text, as = escape, cutUp = split) => [BLOCK, BLOCK / 5].map((n) => cutUp(text, n).map(as)).find((x) => x.every((part) => part.length <= BLOCK)).map((part) => ({ type: 'section', text: { type: 'mrkdwn', text: part } }));
   function blocksOf(text, buttons) {
     if (!buttons.length || buttons.some((b) => !b.action || b.action.length > ACTION_MAX)) throw new TypeError(`a card needs buttons, with ids of at most ${ACTION_MAX} characters`);
     return [
@@ -716,7 +716,7 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
         throw new Error('Slack deferred response failed');
       }
     },
-    parts: (text) => split(text),
+    parts: (text) => slackParts(text, TEXT_OUT),
 
     /**
      * "is thinking…" under the thread, with assistant.threads.setStatus, which needs only chat:write. A post in
@@ -741,7 +741,7 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
     /** o.small: with this line in small letters under it. o.mention: the one person whose name goes first and who is told (not with o.small). */
     async reply({ channelId, threadId, as }, text, o) {
       const { ts } = await (o?.small
-        ? send(channelId, threadId, `${text}\n${o.small}`, o, [...sections(text, written), { type: 'context', elements: [{ type: 'mrkdwn', text: escape(o.small) }] }], as)
+        ? send(channelId, threadId, `${text}\n${o.small}`, o, [...sections(text, written, slackParts), { type: 'context', elements: [{ type: 'mrkdwn', text: escape(o.small) }] }], as)
         : send(channelId, threadId, text, o, null, as));
       return { channelId, messageId: ts };
     },
