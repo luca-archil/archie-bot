@@ -162,7 +162,7 @@ test('the migrations leave exactly the routines and the layout that runtime.js b
     assert.ok(!Object.keys(at29).some((name) => name.includes('guest')) && !rights29.some((r) => r.name.includes('guest')), 'nothing of 0030 is left');
     await db.exec(file29.slice(file29.indexOf('DO $layout$')));
     assert.deepEqual([await routines(db), await rights(db)], [at29, rights29], 'undoing 0030 leaves the rights of 0029');
-    await migrateDown(db, { steps: later - 21 });
+    await migrateDown(db, { steps: later - 22 });
     const [at27, rights27] = [await routines(db), await rights(db)];
     assert.ok(rights27.some((r) => r.rolname === RUNTIME_ROLES.gateway && r.name === 'relay_grants' && r.may === 'SELECT'), 'the image before gets back the reads it had');
     await db.exec(file27.slice(file27.indexOf('DO $layout$')));
