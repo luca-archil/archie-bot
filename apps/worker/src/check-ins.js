@@ -110,36 +110,49 @@ export function createCheckIns({ rows, provisioner, surfaceOf, invited, allowed,
     return found;
   }
 
-  /** One of today's full answers, counted as it starts: of the owner's choice, and of what the bot may start by itself in a day. */
-  const charge = async (c, claim) => (await rows(`WITH mine AS (
-      UPDATE bot_check_ins SET writes = CASE WHEN wrote_on = $3::date THEN writes + 1 ELSE 1 END, wrote_on = $3::date
-      WHERE id = $1 AND claim_id = $2 AND status = 'running' AND enabled AND (wrote_on IS DISTINCT FROM $3::date OR writes < per_day) RETURNING bot_id)
-    INSERT INTO background_run_days AS d (bot_id, day, enqueued, started) SELECT bot_id, $4::date, 1, 1 FROM mine
-      ON CONFLICT (bot_id, day) DO UPDATE SET enqueued = d.enqueued + 1, started = d.started + 1 WHERE d.enqueued < $5 AND d.started < $5 RETURNING 1`,
-  [c.id, claim.id, dayOf(c), clockAt(clock(), c.ownZone).slice(0, 10), RUNS_PER_DAY])).length > 0;
+  /** One of today's full answers: of the owner's choice, and of what the bot may start by itself in a day. Both or neither. */
+  const charge = async (c, claim, day) => (await rows(`WITH mine AS (
+      SELECT id, bot_id FROM bot_check_ins WHERE id = $1 AND claim_id = $2 AND status = 'running' AND lease_until > now() AND enabled AND (wrote_on IS DISTINCT FROM $3::date OR writes < per_day) FOR UPDATE
+    ), slot AS (
+      INSERT INTO background_run_days AS d (bot_id, day, enqueued, started) SELECT bot_id, $4::date, 1, 1 FROM mine
+        ON CONFLICT (bot_id, day) DO UPDATE SET enqueued = d.enqueued + 1, started = d.started + 1 WHERE d.enqueued < $5 AND d.started < $5 RETURNING bot_id
+    ) UPDATE bot_check_ins c SET writes = CASE WHEN c.wrote_on = $3::date THEN c.writes + 1 ELSE 1 END, wrote_on = $3::date FROM mine JOIN slot USING (bot_id) WHERE c.id = mine.id RETURNING 1`,
+  [c.id, claim.id, day, clockAt(clock(), c.ownZone).slice(0, 10), RUNS_PER_DAY])).length > 0;
 
   /** What it has to say about its idea, or null. It gets nothing else that was said or noted, and no tool. */
   async function write(c, bot, idea, claim, check) {
-    const out = await provisioner.guestReply(c.user_id, c.bot_id, { id: c.id, claim: check, ready: check, signal: claim.signal, plan: { system: WRITER, input: {
+    let charged = null;
+    // Asked last before Claude gets it, after all that can take long, such as another run of this owner: it counts for the day it starts in.
+    const ready = async () => {
+      await check();
+      const day = dayOf(c);
+      if (charged === day) return;
+      if (!await charge(c, claim, day)) throw new Error('nothing left for today');
+      charged = day;
+    };
+    const out = await provisioner.guestReply(c.user_id, c.bot_id, { id: c.id, claim: check, ready, signal: claim.signal, plan: { system: WRITER, input: {
       you: { name: bot.displayName ?? bot.name, personality: bot.personality, instructions: bot.job }, idea, now: clockAt(clock(), c.zone), time_zone: c.zone } } });
     if (!out.ok) log('check-in not written', { bot: c.bot_id, reason: out.reason });
     if (!out.ok || passed(out.reply)) return null;
     return out.reply.length > MAX_WORDS ? `${split(out.reply, MAX_WORDS - 1)[0]}…` : out.reply;
   }
 
-  /** Counted as said before it is sent, so that one that may have come through always counts. Taken back only when it surely didn't. */
+  /** Counted as said before it is sent, so that one that may have come through always counts. Taken back when it surely didn't: the service said no, or was never asked. */
   async function send(c, text, claim, check) {
     const [{ at }] = await rows(`UPDATE bot_check_ins c SET said_at = clock_timestamp(), unanswered = CASE WHEN c.said_at IS NULL OR ${HEARD} > c.said_at THEN 1 ELSE c.unanswered + 1 END
       WHERE c.id = $1 AND c.claim_id = $2 RETURNING c.said_at::text AS at`, [c.id, claim.id]);
+    let asked = false; // was the service given the message? Asked again only after a definite no, and check comes first then
+    const o = { check: async () => { asked = false; await check(); }, last: async (to) => { asked = false; await check(); asked = !to?.opening; } };
     try {
       const surface = await surfaceOf(c.home);
       if (!surface) throw Object.assign(new Error('nowhere to say it'), { refused: true });
-      await surface.dm(c.home, text, { check, last: check });
+      await surface.dm(c.home, text, o);
       return true;
     } catch (err) {
-      if (err.refused) await rows('UPDATE bot_check_ins SET said_at = $3::timestamptz, unanswered = $4 WHERE id = $1 AND said_at = $2::timestamptz', [c.id, at, c.saidText, c.unanswered]);
+      const unsent = err.refused || !asked;
+      if (unsent) await rows('UPDATE bot_check_ins SET said_at = $3::timestamptz, unanswered = $4 WHERE id = $1 AND said_at = $2::timestamptz', [c.id, at, c.saidText, c.unanswered]);
       log('check-in not delivered', { bot: c.bot_id, ...dbError(err) });
-      return !err.refused;
+      return !unsent;
     }
   }
 
@@ -150,14 +163,10 @@ export function createCheckIns({ rows, provisioner, surfaceOf, invited, allowed,
   async function look(c, claim) {
     let next = clock() + LATER_MS;
     const check = async () => {
-      let why = null;
-      try { await claim.check(); } catch (err) { why = err; }
-      if (!why) {
-        // The claim once more, in the same read as the rest: a save may have come since it was renewed.
-        const [now] = await rows(`SELECT ${HEARD} IS DISTINCT FROM $2::timestamptz AS heard, c.quiet_from AS "from", c.quiet_to AS "to", coalesce(u.time_zone, c.time_zone) AS zone ${FROM} WHERE c.id = $1 AND c.claim_id = $3 AND c.status = 'running' AND c.lease_until > now() AND ${OPEN}`, [c.id, c.heardText, claim.id]);
-        if (!now || now.heard || quietAt(hourOf(now), now)) why = new Error('no longer the time for it');
-      }
-      if (why) throw Object.assign(why, { refused: true });
+      await claim.check();
+      // The claim once more, in the same read as the rest: a save may have come since it was renewed.
+      const [now] = await rows(`SELECT ${HEARD} IS DISTINCT FROM $2::timestamptz AS heard, c.quiet_from AS "from", c.quiet_to AS "to", coalesce(u.time_zone, c.time_zone) AS zone ${FROM} WHERE c.id = $1 AND c.claim_id = $3 AND c.status = 'running' AND c.lease_until > now() AND ${OPEN}`, [c.id, c.heardText, claim.id]);
+      if (!now || now.heard || quietAt(hourOf(now), now)) throw new Error('no longer the time for it');
     };
     try {
       const era = await talk.era(c.bot_id);
@@ -167,7 +176,6 @@ export function createCheckIns({ rows, provisioner, surfaceOf, invited, allowed,
       next = clock() + found.hours * HOUR;
       if (!found.idea) return;
       await check();
-      if (!await charge(c, claim)) return;
       const text = await write(c, bot, found.idea, claim, check);
       if (!text) return;
       await check();

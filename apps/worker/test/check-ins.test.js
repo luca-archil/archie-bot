@@ -4,6 +4,10 @@ import assert from 'node:assert/strict';
 import { migrateUp } from '@archie/db';
 import { createCheckIns, passed, quietAt, readLook } from '../src/check-ins.js';
 import { createTalk } from '../src/talk.js';
+import { createDiscord } from '@archie/discord';
+import { createFakeDiscord } from '@archie/discord/fake';
+import { createSlack } from '@archie/slack';
+import { createFakeSlack } from '@archie/slack/fake';
 import { asService, openTestDb } from '../../../packages/db/test/helpers.js';
 
 let db;
@@ -18,18 +22,18 @@ const IDEA = { idea: 'Look up whether the ferry to Texel sails.', next_hours: 5 
 /** What Claude answers: to the look, and then to what it is asked to write. */
 const claude = (look, words = 'The ferry sails today.') => async (_u, _b, { plan }) => { const say = plan.system.startsWith('You decide') ? look : words; return typeof say === 'function' ? say() : { ok: true, reply: typeof say === 'string' ? say : JSON.stringify(say) }; };
 
-async function world({ reply = claude(IDEA), memory = async () => ({ files: [], lines: ['Sails at weekends'], more: false }), home = DM, invited = async () => true, allowed = async () => true, dm = async () => {}, renewed = async () => {} } = {}) {
+async function world({ reply = claude(IDEA), memory = async () => ({ files: [], lines: ['Sails at weekends'], more: false }), home = DM, invited = async () => true, allowed = async () => true, dm = async () => {}, renewed = async () => {}, chat = null, clock, broken = () => false, started = async () => {} } = {}) {
   await db.query('DELETE FROM bot_check_ins');
   const { id: user } = await one('INSERT INTO users (claude_signed_in) VALUES (true) RETURNING id');
   const { id: bot } = await one("INSERT INTO bots (user_id, name, job, personality, ready_at, home_channel) VALUES ($1, 'scout', 'Plan trips', 'Dry', now(), $2) RETURNING id", [user, JSON.stringify(home)]);
   await db.query("INSERT INTO bot_check_ins (user_id, bot_id, enabled, quiet_from, quiet_to, time_zone, next_at) VALUES ($1, $2, true, $3, $4, 'Asia/Tokyo', now() - interval '1 second')", [user, bot, hourIn('Asia/Tokyo', 12), hourIn('Asia/Tokyo', 13)]);
   const [asked, logged, posted] = [[], [], []];
   const worker = asService(db, 'worker');
-  const rows = async (sql, params) => (await worker.query(sql, params)).rows;
+  const rows = async (sql, params) => { if (broken(sql)) throw new Error('database away'); return (await worker.query(sql, params)).rows; };
   // As the real ones do: asked before every try, and nothing goes out after a no.
   const surface = { dm: async (to, text, o) => { await o.last(); await dm(o); posted.push({ to, text }); return {}; } };
-  const checkIns = createCheckIns({ rows, talk: createTalk({ rows }), surfaceOf: async () => surface, invited, allowed, LEASE: "now() + interval '1 minute'", log: (...a) => logged.push(a),
-    provisioner: { botMemory: memory, guestReply: async (...a) => { asked.push(a); await a[2].ready(); return reply(...a); } } });
+  const checkIns = createCheckIns({ rows, talk: createTalk({ rows }), surfaceOf: async () => chat ?? surface, clock, invited, allowed, LEASE: "now() + interval '1 minute'", log: (...a) => logged.push(a),
+    provisioner: { botMemory: memory, guestReply: async (...a) => { asked.push(a); await started(asked.length); await a[2].ready(); return reply(...a); } } });
   const set = (what, ...params) => db.query(`UPDATE bot_check_ins SET ${what} WHERE bot_id = $1`, [bot, ...params]);
   const row = () => one('SELECT *, extract(epoch FROM next_at - now()) / 3600 AS hours FROM bot_check_ins WHERE bot_id = $1', [bot]);
   const held = async (c) => { if (!(await one("SELECT 1 AS ok FROM bot_check_ins WHERE id = $1 AND claim_id = $2 AND status = 'running'", [c.id, c.claim_id]))) throw new Error('claim lost'); };
@@ -108,6 +112,54 @@ test('switched off, changed, off and on again, quiet, or the owner wrote, at any
   }
 });
 
+test('the day is counted when the writing really starts, and neither count moves when the other is full', async () => {
+  const day = (offset) => new Date(Date.now() + 9 * 3_600_000 + offset).toISOString().slice(0, 10);
+  // It waits for another run of this owner until the next day.
+  for (const full of [false, true]) {
+    let late = 0;
+    let w;
+    w = await world({ clock: () => Date.now() + late, started: async (n) => { if (n === 2) { late = 86_400_000; if (full) await w.set('writes = 1, wrote_on = $2', day(late)); } } });
+    await w.go();
+    const { writes, on } = await one('SELECT writes, wrote_on::text AS on FROM bot_check_ins WHERE bot_id = $1', [w.bot]);
+    assert.deepEqual([w.posted.length, writes, on], [full ? 0 : 1, 1, day(late)]);
+    assert.equal((await one('SELECT coalesce(sum(started), 0)::int AS n FROM background_run_days WHERE bot_id = $1', [w.bot])).n, full ? 0 : 1);
+  }
+  const w = await world();
+  await db.query("INSERT INTO background_run_days (bot_id, day, enqueued, started) SELECT $1, d::date, 20, 20 FROM generate_series(now() - interval '1 day', now() + interval '1 day', interval '1 day') d", [w.bot]);
+  await w.go();
+  const row = await w.row();
+  assert.deepEqual([w.asked.length, w.posted, row.writes, row.wrote_on], [2, [], 0, null], 'the 20 were used up: nothing is taken from the owner\'s choice');
+});
+
+test('with the real adapters: when nothing was given to the service, nothing was said; when that is unclear, it counts', async () => {
+  const make = {
+    slack: (fake, fetch) => createSlack({ ...fake, fetch, allowed: () => true }),
+    discord: (fake, fetch) => createDiscord({ ...fake, fetch }),
+  };
+  for (const [name, fake] of [['slack', createFakeSlack], ['discord', createFakeDiscord]]) {
+    for (const [what, counts] of [['sent', true], ['no answer to the message', true], ['no answer when opening', false], ['the database is away before it', false]]) {
+      const service = fake();
+      let [opened, given] = [false, 0];
+      const fetch = async (url, init) => {
+        const opening = /conversations\.open|users\/@me\/channels/.test(url);
+        const saying = /chat\.postMessage|\/messages$/.test(url);
+        if (opening && what === 'no answer when opening') throw new TypeError('fetch failed');
+        if (saying) given++;
+        if (saying && what === 'no answer to the message') throw new TypeError('fetch failed');
+        const res = await service.fetch(url, init);
+        if (opening) opened = true;
+        return res;
+      };
+      const person = name === 'slack' ? 'U1' : '7';
+      const w = await world({ home: { surface: name, workspaceId: '', externalUserId: person }, chat: make[name](service, fetch),
+        broken: (sql) => what.startsWith('the database') && opened && sql.includes('AS heard, c.quiet_from') });
+      await w.go();
+      const row = await w.row();
+      assert.deepEqual([!!row.said_at, row.unanswered, (await w.talk()).length, given], counts ? [true, 1, 1, 1] : [false, 0, 0, 0], `${name}: ${what} ${JSON.stringify(w.logged)}`);
+    }
+  }
+});
+
 test('saved right after the claim was renewed, before the last read: still nothing goes out', async () => {
   for (const save of [`per_day = 2, ${SAVED}`, `enabled = true, ${SAVED}`, "lease_until = now() - interval '1 second'"]) {
     let [w, sending] = [null, false];
@@ -180,7 +232,7 @@ test('a day\'s share: full answers as many as the owner said, eight looks, and t
   let full;
   full = await world({ reply: claude(async () => { await full.set(`writes = 1, wrote_on = ${today}`); return { ok: true, reply: JSON.stringify(IDEA) }; }) });
   await full.go();
-  assert.deepEqual([full.asked.length, full.posted], [1, []], 'used up while it looked');
+  assert.deepEqual([full.asked.length, full.posted], [2, []], 'used up while it looked: stopped right before Claude gets it');
   const looks = await world();
   await looks.set("looks = 8, looked_on = (now() AT TIME ZONE 'Asia/Tokyo')::date");
   assert.equal(await looks.go(), false);
@@ -190,7 +242,7 @@ test('a day\'s share: full answers as many as the owner said, eight looks, and t
   full = await world();
   await db.query("INSERT INTO background_run_days (bot_id, day, enqueued) VALUES ($1, (now() AT TIME ZONE 'UTC')::date, 20)", [full.bot]);
   assert.equal(await full.go(), true);
-  assert.deepEqual([full.asked.length, full.posted], [1, []], 'nothing beyond the 20');
+  assert.deepEqual([full.asked.length, full.posted], [2, []], 'nothing beyond the 20');
 });
 
 test('one look at a time for an owner, however many bots; one whose process died is tried again later', async () => {
