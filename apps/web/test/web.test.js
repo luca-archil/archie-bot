@@ -1852,3 +1852,21 @@ test('an answer to another sign-in does not end the one under way in this browse
   }
   assert.equal((await w.back(mine, code)).to, '/');
 });
+
+test('a phone can put the page on its home screen: name, icon and where it opens, without a sign-in', async (t) => {
+  const w = await start(t);
+  const page = await fetch(w.origin);
+  assert.match(page.headers.get('content-security-policy'), /; manifest-src 'self';/);
+  const html = await page.text();
+  const at = (rel) => new RegExp(`<link rel="${rel}" href="([^"]+)">`).exec(html)[1];
+  const res = await fetch(w.origin + at('manifest'));
+  assert.deepEqual([res.status, res.headers.get('content-type')], [200, 'application/manifest+json']);
+  const app = await res.json();
+  assert.deepEqual([app.name, app.start_url, app.scope, app.display], ['archie', '/', '/', 'standalone']);
+  for (const src of new Set([at('icon'), at('apple-touch-icon'), ...app.icons.map((i) => i.src)])) {
+    const icon = await fetch(w.origin + src);
+    assert.equal(icon.headers.get('content-type'), 'image/png');
+    const { width, height } = PNG.sync.read(Buffer.from(await icon.arrayBuffer()));
+    assert.ok(app.icons.every((i) => i.src !== src || i.sizes === `${width}x${height}`));
+  }
+});
