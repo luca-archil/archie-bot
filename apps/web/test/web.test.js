@@ -188,9 +188,9 @@ test('a link to one tool: whoever is signed in to that archie goes straight on, 
   const w = await start(t);
   const [mine, theirs] = ['1', '2'].map((n) => ({ surface: 'slack', workspaceId: 'T1', externalUserId: `U${n}${randomBytes(4).toString('hex').toUpperCase()}` }));
   const [me, them] = [await w.signIn(mine), await w.signIn(theirs)];
-  const url = await w.link({ ...mine, tool: { name: 'linear', bot: 'notes' } });
+  const url = await w.link({ ...mine, tool: { name: 'linear', host: 'mcp.linear.app', bot: 'b-1' } });
   const [, token, rest] = /#connect=([\w-]+)&(.*)$/.exec(url);
-  assert.equal(rest, 'tool=linear&bot=notes');
+  assert.equal(rest, 'tool=linear&at=mcp.linear.app&bot=b-1');
   const go = async (who, body = {}) => (await w.post('/api/connect', { token, tool: true, ...body }, who)).json();
   assert.deepEqual(await go(me), { here: true, surface: 'slack' });
   for (const who of [them, {}, { cookie: '__Host-archie_session=nobody' }]) {

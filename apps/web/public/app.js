@@ -1993,35 +1993,32 @@ const connectedText = (name, key) => (tools?.list?.some((t) => t.name === name &
   ? `${name} is connected, but your bots can’t use it here yet.`
   : `${name} is connected. Choose which bots may use it.${key ? ' We haven’t tried your key.' : ''}`);
 const AT_TOOL = 'at-tool'; // which tool this tab went to sign in at
-const FOR_CHAT = 'for-chat'; // what a link from the chat asked for, while this tab is away to sign in: { tool, bot, surface }, and the state of a sign-in to archie
-let goal = null; // the same, while it is being done here. No tool: whichever is connected next
-/** It is connected. If the chat asked for that, the bot it was for may use it now, and the way back is shown. */
-async function connected(name, key) {
-  const { tool, bot, surface } = goal ?? {};
-  const asked = !!bot && (!tool || tool === name);
-  if (asked) {
-    goal = null;
-    await askTools('/api/connections/enable', { name, bot }).catch(() => {}); // the list says what came of it
-  }
+const FOR_CHAT = 'for-chat'; // what a link from the chat asked for, while this tab is away to sign in: { tool, at, bot, surface }, and the state of a sign-in to archie
+let goal = null; // the same, while it is being done here. tool, at: its name and host, or neither for whichever is connected next. bot: an id, so it is one person's
+const hostOf = (url) => (URL.canParse(url) ? new URL(url).hostname : '');
+const botFor = (asked) => state?.bots.find((b) => b.id === asked?.bot);
+/** It is connected. If the chat asked for that, the server has let the bot use it in the same step: the list says so, and the way back is shown. */
+async function connected(name, key, asked) {
   await loadTools();
   const t = tools?.list?.find((x) => x.name === name);
-  const usable = asked && t?.bots.includes(bot) && t.state === 'ready' && !t.off;
-  notice(usable ? `${name} is connected, and ${bot} can use it from its next message.${key ? ' We haven’t tried your key.' : ''} ` : connectedText(name, key), true);
-  if (asked && CHATS[surface]) {
-    const { title, url } = CHATS[surface];
-    $('notice').append(' ', Object.assign(document.createElement('a'), { textContent: `Back to ${title}`, href: url(state.chats.find((c) => c.surface === surface)?.workspaceId ?? '') }));
-  }
+  const b = botFor(asked);
+  notice(b && t?.bots.includes(b.name) && t.state === 'ready' && !t.off ? `${name} is connected, and ${b.displayName || b.name} can use it from its next message.${key ? ' We haven’t tried your key.' : ''}` : connectedText(name, key), true);
+  if (!b || !CHATS[asked.surface]) return;
+  const { title, url } = CHATS[asked.surface];
+  $('notice').append(' ', Object.assign(document.createElement('a'), { textContent: `Back to ${title}`, href: url(state.chats.find((c) => c.surface === asked.surface)?.workspaceId ?? '') }));
 }
 /** Straight on with the tool that was picked in the chat: to its own sign-in, or to where its key goes. */
 async function goOn(asked) {
   want = 'tools';
-  goal = asked;
   const { open, list = [], presets = [] } = await loadTools();
   render();
-  if (!open) { goal = null; return; } // the page says why
+  if (!open) return; // the page says why
   const t = list.find((x) => x.name === asked.tool);
   const p = presets.find((x) => x.name === asked.tool);
-  if (t && ['ready', 'off', 'address'].includes(t.state)) { goal = null; notice(connectedText(t.name), true); return; } // done already: nothing is turned on twice
+  // Another bot, or another tool by that name, than the one they picked: nobody is asked for a key for that.
+  if (!botFor(asked) || (asked.tool && hostOf((t ?? p)?.url) !== asked.at)) { notice('Your bots or tools have changed since you opened that form, or you’re signed in here as somebody else. Open it again with /archie tools.'); return; }
+  if (t && ['ready', 'off', 'address'].includes(t.state)) { notice(connectedText(t.name), true); return; } // done already: nothing is turned on twice
+  goal = asked;
   if (t ? t.auth !== 'key' : p?.how === 'sign_in') {
     if (p) pickPreset(p);
     await connectTool({ name: (t ?? p).name, url: (t ?? p).url });
@@ -2037,20 +2034,22 @@ async function connectTool(tool) {
   let key = false; // what is missing is a key
   await act(async () => {
     const then = changes;
-    const r = await askTools('/api/connections', tool).catch((err) => { key = /_(needs_key|bad_key|no_issuer|no_sign_in|not_accepted)$/.test(err.code); throw err; });
+    const asked = goal && (!goal.tool || (goal.tool === tool.name && goal.at === hostOf(tool.url))) ? goal : null;
+    const r = await askTools('/api/connections', asked ? { ...tool, bot: asked.bot } : tool).catch((err) => { key = /_(needs_key|bad_key|no_issuer|no_sign_in|not_accepted)$/.test(err.code); throw err; });
     if (then !== changes) return; // someone else is signed in here by now
     if (r.signIn) {
       const to = URL.canParse(r.signIn) ? new URL(r.signIn) : null;
       if (to?.protocol !== 'https:') throw Object.assign(new Error(), { code: 'failed' });
       sessionStorage.setItem(AT_TOOL, tool.name);
-      if (goal && (!goal.tool || goal.tool === tool.name)) sessionStorage.setItem(FOR_CHAT, JSON.stringify(goal));
+      if (asked) sessionStorage.setItem(FOR_CHAT, JSON.stringify(asked));
       notice(`Taking you to ${to.hostname} to sign in…`, true);
       location.assign(to.href);
       return;
     }
     $('tool-name').value = $('tool-url').value = '';
     show('tool-key-where', false); // it was about the one that is connected now
-    await connected(tool.name, tool.key);
+    if (asked) goal = null;
+    await connected(tool.name, tool.key, asked);
     $('notice').scrollIntoView({ block: 'nearest' });
   }, 'Connecting…');
   if (key && shown === 'connections' && want === 'tools' && !$('tool-form').hidden) {
@@ -2286,7 +2285,7 @@ const answer = (add) => () => act(async () => {
 $('adding-yes').onclick = answer(true);
 $('adding-no').onclick = answer(false);
 
-const [, token, tool, bot] = /^#connect=([A-Za-z0-9_-]+)(?:&tool=([a-z0-9-]{0,20})&bot=([a-z0-9-]{1,40}))?$/.exec(location.hash) ?? []; // with a tool: picked in the chat, to connect for that bot
+const [, token, tool, host, bot] = /^#connect=([A-Za-z0-9_-]+)(?:&tool=([a-z0-9-]{0,20})&at=([a-z0-9.-]{0,253})&bot=([a-z0-9-]{1,40}))?$/.exec(location.hash) ?? []; // with a tool: picked in the chat, to connect for that bot
 const change = /^#people(?:=([\da-f-]{36}))?$/.exec(location.hash); // the owner changes who may use archie: the link from the chat, or back from its sign-in
 const came = new URLSearchParams(location.search).get('problem');
 const account = location.hash === '#account'; // from /archie delete-account
@@ -2303,7 +2302,7 @@ async function here() {
   draw('crew', figures.asleep);
   try {
     const r = await call('/api/connect', { token, tool: true });
-    next = { tool, bot, surface: r.surface };
+    next = { tool, at: host, bot, surface: r.surface };
     if (r.here) return true;
     sessionStorage.setItem(FOR_CHAT, JSON.stringify({ ...next, state: new URL(r.url).searchParams.get('state') }));
     location.assign(r.url);
@@ -2342,8 +2341,7 @@ if (token && bot && !await here()) {
     if (state) problem(atTool ? toolCode(came) : came); else stopped(came);
     if (state && atTool && kept) goal = kept; // they may try again, or give a key instead
   } else if (atTool && toolsFirst && state) {
-    goal = kept;
-    await connected(atTool);
+    await connected(atTool, '', kept);
     render();
   } else if (next && state) await goOn(next);
 }

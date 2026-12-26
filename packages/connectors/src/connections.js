@@ -48,6 +48,12 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
     return rows[0];
   }
 
+  /** One of their bots may use it from its next run; nothing if the bot isn't there any more. had_tools stays, also once it is off again: what it said
+   * since then may come from there (packages/db/src/talk.js). A yes given at the relay is kept as one, also over an older yes for the same bot. */
+  const turnOn = (q, userId, botId, id) => q.query(`WITH had AS (UPDATE bots SET had_tools = true WHERE id = $2 AND user_id = $1 AND deleted_at IS NULL AND NOT had_tools)
+    INSERT INTO bot_connections (user_id, bot_id, connection_id, with_approval) SELECT user_id, id, $3, $4 FROM bots WHERE id = $2 AND user_id = $1 AND deleted_at IS NULL
+    ON CONFLICT (bot_id, connection_id) DO UPDATE SET with_approval = true WHERE EXCLUDED.with_approval AND NOT bot_connections.with_approval`, [userId, botId, id, !!relay?.url]);
+
   /** Room for it, and not clashing. The database has the last word; this is for a clear answer before any sign-in. */
   async function check(userId, name, url) {
     const { rows } = await db.query("SELECT name, url, host, auth, status FROM connections WHERE user_id = $1 AND provider LIKE 'mcp:%'", [userId]);
@@ -63,7 +69,7 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
    * a list, or signed out, while the tool was waited for: asked in the transaction that puts it on record (which takes the place of
    * the tool they had), under the vault's lock, and in the transaction that switches it on.
    */
-  async function save(userId, { name, url, auth, secret = null, expiresAt = null }, claim) {
+  async function save(userId, { name, url, auth, secret = null, expiresAt = null, bot = null }, claim) {
     let lost; // what may() said, as against a write whose answer never came: that one stays on record
     const may = async (tx) => { try { await claim?.(tx); await onlyIfOpen(userId, tx); } catch (err) { lost = err; throw err; } };
     const ref = secret ? `tools/${userId}/${randomUUID()}` : null;
@@ -92,7 +98,9 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
     try {
       saved = (!ref || await write(ref, secret, may)) && await db.transaction(async (tx) => {
         await may(tx);
-        return tx.query("UPDATE connections SET status = 'active' WHERE id = $1 AND secret_ref IS NOT DISTINCT FROM $2 AND status = 'error' RETURNING id", [row.id, ref]);
+        const on = await tx.query("UPDATE connections SET status = 'active' WHERE id = $1 AND secret_ref IS NOT DISTINCT FROM $2 AND status = 'error' RETURNING id", [row.id, ref]);
+        if (bot && on.rows.length) await turnOn(tx, userId, bot, row.id); // this very connection, or none
+        return on;
       });
     } catch (err) {
       // Never switched on, so nothing may keep the key.
@@ -175,11 +183,13 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
 
     /**
      * Connect a tool. With a key it's done at once; without one the tool is asked what it wants. claim: throws once they may not any more;
-     * asked again after each wait for the tool, and with a transaction when the tool is switched on in it.
+     * asked again after each wait for the tool, and with a transaction when the tool is switched on in it. bot: the id of one of their bots, which may use it
+     * as soon as it is connected. An id is one person's: with somebody else signed in by now, nothing is begun.
      * @returns {Promise<{ name: string, auth: string } | { signIn: string, state: string }>}  signIn: where to send the person
      */
-    async add(userId, { name: n, url: u, key }, { redirectUri, claim }) {
+    async add(userId, { name: n, url: u, key, bot = null }, { redirectUri, claim }) {
       await onlyIfOpen(userId);
+      if (bot !== null && !(await db.query('SELECT 1 FROM bots WHERE user_id = $1 AND id::text = $2 AND deleted_at IS NULL', [userId, String(bot)])).rows.length) throw new ToolError('no_such_bot', "That bot isn't there any more.");
       needVault();
       const name = toolName(n);
       const url = toolUrl(u, { reserved });
@@ -188,20 +198,20 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
       if (offHere(url.hostname)) throw new ToolError('not_yet', "That tool can't be connected here yet.");
       if (unshown(url)) throw new ToolError(...EXTRA);
       await check(userId, name, url);
-      if (own) return save(userId, { name, url, auth: 'none' }, claim); // no server to ask, and it takes no key
+      if (own) return save(userId, { name, url, auth: 'none', bot }, claim); // no server to ask, and it takes no key
       if (key) {
         const access = toolKey(key);
         notInAddress(access, { name, url });
-        return save(userId, { name, url, auth: 'key', secret: { access } }, claim);
+        return save(userId, { name, url, auth: 'key', secret: { access }, bot }, claim);
       }
       const seen = await signIn.look(url.href);
       await claim?.();
-      if (seen.open) return save(userId, { name, url, auth: 'none' }, claim);
+      if (seen.open) return save(userId, { name, url, auth: 'none', bot }, claim);
       if (!seen.signIn) throw new ToolError('needs_key', 'That tool needs a key or token. Make one in its settings and connect it with that.');
       const s = await signIn.start(seen.signIn, { redirectUri });
       await claim?.();
       for (const [k, p] of pending) if (p.until < now() || p.userId === userId) pending.delete(k);
-      pending.set(s.state, { userId, name, url, until: now() + PENDING_MS, ...s.pending });
+      pending.set(s.state, { userId, name, url, bot, until: now() + PENDING_MS, ...s.pending });
       return { signIn: s.url, state: s.state };
     },
 
@@ -214,7 +224,7 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
       if (!signIn.from(p, { redirectUri, iss })) throw new ToolError('sign_in_expired', 'That sign-in came back from somewhere else. Start it again.');
       const { secret, expiresAt } = await signIn.finish(p, code);
       await claim?.();
-      return save(userId, { name: p.name, url: p.url, auth: 'sign_in', secret, expiresAt }, claim);
+      return save(userId, { name: p.name, url: p.url, auth: 'sign_in', secret, expiresAt, bot: p.bot }, claim);
     },
 
     /** The tool's key, for the relay to add to its own requests. A row as the relay checked it. */
@@ -229,11 +239,8 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
       if (on) {
         await onlyIfOpen(userId);
         if (unshown(t.url)) throw new ToolError(...EXTRA);
-        // had_tools stays, also once it is off again: what it said since then may come from there (packages/db/src/talk.js).
-        // A yes given at the relay is kept as one, also over an older yes for the same bot.
-        await db.query(`WITH had AS (UPDATE bots SET had_tools = true WHERE id = $2 AND user_id = $1 AND NOT had_tools) INSERT INTO bot_connections (user_id, bot_id, connection_id, with_approval) VALUES ($1, $2, $3, $4)
-          ON CONFLICT (bot_id, connection_id) DO UPDATE SET with_approval = true WHERE EXCLUDED.with_approval AND NOT bot_connections.with_approval`, [userId, bot.id, t.id, !!relay?.url]);
-        return; // the bot's next run gets it
+        await turnOn(db, userId, bot.id, t.id);
+        return;
       }
       await db.query(`WITH off AS (DELETE FROM bot_connections WHERE user_id = $1 AND bot_id = $2 AND connection_id = $3)
         UPDATE connections SET taken_off_at = clock_timestamp() WHERE id = $3 AND user_id = $1`, [userId, bot.id, t.id]);

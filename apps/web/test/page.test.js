@@ -821,45 +821,59 @@ const PICKS = [{ name: 'linear', label: 'Linear (issues)', url: 'https://mcp.lin
 const LINEAR = 'https://linear.app/authorize?state=x';
 /** A page that was opened from the button in the chat, with what it asked the server. */
 async function fromChat(o, answers = {}) {
-  const w = { asked: [], tools: [], turnOn: true, ...o };
+  const w = { asked: [], tools: [], ...o };
   w.page = await open({ state: () => stateOf('Sam'), tools: () => ({ body: { open: true, tools: structuredClone(w.tools), presets: PICKS } }),
     other: (path, body) => { w.asked.push([path, body]); return path === '/api/connect' ? { body: w.connect } : null; },
     change: (path, body) => {
       w.asked.push([path, body]);
-      if (path === '/api/connections' && body.name === 'linear') return { body: { signIn: LINEAR } };
-      if (path === '/api/connections') w.tools = [{ name: body.name, url: body.url, auth: 'key', state: 'ready', bots: [] }];
-      else if (!w.turnOn) return failed;
-      else w.tools.find((t) => t.name === body.name).bots.push(body.bot);
+      if (body.name === 'linear') return { body: { signIn: LINEAR } };
+      w.tools = [{ name: body.name, url: body.url, auth: 'key', state: 'ready', bots: body.bot === 'b-notes' ? ['notes'] : [] }];
       return { body: {} };
     }, ...answers });
   await settle();
   w.changes = () => w.asked.filter(([path]) => path.startsWith('/api/connections'));
+  w.said = () => textOf(w.page.$('notice')).replace(/\s+/g, ' ').trim();
   return w;
 }
+const TO_LINEAR = '#connect=tok_1-a&tool=linear&at=mcp.linear.app&bot=b-notes';
 
-test('from the chat straight to a tool\'s own sign-in, and back: it is on for that bot, with the way back to the chat', async () => {
-  const link = '#connect=tok_1-a&tool=linear&bot=notes';
-  const w = await fromChat({ connect: { here: true, surface: 'slack' } }, { hash: link });
-  assert.deepEqual(w.asked.filter(([path]) => path.startsWith('/api/connect')), [['/api/connect', { token: 'tok_1-a', tool: true }], ['/api/connections', { name: 'linear', url: PICKS[0].url }]]);
+test('from the chat straight to a tool\'s own sign-in, and back: what the server says of it, with the way back to the chat', async () => {
+  const w = await fromChat({ connect: { here: true, surface: 'slack' } }, { hash: TO_LINEAR });
+  assert.deepEqual(w.asked.filter(([path]) => path.startsWith('/api/connect')), [['/api/connect', { token: 'tok_1-a', tool: true }], ['/api/connections', { name: 'linear', url: PICKS[0].url, bot: 'b-notes' }]]);
   assert.deepEqual(w.page.went, [LINEAR]);
   assert.equal(w.page.been.at(-1).url, '/', 'the link is not in the address bar');
   const kept = Object.fromEntries(w.page.kept);
-  const tool = { name: 'linear', url: PICKS[0].url, auth: 'sign_in', state: 'ready', bots: [] };
-  for (const [turnOn, said] of [[true, /^linear is connected, and notes can use it from its next message\. Back to Slack$/], [false, /^linear is connected\. Choose which bots may use it\. Back to Slack$/]]) {
-    const back = await fromChat({ tools: [structuredClone(tool)], turnOn }, { hash: '#tools', kept });
-    assert.deepEqual(back.changes(), [['/api/connections/enable', { name: 'linear', bot: 'notes' }]]);
-    assert.match(textOf(back.page.$('notice')).replace(/\s+/g, ' ').trim(), said);
+  const tool = (bots) => ({ name: 'linear', url: PICKS[0].url, auth: 'sign_in', state: 'ready', bots });
+  for (const [bots, said] of [[['notes'], /^linear is connected, and notes can use it from its next message\. Back to Slack$/], [[], /^linear is connected\. Choose which bots may use it\. Back to Slack$/]]) {
+    const back = await fromChat({ tools: [tool(bots)] }, { hash: '#tools', kept });
+    assert.deepEqual(back.changes(), [], 'coming back changes nothing: the server did it with the sign-in');
+    assert.match(back.said(), said);
     assert.equal(within(back.page.$('notice')).find((el) => el.href).href, 'https://app.slack.com/client/T1');
     assert.equal(back.page.kept.size, 0);
   }
-  // Not from the chat: nothing is turned on by itself.
-  const plain = await fromChat({ tools: [structuredClone(tool)] }, { hash: '#tools', kept: { 'at-tool': 'linear' } });
-  assert.deepEqual(plain.changes(), []);
+});
+
+test('a button from the chat does nothing for another account, another bot by that name, or a tool by that name somewhere else', async () => {
+  const connect = { here: true, surface: 'slack' };
+  const other = () => { const s = stateOf('Kim'); s.body.bots[0].id = 'b-kims'; return s; };
+  const elsewhere = [{ name: 'github', url: 'https://github.example.com/mcp', auth: 'key', state: 'failed', bots: [] }];
+  for (const [o, answers] of [[{}, { hash: TO_LINEAR, state: other }], [{ tools: elsewhere }, { hash: '#connect=tok&tool=github&at=api.githubcopilot.com&bot=b-notes' }], [{}, { hash: '#connect=tok&tool=gone&at=gone.example.com&bot=b-notes' }]]) {
+    const w = await fromChat({ connect, ...o }, answers);
+    assert.deepEqual([w.changes(), w.page.went, w.page.$('tool-url').value], [[], [], '']);
+    assert.match(w.said(), /have changed since you opened that form, or you’re signed in here as somebody else/);
+  }
+  // They connect something else by hand instead: that isn't for the bot.
+  const w = await fromChat({ connect }, { hash: '#connect=tok&tool=github&at=api.githubcopilot.com&bot=b-notes' });
+  w.page.$('tool-url').value = 'https://github.example.com/mcp';
+  w.page.$('tool-key').value = 'a-long-enough-key';
+  w.page.$('tool-form').onsubmit({ preventDefault() {} });
+  await settle();
+  assert.deepEqual([w.changes().length, 'bot' in w.changes()[0][1]], [1, false]);
 });
 
 test('whoever isn\'t signed in does that first; the page goes on only when it is back from that very sign-in', async () => {
   const url = 'https://slack.com/openid/connect/authorize?state=st-1';
-  const w = await fromChat({ connect: { url, surface: 'slack' } }, { hash: '#connect=tok&tool=linear&bot=notes' });
+  const w = await fromChat({ connect: { url, surface: 'slack' } }, { hash: TO_LINEAR });
   assert.deepEqual([w.page.went, w.changes()], [[url], []]);
   const kept = Object.fromEntries(w.page.kept);
   const back = await fromChat({}, { hash: '#in=st-1', kept });
@@ -868,24 +882,24 @@ test('whoever isn\'t signed in does that first; the page goes on only when it is
     const other = await fromChat({}, o);
     assert.deepEqual([other.changes(), other.page.went, other.page.kept.size], [[], [], 0]);
   }
-  const over = await open({ hash: '#connect=tok&tool=linear&bot=notes', other: () => ({ status: 409, body: { error: 'link_expired' } }) });
+  const over = await open({ hash: TO_LINEAR, other: () => ({ status: 409, body: { error: 'link_expired' } }) });
   assert.deepEqual([over.went, over.$('welcome').hidden], [[], false]);
 });
 
 test('from the chat to the key of a tool, or to an address: the form is ready, and what is connected there is on for that bot', async () => {
   const connect = { here: true, surface: 'discord' };
   for (const name of ['github', '']) {
-    const w = await fromChat({ connect }, { hash: `#connect=tok&tool=${name}&bot=notes` });
+    const w = await fromChat({ connect }, { hash: `#connect=tok&tool=${name}&at=${name && 'api.githubcopilot.com'}&bot=b-notes` });
     assert.deepEqual([w.changes(), w.page.went], [[], []], 'nothing before they press Connect');
     if (name) assert.deepEqual([w.page.$('tool-name').value, w.page.$('tool-url').value, w.page.$('tool-key').value], ['github', PICKS[1].url, '']);
     else { w.page.$('tool-name').value = 'mine'; w.page.$('tool-url').value = 'https://mine.example/mcp'; }
     w.page.$('tool-key').value = 'a-long-enough-key';
     w.page.$('tool-form').onsubmit({ preventDefault() {} });
     await settle();
-    assert.deepEqual(w.changes().at(-1), ['/api/connections/enable', { name: name || 'mine', bot: 'notes' }]);
-    assert.match(textOf(w.page.$('notice')), /can use it from its next message\. We haven’t tried your key\.\s+Back to Discord/);
+    assert.deepEqual(w.changes().map(([path, body]) => [path, body.name, body.bot]), [['/api/connections', name || 'mine', 'b-notes']]);
+    assert.match(w.said(), /can use it from its next message\. We haven’t tried your key\. Back to Discord/);
   }
-  const done = await fromChat({ connect, tools: [{ name: 'github', url: PICKS[1].url, auth: 'key', state: 'ready', bots: [] }] }, { hash: '#connect=tok&tool=github&bot=notes' });
+  const done = await fromChat({ connect, tools: [{ name: 'github', url: PICKS[1].url, auth: 'key', state: 'ready', bots: [] }] }, { hash: '#connect=tok&tool=github&at=api.githubcopilot.com&bot=b-notes' });
   assert.deepEqual(done.changes(), [], 'connected already: a link pressed twice changes nothing');
 });
 

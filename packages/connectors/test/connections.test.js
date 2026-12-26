@@ -56,6 +56,29 @@ test('a key tool and a sign-in tool work for the bot they are on for, and not fo
   assert.deepEqual((await w.c.forSandbox(w.sam.id)).rules.map((r) => r.host), ['mcp.notes.dev'], 'a deleted bot needs nothing');
 });
 
+test('connected for one bot: on for it in the same step, by its id, and never for somebody else\'s or one that is gone', async (t) => {
+  const w = await setup(t);
+  const { scout, writer } = w.sam.bots;
+  const on = async () => (await w.c.list(w.sam.id)).map((r) => [r.name, r.state, ...r.bots]);
+  const had = async () => (await w.db.query('SELECT name FROM bots WHERE had_tools')).rows.map((r) => r.name);
+  for (const bot of [w.kim.bots.scout, 'scout', '', {}]) await assert.rejects(w.c.add(w.sam.id, { ...KEYED, bot }, back), refused('no_such_bot'));
+  assert.deepEqual([await on(), w.sealed.size, w.tool.calls.length], [[], 0, 0], 'refused before anything is done');
+  await w.c.add(w.sam.id, { ...KEYED, bot: scout }, back);
+  assert.deepEqual([await on(), await had()], [[['keyed', 'ready', 'scout']], ['scout']]);
+  const start = async (bot) => w.tool.signIn((await w.c.add(w.sam.id, { ...NOTES, bot }, back)).signIn);
+  const begun = await start(writer);
+  assert.deepEqual(await on(), [['keyed', 'ready', 'scout']], 'nothing before they are back');
+  await w.c.finish(w.sam.id, begun);
+  assert.deepEqual(await on(), [['keyed', 'ready', 'scout'], ['notes', 'ready', 'writer']]);
+  // The bot was deleted while they were away, and another has its name: the tool is connected, for neither.
+  await w.c.allow(w.sam.id, 'notes', 'writer', false);
+  const late = await start(writer);
+  await w.db.query('UPDATE bots SET deleted_at = now() WHERE id = $1', [writer]);
+  await w.db.query("INSERT INTO bots (user_id, name) VALUES ($1, 'writer')", [w.sam.id]);
+  await w.c.finish(w.sam.id, late);
+  assert.deepEqual((await on()).at(-1), ['notes', 'ready']);
+});
+
 test("an address that became one of ours since it was connected doesn't get the key", async (t) => {
   const w = await setup(t);
   await w.c.add(w.sam.id, KEYED, back);

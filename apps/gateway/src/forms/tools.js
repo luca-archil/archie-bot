@@ -26,8 +26,8 @@ async function choices(db, userId, botId, tools) {
   const taken = (r) => found.some((t) => t.host === new URL(r.url).hostname || t.name === r.name);
   const more = tools.ready.filter((r) => !taken(r)).map((r) => ({ id: `+${r.name}`, label: r.label, hint: r.about ?? new URL(r.url).hostname, sends: r.sends, on: false }));
   const again = found.filter((t) => t.status === 'error' && !tools.offHere(t.host) && !(tools.relay && t.extra))
-    .map((t) => ({ id: t.name, label: tools.connects.find((c) => c.host === t.host)?.label ?? t.name, again: true }));
-  const connects = [...again, ...tools.connects.filter((c) => !found.some((t) => t.host === c.host || t.name === c.name)).map((c) => ({ id: c.name, label: c.label, how: c.how }))].slice(0, MOST - 1);
+    .map((t) => ({ id: t.name, label: tools.connects.find((c) => c.host === t.host)?.label ?? t.name, host: t.host, again: true }));
+  const connects = [...again, ...tools.connects.filter((c) => !found.some((t) => t.host === c.host || t.name === c.name)).map((c) => ({ id: c.name, label: c.label, host: c.host, how: c.how }))].slice(0, MOST - 1);
   return { options: [...connected, ...more].slice(0, MOST), connects: [...connects, { id: TYPED, label: 'Another one, by its address' }],
     others: found.filter((t) => !usable(t) && t.status !== 'revoked' && !again.some((a) => a.id === t.name)).map((t) => t.name) };
 }
@@ -77,7 +77,7 @@ export default {
       values.connect && bots.find((b) => b.id === ID.exec(id)[1]);
     const now = bot && tools && !tools.off ? await choices(db, user.id, bot.id, tools) : null;
     const c = now?.connects.find((x) => x.id === values.connect);
-    return c ? { label: c.id === TYPED ? 'Open your private page' : cut(`Connect ${short(c.label)}`, 75), tool: { name: c.id === TYPED ? '' : c.id, bot: bot.name } } : null;
+    return c ? { label: c.id === TYPED ? 'Open your private page' : cut(`Connect ${short(c.label)}`, 75), tool: { name: c.id === TYPED ? '' : c.id, host: c.host ?? '', bot: bot.id } } : null;
   },
   async submit({ user, id, values, bots, db, tools }) {
     const [, botId, opened] = ID.exec(id);

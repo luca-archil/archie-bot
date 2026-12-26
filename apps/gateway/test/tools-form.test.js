@@ -176,7 +176,7 @@ test('only for whoever may connect tools, and only their own bot', async (t) => 
   assert.deepEqual([await chores(user), await chores(them)], [[], []]);
 });
 
-const linkIn = (text) => /https:\/\/archie\.example\.com\/#connect=([\w-]+)&tool=([a-z0-9-]*)&bot=([a-z0-9-]+)/.exec(text);
+const linkIn = (text) => /https:\/\/archie\.example\.com\/#connect=([\w-]+)&tool=([a-z0-9-]*)&at=([a-z0-9.-]*)&bot=([a-z0-9-]+)/.exec(text);
 const links = async () => (await db.query('SELECT count(*)::int AS n FROM connect_links')).rows[0].n;
 
 test('a tool that takes a key or a sign-in is picked in the form, and the answer has one button straight to it; the link is never kept', async (t) => {
@@ -202,11 +202,11 @@ test('a tool that takes a key or a sign-in is picked in the form, and the answer
   const linear = await pick({ connect: 'linear' });
   assert.match(linear.said, /^The button takes you to Linear's own page to sign in\. Then notes can use it\.[\s\S]*15 minutes\.$/);
   assert.doesNotMatch(linear.said, /https?:/);
-  assert.deepEqual([linear.buttons.length, linear.buttons[0].style, linear.link.slice(2)], [1, 5, ['linear', 'notes']]);
-  assert.deepEqual((await pick({ connect: '+' })).link.slice(2), ['', 'notes']);
+  assert.deepEqual([linear.buttons.length, linear.buttons[0].style, linear.link.slice(2)], [1, 5, ['linear', 'mcp.linear.app', bot]]);
+  assert.deepEqual((await pick({ connect: '+' })).link.slice(2), ['', '', bot]);
   const broken = await pick({ connect: 'broken' });
   assert.match(broken.said, /sign in again or give a new key, never here/);
-  assert.equal(broken.link[2], 'broken');
+  assert.deepEqual(broken.link.slice(2), ['broken', 'broken.example.com', bot]);
   assert.equal((await pick({ connect: 'somebody-elses' })).link, null, 'only what the form offers');
   assert.equal(await links(), before + 3);
   const key = await w.toDiscord(w.discord.command(who, 'tools notes')).then((r) => r.data.components[1].component.options.find((o) => /Takes a key/.test(o.description)));
@@ -242,7 +242,7 @@ test('Slack: the same list, with a button to the tool that was picked', async (t
   assert.ok(connect.element.options.every((o) => o.text.text.length <= 75 && (o.description?.text.length ?? 0) <= 75));
   const { view: said } = await w.interact(w.slack.submit(who, view, { connect: 'linear' }));
   assert.equal(buttonsIn(said.blocks).length, 1);
-  assert.deepEqual(linkIn(buttonsIn(said.blocks)[0].url).slice(2), ['linear', 'notes']);
+  assert.deepEqual(linkIn(buttonsIn(said.blocks)[0].url).slice(2), ['linear', 'mcp.linear.app', bot]);
   await w.interact(w.slack.submit(who, view, { tools: `${ids.docs} +wikipedia` }));
   await until(async () => (await onFor(bot)).includes('wikipedia'));
   assert.deepEqual([await onFor(bot), await chores(user)], [['broken', 'docs', 'wikipedia'], []]);
