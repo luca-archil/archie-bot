@@ -57,6 +57,7 @@ const NEW_BOT = {
   name_taken: (n) => `You already have a bot called ${n}.`, too_many_bots: () => 'You have the most bots you can have. Delete one first with /archie delete <name>.',
   no_machine: () => 'You need a machine first. Write to me and I\'ll send you a link.', bad_name: () => 'That name can\'t be used.', bad_job: () => 'Say what the bot should do.',
   no_such_bot: (n) => `I can't find ${n} any more.`, too_long: () => 'That was too long.', bad_value: () => 'That can\'t be used.', bad_field: () => 'That can\'t be changed.',
+  changed_since: (n) => `${n} was changed somewhere else before I got to it, so I left it as it is. Open the form again with /archie settings ${n}.`,
 };
 
 /**
@@ -670,8 +671,10 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       } else if (c.kind === 'edit_bot') {
         // saved: the id of a bot whose text is saved already (asked_changes_press), so only its file is left to write.
         if (c.args.saved) await onboarding.syncBot(c.user_id, c.args.saved, { claim: claim.check });
+        else if (c.args.changes) await onboarding.editBot(c.user_id, c.args.botId, c.args.changes, { claim: claim.check, was: c.args.was }); // from a form: this very bot, and only over what the form showed
         else await onboarding.editBot(c.user_id, name, { [c.args.field]: c.args.value }, { claim: claim.check });
-        text = `Done: ${name}'s ${c.args.field === 'displayName' ? 'name' : c.args.field} is changed.`;
+        const changed = (c.args.changes ? Object.keys(c.args.changes) : [c.args.field]).map((f) => (f === 'displayName' ? 'name' : f)); // changes: several at once, from a form
+        text = `Done: ${name}'s ${changed.length > 1 ? `${changed.slice(0, -1).join(', ')} and ${changed.at(-1)} are` : `${changed[0]} is`} changed.`;
       } else {
         await claim.check();
         // Nothing new starts for it, and what was waiting is dropped, before its disk goes.

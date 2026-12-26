@@ -1,0 +1,39 @@
+// Pop-up forms: what opens in Slack or Discord over the chat, filled in and sent back.
+//
+// This is the part of the Surface contract that forms add. It is written here and not in packages/core because that is copied into the
+// machines bots run on, which know nothing of forms. Both methods are optional and go together; a surface without them has no forms, and
+// the command says what to type instead.
+//
+//   surface.opens(incoming) -> boolean             can a form be opened in answer to this very command? Asked before anything else is done.
+//   surface.open(incoming, form) -> Promise<body>  opens it. body is what the service's request is answered with. There are three seconds, from the command on.
+//
+// What a person sends comes back from receive() as an Incoming of kind 'form' with form (the id below) and values (field id -> text). Its
+// answer is given like a command's, and answer() gets as a third argument what is wrong with which field, for a service that can show that
+// in the form. A field the service couldn't show, or that a person left alone, may be missing from values: it is not changed.
+//
+// The id and the values come from outside: whoever sends them is looked up again, and the bot must be theirs.
+import settings from './settings.js';
+
+/**
+ * @typedef {object} Field
+ * @property {string} id      a-z only
+ * @property {string} label   at most 45 characters
+ * @property {string} [hint]  at most 100
+ * @property {string} value   what it says now
+ * @property {number} max     the most characters it takes
+ * @property {boolean} [lines]    may have several lines
+ * @property {boolean} [required]
+ *
+ * @typedef {object} Form
+ * @property {string} id      at most 100 characters: what was opened, to be looked up when it is sent
+ * @property {string} title
+ * @property {Field[]} fields   one to five
+ *
+ * @typedef {object} FormKind
+ * @property {(id: string) => boolean} handles
+ * @property {(o: { user: { id: string }, id: string, values: Record<string, string>, bots: object[], db: object }) =>
+ *   Promise<{ answer: string, errors?: Record<string, string>, chore?: { kind: string, args: object } }>} submit
+ */
+
+/** @type {FormKind[]} */
+export const FORMS = [settings];
