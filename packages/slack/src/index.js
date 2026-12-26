@@ -2,6 +2,7 @@
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { NotFromSurface, ACTION_MAX, bytesOf, FILE_LIMITS, fileMarks, GONE, ICON, noFile, REACTIONS, repeating, senderName, sentFiles, split as cut, TOO_LARGE } from '@archie/core';
 import { hopeless, openSocket } from './live.js';
+import { slackParts, slackText } from './format.js';
 import { DEAD, socketAddress } from './own.js';
 
 export { FILE_SCOPE, inspectTokens, OWN_SCOPES, ownAppLink, ownManifest, ownTokenName, packTokens, unpackTokens } from './own.js';
@@ -46,6 +47,9 @@ export class NotFromSlack extends NotFromSurface {}
 const unescape = (s) => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
 /** A bot's words can't ping people or channels, or hide a link's address: Slack's markup needs < and >. */
 const escape = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+/** What a bot says. Not for a card or a form: those show exactly what somebody agrees to. */
+const written = (text) => slackText(escape(text));
 
 export const split = (text, max = TEXT_OUT) => cut(text, max);
 
@@ -207,7 +211,7 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
     if (only && !only.user) throw new Error('slack: a whisper needs the person it is for');
     const method = only ? 'chat.postEphemeral' : 'chat.postMessage';
     if (o?.mention && !/^[UW][A-Z0-9]{1,30}$/.test(o.mention)) throw Object.assign(new TypeError('not a Slack person'), { refused: true });
-    const body = { channel, text: (o?.mention ? `<@${o.mention}> ` : '') + escape(text), ...(only ? { user: only.user } : { unfurl_links: false, unfurl_media: false }), ...(thread ? { thread_ts: thread } : {}), ...(blocks ? { blocks } : {}) };
+    const body = { channel, text: (o?.mention ? `<@${o.mention}> ` : '') + (blocks ? escape(text) : written(text)), ...(only ? { user: only.user } : { unfurl_links: false, unfurl_media: false }), ...(thread ? { thread_ts: thread } : {}), ...(blocks ? { blocks } : {}) };
     // An own app is the bot already. Slack lets nobody set an app's picture for its owner, so the bot's goes with each message.
     if (own ? !as?.avatarUrl || !await canCustomize(o) : !as?.name || !await canCustomize(o)) return call(method, body, o);
     try {
@@ -250,7 +254,7 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
   }
 
   /** Text as blocks. Escaping can make it five times as long. */
-  const sections = (text) => [BLOCK, BLOCK / 5].map((n) => split(text, n).map(escape)).find((x) => x.every((part) => part.length <= BLOCK)).map((part) => ({ type: 'section', text: { type: 'mrkdwn', text: part } }));
+  const sections = (text, as = escape, cutUp = split) => [BLOCK, BLOCK / 5].map((n) => cutUp(text, n).map(as)).find((x) => x.every((part) => part.length <= BLOCK)).map((part) => ({ type: 'section', text: { type: 'mrkdwn', text: part } }));
   function blocksOf(text, buttons) {
     if (!buttons.length || buttons.some((b) => !b.action || b.action.length > ACTION_MAX)) throw new TypeError(`a card needs buttons, with ids of at most ${ACTION_MAX} characters`);
     return [
@@ -712,7 +716,7 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
         throw new Error('Slack deferred response failed');
       }
     },
-    parts: (text) => split(text),
+    parts: (text) => slackParts(text, TEXT_OUT),
 
     /**
      * "is thinking…" under the thread, with assistant.threads.setStatus, which needs only chat:write. A post in
@@ -737,7 +741,7 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
     /** o.small: with this line in small letters under it. o.mention: the one person whose name goes first and who is told (not with o.small). */
     async reply({ channelId, threadId, as }, text, o) {
       const { ts } = await (o?.small
-        ? send(channelId, threadId, `${text}\n${o.small}`, o, [...sections(text), { type: 'context', elements: [{ type: 'mrkdwn', text: escape(o.small) }] }], as)
+        ? send(channelId, threadId, `${text}\n${o.small}`, o, [...sections(text, written, slackParts), { type: 'context', elements: [{ type: 'mrkdwn', text: escape(o.small) }] }], as)
         : send(channelId, threadId, text, o, null, as));
       return { channelId, messageId: ts };
     },
@@ -756,7 +760,7 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
     },
     async edit({ channelId, messageId, card }, text, o) {
       // Without saying so, Slack keeps a card's old text and buttons.
-      await call('chat.update', { channel: channelId, ts: messageId, text: escape(text), ...(card ? { blocks: [] } : {}) }, o);
+      await call('chat.update', { channel: channelId, ts: messageId, text: card ? escape(text) : written(text), ...(card ? { blocks: [] } : {}) }, o);
     },
     /** Only this person sees it, in the thread they wrote in. */
     async whisper({ channelId, threadId, externalUserId }, text, o) {
