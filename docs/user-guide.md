@@ -212,7 +212,7 @@ it. Kiwi.com and trivago need no account. For Raindrop.io you paste a token, and
 example, "What's on my TickTick list for today?" or "Find a flight from Lisbon to Rome on Friday." Most of these can also change things, such as add a to-do or send an
 email, and Raindrop.io's token opens your whole account there. Fastmail lets you choose on its page how much to allow: reading is enough for questions. Once your
 operator has turned approvals on, archie asks you before each use of any of them. Some give less on
-a free plan: Granola only the last 30 days, Raindrop.io no search.
+a free plan: Granola only the last 30 days, and Raindrop.io no search by words or by meaning (text and semantic search need its Pro plan).
 
 **GitHub is read-only.** Your bots can look up and search issues and pull requests there, and nothing else, even if your token allows more. Reading a pull request includes its code changes. Make a
 fine-grained personal access token with read-only access to Issues and Pull requests, for only the repositories you want. GitHub is offered only once
