@@ -662,7 +662,8 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
     async open(incoming, { id, title, fields, note, link }) {
       const { id: trigger, until } = triggers.get(incoming);
       const late = Object.assign(new Error('Slack: too late to open a form'), { refused: true });
-      const inTime = async () => { if (performance.now() >= until) throw late; };
+      let over = false; // given up: the timer may be a hair early by this clock
+      const inTime = async () => { if (over || performance.now() >= until) throw late; };
       await inTime();
       const tooLong = fields.filter((f) => f.value.length > FIELD); // cut off, it would be saved that way
       const several = (f) => {
@@ -684,7 +685,7 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
         ],
       } }, { once: Math.max(1, Math.ceil(until - performance.now())), last: inTime });
       // Whatever it waits for, like the question at startup what this installation may do.
-      await Promise.race([asked, new Promise((_, no) => { timer = setTimeout(no, Math.max(0, until - performance.now()), late); })]).finally(() => clearTimeout(timer));
+      await Promise.race([asked, new Promise((_, no) => { timer = setTimeout(() => { over = true; no(late); }, Math.max(0, until - performance.now())); })]).finally(() => clearTimeout(timer));
       return {};
     },
     defer: (incoming) => incoming.kind === 'press' || responseUrls.has(incoming) ? {} : null,
