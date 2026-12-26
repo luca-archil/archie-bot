@@ -21,7 +21,7 @@ const rights = async (db) => (await db.query(`SELECT r.rolname, c.relname AS nam
     WHERE NOT t.attisdropped AND c.relnamespace = current_schema()::regnamespace AND r.rolname = ANY($1) ORDER BY 1, 2, 3`, [Object.values(RUNTIME_ROLES)])).rows;
 
 test('the migrations leave exactly the routines and the layout that runtime.js builds; undoing 0050 leaves those of 0048, undoing 0048 changes none, undoing 0047 leaves those of 0046, undoing 0046 leaves those of 0045, undoing 0045 leaves those of 0044, undoing 0044 puts the press of 0043 back, undoing 0043 puts the press of 0041 back, undoing 0042 changes none, undoing 0041 leaves those of 0040, undoing 0040 leaves those of 0039, undoing 0039 leaves those of 0037, undoing 0037 leaves those of 0036, undoing 0036 leaves those of 0035, undoing 0035 leaves those of 0034, undoing 0034 leaves those of 0033, undoing 0033 those of 0032, undoing 0032 leaves those of 0031, undoing 0031 those of 0030, undoing 0030 those of 0029, undoing 0029 and 0028 leaves those of 0027, and so on back to 0025', async () => {
-  assert.equal(readFileSync('packages/db/migrations/0050_people_owner.up.sql', 'utf8'), `${peopleOwnerSql()}\n${routineGrantsSql(['people_owner()'])}`, 'and so are those of 0050');
+  assert.equal(readFileSync('packages/db/migrations/0050_people_owner.up.sql', 'utf8'), `${peopleOwnerSql()}\n${routineGrantsSql(['people_owner(text)'])}`, 'and so are those of 0050');
   assert.equal(readFileSync('packages/db/migrations/0046_talk_page.up.sql', 'utf8'), `${talkPageSql()}\n${routineGrantsSql(TALK_PAGE_ROUTINES)}`, 'the routines and the rights of 0046 are the ones packages/db builds');
   assert.equal(readFileSync('packages/db/migrations/0045_guest_reminders.up.sql', 'utf8'), guestRemindersSql(), '0045 is what packages/db builds');
   for (const [way, sql] of [['up', askedPersonaSql()], ['down', askedPersonaUndoSql()]]) assert.equal(readFileSync(`packages/db/migrations/0044_asked_persona.${way}.sql`, 'utf8'), sql, `0044 ${way} is what packages/db builds`);
@@ -63,7 +63,7 @@ test('the migrations leave exactly the routines and the layout that runtime.js b
     for (const g of guarded) assert.match(g.path, /search_path=pg_catalog, .*pg_temp/, g.proname);
     const later = (await listMigrations()).filter((m) => m.version >= '0027').length;
     const latest50 = await routines(db);
-    const { 'people_owner()': owner50, ...latest } = latest50;
+    const { 'people_owner(text)': owner50, ...latest } = latest50;
     assert.ok(owner50);
     assert.equal(Object.keys(latest50).length, Object.keys(RUNTIME_ROUTINES).filter((name) => name !== 'users_deletion_names()').length, 'the trigger routine is with the guards');
     const rebuild = async (sql) => { await db.exec(`DROP FUNCTION ${Object.keys(await routines(db)).join(', ')}`); await db.exec(sql); return routines(db); };

@@ -91,7 +91,7 @@ export function createWeb({ db, origin, oauth, onboarding, connections = null, d
   /** The session with this id, while it lasts, its owner is on the list, and so is the chat account they signed in with. A kept one: also while they own this archie. */
   const live = async (id, tx = null) => {
     const session = await findSession(tx ?? db, id, { hold: !!tx });
-    if (session?.kept && !await owner?.isOwner(session.user, tx ?? db)) { await closeSession(tx ?? db, id); return null; } // for good, also if they become the owner again
+    if (session?.kept && !await owner?.isOwner(session, tx ?? db)) { await closeSession(tx ?? db, id); return null; } // for good, also if they become the owner again
     return session && (!session.by || await allowed(session.by, tx ?? db)) && await isInvited(tx ?? db, session.user, allowed) ? session : null;
   };
   const sessionOf = (req) => live(cookies(req)[SESSION]);
@@ -150,9 +150,9 @@ export function createWeb({ db, origin, oauth, onboarding, connections = null, d
     const had = await sessionOf(req);
     if (own) {
       const by = { surface: own, externalUserId: who.externalUserId };
-      const user = await owner.signed(own, who);
+      const { user, since } = await owner.signed(own, who) ?? {};
       if (!user || !await allowed(by)) return back('owner_only');
-      const session = await openSession(db, user, by, { kept: true });
+      const session = await openSession(db, user, by, { kept: since });
       if (!session) return back('owner_only');
       if (had) await end(had.id); // this browser's earlier one, which nobody could end any more
       log('owner signed in', { user });
@@ -166,6 +166,7 @@ export function createWeb({ db, origin, oauth, onboarding, connections = null, d
     const place = here && await accountPlace(db, link, here.user);
     if (place === 'apart') return back('separate_account');
     if (place === 'new') {
+      if (!here.fresh) return back('sign_in_again'); // the link stays good
       const offer = await offerAccount(db, link, here.id, who.account);
       return back(null, [cookie(ADDING, `${offer.secret}.${Buffer.from(offer.name).toString('base64url')}`, STATE_TTL_MS)], '/#add');
     }
@@ -331,7 +332,8 @@ export function createWeb({ db, origin, oauth, onboarding, connections = null, d
       if (typeof add !== 'boolean' || typeof shown !== 'string') throw new Refused('bad_request');
       // One transaction, so that nobody is signed out or taken off the list between the last look and the account being added.
       await db.transaction(async (tx) => {
-        if (add) await still(id, tx);
+        // Another login lasts longer than this browser's session, so an old one can't add it: the phone may be somebody else's by now.
+        if (add && !(await still(id, tx)).fresh) throw new Refused('sign_in_again');
         const account = await offeredAccount(tx, id, offerIn(req));
         // Another tab may have put another account here since the page asked.
         if (!account || shown !== account.id) throw new Refused('offer_over');

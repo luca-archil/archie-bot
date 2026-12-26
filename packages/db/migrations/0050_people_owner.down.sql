@@ -1,1 +1,1 @@
-DROP FUNCTION people_owner();
+DROP FUNCTION people_owner(text);

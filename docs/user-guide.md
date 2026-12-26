@@ -32,7 +32,7 @@ for it in a browser that is signed in already. The page names the account and as
 
 **If you run this archie yourself**, you can also open its web page without a link, once your operator settings switch that on: press **Sign in with Slack**
 or **Sign in with Discord**. You need to have used a link once before. You stay signed in on that device for 30 days, so use only your own devices. If you
-lose one, sign in on another and press **Sign out everywhere** at the bottom of the page. Deleting your account needs a sign-in from the last two hours.
+lose one, sign in on another and press **Sign out everywhere** at the bottom of the page. Deleting your account, or adding another chat account to it, needs a sign-in from the last two hours.
 
 ## 2. Make and talk to a bot
 

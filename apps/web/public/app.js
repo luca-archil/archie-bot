@@ -20,7 +20,7 @@ const PROBLEMS = {
   sign_in_cancelled: 'You cancelled the sign-in. Try again below.',
   sign_in_failed: 'We couldn’t confirm your account just now. Try again below in a minute.',
   owner_only: 'Without a link, only the person who runs this archie can sign in, once they have used a link before. Send archie a direct message to get one.',
-  sign_in_again: 'Nothing was deleted. For this, sign in again first: use Sign out at the top of this page, then sign in.',
+  sign_in_again: 'Nothing was changed. For this, sign in again first: use Sign out at the top of this page, then sign in.',
   not_configured: "This part of archie isn't set up yet.",
   gate_closed: "Signing in to Claude isn't open yet. We're still finishing the safety checks on the machines.",
   no_machine: 'Create your machine first.',

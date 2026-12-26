@@ -308,10 +308,18 @@ test('a sign-in counts for one proposal, once, and only the newest one; without 
 test('web learns whose archie this is, and no other program does', async () => {
   const { db } = await setup();
   try {
-    const owner = async (service) => (await asService(db, service).query('SELECT people_owner() AS id')).rows[0].id;
+    const row = async (service, person = 'slack:UOWNER') => (await asService(db, service).query('SELECT * FROM people_owner($1)', [person])).rows[0];
+    const owner = async (service) => (await row(service))?.id ?? null;
     const { rows: [{ user_id: user }] } = await db.query("SELECT user_id FROM identities WHERE external_user_id = 'UOWNER'");
     assert.equal(await owner('web'), user);
     for (const service of ['gateway', 'worker']) await denied(owner(service), service);
+    // since moves when that person is taken off, and stays when somebody else is, or when they are let in again.
+    const since = async (person) => Number((await row('web', person)).since);
+    const [mine, theirs] = [await since('slack:UOWNER'), await since('discord:12345')];
+    for (const action of ['remove', 'allow']) {
+      await db.query('INSERT INTO people_changes (revision, action, person, tools, by_owner) SELECT max(revision) + 1, $1, $2, false, $3 FROM people_changes', [action, 'discord:12345', 'slack:UOWNER']);
+      assert.deepEqual([await since('slack:UOWNER'), await since('discord:12345')], [mine, theirs + 1 + (mine - theirs)], action);
+    }
     // The same id in another workspace, or on another service, is somebody else.
     await db.query("UPDATE people_policy SET owner_workspace = 'T2'");
     assert.equal(await owner('web'), null);
