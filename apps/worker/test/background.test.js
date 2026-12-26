@@ -78,7 +78,7 @@ test('a run with no message to reply to posts its answer to the bot\'s home: its
 test('a check-in: the worker looks by itself and writes to its owner; off, it does nothing', async (t) => {
   const hour = (plus) => (new Date().getUTCHours() + plus) % 24;
   for (const on of [true, false]) {
-    const w = await start(t, { guestReply: async (_u, _b, { plan }) => ({ ok: true, reply: plan.search ? 'It sails.' : '{"idea": "the ferry", "next_hours": 4}' }) });
+    const w = await start(t, { guestReply: async (_u, _b, { plan }) => ({ ok: true, reply: plan.system.startsWith('You are a personal') ? 'It sails.' : '{"idea": "the ferry", "next_hours": 4}' }) });
     await db.query("INSERT INTO bot_check_ins (user_id, bot_id, enabled, quiet_from, quiet_to, time_zone) VALUES ($1, $2, $3, $4, $5, 'UTC')", [w.user, w.bot, on, hour(12), hour(13)]);
     await w.worker.start();
     if (on) await until(() => w.posted.length, 'the message'); else await pause(150);

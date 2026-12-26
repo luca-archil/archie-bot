@@ -847,10 +847,10 @@ export function createProvisioner({
      * channels: { last, found } when it may ask to see channels (guestPrompt): what it was given of them so far, and whether it can't ask again.
      * reminders: may people ask it for one? Then it is told how to say that they do.
      * chat instead of earlier and message: nobody asked, and the reason is 'quiet' when the bot has nothing to add.
-     * plan instead of all of that: { system, input }, a question of archie's own with its own instructions (apps/worker/src/asked-wakes.js). No tool, or with search: true the web search and nothing else (check-ins.js).
+     * plan instead of all of that: { system, input }, a question of archie's own with its own instructions (apps/worker/src/asked-wakes.js). Never any tool, and no bot's words.
      * @returns {Promise<{ ok: true, reply: string } | { ok: false, reason: string, detail?: string }>}
      */
-    guestReply: (userId, botId, { id, bot = {}, remembered, earlier, message, channels, chat, plan, reminders, claim, ready, signal, grants, clockEveryMs = 5000, maxMs = plan?.search || (!chat && bot.tools?.length) ? GUEST_TOOLS_MAX_MS : GUEST_MAX_MS }) => locks.run(userId, async (lease) => {
+    guestReply: (userId, botId, { id, bot = {}, remembered, earlier, message, channels, chat, plan, reminders, claim, ready, signal, grants, clockEveryMs = 5000, maxMs = !chat && bot.tools?.length ? GUEST_TOOLS_MAX_MS : GUEST_MAX_MS }) => locks.run(userId, async (lease) => {
       const asks = !chat && !plan && !!grants && !!bot.tools?.includes('linear');
       const longest = asks ? GUEST_ASKS_CAP_MS : maxMs;
       let clock = null;
@@ -904,7 +904,7 @@ export function createProvisioner({
         const has = { ...bot, ...(reminders && { reminds: true }), tools: bot.tools?.filter((t) => (linear ? t === 'linear' : t !== 'linear')) };
         // private: said with the help of Linear. One that can search isn't given those words: a search would carry them out of the channel.
         const [older, before] = [remembered, earlier].map((said) => said?.flatMap(({ private: hidden, ...e }) => (!hidden || !has.tools?.includes('web_search') ? [e] : e.text ? [{ from: e.from, text: e.text }] : [])));
-        const { stdout, exitCode } = await launch(guestArgv({ bot: channels ? { ...has, reads: channels.last ? 'last' : 'ask' } : has, joining: !!chat, system: plan?.system, search: plan?.search === true, ownKey }), { input: guestInput({ remembered: older, earlier: before, message, channels: channels?.found, chat, plan: plan?.input, linear }), ready });
+        const { stdout, exitCode } = await launch(guestArgv({ bot: channels ? { ...has, reads: channels.last ? 'last' : 'ask' } : has, joining: !!chat, system: plan?.system, ownKey }), { input: guestInput({ remembered: older, earlier: before, message, channels: channels?.found, chat, plan: plan?.input, linear }), ready });
         const out = readGuest({ stdout, exitCode });
         if (chat && out.ok && staysQuiet(out.reply)) return { ok: false, reason: 'quiet' };
         return out.ok && !plan && copiesInstructions(out.reply, bot) ? { ok: false, reason: 'copies_instructions' } : out;

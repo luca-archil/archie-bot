@@ -1102,9 +1102,9 @@ function checkInsBox(card, b) {
       choice(box, 'Quiet until', 'to', hours(now.from));
       box.append(Object.assign(document.createElement('p'), { className: 'job', textContent: `Times are in ${now.zone ?? zoneHere()}.` }));
     },
-    texts: ['It writes in your direct messages only. It goes by what the two of you said there lately, its own notes and what is set up for it, and can search the web before it writes. Most of the time it keeps quiet.',
+    texts: ['It writes in your direct messages only. It goes by what the two of you said there lately, its own notes and what is set up for it. Most of the time it keeps quiet.',
       'It doesn’t write while you are talking to it. If you don’t answer, it waits a day before it writes again, then three, then a week.',
-      'For this it has the web search and nothing else: none of your connected tools, and it can’t change its notes, your settings or anything elsewhere. What it thinks of by itself never changes how it behaves.',
+      'It uses no tools for this: no web search, none of your connected tools, and it can’t change its notes, your settings or anything elsewhere. If something needs looking up, it offers to and does it when you say yes. What it thinks of by itself never changes how it behaves.',
       'It counts toward the 20 things a bot may start by itself in a day, together with its schedules, tasks and watches. While your Claude plan is at its limit it does nothing.'] });
   flip.onclick = () => save(flip, { on: !now.on });
 }

@@ -111,9 +111,6 @@ test('web search, only when the owner lets others use it: that one tool, more ti
     assert.deepEqual([after(none, '--tools'), after(none, '--max-turns'), none.includes('--allowedTools')], ['', '1', false], String(tools));
     assert.match(after(none, '--system-prompt'), /You have no tools and can't look anything up/);
   }
-  // A question of archie's own: no tool, or with search the web search alone, whatever the bot has.
-  const own = (o) => { const argv = guestArgv({ bot: { ...BOT, tools: ['web_search', 'linear'] }, system: 'Write one message.', ...o }); return ['--tools', '--allowedTools', '--system-prompt'].map((flag) => (argv.includes(flag) ? after(argv, flag) : null)); };
-  assert.deepEqual([own({}), own({ search: true })], [['', null, 'Write one message.'], ['WebSearch', 'WebSearch', 'Write one message.']]);
   const joining = guestArgv({ bot: { ...BOT, tools: ['web_search'] }, joining: true });
   assert.deepEqual([after(joining, '--tools'), joining.includes('--allowedTools')], ['', false]);
   assert.doesNotMatch(after(joining, '--system-prompt'), /search the web/);
@@ -489,7 +486,4 @@ test('a question of archie\'s own: its instructions instead of the bot\'s, its i
   const same = guestArgv({ bot: BOT, joining: true, ownKey: true });
   assert.deepEqual(argv.slice(4), same.with(same.indexOf('--system-prompt') + 1, 'Write JSON.'), 'the same call without tools as for joining in');
   assert.ok(!argv.join(' ').includes('Dry humour'));
-  await w.ask({ bot: { ...BOT, tools: ['linear'] }, plan: { system: 'Write one message.', search: true, input: {} }, grants: { mint: () => assert.fail('no grant for it') } });
-  const searching = w.seen[1];
-  assert.deepEqual([searching[searching.indexOf('--tools') + 1], searching[searching.indexOf('--allowedTools') + 1]], ['WebSearch', 'WebSearch'], 'with search, that and nothing else');
 });

@@ -176,8 +176,8 @@ off until you turn it on: on the web page, press **Settings** on the bot's card,
 
 - You choose how often, at most: once, twice or three times a day, and the quiet hours, 21:00 to 09:00 at first. It only writes in your direct messages.
 - Most of the time it keeps quiet. It doesn't write while you are talking to it. If you don't answer, it waits a day, then three days, then a week.
-- It can search the web for this and nothing else: it doesn't use your connected tools, and it can't change its notes, your settings or anything elsewhere. What it thinks of
-  by itself never changes how it behaves.
+- It uses no tools for this: it doesn't search the web or your connected tools, and it can't change its notes, your settings or anything elsewhere. If something needs looking
+  up it offers to, and does it when you say yes. What it thinks of by itself never changes how it behaves.
 - If you write to it, change something here or switch it off while it is still thinking, it sends nothing.
 - It uses your Claude plan: each day up to the number of full answers you chose, also when it finds nothing worth sending, and up to 8 short looks to decide. It
   counts toward the 20 things a bot may start by itself in a day.
