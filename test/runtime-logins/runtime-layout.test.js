@@ -20,7 +20,7 @@ const rights = async (db) => (await db.query(`SELECT r.rolname, c.relname AS nam
   UNION ALL SELECT r.rolname, c.relname || '.' || t.attname, a.privilege_type FROM pg_attribute t JOIN pg_class c ON c.oid = t.attrelid, aclexplode(t.attacl) a JOIN pg_roles r ON r.oid = a.grantee
     WHERE NOT t.attisdropped AND c.relnamespace = current_schema()::regnamespace AND r.rolname = ANY($1) ORDER BY 1, 2, 3`, [Object.values(RUNTIME_ROLES)])).rows;
 
-test('the migrations leave exactly the routines and the layout that runtime.js builds; undoing 0050 leaves those of 0048, undoing 0048 changes none, undoing 0047 leaves those of 0046, undoing 0046 leaves those of 0045, undoing 0045 leaves those of 0044, undoing 0044 puts the press of 0043 back, undoing 0043 puts the press of 0041 back, undoing 0042 changes none, undoing 0041 leaves those of 0040, undoing 0040 leaves those of 0039, undoing 0039 leaves those of 0037, undoing 0037 leaves those of 0036, undoing 0036 leaves those of 0035, undoing 0035 leaves those of 0034, undoing 0034 leaves those of 0033, undoing 0033 those of 0032, undoing 0032 leaves those of 0031, undoing 0031 those of 0030, undoing 0030 those of 0029, undoing 0029 and 0028 leaves those of 0027, and so on back to 0025', async () => {
+test('the migrations leave exactly the routines and the layout that runtime.js builds; undoing 0050 takes only its routine, undoing 0049 takes two rights to read, undoing 0048 changes none, undoing 0047 leaves those of 0046, undoing 0046 leaves those of 0045, undoing 0045 leaves those of 0044, undoing 0044 puts the press of 0043 back, undoing 0043 puts the press of 0041 back, undoing 0042 changes none, undoing 0041 leaves those of 0040, undoing 0040 leaves those of 0039, undoing 0039 leaves those of 0037, undoing 0037 leaves those of 0036, undoing 0036 leaves those of 0035, undoing 0035 leaves those of 0034, undoing 0034 leaves those of 0033, undoing 0033 those of 0032, undoing 0032 leaves those of 0031, undoing 0031 those of 0030, undoing 0030 those of 0029, undoing 0029 and 0028 leaves those of 0027, and so on back to 0025', async () => {
   assert.equal(readFileSync('packages/db/migrations/0050_people_owner.up.sql', 'utf8'), `${peopleOwnerSql()}\n${routineGrantsSql(['people_owner(text)'])}`, 'and so are those of 0050');
   assert.equal(readFileSync('packages/db/migrations/0046_talk_page.up.sql', 'utf8'), `${talkPageSql()}\n${routineGrantsSql(TALK_PAGE_ROUTINES)}`, 'the routines and the rights of 0046 are the ones packages/db builds');
   assert.equal(readFileSync('packages/db/migrations/0045_guest_reminders.up.sql', 'utf8'), guestRemindersSql(), '0045 is what packages/db builds');
@@ -74,10 +74,15 @@ test('the migrations leave exactly the routines and the layout that runtime.js b
     await migrateDown(db, { steps: 1 });
     assert.deepEqual([await routines(db), await rights(db)], [latest, latestRights], 'undoing 0050 takes only its routine');
     await migrateDown(db, { steps: 1 });
-    assert.deepEqual([await routines(db), await rights(db)], [latest, latestRights], 'undoing 0048 takes only its column');
+    const rights48 = await rights(db);
+    const only = latestRights.filter((r) => !rights48.some((x) => JSON.stringify(x) === JSON.stringify(r)));
+    assert.deepEqual([await routines(db), latestRights.length - rights48.length, only.length], [latest, 2, 2], 'undoing 0049 takes two rights');
+    assert.ok(only.every((r) => /personality|greeting/.test(JSON.stringify(r)) && /archie_gateway/.test(JSON.stringify(r)) && /SELECT/.test(JSON.stringify(r))), JSON.stringify(only));
+    await migrateDown(db, { steps: 1 });
+    assert.deepEqual([await routines(db), await rights(db)], [latest, rights48], 'undoing 0048 takes only its column');
     await migrateDown(db, { steps: 1 });
     const rights46 = await rights(db);
-    assert.deepEqual([await routines(db), rights46], [latest, latestRights.filter((r) => r.name !== 'guest_days')], 'undoing 0047 takes only its table');
+    assert.deepEqual([await routines(db), rights46], [latest, rights48.filter((r) => r.name !== 'guest_days')], 'undoing 0047 takes only its table');
     await migrateDown(db, { steps: 1 });
     const { 'bot_talk_list(uuid,uuid)': list, 'bot_talk_remove(uuid,uuid,text,bigint)': remove, ...at45 } = latest;
     assert.ok(list && remove);

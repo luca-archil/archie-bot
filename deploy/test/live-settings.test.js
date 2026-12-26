@@ -14,7 +14,7 @@ const doc = (env, revision = 1) => ({ version: 1, revision, env });
 const file = (env) => JSON.stringify(doc(env));
 const read = (env) => () => file(env);
 const good = { SLACK_APP_ID: 'A01ABCDEFGH', SLACK_TEAM_ID: 'T01ABCDEFGH',
-  SLACK_CLIENT_ID: '1234567890.1234567890', DISCORD_APP_ID: '', DISCORD_PUBLIC_KEY: '', ARCHIE_SANDBOX_IMAGE_ID: IMAGE, ARCHIE_GATE_PASSED_IMAGE_ID: IMAGE, ARCHIE_DB_POOL_MAX: '10', ARCHIE_SEPARATE_USERS: 'off', ARCHIE_OWN_APPS: 'off', ARCHIE_MACHINE_MB: '', ARCHIE_RELAY: 'off', ARCHIE_SIGN_IN: 'off' };
+  SLACK_CLIENT_ID: '1234567890.1234567890', DISCORD_APP_ID: '', DISCORD_PUBLIC_KEY: '', ARCHIE_SANDBOX_IMAGE_ID: IMAGE, ARCHIE_GATE_PASSED_IMAGE_ID: IMAGE, ARCHIE_DB_POOL_MAX: '10', ARCHIE_SEPARATE_USERS: 'off', ARCHIE_OWN_APPS: 'off', ARCHIE_MACHINE_MB: '', ARCHIE_RELAY: 'off', ARCHIE_SIGN_IN: 'off', ARCHIE_CONTACT: '' };
 
 test('the example release settings file is complete and valid; main ships no live file of its own', () => {
   const settings = JSON.parse(readFileSync(new URL('../live-settings.example.json', import.meta.url), 'utf8'));
@@ -246,5 +246,26 @@ test('release settings: the owner\'s sign-in is said in every file, on or off, a
   for (const separate of [true, false]) {
     assert.equal(forApp('web', { ARCHIE_SIGN_IN: 'on' }, [], separate).ARCHIE_SIGN_IN, 'on');
     assert.equal('ARCHIE_SIGN_IN' in forApp('gateway', { ARCHIE_SIGN_IN: 'on' }, [], separate), false);
+  }
+});
+
+test('release settings: a contact is said in every file, empty or a page or an address, and the gateway never gets it', async () => {
+  const { validContact } = await import('@archie/connectors');
+  const without = { ...good };
+  delete without.ARCHIE_CONTACT;
+  assert.equal(liveSettingsProblem(doc(without)), 'ARCHIE_CONTACT', 'a file must say');
+  assert.equal(liveSettingsProblem(doc(good)), null, 'empty is off');
+  for (const value of ['https://archie.example/about', 'ops@archie.example']) {
+    assert.equal(liveSettingsProblem(doc({ ...good, ARCHIE_CONTACT: value })), null, value);
+    assert.equal(validContact(value), true, 'the app takes it too');
+  }
+  for (const value of ['yes', 'http://archie.example', 'ops@archie', 'a b@archie.example', 'https://archie.example/(x)', 'https://', 'https://sam:pw@archie.example/', 'https://archie.example/?key=1', 'https://archie.example/#key']) {
+    assert.equal(liveSettingsProblem(doc({ ...good, ARCHIE_CONTACT: value })), 'ARCHIE_CONTACT', value);
+    assert.equal(validContact(value), false, value);
+  }
+  assert.equal('ARCHIE_CONTACT' in withLiveSettings({ ARCHIE_CONTACT: 'old@archie.example' }, { read: read(good) }), false, 'the old copy in the environment is dropped');
+  for (const separate of [true, false]) {
+    for (const name of ['web', 'worker']) assert.equal(forApp(name, { ARCHIE_CONTACT: 'ops@archie.example' }, [], separate).ARCHIE_CONTACT, 'ops@archie.example');
+    assert.equal('ARCHIE_CONTACT' in forApp('gateway', { ARCHIE_CONTACT: 'ops@archie.example' }, [], separate), false);
   }
 });

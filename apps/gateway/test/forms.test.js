@@ -1,0 +1,153 @@
+// The settings form, from the command to the job, through the real gateway, router and adapters, with the rights the gateway has.
+import { after, before, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { randomBytes } from 'node:crypto';
+import { migrateUp } from '@archie/db';
+import { createDiscord } from '@archie/discord';
+import { createFakeDiscord } from '@archie/discord/fake';
+import { createGateway } from '@archie/gateway';
+import { createRouter } from '@archie/gateway/router';
+import { createSlack } from '@archie/slack';
+import { createFakeSlack } from '@archie/slack/fake';
+import { asService, openTestDb } from '../../../packages/db/test/helpers.js';
+
+let db;
+before(async () => { db = await openTestDb(); await migrateUp(db); });
+after(() => db.close());
+const id = () => String(BigInt(`0x${randomBytes(6).toString('hex')}`) + 10_000_000n);
+const until = async (ok) => { for (let i = 0; i < 300; i++) { if (await ok()) return; await new Promise((r) => { setTimeout(r, 10); }); } assert.fail('never happened'); };
+
+async function start(t, o = {}) {
+  const [slack, discord] = [createFakeSlack(), createFakeDiscord()];
+  const surfaces = { slack: createSlack({ ...slack, allowed: () => true }), discord: createDiscord(discord) };
+  const logged = [];
+  const route = createRouter({ db: asService(db, 'gateway'), surfaces, origin: 'https://archie.example.com', botsOn: true, allowed: () => true, toolsAllowed: () => true, ...o });
+  const server = createGateway({ missing: [] }, { surfaces, route, log: (...x) => logged.push(JSON.stringify(x)) });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { server.close(); server.closeAllConnections(); });
+  const to = (path) => async (r) => { const res = await fetch(`http://127.0.0.1:${server.address().port}${path}`, r); assert.equal(res.status, 200); return res.json(); };
+  return { slack, discord, logged, command: to('/slack/commands'), interact: to('/slack/interactions'), toDiscord: to('/discord/interactions') };
+}
+async function person(surface, who, bots = ['notes']) {
+  const { rows: [user] } = await db.query('INSERT INTO users (claude_signed_in, sandbox_id) VALUES (true, $1) RETURNING id', [`s-${id()}`]);
+  await db.query('INSERT INTO identities (user_id, surface, workspace_id, external_user_id) VALUES ($1, $2, $3, $4)', [user.id, surface, surface === 'slack' ? 'T1' : '', who]);
+  for (const name of bots) await db.query("INSERT INTO bots (user_id, name, job, personality, greeting, ready_at) VALUES ($1, $2, 'be notes', 'Calm & kind 🎉', NULL, now())", [user.id, name]);
+  return user.id;
+}
+const chores = async (user) => (await db.query('SELECT kind, args, tell FROM chores WHERE user_id = $1 ORDER BY created_at', [user])).rows;
+const shown = (form) => Object.fromEntries(form.components.map((c) => [c.component.custom_id, c.component.value ?? '']));
+
+test('Discord: the command is answered with the form, and what is sent becomes one job and a private answer', async (t) => {
+  const w = await start(t);
+  const who = id();
+  const user = await person('discord', who);
+  const { rows: [{ id: botId }] } = await db.query('SELECT id FROM bots WHERE user_id = $1', [user]);
+  const { type, data } = await w.toDiscord(w.discord.command(who, 'settings'));
+  assert.equal(type, 9);
+  assert.ok(data.title === 'Settings of notes' && data.custom_id.length <= 100 && data.components.length <= 5);
+  assert.ok(data.components.every((c) => c.label.length <= 45 && c.description.length <= 100));
+  assert.deepEqual(shown(data), { name: 'notes', personality: 'Calm & kind 🎉', greeting: '', instructions: 'be notes' });
+  const r = w.discord.submit(who, data, { name: 'Fox', instructions: 'be a fox\r\nalways ' });
+  assert.deepEqual(await w.toDiscord(r), { type: 5, data: { flags: 64 } });
+  await until(() => w.discord.answerTo(r));
+  assert.equal(w.discord.answerTo(r), "Changing notes's name and instructions. I'll message you when it's done.");
+  await w.toDiscord(r); // delivered twice
+  const want = [{ kind: 'edit_bot', args: { name: 'notes', botId, changes: { displayName: 'Fox', instructions: 'be a fox\nalways' }, was: { displayName: null, instructions: 'be notes' } }, tell: { surface: 'discord', workspaceId: '', externalUserId: who } }];
+  assert.deepEqual(await chores(user), want);
+  const same = w.discord.submit(who, data);
+  await w.toDiscord(same);
+  await until(() => w.discord.answerTo(same));
+  assert.equal(w.discord.answerTo(same), 'Nothing was changed.');
+  const emoji = w.discord.submit(who, data, { personality: 'Calm & kind 🦊' });
+  await w.toDiscord(emoji);
+  await until(() => w.discord.answerTo(emoji));
+  assert.match(w.discord.answerTo(emoji), /personality/, 'one emoji for another is a change');
+  const literal = w.discord.submit(who, data, { personality: 'Calm &amp; kind 🎉' });
+  await w.toDiscord(literal);
+  await until(() => w.discord.answerTo(literal));
+  assert.match(w.discord.answerTo(literal), /personality/, 'and so is a literal &amp;: Discord gives back what was typed');
+  assert.equal((await chores(user)).length, 3);
+});
+
+test('Slack: errors are shown at their fields and nothing is saved; put right, it is', async (t) => {
+  const w = await start(t);
+  const who = `U${id()}`;
+  const user = await person('slack', who, ['notes', 'owl']);
+  assert.match((await w.command(w.slack.command(who, 'settings'))).text, /Which bot\? .*notes/);
+  assert.deepEqual(await w.command(w.slack.command(who, 'settings notes')), {});
+  const view = w.slack.views.at(-1);
+  assert.equal(view.title.text, 'Settings of notes');
+  const wrong = await w.interact(w.slack.submit(who, view, { name: 'owl', greeting: 'a\nb', instructions: 'new' }));
+  assert.deepEqual([wrong.response_action, Object.keys(wrong.errors)], ['errors', ['name', 'greeting']]);
+  assert.deepEqual(await chores(user), []);
+  const done = await w.interact(w.slack.submit(who, view, { personality: 'playful', greeting: 'Hi' }));
+  assert.equal(done.response_action, 'update');
+  assert.match(JSON.stringify(done.view), /Changing notes's personality and greeting/);
+  const [{ args }] = await chores(user);
+  assert.ok(args.changes.personality.length > 20, 'a ready-made one by its name');
+  assert.deepEqual(Object.keys(args.changes).sort(), ['greeting', 'personality']);
+});
+
+test('Slack: a text that comes back with an emoji as its name, or escaped, was not touched', async (t) => {
+  const w = await start(t);
+  const who = `U${id()}`;
+  const user = await person('slack', who);
+  await w.command(w.slack.command(who, 'settings'));
+  for (const personality of ['Calm & kind :tada:', 'Calm &amp; kind :tada:']) {
+    assert.match(JSON.stringify(await w.interact(w.slack.submit(who, w.slack.views.at(-1), { personality }))), /Nothing was changed/);
+  }
+  assert.deepEqual(await chores(user), []);
+  for (const personality of ['Calm & kind', 'Calm & :tada: kind', 'Very calm & kind :tada:']) await w.interact(w.slack.submit(who, w.slack.views.at(-1), { personality }));
+  assert.equal((await chores(user)).length, 3, 'anything else is a change');
+});
+
+test('Slack: a text that does not fit is left out and stays; a form that does not open is told', async (t) => {
+  const w = await start(t);
+  const who = `U${id()}`;
+  const user = await person('slack', who);
+  await db.query('UPDATE bots SET job = $2 WHERE user_id = $1', [user, 'x'.repeat(3500)]);
+  await w.command(w.slack.command(who, 'settings'));
+  const view = w.slack.views.at(-1);
+  assert.deepEqual(view.blocks.filter((b) => b.type === 'input').map((b) => b.block_id), ['name', 'personality', 'greeting']);
+  assert.match(JSON.stringify(view.blocks.at(-1)), /Instructions: too long/);
+  await w.interact(w.slack.submit(who, view, { greeting: 'Hi' }));
+  assert.deepEqual((await chores(user))[0].args.changes, { greeting: 'Hi' });
+  const late = w.slack.command(who, 'settings');
+  w.slack.triggers.clear();
+  assert.match((await w.command(late)).text, /couldn't open the form/);
+  assert.ok(w.logged.some((l) => l.includes('could not open a form')) && !w.logged.some((l) => l.includes('Calm')));
+});
+
+test('what was changed elsewhere since is not written over, and what was left alone is no conflict', async (t) => {
+  const w = await start(t);
+  const who = `U${id()}`;
+  const user = await person('slack', who);
+  await w.command(w.slack.command(who, 'settings'));
+  await db.query("UPDATE bots SET job = 'from the page' WHERE user_id = $1", [user]);
+  const view = w.slack.views.at(-1);
+  assert.match((await w.interact(w.slack.submit(who, view, { instructions: 'mine' }))).errors.instructions, /changed somewhere else/);
+  await w.interact(w.slack.submit(who, view, { greeting: 'Hi' }));
+  assert.deepEqual((await chores(user)).map((c) => c.args.changes), [{ greeting: 'Hi' }]);
+});
+
+test('nobody but its owner can open or send the form of a bot', async (t) => {
+  const refused = new Set();
+  const w = await start(t, { allowed: ({ externalUserId }) => !refused.has(externalUserId) });
+  const [owner, other, stranger] = [id(), id(), id()];
+  const user = await person('discord', owner);
+  const otherUser = await person('discord', other, ['owl']);
+  const { data } = await w.toDiscord(w.discord.command(owner, 'settings notes'));
+  const said = async (who, text) => { const x = await w.toDiscord(w.discord.command(who, text)); assert.notEqual(x.type, 9); return x.data.content; };
+  assert.match(await said(other, 'settings notes'), /Which bot\? owl/);
+  assert.ok(await said(stranger, 'settings notes'));
+  const send = async (who, form = data) => { const r = w.discord.submit(who, form, { name: 'Mine' }); await w.toDiscord(r); await until(() => w.discord.answerTo(r)); return w.discord.answerTo(r); };
+  assert.match(await send(other), /isn't there any more/);
+  assert.match(await send(stranger), /can't use that form/);
+  assert.match(await send(owner, { ...data, custom_id: 'settings:1:x' }), /can't use that form/);
+  refused.add(owner);
+  assert.match(await send(owner), /invit|list|allowed/i);
+  assert.doesNotMatch(await said(owner, 'settings'), /Calm/);
+  assert.deepEqual([await chores(user), await chores(otherUser)], [[], []]);
+});

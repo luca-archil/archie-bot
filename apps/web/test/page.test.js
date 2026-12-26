@@ -728,14 +728,16 @@ test('after a failed save the problem stays in sight: the focus goes back withou
 test('a preset fills in the form and says how it connects, and one already connected is not offered', async () => {
   const presets = [{ name: 'linear', label: 'Linear', url: 'https://mcp.linear.app/mcp', how: 'sign_in' },
     { name: 'github', label: 'GitHub', url: 'https://api.githubcopilot.com/mcp/', how: 'key', key: 'A personal access token from GitHub settings.' },
-    { name: 'docs2', label: 'Docs', url: 'https://docs.example/other', how: 'sign_in' }];
+    { name: 'docs2', label: 'Docs', url: 'https://docs.example/other', how: 'sign_in' },
+    { name: 'flights', label: 'Flights Inc (flights)', url: 'https://flights.example/mcp', how: 'open', personal: true }];
   const answers = {};
   const { page } = await openTools({ tools: [structuredClone(docs)] }, answers);
   answers.tools = () => ({ body: { open: true, tools: [structuredClone(docs)], presets } });
   page.$('tools-retry').onclick();
   await settle();
-  const offered = page.$('tool-preset-list').children;
-  assert.deepEqual(offered.map((b) => b.value), ['', 'linear', 'github'], 'docs.example is connected already');
+  const [own, ...groups] = page.$('tool-preset-list').children;
+  assert.equal(own.value, '');
+  assert.deepEqual(groups.map((g) => [g.label, g.children.map((o) => o.value)]), [['For yourself', ['flights']], ['For work', ['linear', 'github']]], 'docs.example is connected already');
   const pick = (value) => { page.$('tool-preset-list').value = value; page.$('tool-preset-list').onchange(); };
   assert.equal(page.$('tool-presets').hidden, false);
   let asked = 0;
@@ -746,12 +748,43 @@ test('a preset fills in the form and says how it connects, and one already conne
   pick('linear');
   assert.equal(page.$('tool-name').value, 'linear');
   assert.match(page.$('tool-key-where').textContent, /sign in on Linear’s own page/);
+  pick('flights');
+  assert.equal(page.$('tool-key-where').textContent, 'Flights Inc needs no account and no key. Leave the key empty.');
+  pick('linear');
   await settle();
   assert.equal(asked, 0, 'a pick connects nothing by itself');
   page.$('tool-url').oninput();
   assert.equal(page.$('tool-key-where').hidden, true);
   pick('');
   assert.deepEqual([page.$('tool-name').value, page.$('tool-url').value], ['', ''], 'one to type in starts empty');
+});
+
+test('an everyday look-up is added with one press, goes from the list, and says what is sent where', async () => {
+  const everyday = [{ name: 'books', label: 'Books', url: 'https://openlibrary.org/', about: 'Find books.', sends: 'It goes to Open Library.' }, { name: 'tv', label: 'TV shows', url: 'https://api.tvmaze.com/', about: 'Look up a show.', sends: 'It goes to TVmaze.' }];
+  const server = { tools: [], open: true };
+  const answers = {};
+  const { page, find } = await openTools(server, answers);
+  assert.equal(page.$('everyday').hidden, true, 'none are offered here');
+  answers.tools = () => ({ body: structuredClone({ open: server.open, tools: server.tools, everyday }) });
+  page.$('tools-retry').onclick();
+  await settle();
+  const offered = () => page.$('everyday-list').children;
+  assert.equal(page.$('everyday').hidden, false);
+  assert.match(textOf(offered()[0]), /Books.*Find books\. It goes to Open Library\./s);
+  assert.deepEqual(offered().map((li) => li.children[1].ariaLabel), ['Add: Books', 'Add: TV shows']);
+  const asked = [];
+  answers.change = (path) => { asked.push(path); server.tools = [{ name: 'books', url: everyday[0].url, auth: 'none', state: 'ready', bots: [], everyday: everyday[0].sends }]; return { body: { tool: { name: 'books', auth: 'none' } } }; };
+  offered()[0].children[1].onclick();
+  await settle();
+  assert.deepEqual(offered().map((li) => li.children[1].ariaLabel), ['Add: TV shows']);
+  assert.equal(find((e) => e.className === 'at').textContent, 'Looked up by archie itself');
+  assert.match(find((e) => e.className === 'hint').textContent, /without asking you each time\. It goes to Open Library/);
+  assert.ok(find((e) => e.type === 'checkbox') && !find((e) => e.checked), 'off for every bot');
+  assert.deepEqual(asked, ['/api/connections']);
+  server.open = false;
+  page.$('tools-retry').onclick();
+  await settle();
+  assert.equal(page.$('everyday').hidden, true, 'tools are not open to them');
 });
 
 test('a tool no bot can use here yet is not called connected and ready, and what was said about a key goes once it is connected', async () => {

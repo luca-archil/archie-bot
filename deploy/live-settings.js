@@ -1,17 +1,17 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { validPoolSize } from '@archie/db';
-import { GATE_PASSED_IMAGE_IDS, SETTING_NAMES, discordSettingsProblem, relayProblem, validMachineSize } from './archil-plan.js';
+import { GATE_PASSED_IMAGE_IDS, SETTING_NAMES, discordSettingsProblem, relayProblem, validContact, validMachineSize } from './archil-plan.js';
 import { HostingRefusal } from './hosting-reason.js';
 
 export { SETTING_NAMES };
 
 /**
  * The release's own settings: plain values that used to be typed into the service's environment (app, team and client ids, the
- * sandbox image, the pool size, separate users, own Discord apps, the machine's size, the tool relay, the owner's sign-in). People ids are NOT here: images can be pulled by anyone, so the lists stay in the environment. They sit in deploy/live-settings.json in the image, so changing
+ * sandbox image, the pool size, separate users, own Discord apps, the machine's size, the tool relay, the owner's sign-in, a contact). People ids are NOT here: images can be pulled by anyone, so the lists stay in the environment. They sit in deploy/live-settings.json in the image, so changing
  * one is a reviewed image update, not a form. Secrets are never here: a name that is not on this list is refused, and so is a
- * value that looks like a key. The file is the whole truth for these names: every one must be in it (the Discord pair and the
- * machine's size may be empty, meaning off), and the environment's old copies are dropped, so deleting a line can never bring an old value back.
+ * value that looks like a key. The file is the whole truth for these names: every one must be in it (the Discord pair, the
+ * machine's size and the contact may be empty, meaning off), and the environment's old copies are dropped, so deleting a line can never bring an old value back.
  * The environment keeps the secrets and the people lists.
  */
 const SHAPES = { SLACK_APP_ID: /^A[A-Z0-9]{7,14}$/, SLACK_TEAM_ID: /^T[A-Z0-9]{7,14}$/, SLACK_CLIENT_ID: /^[0-9]{6,20}\.[0-9]{6,20}$/ };
@@ -50,6 +50,8 @@ export function liveSettingsProblem(settings) {
   if (env.ARCHIE_MACHINE_MB !== '' && !validMachineSize(env.ARCHIE_MACHINE_MB)) return 'ARCHIE_MACHINE_MB';
   if (relayProblem(env)) return 'ARCHIE_RELAY';
   if (!['on', 'off'].includes(env.ARCHIE_SIGN_IN)) return 'ARCHIE_SIGN_IN';
+  // Empty: weather, Wikipedia and films aren't offered.
+  if (env.ARCHIE_CONTACT !== '' && !validContact(env.ARCHIE_CONTACT)) return 'ARCHIE_CONTACT';
   return null;
 }
 

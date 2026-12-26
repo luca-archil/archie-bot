@@ -93,6 +93,10 @@ archie tells you it may have done only part of the work and does not repeat it. 
 - **personality** and **greeting** can be cleared with `""` or `none`. A greeting is one line.
 - **instructions** can't be empty.
 
+Or change them all at once: `/archie settings <bot>` opens a form in Slack or Discord with what they say now. Change what you like and press
+**Save** (Slack) or **Submit** (Discord). Only you see it, and only your own bots open. With one bot you can leave out its name. In Slack a text over 3,000
+characters doesn't fit in the form: use `/archie edit` for that one.
+
 You can also ask the bot itself, in a direct message: "call yourself Captain", "greet people with Ahoy", "talk drier from now on".
 You get a card with the exact words, and nothing is saved before you press **Allow**. Nobody else can do this, and in a channel the bot
 only tells you to ask in a direct message. People see the new name; to pick the bot by name in archie's own chat, still write the one you made it with.
@@ -206,6 +210,14 @@ archie sends a private link as a reply only you can see (a private reply to the 
 (a preset such as Linear, Notion, GitHub, Honeycomb or Exa, or your own MCP server address) and choose which of your bots may use it.
 **Keys are never typed in chat.** They go on that page and are stored sealed.
 
+**Tools for yourself.** The list has a group **For yourself**: TickTick (to-dos), Fastmail (email and calendar), Granola (meeting notes), Mem (notes),
+Raindrop.io (bookmarks), Kiwi.com (flights) and trivago (hotels). Pick one and its name and address are filled in; press **Connect**, then choose which bots may use
+it. Kiwi.com and trivago need no account. For Raindrop.io you paste a token, and the page says where to make it. The others open their own page to sign in. Then ask, for
+example, "What's on my TickTick list for today?" or "Find a flight from Lisbon to Rome on Friday." Most of these can also change things, such as add a to-do or send an
+email, and Raindrop.io's token opens your whole account there. Fastmail lets you choose on its page how much to allow: reading is enough for questions. Once your
+operator has turned approvals on, archie asks you before each use of any of them. Some give less on
+a free plan: Granola only the last 30 days, Raindrop.io no search.
+
 **GitHub is read-only.** Your bots can look up and search issues and pull requests there, and nothing else, even if your token allows more. Reading a pull request includes its code changes. Make a
 fine-grained personal access token with read-only access to Issues and Pull requests, for only the repositories you want. GitHub is offered only once
 your operator has turned approvals on. Other people can't have your bots use it for them; what a bot says in a channel can be read by everyone there.
@@ -213,6 +225,22 @@ your operator has turned approvals on. Other people can't have your bots use it 
 **Notion is read-only too.** You sign in with your own Notion account, and your bots can search its pages and open the ones you can see, and nothing else: no changes, no comments or meeting transcripts, no looking up people,
 and nothing from apps connected to Notion, such as Slack. Notion's own sign-in page may ask for more than that, because it has no read-only choice. Like GitHub, it is offered only once your
 operator has turned approvals on, and your bots can't use it for other people.
+
+**Everyday look-ups.** The Tools page also lists things archie can look up itself, with no account and no key: books, TV shows and exchange rates, and also
+weather, Wikipedia and films if your operator has given a contact for them. They are there once your operator has turned approvals on. Press **Add**, then
+choose which of your bots may use it: each one is off for every bot until you do. Then just ask, for example:
+
+- "Do I need an umbrella in Lisbon tomorrow?"
+- "What does Wikipedia say about octopus intelligence?"
+- "Find me a book like The Left Hand of Darkness."
+- "When is the next episode of Severance?"
+- "How much is 250 dollars in euros?"
+
+archie **doesn't ask you before each of these**. They only read public information and can't change anything. What your bot looks up does go to the service
+behind it: the place to Wikipedia and MET Norway, articles and films (with the year, if given) to Wikipedia, books to Open Library, shows to TVmaze, and the two currencies and the day (not the amount) to
+Frankfurter. archie doesn't add your name or account, but whatever is in the words your bot looks up goes along, also a name or something private
+if you put it there. To stop it, turn the look-up off for a bot, or disconnect it. Weather goes up to 9 days ahead, exchange rates are reference
+rates and not what your bank charges, and your bots can't use look-ups for other people. They don't count towards the 8 tools you can connect.
 
 A tool whose key can't be read back fails only that tool: your other tools and
 bots keep working, and the bot tells you it needs you.
@@ -223,7 +251,7 @@ something it needs isn't working and that you can ask it in a direct message. Ot
 sandbox version, a direct message doesn't give the reason either and only sends you to **Connections**.
 
 **Approve a tool call.** This works once your operator has turned approvals on. From then on archie asks you before
-**every** call a bot makes with a tool, look-ups included, and there is no "always allow". That goes for every tool you connect:
+**every** call a bot makes with a tool, even one that only reads, and there is no "always allow". Only the everyday look-ups above don't ask. That goes for every tool you connect:
 Linear, GitHub and Notion, others such as Exa and Honeycomb, and your own MCP server. A new tool is off for all your bots until you turn it on for one. If you
 connected a tool other than Linear, GitHub or Notion earlier, it is off too: turn it on again for the bots that may use it, on the Tools page. An address with a ? in it can't
 be connected, because the card can't show it safely. Until approvals are on, bots use tools without

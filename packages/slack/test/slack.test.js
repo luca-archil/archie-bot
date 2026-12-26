@@ -337,7 +337,7 @@ test('slack: archie writes in channels it is in, but never joins one, and lists 
   const { readFile } = await import('node:fs/promises');
   const source = await readFile(new URL('../src/index.js', import.meta.url), 'utf8');
   const called = new Set([...source.matchAll(/call\('([a-zA-Z.]+)'/g)].map((x) => x[1]));
-  for (const method of called) assert.ok(['files.info', 'chat.postMessage', 'chat.update', 'chat.postEphemeral', 'conversations.open', 'auth.test', 'assistant.threads.setStatus', 'reactions.add', 'conversations.history', 'conversations.replies', 'conversations.info', 'users.info', 'chat.getPermalink', 'users.conversations'].includes(method), method);
+  for (const method of called) assert.ok(['files.info', 'views.open', 'chat.postMessage', 'chat.update', 'chat.postEphemeral', 'conversations.open', 'auth.test', 'assistant.threads.setStatus', 'reactions.add', 'conversations.history', 'conversations.replies', 'conversations.info', 'users.info', 'chat.getPermalink', 'users.conversations'].includes(method), method);
   assert.doesNotMatch(source, /conversations\.join|conversations\.list/);
 });
 
@@ -511,4 +511,42 @@ test('slack: files that came with earlier messages in a channel are numbered aft
   assert.match(await slack.recent(at, { files: full }), /\(a file you weren't given: one\.png\)/);
   assert.equal(full.length, 8);
   assert.match(await slack.recent(at), /\(a file you weren't given: one\.png\)/);
+});
+
+test('slack: a form is given up in time, counting what it had to wait for first, and is not asked for after that', async () => {
+  const slow = createFakeSlack();
+  let go; const asked = new Promise((r) => { go = r; });
+  const methods = [];
+  const surface = createSlack({ ...slow, allowed: () => true, openMs: 100, log: () => {}, async fetch(url, init) {
+    methods.push(url.split('/').at(-1));
+    if (url.endsWith('auth.test')) await asked;
+    return slow.fetch(url, init);
+  } });
+  const r = slow.command('U1', 'settings');
+  const incoming = await surface.receive({ headers: r.headers, raw: Buffer.from(r.body) });
+  const form = { id: 'settings:x', title: 'x', fields: [{ id: 'name', label: 'Name', value: '', max: 40 }] };
+  await assert.rejects(surface.open(incoming, form), /too late/);
+  go();
+  await new Promise((done) => { setTimeout(done, 30); });
+  assert.deepEqual(methods, ['auth.test']);
+  await assert.rejects(surface.open(incoming, form), /too late/);
+});
+
+test('slack: a field of a form nobody touched is left out, and comparing a long one takes no time', async () => {
+  const slack = createFakeSlack();
+  const surface = createSlack({ ...slack, allowed: () => true, log: () => {} });
+  const values = async (value, sent) => {
+    const r = slack.command('U1', 'settings');
+    const incoming = await surface.receive({ headers: r.headers, raw: Buffer.from(r.body) });
+    await surface.open(incoming, { id: 'settings:x', title: 'x', fields: [{ id: 'job', label: 'Job', value, max: 3000 }] });
+    const s = slack.submit('U1', slack.views.at(-1), { job: sent });
+    return (await surface.receive({ headers: s.headers, raw: Buffer.from(s.body) })).values;
+  };
+  assert.deepEqual(await values('a & 👍🏽🎉 b', 'a &amp; :+1::skin-tone-4::tada: b'), {});
+  assert.deepEqual(await values('a 👍🏽🎉 b', 'a 👍🏽:tada: b'), {});
+  for (const other of ['a :tada: b', 'a 👍🏽🎉 b c', 'a 👍🏽🎉', 'a 👍🎉 b']) assert.deepEqual(await values('a 👍🏽🎉 b', other), { job: other });
+  const long = `${':a::skin-tone-2:'.repeat(180)}!`;
+  const began = performance.now();
+  assert.deepEqual(await values('🎉'.repeat(300), long), { job: long });
+  assert.ok(performance.now() - began < 1000);
 });

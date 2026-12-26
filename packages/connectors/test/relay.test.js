@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createPeople, migrateUp, startPeople } from '@archie/db';
 import { asService, openTestDb } from '../../db/test/helpers.js';
-import { approveHook, createApprovals, createConnections, createGrants, createRelay, IN_DATABASE, cardText, closedText } from '../src/index.js';
+import { approveHook, createApprovals, createConnections, createEveryday, createGrants, createRelay, IN_DATABASE, cardText, closedText, offered } from '../src/index.js';
 import { events } from '../src/relay/upstream.js';
 import { readRequest, strictJson } from '../src/relay/protocol.js';
 import { fakeTool } from './fake-tool.js';
@@ -1219,4 +1219,63 @@ test('Notion: a search or a page goes, as it is, once the owner allows it, and o
 test('Notion is never used for somebody else\'s question', async (t) => {
   const w = await withNotion(t, forOthers);
   assert.equal(await w.mintGuest({ connectionId: w.notion }), null);
+});
+
+test('an everyday look-up: off until it is turned on for a bot, then answered by archie itself without a card, and nothing once it is off again or the run is over', async (t) => {
+  const asked = [];
+  const w = await setup(t, { approve: async () => assert.fail('no card asks for a look-up') });
+  const contact = 'https://archie.example/about';
+  const c = createConnections({ db: w.db, vault: w.vault, open: async () => true, fetch: async () => assert.fail('there is no tool server to ask'), relay: { url: 'https://archie.test/relay/v1' }, everyday: offered(contact) });
+  let during = async () => {};
+  const everyday = createEveryday({ contact, fetch: async (url) => { asked.push(url); await during(); return { status: 200, headers: {}, text: '{"date":"2026-12-25","rate":0.5}' }; } });
+  const relay = createRelay({ grants: w.grants, key: async () => assert.fail('and no key'), post: async () => assert.fail('nor a session'), approve: async () => assert.fail('nor a card'), everyday });
+  const say = (token, m) => relay.handle({ token, body: JSON.stringify(m) });
+  const money = c.everyday().find((e) => e.name === 'currency');
+  assert.deepEqual(await c.add(w.sam.id, { name: money.name, url: money.url }, back), { name: 'currency', auth: 'none' });
+  const connectionId = (await w.db.query("SELECT id FROM connections WHERE name = 'currency'")).rows[0].id;
+  assert.ok(!(await c.forSandbox(w.sam.id)).bots[w.sam.bots.scout]?.some((x) => x.name === 'currency'), 'off for every bot');
+  assert.equal(await w.mint({ connectionId }), undefined, 'and no run can have it');
+  await c.allow(w.sam.id, 'currency', 'scout', true);
+  assert.ok((await c.forSandbox(w.sam.id)).bots[w.sam.bots.scout].some((x) => x.name === 'currency'));
+  const row = (await c.list(w.sam.id)).find((x) => x.name === 'currency');
+  assert.deepEqual([row.asks, row.everyday], [undefined, money.sends]);
+
+  const token = await w.mint({ connectionId });
+  assert.equal((await say(token, rpc('initialize', { protocolVersion: '2025-03-26' }))).json.result.serverInfo.name, 'archie-relay');
+  assert.deepEqual((await say(token, rpc('tools/list', {}))).json.result.tools.map((x) => x.name), ['convert']);
+  const convert = (args) => say(token, rpc('tools/call', { name: 'convert', arguments: args }));
+  assert.match((await convert({ from: 'USD', to: 'EUR', amount: 10 })).json.result.content[0].text, /^10 USD = 5 EUR/);
+  assert.deepEqual(asked, ['https://api.frankfurter.dev/v2/rate/USD/EUR']);
+  assert.equal((await convert({ from: 'USD' })).json.result.isError, true);
+
+  // Not offered in this archie any more, with a grant that is still good: refused before anything leaves.
+  const { of, tools, call } = everyday;
+  const gone = createRelay({ grants: w.grants, key: async () => assert.fail('no key'), post: async () => assert.fail('nothing is sent'), everyday: { of, tools, call, on: () => false } });
+  for (const [method, params] of [['initialize', { protocolVersion: '2025-03-26' }], ['tools/list', {}], ['tools/call', { name: 'convert', arguments: { from: 'USD', to: 'CHF' } }]]) {
+    assert.ok((await gone.handle({ token, body: JSON.stringify(rpc(method, params)) })).json.error, method);
+  }
+  assert.equal(asked.length, 1);
+
+  // Turned off while the service is being asked: the answer goes nowhere, and nothing more is asked.
+  during = () => c.allow(w.sam.id, 'currency', 'scout', false);
+  assert.equal((await convert({ from: 'USD', to: 'GBP' })).status, 401);
+  assert.equal((await convert({ from: 'USD', to: 'JPY' })).status, 401);
+  assert.equal(asked.length, 2);
+});
+
+test('in a channel a look-up that fails doesn\'t say which one it was', async (t) => {
+  const w = await setup(t);
+  const c = createConnections({ db: w.db, vault: w.vault, open: async () => true, relay: { url: 'https://archie.test/relay/v1' }, everyday: offered(null) });
+  await c.add(w.sam.id, { name: 'currency', url: 'https://currency.archie-look-up/' }, back);
+  await c.allow(w.sam.id, 'currency', 'scout', true);
+  const connectionId = (await w.db.query("SELECT id FROM connections WHERE name = 'currency'")).rows[0].id;
+  const relay = createRelay({ grants: w.grants, key: async () => null, everyday: createEveryday({ fetch: async () => { throw new Error('down'); } }) });
+  const text = async (to) => {
+    await answersIn(w, to);
+    const { json } = await relay.handle({ token: await w.mint({ connectionId }), body: JSON.stringify(rpc('tools/call', { name: 'convert', arguments: { from: 'USD', to: 'EUR' } })) });
+    assert.equal(json.result.isError, true);
+    return json.result.content[0].text;
+  };
+  assert.match(await text(DM), /currency/);
+  assert.doesNotMatch(await text({ surface: 'slack', channelId: 'C1' }), /currency|frankfurter/i);
 });

@@ -442,6 +442,7 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
 
   const tokens = new WeakMap(); // incoming -> what lets us answer it. Kept apart, so it can't end up in a log or the database
   const remember = (incoming, token) => { tokens.set(incoming, token); return incoming; };
+  const commands = new WeakSet(); // a form can only be the first answer to one of these
 
   return {
     name: 'discord',
@@ -472,7 +473,14 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
         const only = options?.[0];
         if (only !== undefined && (!only || typeof only !== 'object' || Array.isArray(only) || only.name !== 'text' || typeof only.value !== 'string')) return null;
         const said = only?.value;
-        return remember({ kind: 'command', dedupeKey: `discord:command:${i.id}`, ...from, ...(typeof i.channel_id === 'string' ? { channelId: i.channel_id } : {}), text: String(said ?? '').trim().slice(0, TEXT_IN) }, i.token);
+        const command = remember({ kind: 'command', dedupeKey: `discord:command:${i.id}`, ...from, ...(typeof i.channel_id === 'string' ? { channelId: i.channel_id } : {}), text: String(said ?? '').trim().slice(0, TEXT_IN) }, i.token);
+        commands.add(command);
+        return command;
+      }
+      if (i.type === 5) {
+        if (typeof i.data?.custom_id !== 'string' || !i.data.custom_id || !Array.isArray(i.data.components)) return null;
+        const values = Object.fromEntries(i.data.components.map((c) => c?.component).filter((c) => c?.type === 4 && typeof c.custom_id === 'string').map((c) => [c.custom_id, String(c.value ?? '')]));
+        return remember({ kind: 'form', dedupeKey: `discord:form:${i.id}`, ...from, form: i.data.custom_id, values }, i.token);
       }
       const action = i.data?.custom_id;
       if (i.type !== 3 || i.data?.component_type !== 2 || typeof action !== 'string' || !action || action.length > ACTION_MAX || !i.message?.id || !i.message.channel_id) return null;
@@ -480,6 +488,14 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
     },
     /** Only for what we ignore. The rest has three seconds to be answered, so that is done first. */
     answer: (text) => ({ type: 4, data: body(fit(text || FAILED), { flags: NO_EMBEDS | ONLY_THEM }) }),
+    opens: (incoming) => commands.has(incoming),
+    /** A form over the chat (see apps/gateway/src/forms). Nothing is asked of Discord: the form is the answer to the command. */
+    async open(incoming, { id: form, title, fields }) {
+      return { type: 9, data: { custom_id: form, title: title.slice(0, 45), components: fields.map((f) => ({
+        type: 18, label: f.label, ...(f.hint ? { description: f.hint } : {}),
+        component: { type: 4, custom_id: f.id, style: f.lines ? 2 : 1, required: Boolean(f.required), max_length: Math.min(f.max, 4000), ...(f.value ? { value: f.value } : {}) },
+      })) } };
+    },
     defer: (incoming) => (incoming.kind === 'press' ? { type: 6 } : { type: 5, data: { flags: ONLY_THEM } }),
     async finish(incoming, text, failed = false, o) {
       const pressed = incoming.kind === 'press';

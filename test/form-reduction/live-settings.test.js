@@ -17,7 +17,7 @@ const { withLiveSettings, prepareEnv, liveSettingsProblem, withReleaseSettings, 
 const IMAGE = '521871a2339c050c85b6fc95cd1bdc3105fafa11d2a990c8cd485d5ee06c9f3d'; // a gate-passed sandbox image (GATE_PASSED_IMAGE_IDS)
 const GOOD = Object.freeze({
   SLACK_APP_ID: 'A0TESTAPP01', SLACK_TEAM_ID: 'T0TESTTEAM01', SLACK_CLIENT_ID: '1234567890.1234567890', DISCORD_APP_ID: '', DISCORD_PUBLIC_KEY: '',
-  ARCHIE_SANDBOX_IMAGE_ID: IMAGE, ARCHIE_GATE_PASSED_IMAGE_ID: IMAGE, ARCHIE_DB_POOL_MAX: '10', ARCHIE_SEPARATE_USERS: 'off', ARCHIE_OWN_APPS: 'off', ARCHIE_MACHINE_MB: '', ARCHIE_RELAY: 'off', ARCHIE_SIGN_IN: 'off',
+  ARCHIE_SANDBOX_IMAGE_ID: IMAGE, ARCHIE_GATE_PASSED_IMAGE_ID: IMAGE, ARCHIE_DB_POOL_MAX: '10', ARCHIE_SEPARATE_USERS: 'off', ARCHIE_OWN_APPS: 'off', ARCHIE_MACHINE_MB: '', ARCHIE_RELAY: 'off', ARCHIE_SIGN_IN: 'off', ARCHIE_CONTACT: '',
 });
 const doc = (env = {}, extra = {}) => ({ version: 1, revision: 1, env: { ...GOOD, ...env }, ...extra });
 const text = (env, extra) => JSON.stringify(doc(env, extra));
