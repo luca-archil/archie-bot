@@ -1993,9 +1993,8 @@ const connectedText = (name, key) => (tools?.list?.some((t) => t.name === name &
   ? `${name} is connected, but your bots can’t use it here yet.`
   : `${name} is connected. Choose which bots may use it.${key ? ' We haven’t tried your key.' : ''}`);
 const AT_TOOL = 'at-tool'; // which tool this tab went to sign in at
-const FOR_CHAT = 'for-chat'; // what a link from the chat asked for, while this tab is away to sign in: { tool, at, bot, surface }, and the state of a sign-in to archie
-let goal = null; // the same, while it is being done here. tool, at: its name and host, or neither for whichever is connected next. bot: an id, so it is one person's
-const hostOf = (url) => (URL.canParse(url) ? new URL(url).hostname : '');
+const FOR_CHAT = 'for-chat'; // what a link from the chat asked for, while this tab is away to sign in: { tool, was, bot, surface }, and the state of a sign-in to archie
+let goal = null; // the same, while it is being done here. tool, was, url: that very one, or whichever is connected next. bot: an id, so it is one person's
 const botFor = (asked) => state?.bots.find((b) => b.id === asked?.bot);
 /** It is connected. If the chat asked for that, the server has let the bot use it in the same step: the list says so, and the way back is shown. */
 async function connected(name, key, asked) {
@@ -2014,19 +2013,17 @@ async function goOn(asked) {
   render();
   if (!open) return; // the page says why
   const t = list.find((x) => x.name === asked.tool);
-  const p = presets.find((x) => x.name === asked.tool);
-  // Another bot, or another tool by that name, than the one they picked: nobody is asked for a key for that.
-  if (!botFor(asked) || (asked.tool && hostOf((t ?? p)?.url) !== asked.at)) { notice('Your bots or tools have changed since you opened that form, or you’re signed in here as somebody else. Open it again with /archie tools.'); return; }
-  if (t && ['ready', 'off', 'address'].includes(t.state)) { notice(connectedText(t.name), true); return; } // done already: nothing is turned on twice
-  goal = asked;
-  if (t ? t.auth !== 'key' : p?.how === 'sign_in') {
-    if (p) pickPreset(p);
-    await connectTool({ name: (t ?? p).name, url: (t ?? p).url });
-    return;
-  }
-  if (t) askKey(t);
-  else if (p) { pickPreset(p); $('tool-preset-list').value = p.name; }
-  const at = $(t || p ? 'tool-key' : 'tool-name');
+  if (botFor(asked) && t && ['ready', 'off', 'address'].includes(t.state)) { notice(connectedText(t.name), true); return; } // done already: nothing is turned on twice
+  // The server says which one that is. Another bot, or another tool by that name, than the one they picked: nobody is asked for a key for that.
+  const pick = await askTools('/api/connections/picked', { tool: asked.tool, was: asked.was, bot: asked.bot }).catch(() => null);
+  if (!pick) { notice('Your bots or tools have changed since you opened that form, or you’re signed in here as somebody else. Open it again with /archie tools.'); return; }
+  goal = { ...asked, url: pick.url };
+  const p = pick.url && !pick.again && presets.find((x) => x.url === pick.url);
+  if (p) pickPreset(p);
+  if (pick.url && !pick.key) { await connectTool({ name: pick.name, url: pick.url }); return; }
+  if (p) $('tool-preset-list').value = p.name;
+  else if (pick.url) askKey(pick);
+  const at = $(pick.url ? 'tool-key' : 'tool-name');
   at.scrollIntoView({ block: 'center' });
   at.focus();
 }
@@ -2034,8 +2031,8 @@ async function connectTool(tool) {
   let key = false; // what is missing is a key
   await act(async () => {
     const then = changes;
-    const asked = goal && (!goal.tool || (goal.tool === tool.name && goal.at === hostOf(tool.url))) ? goal : null;
-    const r = await askTools('/api/connections', asked ? { ...tool, bot: asked.bot } : tool).catch((err) => { key = /_(needs_key|bad_key|no_issuer|no_sign_in|not_accepted)$/.test(err.code); throw err; });
+    const asked = goal && (!goal.tool || (goal.tool === tool.name && goal.url === tool.url)) ? goal : null;
+    const r = await askTools('/api/connections', asked ? { ...tool, bot: asked.bot, ...(asked.tool && { was: asked.was }) } : tool).catch((err) => { key = /_(needs_key|bad_key|no_issuer|no_sign_in|not_accepted)$/.test(err.code); throw err; });
     if (then !== changes) return; // someone else is signed in here by now
     if (r.signIn) {
       const to = URL.canParse(r.signIn) ? new URL(r.signIn) : null;
@@ -2285,7 +2282,7 @@ const answer = (add) => () => act(async () => {
 $('adding-yes').onclick = answer(true);
 $('adding-no').onclick = answer(false);
 
-const [, token, tool, host, bot] = /^#connect=([A-Za-z0-9_-]+)(?:&tool=([a-z0-9-]{0,20})&at=([a-z0-9.-]{0,253})&bot=([a-z0-9-]{1,40}))?$/.exec(location.hash) ?? []; // with a tool: picked in the chat, to connect for that bot
+const [, token, tool, was, bot] = /^#connect=([A-Za-z0-9_-]+)(?:&tool=([a-z0-9-]{0,20})&was=([a-f0-9.-]{0,60})&bot=([a-z0-9-]{1,40}))?$/.exec(location.hash) ?? []; // with a tool: picked in the chat, to connect for that bot
 const change = /^#people(?:=([\da-f-]{36}))?$/.exec(location.hash); // the owner changes who may use archie: the link from the chat, or back from its sign-in
 const came = new URLSearchParams(location.search).get('problem');
 const account = location.hash === '#account'; // from /archie delete-account
@@ -2302,7 +2299,7 @@ async function here() {
   draw('crew', figures.asleep);
   try {
     const r = await call('/api/connect', { token, tool: true });
-    next = { tool, at: host, bot, surface: r.surface };
+    next = { tool, was, bot, surface: r.surface };
     if (r.here) return true;
     sessionStorage.setItem(FOR_CHAT, JSON.stringify({ ...next, state: new URL(r.url).searchParams.get('state') }));
     location.assign(r.url);

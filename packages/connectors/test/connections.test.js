@@ -79,6 +79,45 @@ test('connected for one bot: on for it in the same step, by its id, and never fo
   assert.deepEqual((await on()).at(-1), ['notes', 'ready']);
 });
 
+test('picked in the chat: only that very tool, as it was then, before a key is asked for and again when it is saved', async (t) => {
+  const w = await setup(t);
+  const { scout } = w.sam.bots;
+  const mark = async (name) => (await w.db.query("SELECT id::text || '.' || conn_gen AS mark FROM connections WHERE user_id = $1 AND name = $2", [w.sam.id, name])).rows[0].mark;
+  const fail = (name) => w.db.query("UPDATE connections SET status = 'error' WHERE user_id = $1 AND name = $2", [w.sam.id, name]);
+  const ask = (name, was, who = w.sam) => w.c.picked(who.id, { name, was, bot: scout });
+  // One of the well-known ones: its own address, and only while there is none by that name.
+  assert.deepEqual(await ask('github', ''), { name: 'github', url: 'https://api.githubcopilot.com/mcp/', key: true });
+  assert.deepEqual(await ask('', ''), {});
+  await assert.rejects(ask('github', '', w.kim), refused('no_such_bot'));
+  await assert.rejects(ask('nothing', ''), refused('changed'));
+  await assert.rejects(w.c.add(w.sam.id, { name: 'github', url: 'https://api.githubcopilot.com/other', key: 'key-of-sam', bot: scout, was: '' }, back), refused('changed'));
+  await w.c.add(w.sam.id, { name: 'github', url: 'https://other.docs.dev/mcp', key: 'key-of-sam' }, back);
+  await assert.rejects(ask('github', ''), refused('changed'));
+  // One that needs them again: that connection, not since it was given another key.
+  await w.signIn();
+  await assert.rejects(ask('notes', await mark('notes')), refused('changed'), 'it works');
+  await fail('notes');
+  const was = await mark('notes');
+  assert.deepEqual(await ask('notes', was), { name: 'notes', url: NOTES.url, key: false, again: true });
+  const start = async (m) => w.tool.signIn((await w.c.add(w.sam.id, { ...NOTES, bot: scout, was: m }, back)).signIn);
+  const late = await start(was);
+  await w.c.add(w.sam.id, { ...NOTES, key: 'a-newer-key' }, back);
+  const newer = await mark('notes');
+  await assert.rejects(w.c.finish(w.sam.id, late), refused('changed'));
+  assert.deepEqual([await mark('notes'), (await w.c.list(w.sam.id)).find((r) => r.name === 'notes')], [newer, { name: 'notes', url: NOTES.url, auth: 'key', bots: [], state: 'ready' }], 'the newer key stays, and the bot gets nothing');
+  await assert.rejects(ask('notes', was), refused('changed'));
+  // Disconnected while they were away: it doesn't come back.
+  await fail('notes');
+  const gone = await start(await mark('notes'));
+  await w.db.query("DELETE FROM connections WHERE user_id = $1 AND name = 'notes'", [w.sam.id]);
+  await assert.rejects(w.c.finish(w.sam.id, gone), refused('changed'));
+  // And nothing in the way: connected, and on.
+  await w.signIn();
+  await fail('notes');
+  await w.c.finish(w.sam.id, await start(await mark('notes')));
+  assert.deepEqual((await w.c.list(w.sam.id)).find((r) => r.name === 'notes').bots, ['scout']);
+});
+
 test("an address that became one of ours since it was connected doesn't get the key", async (t) => {
   const w = await setup(t);
   await w.c.add(w.sam.id, KEYED, back);

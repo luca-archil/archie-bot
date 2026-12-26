@@ -17,7 +17,7 @@ const inMs = (ms) => new Date(Date.now() + ms).toISOString();
 /**
  * A one-time link for one Slack or Discord account, for a DM to that person only: the first sign-in, or a new one.
  * The secret part comes after "#", so it reaches no server log, and opening or previewing the page doesn't use it up.
- * tool: { name, host, bot }, what the page goes on to connect, where that is, and the id of the bot it is for. No name: one they type in there.
+ * tool: { name, was, bot }, what the page goes on to connect, as it was when it was picked (connections.js: picked), and the id of the bot it is for. No name: one they type in there.
  */
 export async function createConnectLink(db, { origin, surface, workspaceId = '', externalUserId, accountSettings = false, tool = null }) {
   if (!SURFACES.includes(surface)) throw new TypeError(`unknown surface: ${surface}`);
@@ -32,7 +32,7 @@ export async function createConnectLink(db, { origin, surface, workspaceId = '',
      INSERT INTO connect_links (token_hash, surface, workspace_id, external_user_id, expires_at, account_settings)
      SELECT $1, $2, $3, $4, $5, $6 WHERE NOT EXISTS (SELECT 1 FROM known WHERE deleting_at IS NOT NULL)
      RETURNING 1`, [hash(t), surface, surface === 'discord' ? '' : workspaceId, externalUserId, inMs(LINK_TTL_MS), accountSettings]);
-  return rows.length ? `${origin}/#connect=${t}${tool ? `&tool=${tool.name}&at=${tool.host}&bot=${tool.bot}` : ''}` : null;
+  return rows.length ? `${origin}/#connect=${t}${tool ? `&tool=${tool.name}&was=${tool.was}&bot=${tool.bot}` : ''}` : null;
 }
 
 /**

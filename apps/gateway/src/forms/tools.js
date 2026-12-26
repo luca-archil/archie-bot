@@ -4,7 +4,7 @@
 import { createHash } from 'node:crypto';
 import { MOST_TOOLS } from '@archie/db';
 
-const ID = /^tools:([0-9a-f-]{36}):([\w-]{12})$/;
+const ID = /^tools:([0-9a-f-]{36}):([\w-]{12})([\w-]{12})$/;
 const MOST = 25; // options in one field, for Discord
 const TYPED = '+'; // in the list of tools to connect: one they type in there. No tool has that name
 const BUTTON = 'The button works for 15 minutes.';
@@ -26,13 +26,16 @@ async function choices(db, userId, botId, tools) {
   const taken = (r) => found.some((t) => t.host === new URL(r.url).hostname || t.name === r.name);
   const more = tools.ready.filter((r) => !taken(r)).map((r) => ({ id: `+${r.name}`, label: r.label, hint: r.about ?? new URL(r.url).hostname, sends: r.sends, on: false }));
   const again = found.filter((t) => t.status === 'error' && !tools.offHere(t.host) && !(tools.relay && t.extra))
-    .map((t) => ({ id: t.name, label: tools.connects.find((c) => c.host === t.host)?.label ?? t.name, host: t.host, again: true }));
-  const connects = [...again, ...tools.connects.filter((c) => !found.some((t) => t.host === c.host || t.name === c.name)).map((c) => ({ id: c.name, label: c.label, host: c.host, how: c.how }))].slice(0, MOST - 1);
+    .map((t) => ({ id: t.name, label: tools.connects.find((c) => c.host === t.host)?.label ?? t.name, was: `${t.id}.${t.gen}`, host: t.host, again: true }));
+  const connects = [...again, ...tools.connects.filter((c) => !found.some((t) => t.host === c.host || t.name === c.name)).map((c) => ({ id: c.name, label: c.label, was: '', host: c.host, how: c.how }))].slice(0, MOST - 1);
   return { options: [...connected, ...more].slice(0, MOST), connects: [...connects, { id: TYPED, label: 'Another one, by its address' }],
     others: found.filter((t) => !usable(t) && t.status !== 'revoked' && !again.some((a) => a.id === t.name)).map((t) => t.name) };
 }
+const hash = (what) => createHash('sha256').update(JSON.stringify(what)).digest('base64url').slice(0, 12);
 /** Of what the form showed: another key for a tool, or a tool turned on or off anywhere else, makes it another form. */
-const stamp = (options, tools) => createHash('sha256').update(JSON.stringify([tools.relay, options.map((o) => [o.id, o.gen, o.access, o.on])])).digest('base64url').slice(0, 12);
+const stamp = (options, tools) => hash([tools.relay, options.map((o) => [o.id, o.gen, o.access, o.on])]);
+/** And of what could be connected. By itself, because the button comes after the tools were saved, and also when the same answer is given again. */
+const offers = (connects) => hash(connects.map((c) => [c.id, c.was, c.host, c.how]));
 
 const HINTS = { sign_in: 'You sign in on its own page', key: 'Takes a key, on your private page' };
 const short = (label) => label.replace(/ \(.*/, ''); // without what it is for
@@ -60,7 +63,7 @@ export async function toolsForm({ db, userId, bot, tools }) {
   if (!now) return null;
   const { options, connects, others } = now;
   return {
-    id: `tools:${bot.id}:${stamp(options, tools)}`, title: `Tools of ${bot.name}`, note: note(options, others, tools),
+    id: `tools:${bot.id}:${stamp(options, tools)}${offers(connects)}`, title: `Tools of ${bot.name}`, note: note(options, others, tools),
     fields: [...(options.length ? [{ id: 'tools', label: 'Tools it can use', hint: 'Pick the ones it may use. Take one away to turn it off.', several: true,
       options: options.map(({ id, label, hint }) => ({ id, label: cut(label, 75), hint: cut(hint, 75) })), value: options.filter((o) => o.on).map((o) => o.id).join(' ') }] : []),
       { id: 'connect', label: 'Connect another tool', hint: 'Pick one and press the button that comes next. It is then on for this bot.', value: '',
@@ -76,16 +79,16 @@ export default {
     const bot = answer.endsWith(BUTTON) && // not when nothing was done, like with an old form
       values.connect && bots.find((b) => b.id === ID.exec(id)[1]);
     const now = bot && tools && !tools.off ? await choices(db, user.id, bot.id, tools) : null;
-    const c = now?.connects.find((x) => x.id === values.connect);
-    return c ? { label: c.id === TYPED ? 'Open your private page' : cut(`Connect ${short(c.label)}`, 75), tool: { name: c.id === TYPED ? '' : c.id, host: c.host ?? '', bot: bot.id } } : null;
+    const c = now && offers(now.connects) === ID.exec(id)[3] && now.connects.find((x) => x.id === values.connect);
+    return c ? { label: c.id === TYPED ? 'Open your private page' : cut(`Connect ${short(c.label)}`, 75), tool: { name: c.id === TYPED ? '' : c.id, was: c.was ?? '', bot: bot.id } } : null;
   },
   async submit({ user, id, values, bots, db, tools }) {
-    const [, botId, opened] = ID.exec(id);
+    const [, botId, opened, offered] = ID.exec(id);
     const bot = bots.find((b) => b.id === botId);
     const now = bot && tools && !tools.off ? await choices(db, user.id, botId, tools) : null;
     if (!now) return { answer: GONE };
     const again = `Your tools were changed since you opened the form. Nothing was changed now. Open it again with /archie tools ${bot.name}.`;
-    if (stamp(now.options, tools) !== opened) return { answer: again };
+    if (stamp(now.options, tools) !== opened || offers(now.connects) !== offered) return { answer: again };
     const asks = now.connects.find((c) => c.id === values.connect);
     const then = asks ? `${next(asks, bot)} ${BUTTON}` : '';
     const picked = typeof values.tools === 'string' ? values.tools.split(' ') : now.options.filter((o) => o.on).map((o) => o.id); // not sent: left as it is

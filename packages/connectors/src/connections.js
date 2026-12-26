@@ -54,6 +54,22 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
     INSERT INTO bot_connections (user_id, bot_id, connection_id, with_approval) SELECT user_id, id, $3, $4 FROM bots WHERE id = $2 AND user_id = $1 AND deleted_at IS NULL
     ON CONFLICT (bot_id, connection_id) DO UPDATE SET with_approval = true WHERE EXCLUDED.with_approval AND NOT bot_connections.with_approval`, [userId, botId, id, !!relay?.url]);
 
+  /** A connection as it was then: another key, sign-in, address or state is another one (migration 0020). */
+  const MARK = (c) => `${c}.id::text || '.' || ${c}.conn_gen`;
+  /**
+   * What was picked in the chat, if it still is what it was then. was: '' for a well-known tool that wasn't connected, or the mark of the connection that needs them again.
+   * No name: one they type in themselves. An id of a bot is one person's, so with somebody else signed in by now it's refused as well.
+   * @returns {Promise<{ name?: string, url?: string, key?: boolean, again?: boolean }>}  key: it takes one, not a sign-in
+   */
+  async function picked(userId, { name, was, bot }) {
+    if (!(await db.query('SELECT 1 FROM bots WHERE user_id = $1 AND id::text = $2 AND deleted_at IS NULL', [userId, String(bot)])).rows.length) throw new ToolError('no_such_bot', "That bot isn't there any more.");
+    if (!name) return {};
+    const { rows: [t] } = await db.query(`SELECT c.url, c.auth, c.status, ${MARK('c')} AS mark FROM connections c WHERE c.user_id = $1 AND c.provider = 'mcp:' || $2`, [userId, String(name)]);
+    const p = PRESETS.find((x) => x.name === name);
+    if (was ? t?.mark !== was || t.status !== 'error' : t || !p) throw new ToolError('changed', 'Something changed in the meantime. Try again.');
+    return was ? { name, url: t.url, key: t.auth === 'key', again: true } : { name, url: p.url, key: p.how === 'key' };
+  }
+
   /** Room for it, and not clashing. The database has the last word; this is for a clear answer before any sign-in. */
   async function check(userId, name, url) {
     const { rows } = await db.query("SELECT name, url, host, auth, status FROM connections WHERE user_id = $1 AND provider LIKE 'mcp:%'", [userId]);
@@ -69,7 +85,7 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
    * a list, or signed out, while the tool was waited for: asked in the transaction that puts it on record (which takes the place of
    * the tool they had), under the vault's lock, and in the transaction that switches it on.
    */
-  async function save(userId, { name, url, auth, secret = null, expiresAt = null, bot = null }, claim) {
+  async function save(userId, { name, url, auth, secret = null, expiresAt = null, bot = null, was = null }, claim) {
     let lost; // what may() said, as against a write whose answer never came: that one stays on record
     const may = async (tx) => { try { await claim?.(tx); await onlyIfOpen(userId, tx); } catch (err) { lost = err; throw err; } };
     const ref = secret ? `tools/${userId}/${randomUUID()}` : null;
@@ -83,11 +99,13 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
         return tx.query(`WITH c AS (INSERT INTO connections (user_id, provider, name, url, host, auth, secret_ref, status, expires_at)
         SELECT id, 'mcp:' || $2, $2, $3, $4, $5, $6, 'error', $7 FROM users WHERE id = $1 AND deleting_at IS NULL
           AND ($3 = ANY($8::text[]) OR (SELECT count(*) FROM connections WHERE user_id = $1 AND provider LIKE 'mcp:%' AND provider <> 'mcp:' || $2 AND url <> ALL($8::text[])) < ${MAX_TOOLS})
+          AND ($9::text IS NULL OR $9 = '' OR EXISTS (SELECT 1 FROM connections w WHERE w.user_id = $1 AND w.provider = 'mcp:' || $2 AND ${MARK('w')} = $9))
         FOR SHARE OF users
         ON CONFLICT (user_id, provider) DO UPDATE SET auth = EXCLUDED.auth, secret_ref = EXCLUDED.secret_ref, status = 'error', expires_at = EXCLUDED.expires_at
-          WHERE connections.url = EXCLUDED.url AND connections.status <> 'revoked' AND ($3 <> ALL($8::text[]) OR connections.auth = EXCLUDED.auth) RETURNING id, user_id, secret_ref),
+          WHERE connections.url = EXCLUDED.url AND connections.status <> 'revoked' AND ($3 <> ALL($8::text[]) OR connections.auth = EXCLUDED.auth)
+            AND ($9::text IS NULL OR ${MARK('connections')} = $9) RETURNING id, user_id, secret_ref),
         s AS (INSERT INTO connection_secrets (ref, user_id) SELECT secret_ref, user_id FROM c WHERE secret_ref IS NOT NULL)
-        SELECT id FROM c`, [userId, name, url.href, url.hostname, auth, ref, expiresAt, lookUpUrls]);
+        SELECT id FROM c`, [userId, name, url.href, url.hostname, auth, ref, expiresAt, lookUpUrls, was]);
       }));
     } catch (err) {
       if (err.code === '23505') throw new ToolError('address_taken', 'You already have a tool at that address.');
@@ -165,6 +183,8 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
     /** May they connect tools? Someone who may not any more can still turn off and disconnect what they have. */
     open,
 
+    picked,
+
     /** The well-known tools that can be connected here. */
     presets: () => PRESETS.filter((p) => !offHere(new URL(p.url).hostname)),
 
@@ -184,34 +204,35 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
     /**
      * Connect a tool. With a key it's done at once; without one the tool is asked what it wants. claim: throws once they may not any more;
      * asked again after each wait for the tool, and with a transaction when the tool is switched on in it. bot: the id of one of their bots, which may use it
-     * as soon as it is connected. An id is one person's: with somebody else signed in by now, nothing is begun.
+     * as soon as it is connected. was: what was picked in the chat (picked); it is connected only while that is still so, also after the sign-in.
      * @returns {Promise<{ name: string, auth: string } | { signIn: string, state: string }>}  signIn: where to send the person
      */
-    async add(userId, { name: n, url: u, key, bot = null }, { redirectUri, claim }) {
+    async add(userId, { name: n, url: u, key, bot = null, was = null }, { redirectUri, claim }) {
       await onlyIfOpen(userId);
-      if (bot !== null && !(await db.query('SELECT 1 FROM bots WHERE user_id = $1 AND id::text = $2 AND deleted_at IS NULL', [userId, String(bot)])).rows.length) throw new ToolError('no_such_bot', "That bot isn't there any more.");
+      const pick = bot === null && was === null ? null : await picked(userId, { name: was === null ? '' : n, was, bot });
       needVault();
       const name = toolName(n);
       const url = toolUrl(u, { reserved });
+      if (pick?.url && new URL(pick.url).href !== url.href) throw new ToolError('changed', 'Something changed in the meantime. Try again.');
       const own = lookUpAt(url.href); // however it was typed. It takes the place of nothing but itself (check)
       if (!own && lookUpHost(url.hostname)) throw new ToolError('bad_address', "That address can't be used for a tool.");
       if (offHere(url.hostname)) throw new ToolError('not_yet', "That tool can't be connected here yet.");
       if (unshown(url)) throw new ToolError(...EXTRA);
       await check(userId, name, url);
-      if (own) return save(userId, { name, url, auth: 'none', bot }, claim); // no server to ask, and it takes no key
+      if (own) return save(userId, { name, url, auth: 'none', bot, was }, claim); // no server to ask, and it takes no key
       if (key) {
         const access = toolKey(key);
         notInAddress(access, { name, url });
-        return save(userId, { name, url, auth: 'key', secret: { access }, bot }, claim);
+        return save(userId, { name, url, auth: 'key', secret: { access }, bot, was }, claim);
       }
       const seen = await signIn.look(url.href);
       await claim?.();
-      if (seen.open) return save(userId, { name, url, auth: 'none', bot }, claim);
+      if (seen.open) return save(userId, { name, url, auth: 'none', bot, was }, claim);
       if (!seen.signIn) throw new ToolError('needs_key', 'That tool needs a key or token. Make one in its settings and connect it with that.');
       const s = await signIn.start(seen.signIn, { redirectUri });
       await claim?.();
       for (const [k, p] of pending) if (p.until < now() || p.userId === userId) pending.delete(k);
-      pending.set(s.state, { userId, name, url, bot, until: now() + PENDING_MS, ...s.pending });
+      pending.set(s.state, { userId, name, url, bot, was, until: now() + PENDING_MS, ...s.pending });
       return { signIn: s.url, state: s.state };
     },
 
@@ -224,7 +245,7 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
       if (!signIn.from(p, { redirectUri, iss })) throw new ToolError('sign_in_expired', 'That sign-in came back from somewhere else. Start it again.');
       const { secret, expiresAt } = await signIn.finish(p, code);
       await claim?.();
-      return save(userId, { name: p.name, url: p.url, auth: 'sign_in', secret, expiresAt, bot: p.bot }, claim);
+      return save(userId, { name: p.name, url: p.url, auth: 'sign_in', secret, expiresAt, bot: p.bot, was: p.was }, claim);
     },
 
     /** The tool's key, for the relay to add to its own requests. A row as the relay checked it. */

@@ -40,7 +40,7 @@ import tools from './tools.js';
  * @property {(o: { user: { id: string }, id: string, values: Record<string, string>, bots: object[], db: object, tools?: object|null }) =>
  *   Promise<{ answer?: string, errors?: Record<string, string>, chore?: { kind: string, args: object }, save?: (tx: object) => Promise<{ answer: string, chore?: object }> }>} submit
  *   save: for what the gateway changes itself. It gets the transaction that also asks whether they may and keeps the delivery.
- * @property {(o: object) => Promise<{ label: string, tool: { name: string, host: string, bot: string } } | null>} [link]   gets what submit gets, and its answer: the button to the private page that goes with the answer
+ * @property {(o: object) => Promise<{ label: string, tool: { name: string, was: string, bot: string } } | null>} [link]   gets what submit gets, and its answer: the button to the private page that goes with the answer
  */
 
 /** @type {FormKind[]} */
