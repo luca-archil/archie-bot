@@ -111,6 +111,17 @@ test('picked in the chat: only that very tool, as it was then, before a key is a
   const gone = await start(await mark('notes'));
   await w.db.query("DELETE FROM connections WHERE user_id = $1 AND name = 'notes'", [w.sam.id]);
   await assert.rejects(w.c.finish(w.sam.id, gone), refused('changed'));
+  // Another one in its place, with that name at that site, which needs them too: another address there may be somebody else's.
+  await w.signIn();
+  await fail('notes');
+  const old = await mark('notes');
+  await w.db.query("DELETE FROM connections WHERE user_id = $1 AND name = 'notes'", [w.sam.id]);
+  const there = NOTES.url.replace(/[^/]*$/, 'another');
+  await w.c.add(w.sam.id, { name: 'notes', url: there, key: 'key-of-sam' }, back);
+  await fail('notes');
+  await assert.rejects(ask('notes', old), refused('changed'));
+  for (const url of [there, NOTES.url]) await assert.rejects(w.c.add(w.sam.id, { name: 'notes', url, key: 'a-newer-key', bot: scout, was: old }, back), refused('changed'));
+  await w.db.query("DELETE FROM connections WHERE user_id = $1 AND name = 'notes'", [w.sam.id]);
   // And nothing in the way: connected, and on.
   await w.signIn();
   await fail('notes');
