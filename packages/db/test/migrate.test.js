@@ -7,7 +7,7 @@ import { migrateUp, migrateDown, listMigrations, appliedVersions, MIGRATIONS_DIR
 import { TRIGGER_KINDS, RUN_STATUSES, SIGN_IN_SURFACES, SURFACES, USAGE_KINDS } from '@archie/core';
 import { openTestDb, tableNames } from './helpers.js';
 
-const TABLES = ['asked_changes', 'background_run_days', 'bot_connections', 'bot_discord_apps', 'bot_slack_apps', 'bots', 'chores', 'connect_links', 'connection_secrets', 'connections', 'discord_secrets', 'discord_unlinks', 'gateway_copy_ack', 'guest_days', 'guest_messages', 'guest_reminders', 'identities', 'join_looks', 'live_sessions', 'machine_slots', 'oauth_states', 'owner_dms', 'people', 'people_changes', 'people_policy', 'people_proposals', 'profile_facts', 'profiles', 'relay_grants', 'run_launches', 'runs', 'schema_migrations', 'slack_managed_approvals', 'slack_managed_children', 'slack_managed_consumptions', 'slack_managed_executions', 'slack_managed_icons', 'slack_managed_install_links', 'slack_managed_intents', 'slack_managed_meta', 'slack_managed_oauth_states', 'slack_managed_settings', 'slack_managed_slots', 'slack_managed_steps', 'slack_managed_transitions', 'slack_unlinks', 'surface_events', 'talk', 'threads', 'tool_approvals', 'triggers', 'usage_events', 'user_locks', 'users', 'wake_command_results', 'web_sessions'];
+const TABLES = ['asked_changes', 'background_run_days', 'bot_check_ins', 'bot_connections', 'bot_discord_apps', 'bot_slack_apps', 'bots', 'chores', 'connect_links', 'connection_secrets', 'connections', 'discord_secrets', 'discord_unlinks', 'gateway_copy_ack', 'guest_days', 'guest_messages', 'guest_reminders', 'identities', 'join_looks', 'live_sessions', 'machine_slots', 'oauth_states', 'owner_dms', 'people', 'people_changes', 'people_policy', 'people_proposals', 'profile_facts', 'profiles', 'relay_grants', 'run_launches', 'runs', 'schema_migrations', 'slack_managed_approvals', 'slack_managed_children', 'slack_managed_consumptions', 'slack_managed_executions', 'slack_managed_icons', 'slack_managed_install_links', 'slack_managed_intents', 'slack_managed_meta', 'slack_managed_oauth_states', 'slack_managed_settings', 'slack_managed_slots', 'slack_managed_steps', 'slack_managed_transitions', 'slack_unlinks', 'surface_events', 'talk', 'threads', 'tool_approvals', 'triggers', 'usage_events', 'user_locks', 'users', 'wake_command_results', 'web_sessions'];
 
 test('schema migrates up, down and up again', async () => {
   const db = await openTestDb();
@@ -149,7 +149,7 @@ test('CHECK lists in the schema match the constants in @archie/core', async () =
     assert.ok(m, `no CHECK list for ${column}`);
     return m[1].split(',').map((s) => s.trim().replace(/^'|'$/g, ''));
   };
-  const places = await readFile(path.join(MIGRATIONS_DIR, '0053_page_chat.up.sql'), 'utf8');
+  const places = await readFile(path.join(MIGRATIONS_DIR, '0054_page_chat.up.sql'), 'utf8');
   const lists = [...places.matchAll(/surface IN \(([^)]*)\)/g)].map((m) => m[1].replaceAll("'", '').split(', '));
   assert.deepEqual(lists, [[...SURFACES], [...SURFACES]], 'identities and threads');
   assert.deepEqual(checkList('surface'), [...SIGN_IN_SURFACES], 'as it began, and as connect_links still is');
@@ -160,7 +160,7 @@ test('CHECK lists in the schema match the constants in @archie/core', async () =
   assert.match(sql, new RegExp(`kind IN \\(${USAGE_KINDS.map((s) => `'${s}'`).join(', ')}\\)`));
 });
 
-test('0053: undone, it takes what was said on archie\'s own page and leaves the rest', async () => {
+test('0054: undone, it takes what was said on archie\'s own page and leaves the rest', async () => {
   const db = await openTestDb();
   try {
     await migrateUp(db);
@@ -173,7 +173,7 @@ test('0053: undone, it takes what was said on archie\'s own page and leaves the 
       await account(surface, who, at);
       await db.query("INSERT INTO threads (surface, workspace_id, channel_id, thread_id, user_id, bot_id) VALUES ($1, '', 'c', 't', $2, $3)", [surface, user.id, bot.id]);
     }
-    await migrateDown(db, { steps: (await listMigrations()).filter((m) => m.version >= '0053').length });
+    await migrateDown(db, { steps: (await listMigrations()).filter((m) => m.version >= '0054').length });
     for (const table of ['identities', 'threads']) assert.deepEqual((await db.query(`SELECT surface FROM ${table}`)).rows, [{ surface: 'slack' }], table);
     await assert.rejects(account('web', user.id), { code: '23514' });
     await migrateUp(db);

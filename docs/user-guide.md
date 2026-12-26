@@ -128,6 +128,10 @@ You can also teach it by example, in a direct message: "when someone asks when w
 question and the answer, and once you press **Allow** they are part of its **instructions**, for channels and other people too. So don't teach it an
 answer that others shouldn't read. Only an answer you allowed like this is for everybody: what you write into the instructions yourself it keeps to itself. Teach the same question again to replace the answer; to remove one, ask the bot or take it out on the web page.
 
+Just correcting it works too: "that was way too long", "don't do that again", "I wanted the link first". When that could hold for next time, you get a card with
+one short rule, and once you press **Allow** it is part of its **instructions**, in channels and with other people too. Press **Decline** and it stays a remark about that one
+answer. Only what you write to the bot yourself counts, and only in a direct message. To see the rules it has, or take one out, open **Look and personality** in its settings, or ask it to drop one.
+
 On Slack the picture is next to what the bot says, once archie may set it there. A bot's own Discord app gets the
 bot's name and picture when you connect it, and again when you change them here. To stop that, choose **Stop setting its name and picture** under
 **Connections**, in the bot's Discord **App settings**. Apps connected before this was the default stay as they were until you turn it on there.
@@ -169,6 +173,19 @@ A schedule repeats, a task runs once at a set time, and a watch wakes the bot wh
 On the web page, press **Settings** on the bot's card, open **Activity** and press **See what it does on its own** to see everything set up for that bot, when each
 schedule runs next, and **Cancel this** next to one to delete it. Work the bot has already started on goes on.
 
+### Let it check in with you
+
+A bot can also message you first when it thinks it has something for you: a thing you were waiting for, a question that was left open, a date that is close. This is
+off until you turn it on: on the web page, press **Settings** on the bot's card, open **Activity** and press **Let it check in with me**.
+
+- You choose how often, at most: once, twice or three times a day, and the quiet hours, 21:00 to 09:00 at first. It only writes in your direct messages.
+- Most of the time it keeps quiet. It doesn't write while you are talking to it. If you don't answer, it waits a day, then three days, then a week.
+- It uses no tools for this: it doesn't search the web or your connected tools, and it can't change its notes, your settings or anything elsewhere. If something needs looking
+  up it offers to, and does it when you say yes. What it thinks of by itself never changes how it behaves.
+- If you write to it, change something here or switch it off while it is still thinking, it sends nothing.
+- It uses your Claude plan: each day up to the number of full answers you chose, also when it finds nothing worth sending, and up to 8 short looks to decide. It
+  counts toward the 20 things a bot may start by itself in a day.
+
 ## 6. What archie remembers about you
 
 Just ask the bot in a direct message: "what do you remember about me?", or "forget that I have a cat". It shows what all your
@@ -185,7 +202,7 @@ pending and are not part of the shared profile until you save them. `/archie for
 bot that is already starting or working can still use it, and a bot's own notes or earlier conversations can still
 contain it.
 
-**A bot's own notes.** Each bot also writes down things for itself. On the web page, press **Settings** on
+**A bot's own notes.** Each bot also writes down things for itself, and is asked to say so in its answer when it does. Notes are for facts: how it should behave belongs in its instructions, which only change with your Allow (section 3). On the web page, press **Settings** on
 the bot's card, open **Memory** and press **See what it remembers** to read them, and **Forget** next to one to delete it, or **Forget everything**. This wakes the bot's
 machine if it is asleep. The bot's earlier conversations and work files can still contain what you deleted, and it can
 write it down again.

@@ -22,8 +22,9 @@ const REST = {
   bot_discord_apps: 'app_id app_name bot_id bot_user_id guests_level guests_rev is_public joins_level joins_rev status sync_note sync_profile synced_avatar synced_name told updated_at user_id version',
   bot_slack_apps: 'app_id app_name bot_id bot_user_id guests_level guests_rev joins_level joins_rev status team_id updated_at user_id version',
 };
-/** The other tables with something of a bot's. No switches in them: bot_connections has a row only for a tool its owner gave it, and the rest is work, records and grants. */
-const TABLES = `asked_changes background_run_days bot_connections discord_unlinks guest_days guest_messages guest_reminders join_looks profile_facts relay_grants run_launches runs slack_managed_approvals slack_managed_children
+/** The other tables with something of a bot's. No switches in them: bot_connections has a row only for a tool its owner gave it, bot_check_ins one
+ * for a bot whose owner was at that switch, which lets nobody else do anything (check-ins.test.js), and the rest is work, records and grants. */
+const TABLES = `asked_changes background_run_days bot_check_ins bot_connections discord_unlinks guest_days guest_messages guest_reminders join_looks profile_facts relay_grants run_launches runs slack_managed_approvals slack_managed_children
   slack_managed_intents slack_managed_routes slack_unlinks talk threads tool_approvals triggers usage_events`;
 
 async function world() {

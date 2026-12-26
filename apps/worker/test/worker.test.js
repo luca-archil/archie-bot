@@ -1299,6 +1299,33 @@ test('slack: where the install lacks reactions:write, the reply is still posted 
   assert.deepEqual((await db.query('SELECT status FROM runs WHERE user_id = $1', [id])).rows, [{ status: 'succeeded' }]);
 });
 
+test('a correction: the line for archie is never shown, what is no rule gets no word about it, and a rule waits on a card for the owner alone', async (t) => {
+  const asked = [];
+  let more = null;
+  let reply = 'Oslo it is.\n[rule]';
+  const w = await start(t, { bot: async ({ say }) => { say(reply); return { reply }; },
+    plan: (input) => { asked.push(input); return { do: more ? [{ setting: 'instructions', app: null, more }] : [], list: false, time_zone: null, ask: null }; } });
+  const { who, id } = await w.person('notes');
+  await w.work();
+  const job = async () => (await db.query('SELECT job FROM bots WHERE user_id = $1', [id])).rows[0].job;
+  const before = await job();
+  const at = await TALK.slack(w).dm(who, 'no, Oslo');
+  await until(() => TALK.slack(w).texts(at).includes('Oslo it is.'));
+  await idle();
+  reply = '[rule]';
+  const bare = await TALK.slack(w).dm(who, 'no, Bergen');
+  await until(() => TALK.slack(w).texts(bare).includes('Got it.'));
+  await idle();
+  [reply, more] = ['Shorter: yes.\n[rule]', 'Keep answers short.'];
+  const rule = await TALK.slack(w).dm(who, 'way too long');
+  await until(() => w.fake.messages.some((m) => m.text.includes('Nothing is saved unless you press Allow.')));
+  await until(() => TALK.slack(w).texts(rule).some((x) => /^Shorter: yes\.\n\nI'm sending you a card/.test(x)));
+  await idle();
+  assert.deepEqual(asked.map((i) => [i.message, i.correction]), [['no, Oslo', true], ['no, Bergen', true], ['way too long', true]]);
+  assert.equal(await job(), before, 'nothing before their Allow');
+  assert.equal(w.fake.messages.some((m) => m.text.includes('[rule]')), false);
+});
+
 for (const on of ['slack', 'discord']) {
   test(`${on}: its owner asks for a schedule: from their words alone, saved by their Allow on a card in their direct message, and the line for archie is never shown`, async (t) => {
     const asked = [];

@@ -36,7 +36,7 @@ END
 $f$;
 `;
 
-/** Migration 0053: archie's own page as a place to chat, where people_may lets in only the owner. */
+/** Migration 0054: archie's own page as a place to chat, where people_may lets in only the owner. */
 export const placesSql = () => `-- archie's own page can be a place to talk to a bot. A sign-in link (connect_links) stays with Slack and Discord.
 ALTER TABLE identities DROP CONSTRAINT identities_surface_check,
   ADD CONSTRAINT identities_surface_check CHECK (surface IN ('slack', 'discord', 'web')),

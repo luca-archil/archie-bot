@@ -85,6 +85,7 @@ function caller(botToken, fetch, fence = null) {
   /**
    * check: called before it is sent again; stops that by throwing. fence: called before every request, retries too.
    * last: as check, but before every request, and after the fence: nothing is waited for between it and the request.
+   * It is told { opening: true } when that only opens a direct message and says nothing yet.
    */
   return async function call(method, path, json, { check, last } = {}) {
     for (let tries = 0; ; tries++) {
@@ -168,7 +169,7 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
     return send(channelId, message, o);
   }
   async function open(externalUserId, o) {
-    const channel = await call('POST', '/users/@me/channels', { recipient_id: id(externalUserId) }, o);
+    const channel = await call('POST', '/users/@me/channels', { recipient_id: id(externalUserId) }, { ...o, last: () => o?.last?.({ opening: true }) });
     await o?.check?.();
     return channel.id;
   }

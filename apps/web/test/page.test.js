@@ -927,7 +927,7 @@ test('the settings page has a part for each thing that says how it stands, and s
 });
 
 test('one list says everything a bot may do, for its owner and for others, and calls on only what works', async () => {
-  const YOU = ['Answer you in Discord servers', 'Answer you in Slack channels', 'Read other channels', 'Use tools you connected'];
+  const YOU = ['Answer you in Discord servers', 'Answer you in Slack channels', 'Read other channels', 'Message you first', 'Use tools you connected'];
   const OTHERS = ['Talk to it on Discord', 'Hear from it unasked on Discord', 'Talk to it on Slack', 'Hear from it unasked on Slack', 'Get reminders from it', 'Get answers with web search', 'Get answers with Linear'];
   const app = (permissions) => ({ id: 'b1', version: 1, name: 'Owl', status: 'ok', permissions });
   const everything = { guests: true, joins: true };
@@ -956,6 +956,8 @@ test('one list says everything a bot may do, for its owner and for others, and c
     [{}, { channels: true, joins: true }, {}, [own, 'Answer you in Slack channels', 'Hear from it unasked on Slack']],
     [{}, everything, {}, [own]], // waits for channels
     [{}, {}, { readChannels: true }, [own, 'Read other channels']],
+    [{}, {}, { checkIns: { on: true, perDay: 1, from: 21, to: 9, zone: 'UTC' } }, [own, 'Message you first']],
+    [{}, {}, { checkIns: { on: false, perDay: 1, from: 21, to: 9, zone: 'UTC' } }, [own]],
     [{}, {}, { guestTools: ['web_search', 'linear'] }, [own]], // waits for others to talk to it
     [{ guests: true }, {}, { guestTools: ['web_search'] }, [own, 'Talk to it on Discord', 'Get answers with web search']],
     [{}, {}, { guestReminders: true }, [own]], // the same
@@ -1033,6 +1035,49 @@ test('reading other channels has one switch in the bot\'s settings, off at first
   assert.match(textOf(page.$('bot-parts')), /only gets channels they can see themselves/);
   await button('Stop reading other channels').onclick();
   assert.deepEqual(asked, [{ id: 'b1', on: true }, { id: 'b1', on: false }]);
+});
+
+test('checking in has one switch that says what it costs first, then how often and the quiet hours', async () => {
+  const bot = { id: 'b1', name: 'owl', job: 'x', ready: true, guestTools: [] };
+  const asked = [];
+  let fail = false;
+  const page = await open({
+    state: () => { const s = stateOf('Sam'); Object.assign(s.body, { bots: [structuredClone(bot)] }); return s; },
+    other: (path, body) => {
+      if (path !== '/api/bots/check-ins') return {};
+      asked.push(body);
+      if (fail) return { status: 400, body: { error: 'bad_field' } };
+      bot.checkIns = { ...body, id: undefined };
+      return {};
+    },
+  });
+  await settle();
+  openSettings(page);
+  const parts = () => page.$('bot-parts');
+  const button = (text) => within(parts()).find((el) => el.textContent === text);
+  const picks = () => within(parts()).filter((el) => el.className === 'level' && /^(At most|Quiet)/.test(el.textContent)).map((label) => label.children.at(-1));
+  assert.match(textOf(parts()), /only messages you first when you set a schedule, task or watch[\s\S]*up to one full answer a day from your Claude plan, also when it finds nothing worth sending, and up to 8 short looks/);
+  await button('Let it check in with me').onclick();
+  await settle();
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  assert.deepEqual(asked, [{ id: 'b1', on: true, perDay: 1, from: 21, to: 9, zone }]);
+  assert.match(textOf(parts()), /at most once a day and never between 21:00 and 09:00/);
+  const [often, from, to] = picks();
+  assert.deepEqual([often.value, from.value, to.value, from.children.length], ['1', '21', '9', 23], 'the two hours can\'t be the same');
+  often.value = '3';
+  await often.onchange();
+  await settle();
+  assert.match(textOf(parts()), /at most three times a day[\s\S]*up to 3 full answers a day/);
+  fail = true;
+  const again = picks()[1];
+  again.value = '23';
+  await again.onchange();
+  await settle();
+  assert.deepEqual([asked.at(-1).from, asked.at(-1).perDay], [23, 3]);
+  assert.equal(picks()[1].value, '21', 'not saved, so not shown');
+  fail = false;
+  await button('Stop checking in').onclick();
+  assert.equal(asked.at(-1).on, false);
 });
 
 test('what others can use through a bot has its own switch, shown once they can talk to it', async () => {

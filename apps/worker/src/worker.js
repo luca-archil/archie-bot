@@ -15,6 +15,7 @@ import { createAskedMemory, memoryNote, previewWithoutMemory, takeMemory } from 
 import { createAskedWakes, previewWithoutWakes, takeWakes, wakesNote } from './asked-wakes.js';
 import { voiceNote } from './voice.js';
 import { channelReader, ROUND_MS, ROUNDS } from './channels.js';
+import { createCheckIns } from './check-ins.js';
 import { createCleanTools } from './clean-tools.js';
 import { cantOpen, dropGone, fetchFiles, saidWith, tooMany, wordsOf } from './files.js';
 import { createGuests } from './guests.js';
@@ -45,6 +46,7 @@ const SAY = {
   interrupted: 'I was interrupted and may have done only part of this. Send it again if you still need it.',
   stuck: "I couldn't start: something from before may still be running on your machine. Try again in a few minutes.",
   failed: 'Something went wrong on my side and I could not finish this. Try again in a few minutes.',
+  heard: 'Got it.',
   old_machine: 'Your machine needs an update before I can work. Open this and press the button:',
   no_answer: "I couldn't finish looking through the channels for this. Ask me again, maybe about one channel.",
   channels_over: "I can't read one of the channels I looked at any more, so I left out my answer. Ask me again.",
@@ -119,6 +121,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
   const others = { rows, provisioner, surfaceOf, invited: (userId) => isInvited(db, userId, allowed), LEASE, log };
   const talk = createTalk({ rows });
   const [guests, joins] = [createGuests({ ...others, talk, grants }), createJoins({ ...others, talk })];
+  const checkIns = createCheckIns({ ...others, talk, allowed });
   const askedWakes = createAskedWakes({ rows, provisioner, log });
   const askedMemory = createAskedMemory({ rows, provisioner, talk, log });
   const busy = new Set();
@@ -535,10 +538,10 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       for (const name of taken.names) await aside(() => surface.react(to.react, name, guarded).catch((err) => { log('reaction not added', { run: run.id, ...dbError(err) }); throw err; }));
     }
     // What was set or cancelled is archie's to say, under the bot's words.
-    const changed = mayAsk && wakes.asked && result?.status === 'succeeded' ? await askedWakes.handle(run, claim, async () => surface.fence?.()) : '';
+    const changed = mayAsk && wakes.asked && result?.status === 'succeeded' ? await askedWakes.handle(run, claim, async () => surface.fence?.(), { learn: wakes.learn }) : '';
     // What is remembered and what was forgotten too. That is only ever in this answer: neither is kept as something that was said.
     const recalled = mayAsk && memory.asked && result?.status === 'succeeded' ? await askedMemory.handle(run, claim, async () => surface.fence?.()) : null;
-    const spoken = [taken.text, changed].filter(Boolean).join('\n\n');
+    const spoken = [taken.text, changed].filter(Boolean).join('\n\n') || (mayAsk && wakes.learn && ok ? SAY.heard : '');
     const words = [spoken, recalled?.says].filter(Boolean).join('\n\n') || (reactable && result?.status === 'succeeded' && taken.names.length ? taken.names.map((n) => REACTIONS[n]).join(' ') : '');
     let undelivered;
     let gone = false;
@@ -717,7 +720,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
 
   function start(table, job, from, work) {
     // Settling what a lost run left behind, deleting an account and taking a tool out of a sandbox go on for somebody taken off the list too.
-    const wanted = work === doRun ? async () => await hears(job) && await keepsTools(job) : work === doChore && !goesOn(job) ? () => askerInvited(job) : work === guests.answer ? () => guests.wanted(job) : work === joins.look ? () => joins.wanted(job) : undefined;
+    const wanted = work === doRun ? async () => await hears(job) && await keepsTools(job) : work === doChore && !goesOn(job) ? () => askerInvited(job) : work === guests.answer ? () => guests.wanted(job) : work === joins.look ? () => joins.wanted(job) : work === checkIns.look ? () => checkIns.wanted(job) : undefined;
     const p = claimed(table, job, from, (claim) => work(job, claim), wanted)
       .catch((err) => log(err instanceof NotInvited ? `${table} stopped: not invited` : err instanceof ClaimLost ? `${table} claim lost` : `${table} job broke`, { id: job.id, ...dbError(err) })) // its claim runs out, and it is dealt with then
       .finally(() => { busy.delete(p); if (running) wake(0); });
@@ -751,11 +754,12 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       }
     }
     // Other people's messages last, and never into the last free place: owners come first.
-    // Then conversations nobody asked a bot into.
+    // Then conversations nobody asked a bot into, and what a bot thinks of itself.
     await guests.tidy(); // whatever is switched off: what others wrote is kept for a day only
     await joins.tidy();
+    await checkIns.tidy();
     await talk.tidy();
-    for (const [take, table, work] of botsOn && ownApps ? [[guests.take, 'guest_messages', guests.answer], [joins.take, 'join_looks', joins.look]] : []) {
+    for (const [take, table, work] of botsOn ? [...(ownApps ? [[guests.take, 'guest_messages', guests.answer], [joins.take, 'join_looks', joins.look]] : []), [checkIns.take, 'bot_check_ins', checkIns.look]] : []) {
       while (running && busy.size < slots - 1) {
         const from = Date.now();
         const job = await take();
