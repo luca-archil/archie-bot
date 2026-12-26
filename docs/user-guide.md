@@ -202,6 +202,14 @@ archie sends a private link as a reply only you can see (a private reply to the 
 (a preset such as Linear, Notion, GitHub, Honeycomb or Exa, or your own MCP server address) and choose which of your bots may use it.
 **Keys are never typed in chat.** They go on that page and are stored sealed.
 
+**Tools for yourself.** The list has a group **For yourself**: TickTick (to-dos), Fastmail (email and calendar), Granola (meeting notes), Mem (notes),
+Raindrop.io (bookmarks), Kiwi.com (flights) and trivago (hotels). Pick one and its name and address are filled in; press **Connect**, then choose which bots may use
+it. Kiwi.com and trivago need no account. For Raindrop.io you paste a token, and the page says where to make it. The others open their own page to sign in. Then ask, for
+example, "What's on my TickTick list for today?" or "Find a flight from Lisbon to Rome on Friday." Most of these can also change things, such as add a to-do or send an
+email, and Raindrop.io's token opens your whole account there. Fastmail lets you choose on its page how much to allow: reading is enough for questions. Once your
+operator has turned approvals on, archie asks you before each use of any of them. Some give less on
+a free plan: Granola only the last 30 days, Raindrop.io no search.
+
 **GitHub is read-only.** Your bots can look up and search issues and pull requests there, and nothing else, even if your token allows more. Reading a pull request includes its code changes. Make a
 fine-grained personal access token with read-only access to Issues and Pull requests, for only the repositories you want. GitHub is offered only once
 your operator has turned approvals on. Other people can't have your bots use it for them; what a bot says in a channel can be read by everyone there.

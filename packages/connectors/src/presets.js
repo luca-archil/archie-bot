@@ -3,10 +3,13 @@
 // give (link above each). how says what worked when we checked the tool's public sign-in details:
 // sign_in: it lets new apps register and says where you come back from, as archie's sign-in requires (sign-in.js);
 // key: it doesn't, and it takes a key or token from its settings instead, sent as a bearer token. key says where to make one.
+// open: it asks for neither.
+// personal: for somebody's own life rather than their work; the page lists those apart. Todoist and Readwise are left out of
+// them: their sign-in doesn't say where you come back from, and their docs promise no key for their MCP server.
 // Left out, because they let only apps they approved in advance sign in and take no key archie can use: Asana,
 // HubSpot, Box, Figma, Canva, Slack, Vercel, Webflow, Netlify.
 
-/** @type {ReadonlyArray<Readonly<{ name: string, label: string, url: string, how: 'sign_in' | 'key', key?: string }>>} */
+/** @type {ReadonlyArray<Readonly<{ name: string, label: string, url: string, how: 'sign_in' | 'key' | 'open', key?: string, personal?: true }>>} */
 export const PRESETS = Object.freeze([
   // https://linear.app/docs/mcp
   { name: 'linear', label: 'Linear', url: 'https://mcp.linear.app/mcp', how: 'sign_in' },
@@ -36,4 +39,19 @@ export const PRESETS = Object.freeze([
   // https://posthog.com/docs/model-context-protocol
   { name: 'posthog', label: 'PostHog', url: 'https://mcp.posthog.com/mcp', how: 'key',
     key: 'A personal API key with the MCP Server preset: in PostHog, Settings, Personal API keys.' },
+  // https://help.ticktick.com/articles/7438129581631995904
+  { name: 'ticktick', label: 'TickTick (to-dos)', url: 'https://mcp.ticktick.com', how: 'sign_in', personal: true },
+  // https://www.fastmail.help/hc/en-us/articles/15869557281295-Connecting-AI-tools-via-Fastmail-s-MCP-server
+  { name: 'fastmail', label: 'Fastmail (email and calendar)', url: 'https://api.fastmail.com/mcp', how: 'sign_in', personal: true },
+  // https://docs.granola.ai/help-center/sharing/integrations/mcp
+  { name: 'granola', label: 'Granola (meeting notes)', url: 'https://mcp.granola.ai/mcp', how: 'sign_in', personal: true },
+  // https://docs.mem.ai/mcp/setup
+  { name: 'mem', label: 'Mem (notes)', url: 'https://mcp.mem.ai/mcp', how: 'sign_in', personal: true },
+  // https://help.raindrop.io/integrations/mcp
+  { name: 'raindrop', label: 'Raindrop.io (bookmarks)', url: 'https://api.raindrop.io/rest/v2/ai/mcp', how: 'key', personal: true,
+    key: 'A test token: in Raindrop.io, Settings, Integrations, For Developers, create an app, then Create test token. It opens your whole Raindrop.io account.' },
+  // https://www.kiwi.com/en/pages/mcp/
+  { name: 'kiwi', label: 'Kiwi.com (flights)', url: 'https://mcp.kiwi.com', how: 'open', personal: true },
+  // https://mcp.trivago.com/
+  { name: 'trivago', label: 'trivago (hotels)', url: 'https://mcp.trivago.com/mcp', how: 'open', personal: true },
 ].map(Object.freeze));

@@ -94,12 +94,12 @@ test('an answer that is too long is dropped, and a redirect is not followed', as
 
 test('every preset passes the same checks as a typed address, once each, and says how to connect', async () => {
   const { PRESETS } = await import('../src/presets.js');
-  assert.ok(PRESETS.length >= 10 && PRESETS.length <= 15);
+  assert.ok(PRESETS.length >= 10 && PRESETS.length <= 20);
   const hosts = new Set();
   for (const p of PRESETS) {
     assert.equal(toolName(p.name), p.name, p.name);
     assert.equal(toolUrl(p.url).href, new URL(p.url).href, p.name);
-    assert.ok(['sign_in', 'key'].includes(p.how), p.name);
+    assert.ok(['sign_in', 'key', 'open'].includes(p.how), p.name);
     assert.equal(p.how === 'key', typeof p.key === 'string' && p.key.length > 20, `${p.name}: a key preset says where to make one`);
     assert.ok(!hosts.has(new URL(p.url).hostname), `${p.name}: one per site`);
     hosts.add(new URL(p.url).hostname);
