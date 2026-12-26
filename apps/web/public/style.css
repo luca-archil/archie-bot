@@ -35,6 +35,7 @@ header strong { font-size: 26px; font-weight: 800; letter-spacing: -.05em; margi
 .inside header { background: var(--bar); color: #fff; padding: 12px 40px; }
 .inside header :focus-visible { outline-color: var(--mark); }
 
+footer .link { margin: 10px 36px 18px; }
 main { flex: 1; display: flex; flex-direction: column; }
 main > section { flex: 1; }
 #notice { background: var(--paper); border-radius: 20px 20px 20px 4px; padding: 16px 22px; margin-bottom: 26px; font-weight: 600; overflow-wrap: anywhere; }
@@ -50,7 +51,7 @@ main > #doing { margin: 12px 40px 0; }
 #welcome h1 { font-size: clamp(64px, 8.9vw, 128px); max-width: 9.5ch; }
 #welcome-text { font-size: 22px; max-width: 24em; margin: 30px 0 26px; }
 #welcome-more { max-width: 29em; }
-#connect-note { max-width: 29em; margin-top: 16px; }
+#connect-note, #sign-in .hint { max-width: 29em; margin-top: 16px; }
 #crew { position: absolute; right: 40px; bottom: 0; display: flex; align-items: flex-end; width: min(660px, 46vw); }
 #crew svg:nth-child(2) { width: 120%; }
 #crew.one { width: 310px; right: 90px; }
@@ -199,6 +200,7 @@ form .row, #key-form button { margin-top: 24px; }
 @media (max-width: 900px) {
   header { flex-wrap: wrap; padding: 16px 22px 0; }
   .inside header { padding: 10px 22px; gap: 2px 20px; }
+  footer .link { margin-inline: 18px; }
   #progress { order: 3; width: 100%; gap: 14px; font-size: 15px; }
   #progress .now { padding: 5px 12px; }
   #nav { order: 3; width: 100%; }

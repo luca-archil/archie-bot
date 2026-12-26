@@ -1,7 +1,9 @@
 import { accessChecks, loadConfig, ownAppsOn, stopWithLauncher, cgroupFields, memoryView } from '@archie/core';
 import { connectRuntime, createPeople, dbError, requireRuntimeLogin } from '@archie/db';
+import { closeKept } from './access.js';
 import { createMachines } from './machines.js';
 import { createOAuth } from './oauth.js';
+import { createOwnerSignIn } from './owner.js';
 import { createPeopleChange } from './people.js';
 import { createPublisher } from './projection.js';
 import { createWeb } from './server.js';
@@ -35,6 +37,16 @@ if (db && scopedLogins) await requireRuntimeLogin(db, 'web', runtimeLogin).catch
 const people = config.peopleInDatabase ? createPeople(db) : null;
 const { vault, discordVault, provisioner, onboarding, connections, discordApps, slackApps, relay } = await createMachines({ config, env, db, log, serves: true, people });
 
+// The owner is on record only with the list of people in the database.
+const owner = config.ownerSignIn && people ? createOwnerSignIn(db, { slackTeam: config.slack.teamId }) : null;
+if (config.ownerSignIn && !people) log('ARCHIE_SIGN_IN is on, but the list of people is not in the database: signing in still takes a link');
+
+// Web doesn't start with the switch off until this worked: one that was left would count once the switch is on again.
+if (!owner && db) await closeKept(db).catch((err) => {
+  log('ending the long sign-ins failed', dbError(err));
+  process.exit(1);
+});
+
 const server = createWeb({
   db, origin, log,
   oauth: createOAuth({
@@ -45,6 +57,7 @@ const server = createWeb({
   onboarding, connections, discordApps, slackApps, relay,
   allowed: accessChecks(config, people).allowed,
   people: people && createPeopleChange(db),
+  owner,
 });
 // Tokens of unlinked or replaced apps are deleted when that happens; this finishes what a crash left, and on a schedule.
 const sweepApps = () => discordApps?.sweep().catch((err) => log('discord token sweep failed', dbError(err)));

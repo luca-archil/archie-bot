@@ -32,7 +32,7 @@ export function createOAuth({ redirectUri, slack, discord, fetch = globalThis.fe
     authorizeUrl(surface, { state, workspaceId }) {
       const url = new URL(apps[surface].authorize);
       const params = { response_type: 'code', client_id: apps[surface].clientId, redirect_uri: redirectUri, state,
-        ...(surface === 'slack' ? { scope: 'openid profile', team: workspaceId } : { scope: 'identify' }) };
+        ...(surface === 'slack' ? { scope: 'openid profile', ...(workspaceId ? { team: workspaceId } : {}) } : { scope: 'identify' }) };
       for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
       return url.href;
     },

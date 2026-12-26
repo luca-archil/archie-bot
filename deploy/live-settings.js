@@ -8,7 +8,7 @@ export { SETTING_NAMES };
 
 /**
  * The release's own settings: plain values that used to be typed into the service's environment (app, team and client ids, the
- * sandbox image, the pool size, separate users, own Discord apps, the machine's size, the tool relay, a contact). People ids are NOT here: images can be pulled by anyone, so the lists stay in the environment. They sit in deploy/live-settings.json in the image, so changing
+ * sandbox image, the pool size, separate users, own Discord apps, the machine's size, the tool relay, the owner's sign-in, a contact). People ids are NOT here: images can be pulled by anyone, so the lists stay in the environment. They sit in deploy/live-settings.json in the image, so changing
  * one is a reviewed image update, not a form. Secrets are never here: a name that is not on this list is refused, and so is a
  * value that looks like a key. The file is the whole truth for these names: every one must be in it (the Discord pair, the
  * machine's size and the contact may be empty, meaning off), and the environment's old copies are dropped, so deleting a line can never bring an old value back.
@@ -49,6 +49,7 @@ export function liveSettingsProblem(settings) {
   // Empty: no picture is taken where the service has no memory limit of its own to read.
   if (env.ARCHIE_MACHINE_MB !== '' && !validMachineSize(env.ARCHIE_MACHINE_MB)) return 'ARCHIE_MACHINE_MB';
   if (relayProblem(env)) return 'ARCHIE_RELAY';
+  if (!['on', 'off'].includes(env.ARCHIE_SIGN_IN)) return 'ARCHIE_SIGN_IN';
   // Empty: weather, Wikipedia and films aren't offered.
   if (env.ARCHIE_CONTACT !== '' && !validContact(env.ARCHIE_CONTACT)) return 'ARCHIE_CONTACT';
   return null;
