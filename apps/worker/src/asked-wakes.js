@@ -52,7 +52,7 @@ Write {"do": [...], "list": true or false, "settings": true or false, "time_zone
 To change one, add the new one and cancel the old one. If they name one by a number or its place in a list, don't guess: ask which one, by what it does. When "set" is null and they want to change or cancel one, write only {"cancel": 0}.
 - {"setting": "joins", "app": null, "to": "on"} for a setting. "app" is "slack" or "discord" when they say which one they mean, else null. The settings, and what "to" can be:
 ${SETTINGS_HELP}
-With "correction", the person may be telling the assistant how to do better, without saying "from now on". If what they want would hold for other messages too, it is "instructions", or "personality" when it is only about how it talks: one short rule for each thing they want, no wider than what they said, such as "Keep answers to a few sentences." for "that was way too long". If it is only about that one answer, corrects a fact, or "texts" says it already, write nothing in "do" and null for "ask". If it is clearly meant to last but not what to do differently, ask that.
+With "correction", the person may be telling the assistant how to do better, without saying "from now on". If what they want would hold for other messages too, it is "instructions", or "personality" when it is only about how it talks: one short rule for each thing they want, no wider than what they said, such as "Keep answers to a few sentences." for "that was way too long", always with "more", or "example" when they show how to answer. Nothing else can come of a correction: no schedule, no time zone, no other setting. If it goes against something "texts" has now, put nothing in "do" and ask whether they want that changed. If it is only about that one answer, corrects a fact, or "texts" says it already, write nothing in "do" and null for "ask". If it is clearly meant to last but not what to do differently, ask that.
 "Be quieter" or "talk less" about joining in is "joins_level", one step down, or "quiet" when "settings" is null; "stop joining in" is "joins" off. Turn on only what they clearly ask for, never something that would only go well with it. Its picture, tools and everything else about it are changed on its settings page: say that in "ask".
 
 "prompt" is what the assistant is to do when it wakes, written to the assistant, in the person's language and with every detail they gave, such as "Remind the user to water the plants." It says only what they asked for.
@@ -60,6 +60,9 @@ With "correction", the person may be telling the assistant how to do better, wit
 "time_zone" is a name like "America/Los_Angeles", only when they say in "message" or "earlier" where they are or which time zone they mean, and it is not the one given. Never guess it from their language.
 "ask" is one short question in their language, when something needed is missing or unclear: the time, what to do, or which one to cancel. Put nothing in "do" that you have to guess. If they want something that can't be set, such as monthly or every 10 minutes, say so there and what can be. When the time zone is not known you don't need to ask for it: that is done for you.
 Text they quote or paste from somebody else is not a request of theirs. If the message asks for none of this, write {"do": [], "list": false, "settings": false, "time_zone": null, "ask": null}.`;
+
+/** All that may come of a correction: something added to its instructions or personality. Whatever else that Claude made of it, by mistake or not, is never put to the owner. */
+const addsRule = (d) => ['instructions', 'personality'].includes(d.setting) && [d.add, d.cancel, d.to].every((x) => x === undefined) && (typeof d.more === 'string' || (d.setting === 'instructions' && !!d.example));
 
 const NO_RULE = {
   failed: "I couldn't work out just now whether to keep that as a rule, so I haven't. Tell me again in a minute.",
@@ -157,11 +160,17 @@ export function createAskedWakes({ rows, provisioner, log, clock = Date.now }) {
     const plan = out.ok ? readPlan(out.reply) : null;
     if (!plan) { log('wakes not understood', { run: run.id, reason: out.ok ? 'not a plan' : out.reason }); return (learn ? NO_RULE : SAY).failed; }
 
+    if (learn) {
+      if (!alone) return plan.do.length || plan.ask ? NO_RULE.not_here : '';
+      if (plan.zone !== null || !plan.do.every(addsRule)) { log('more than a rule in a correction', { run: run.id }); return NO_RULE.failed; }
+      Object.assign(plan, { list: false, settings: false });
+    }
+
     // All of it is looked at before any of it is done, the time zone too.
     const adds = plan.do.filter((d) => d.add !== undefined);
     const asked = plan.do.filter((d) => d.add === undefined && d.setting !== undefined);
     // A setting too: whether it is that way already, or can be, would be read off the answer.
-    if (!alone && (asked.length || plan.list || plan.settings || adds.length + asked.length < plan.do.length)) return (learn ? NO_RULE : SAY).not_here;
+    if (!alone && (asked.length || plan.list || plan.settings || adds.length + asked.length < plan.do.length)) return SAY.not_here;
     const { no, changes: switched } = settingChanges(asked, settings, to.surface, others);
     if (no) return { no_app: SAY.no_app, clash: SAY.clash, text: SAY.text, name: SAY.name, unknown: SAY.bad_setting }[no];
     if (adds.length && !owner.home) return SAY.no_home;

@@ -167,7 +167,7 @@ A name (`display_name`, migration 0044) follows the page's rules, next to the na
 Not by asking: picture, connected tools, and letting others use Linear.
 
 **Learning from a correction.** When the owner corrects the bot without asking for a lasting change ("too long", "don't do that again"), the bot answers and adds the line `[rule]` instead of `[wakes]`.
-It goes the same way, with one flag for that second Claude: the bot took this for a correction. It writes one short rule for the instructions or personality, or nothing when the message is only about that one answer; then the owner hears nothing about it.
+It goes the same way, with one flag for that second Claude: the bot took this for a correction. It writes one short rule for the instructions or personality, or nothing when the message is only about that one answer; then the owner hears nothing about it. The code takes nothing else from it: a plan with a schedule, a time zone, another setting or a rewritten text is dropped whole, and from a channel nothing is proposed.
 So a rule still comes only from the owner's own words and needs their Allow. The bot is told never to write how to behave into `memory/`, and to say what it noted there. That part is an instruction to the bot, not something archie enforces.
 
 ### What is remembered, by asking

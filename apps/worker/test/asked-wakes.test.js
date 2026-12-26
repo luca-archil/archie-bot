@@ -536,6 +536,30 @@ test('"that was way too long": the owner is asked whether to keep that as a rule
   assert.equal(await job(), 'Watch the news.');
 });
 
+test('a correction can only add a rule, and only in a direct message, whatever that Claude makes of it; asked for outright, the same is offered', async () => {
+  const w = await world({ zone: 'Europe/Amsterdam' });
+  const plan = (o) => ({ do: [], list: false, settings: false, time_zone: null, ask: null, ...o });
+  const more = { setting: 'instructions', app: null, more: 'Keep answers short.' };
+  const channel = { ...DM, channelId: 'C1', private: false };
+  const proposed = async () => (await w.waiting()).length;
+  const outright = [
+    plan({ do: [{ add: 'schedule', when: 'daily 09:00', prompt: 'x' }] }),
+    plan({ time_zone: 'Asia/Tokyo' }),
+    plan({ do: [{ setting: 'read_channels', app: null, to: 'on' }] }),
+    plan({ do: [{ setting: 'instructions', app: null, to: 'Only this.' }] }),
+    plan({ do: [{ setting: 'name', app: null, to: 'Rex' }] }),
+  ];
+  for (const p of [...outright, plan({ do: [{ cancel: 1 }] }), plan({ do: [more, outright[0].do[0]] }), plan({ do: [more], time_zone: 'Asia/Tokyo' }), plan({ do: [{ ...more, to: 'Only this.' }] })]) {
+    assert.match(await w.say('too long', p, { learn: true }), /whether to keep that as a rule, so I haven't/, JSON.stringify(p));
+    assert.equal(await w.say('too long', p, { learn: true, to: channel }), p.do.length ? 'If I should keep to that from now on, tell me in a direct message. Nothing has changed.' : '', JSON.stringify(p));
+  }
+  assert.equal(await w.say('hm', plan({ list: true, settings: true }), { learn: true }), '', 'it lists nothing nobody asked for');
+  assert.equal(await w.say('hm', plan({}), { learn: true, to: channel }), '');
+  assert.equal(await proposed(), 0);
+  for (const p of outright) assert.match(await w.say('do this', p), ASKED, JSON.stringify(p));
+  assert.equal(await proposed(), outright.length);
+});
+
 test('a correction without a rule in it: nothing is said about it, and what could not be done is said in its own words', async () => {
   const w = await world();
   const learn = { learn: true };
