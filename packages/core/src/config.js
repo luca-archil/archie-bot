@@ -44,6 +44,8 @@ export function loadConfig(env = process.env) {
     // Whether saved facts are written to people's profile disks, and suggestion cards sent. Off unless 'on': the write
     // still trusts the machine's clock (pre-live row 17), so it stays off until that check lands.
     profileWrites: onOff('ARCHIE_PROFILE_WRITES', str('ARCHIE_PROFILE_WRITES')),
+    // Whether the owner can sign in on the web page with Slack or Discord without a link, and stays signed in. Everyone else needs a link either way.
+    ownerSignIn: onOff('ARCHIE_SIGN_IN', str('ARCHIE_SIGN_IN')),
     runtime: { model: str('ARCHIE_MODEL') ?? 'claude-opus-5-5', effort: effort(str('ARCHIE_EFFORT')) },
   };
   const { archil } = config;

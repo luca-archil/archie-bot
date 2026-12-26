@@ -15,6 +15,7 @@ const url = await createConnectLink(db, { origin, surface: 'slack', workspaceId,
 | File | What |
 |---|---|
 | `src/access.js` | connect links, OAuth states, sessions (only hashes are stored) |
+| `src/owner.js` | the owner's sign-in without a link, off unless `ARCHIE_SIGN_IN` is `on` |
 | `src/oauth.js` | asks Slack or Discord who is at the browser; the token is dropped right after |
 | `src/onboarding.js` | the steps, one at a time per user; the hard gate; what is stored about Claude |
 | `src/vault.js` | users' own API keys, sealed in a file |

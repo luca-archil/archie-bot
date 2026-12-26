@@ -30,6 +30,10 @@ Discord). Never forward a link or paste it in a public channel.
 A second chat account (for example your Discord account) joins the same archie when you open a connect link made
 for it in a browser that is signed in already. The page names the account and asks you to confirm.
 
+**If you run this archie yourself**, you can also open its web page without a link, once your operator settings switch that on: press **Sign in with Slack**
+or **Sign in with Discord**. You need to have used a link once before. You stay signed in on that device for 30 days, so use only your own devices. If you
+lose one, sign in on another and press **Sign out everywhere** at the bottom of the page. Deleting your account, or adding another chat account to it, needs a sign-in from the last two hours.
+
 **On your phone's home screen.** Open archie's web page. On an iPhone, in Safari, choose Share and then **Add to Home Screen**, with **Open as Web App** on if it is shown. On Android, in Chrome, open the menu
 and choose **Add to home screen** or **Install app**. archie then opens from its own icon, without the browser's bars. On an iPhone,
 sign in first and add it then: a recent iPhone takes that sign-in along. After that the two are apart, so a link that you open in Safari later doesn't sign you in
