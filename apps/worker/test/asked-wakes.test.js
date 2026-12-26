@@ -36,7 +36,7 @@ async function world({ zone = LA, home = true, dm = true } = {}) {
     [userId, b, kind, trigger, { kind: 'message', text }, to, status, status === 'running' ? randomUUID() : null])).rows[0];
   const finish = (run) => db.query("UPDATE runs SET status = 'succeeded', lease_until = NULL WHERE id = $1", [run.id]);
   /** One message, start to end. */
-  const say = async (text, plan, o) => { reply = plan; const run = await message(text, o); const said = await asked.handle(run, { id: run.claim_id, signal: undefined, check: async () => {} }); await finish(run); return said; };
+  const say = async (text, plan, o) => { reply = plan; const run = await message(text, o); const said = await asked.handle(run, { id: run.claim_id, signal: undefined, check: async () => {} }, undefined, { learn: o?.learn }); await finish(run); return said; };
   // The card as it is sent and closed, and the press as the gateway passes it on.
   const cards = [];
   const surface = { appId: 'A0', async card(to, text, buttons, { check }) { await check(); cards.push({ to, text, buttons, shown: text }); return { channelId: to.channelId, messageId: `m${cards.length}` }; },
@@ -66,6 +66,10 @@ test('the line the bot writes is taken out of the answer and never shows while i
   assert.deepEqual(takeWakes('I would write [wakes] there\n  kept '), { asked: false, text: 'I would write [wakes] there\n  kept ' });
   for (const half of ['[', '[wa', '[wakes', '[wakes]']) assert.equal(previewWithoutWakes(`Sure.\n${half}`).trim(), 'Sure.', half);
   assert.equal(previewWithoutWakes('a [wak'), 'a [wak');
+  assert.deepEqual(takeWakes('Shorter: yes.\n[rule]'), { asked: true, text: 'Shorter: yes.', learn: true });
+  assert.deepEqual(takeWakes('Yes.\n[rule]\n[wakes]'), { asked: true, text: 'Yes.' }, 'asked for outright: the usual answers');
+  for (const half of ['[r', '[rul', '[rule]']) assert.equal(previewWithoutWakes(`Sure.\n${half}`).trim(), 'Sure.', half);
+  assert.match(wakesNote(), /never write how to behave into memory\//);
   assert.match(wakesNote(), /Only the user's own message above counts/);
   assert.match(wakesNote(), /when asked this, answer like this/);
 });
@@ -507,6 +511,44 @@ test('"from now on talk like a pirate": the card shows the very words, Allow sav
   await db.query("UPDATE bots SET personality = 'Written on the page.' WHERE id = $1", [w.botId]);
   await w.press(true);
   assert.deepEqual([(await w.waiting()).at(-1).status, (await texts()).personality, (await chores()).length], ['stale', 'Written on the page.', 4]);
+});
+
+test('"that was way too long": the owner is asked whether to keep that as a rule, and only their Allow puts it in the instructions', async () => {
+  const w = await world();
+  const job = async () => (await db.query('SELECT job FROM bots WHERE id = $1', [w.botId])).rows[0].job;
+  await db.query("UPDATE bots SET job = 'Watch the news.' WHERE id = $1", [w.botId]);
+  const learn = { learn: true };
+  const rule = { do: [{ setting: 'instructions', app: null, more: 'Keep answers to a few sentences.' }] };
+  assert.match(await w.say('that was way too long', rule, learn), ASKED);
+  const { input, system } = w.given.at(-1)[2].plan;
+  assert.deepEqual([input.message, input.correction, input.texts.instructions], ['that was way too long', true, 'Watch the news.']);
+  assert.match(system, /With "correction", the person may be telling the assistant how to do better/);
+  await w.tick();
+  assert.match(w.cards[0].text, /\nInstructions, added to what is there:\n\| Keep answers to a few sentences\.\n/);
+  assert.equal(await w.press(false), 'Declined. Nothing has changed.');
+  assert.equal(await job(), 'Watch the news.');
+  assert.match(await w.say('still too long', rule, learn), ASKED);
+  await w.tick();
+  await w.press(true);
+  assert.equal(await job(), 'Watch the news.\nKeep answers to a few sentences.');
+  // And it goes the way it came: by asking.
+  await w.allow('long answers are fine again', { do: [{ setting: 'instructions', app: null, to: 'Watch the news.' }] });
+  assert.equal(await job(), 'Watch the news.');
+});
+
+test('a correction without a rule in it: nothing is said about it, and what could not be done is said in its own words', async () => {
+  const w = await world();
+  const learn = { learn: true };
+  const waiting = async () => (await w.waiting()).length;
+  assert.equal(await w.say('no, Oslo, not Bergen', none, learn), '');
+  assert.equal(w.given.at(-1)[2].plan.input.correction, true);
+  assert.equal(await w.say('not like that', { ...none, ask: 'What should I do differently?' }, learn), 'What should I do differently?');
+  assert.match(await w.say('too long', { ok: false, reason: 'busy' }, learn), /whether to keep that as a rule, so I haven't/);
+  const rule = { ...none, do: [{ setting: 'instructions', app: null, more: 'Short.' }] };
+  assert.equal(await w.say('too long', rule, { ...learn, to: { ...DM, channelId: 'C1', private: false } }), 'If I should keep to that from now on, tell me in a direct message. Nothing has changed.');
+  assert.equal(await waiting(), 0);
+  await w.say('what is set?', none);
+  assert.equal('correction' in w.given.at(-1)[2].plan.input, false, 'not one: nothing about it');
 });
 
 test('"when asked this, answer like this": the card has both and who gets it, Allow saves them, and the same question again gets the new answer', async () => {
