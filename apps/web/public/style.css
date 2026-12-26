@@ -194,6 +194,7 @@ form .row, #key-form button { margin-top: 24px; }
 #everyday-list h4 { font-size: 18px; margin: 0 0 4px; }
 #everyday-list p { margin: 0; }
 #everyday-list button { flex: none; }
+@media (max-width: 480px) { #everyday-list li { flex-direction: column; align-items: flex-start; gap: 8px; } }
 
 @media (max-width: 900px) {
   header { flex-wrap: wrap; padding: 16px 22px 0; }
