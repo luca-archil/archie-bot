@@ -149,7 +149,7 @@ test('CHECK lists in the schema match the constants in @archie/core', async () =
     assert.ok(m, `no CHECK list for ${column}`);
     return m[1].split(',').map((s) => s.trim().replace(/^'|'$/g, ''));
   };
-  const places = await readFile(path.join(MIGRATIONS_DIR, '0053_more_places.up.sql'), 'utf8');
+  const places = await readFile(path.join(MIGRATIONS_DIR, '0053_page_chat.up.sql'), 'utf8');
   const lists = [...places.matchAll(/surface IN \(([^)]*)\)/g)].map((m) => m[1].replaceAll("'", '').split(', '));
   assert.deepEqual(lists, [[...SURFACES], [...SURFACES]], 'identities and threads');
   assert.deepEqual(checkList('surface'), [...SIGN_IN_SURFACES], 'as it began, and as connect_links still is');
@@ -160,7 +160,7 @@ test('CHECK lists in the schema match the constants in @archie/core', async () =
   assert.match(sql, new RegExp(`kind IN \\(${USAGE_KINDS.map((s) => `'${s}'`).join(', ')}\\)`));
 });
 
-test('0053: undone, it takes what was said on the two other services and leaves the rest', async () => {
+test('0053: undone, it takes what was said on archie\'s own page and leaves the rest', async () => {
   const db = await openTestDb();
   try {
     await migrateUp(db);
@@ -169,15 +169,15 @@ test('0053: undone, it takes what was said on the two other services and leaves 
     const account = (surface, who, at = '') => db.query('INSERT INTO identities (user_id, surface, workspace_id, external_user_id) VALUES ($1, $2, $3, $4)', [user.id, surface, at, who]);
     for (const [surface, who, at] of [['web', 'U1'], ['web', user.id, 'T1'], ['imessage', '1']]) await assert.rejects(account(surface, who, at), { code: '23514' }, surface);
     await assert.rejects(db.query("INSERT INTO connect_links (token_hash, surface, external_user_id, expires_at) VALUES ('h', 'web', $1, now())", [user.id]), { code: '23514' });
-    for (const [surface, who, at] of [['slack', 'U1', 'T1'], ['telegram', '77'], ['web', user.id]]) {
+    for (const [surface, who, at] of [['slack', 'U1', 'T1'], ['web', user.id]]) {
       await account(surface, who, at);
       await db.query("INSERT INTO threads (surface, workspace_id, channel_id, thread_id, user_id, bot_id) VALUES ($1, '', 'c', 't', $2, $3)", [surface, user.id, bot.id]);
     }
     await migrateDown(db, { steps: (await listMigrations()).filter((m) => m.version >= '0053').length });
     for (const table of ['identities', 'threads']) assert.deepEqual((await db.query(`SELECT surface FROM ${table}`)).rows, [{ surface: 'slack' }], table);
-    await assert.rejects(account('telegram', '77'), { code: '23514' });
+    await assert.rejects(account('web', user.id), { code: '23514' });
     await migrateUp(db);
-    await account('telegram', '77');
+    await account('web', user.id);
   } finally { await db.close(); }
 });
 

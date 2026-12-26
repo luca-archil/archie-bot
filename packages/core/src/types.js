@@ -3,9 +3,9 @@
 // so code and schema can be checked against each other (see packages/db/test).
 
 /** Chat surfaces. New surfaces are adapters behind the Surface interface. */
-export const SURFACES = Object.freeze(['slack', 'discord', 'telegram', 'web']);
+export const SURFACES = Object.freeze(['slack', 'discord', 'web']);
 
-/** Those a person can sign in to archie's page with, so also those a sign-in link can be for. On the others only the owner is let in, by an account linked to theirs (people_may). */
+/** Those a person can sign in to archie's page with, so also those a sign-in link can be for. On archie's own page ('web') only the owner is let in (people_may). */
 export const SIGN_IN_SURFACES = Object.freeze(['slack', 'discord']);
 
 /** What can wake a bot. */
@@ -34,7 +34,7 @@ export const USAGE_KINDS = Object.freeze(['model_tokens', 'sandbox_seconds', 'ex
  * @typedef {object} Identity
  * @property {string} id
  * @property {string} userId
- * @property {'slack'|'discord'|'telegram'|'web'} surface
+ * @property {'slack'|'discord'|'web'} surface
  * @property {string} workspaceId   Slack team id / Discord guild id ('' for DMs outside a workspace)
  * @property {string} externalUserId
  */

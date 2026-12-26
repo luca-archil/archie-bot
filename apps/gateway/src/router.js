@@ -32,7 +32,7 @@ const invitedOnly = (m) => (linksHere(m) ? `archie is only for people who were i
 const NOT_OPEN = "Connecting your own tools isn't open yet.";
 const STALE = 'I can\'t use that form any more. Open it again.';
 
-/** A sign-in link is for an account on Slack or Discord. Anywhere else (only the owner is there) archie says where its page is. */
+/** A sign-in link is for an account on Slack or Discord. On archie's own page, where only the owner is, there is none to send. */
 const linksHere = (m) => SIGN_IN_SURFACES.includes(m.surface);
 
 /** The place a conversation is kept under: an own app's is its own, and each generation of it, so none shares a Claude session with the shared app or an older one. */
