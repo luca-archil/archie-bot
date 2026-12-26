@@ -1,4 +1,4 @@
-import { botNamesLock, dbError, defaultPictureId, GUEST_TOOL_HOSTS, GUEST_TOOLS, REMINDER_STANDS, TALK_SHOWN, USE_LIMITS } from '@archie/db';
+import { botNamesLock, CHECK_INS, dbError, defaultPictureId, GUEST_TOOL_HOSTS, GUEST_TOOLS, REMINDER_STANDS, TALK_SHOWN, USE_LIMITS } from '@archie/db';
 // What a signed-in person can do here: get their machine, sign it in to Claude (or add an API key), check that it
 // works, and make a first bot. One step at a time per user.
 //
@@ -6,6 +6,7 @@ import { botNamesLock, dbError, defaultPictureId, GUEST_TOOL_HOSTS, GUEST_TOOLS,
 // gate. Otherwise signIn, check and setKey are refused. The provisioner checks the user's own sandbox again.
 
 import { MachineLimitError, forgetting } from '@archie/provision';
+import { zoneOf } from '@archie/triggers';
 import { VaultWriteUncertain } from './vault.js';
 import { randomBytes } from 'node:crypto';
 import { personaProblem, personaValue, renderAgents, PERSONA_FIELDS } from '@archie/core';
@@ -166,8 +167,8 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, relay
     async state(userId) {
       const doing = busy.get(userId) ?? null; // before the rows: work that ends while they are read still counts, so the page looks again
       const u = await userRow(userId);
-      const { rows: botRows } = await db.query(`SELECT id, name, job, job AS instructions, display_name AS "displayName", icon, personality, greeting, avatar_id IS NOT NULL AS avatar, avatar_id AS "avatarId", (SELECT json_build_object('id', a.bot_id, 'version', a.version, 'name', a.app_name, 'status', a.status, 'public', a.is_public, 'note', a.sync_note, 'sync', a.sync_profile, 'permissions', json_build_object('guests', a.guests, 'joins', a.joins), 'levels', json_build_object('guests', a.guests_level, 'joins', a.joins_level)) FROM bot_discord_apps a WHERE a.bot_id = bots.id AND a.status <> 'disabled') AS "discordApp", (SELECT json_build_object('id', s.bot_id, 'version', s.version, 'name', s.app_name, 'status', s.status, 'permissions', json_build_object('channels', s.channels, 'guests', s.guests, 'joins', s.joins), 'levels', json_build_object('guests', s.guests_level, 'joins', s.joins_level)) FROM bot_slack_apps s WHERE s.bot_id = bots.id AND s.status <> 'disabled') AS "slackApp", guest_tools AS "guestTools", read_channels AS "readChannels", guest_reminders AS "guestReminders", ${CONNECTED('$2')} AS "guestTools_can", ready_at IS NOT NULL AS ready FROM bots WHERE user_id = $1 AND deleted_at IS NULL ORDER BY created_at, id`, [userId, relay ? JSON.stringify(GUEST_TOOL_HOSTS) : '{}']);
-      const rows = botRows.map(({ discordApp, slackApp, guestTools_can: can, avatarId, ...b }) => ({ ...b, ...(avatarId && { avatarId }), ...(can.length && { guestToolsConnected: can }), ...(discordApp && { discordApp }), ...(slackApp && { slackApp }) })); // only a bot with its own app has the key
+      const { rows: botRows } = await db.query(`SELECT id, name, job, job AS instructions, display_name AS "displayName", icon, personality, greeting, avatar_id IS NOT NULL AS avatar, avatar_id AS "avatarId", (SELECT json_build_object('id', a.bot_id, 'version', a.version, 'name', a.app_name, 'status', a.status, 'public', a.is_public, 'note', a.sync_note, 'sync', a.sync_profile, 'permissions', json_build_object('guests', a.guests, 'joins', a.joins), 'levels', json_build_object('guests', a.guests_level, 'joins', a.joins_level)) FROM bot_discord_apps a WHERE a.bot_id = bots.id AND a.status <> 'disabled') AS "discordApp", (SELECT json_build_object('id', s.bot_id, 'version', s.version, 'name', s.app_name, 'status', s.status, 'permissions', json_build_object('channels', s.channels, 'guests', s.guests, 'joins', s.joins), 'levels', json_build_object('guests', s.guests_level, 'joins', s.joins_level)) FROM bot_slack_apps s WHERE s.bot_id = bots.id AND s.status <> 'disabled') AS "slackApp", guest_tools AS "guestTools", read_channels AS "readChannels", guest_reminders AS "guestReminders", (SELECT json_build_object('on', c.enabled, 'perDay', c.per_day, 'from', c.quiet_from, 'to', c.quiet_to, 'zone', coalesce((SELECT time_zone FROM users WHERE id = $1), c.time_zone)) FROM bot_check_ins c WHERE c.bot_id = bots.id) AS "checkIns", ${CONNECTED('$2')} AS "guestTools_can", ready_at IS NOT NULL AS ready FROM bots WHERE user_id = $1 AND deleted_at IS NULL ORDER BY created_at, id`, [userId, relay ? JSON.stringify(GUEST_TOOL_HOSTS) : '{}']);
+      const rows = botRows.map(({ discordApp, slackApp, guestTools_can: can, avatarId, checkIns, ...b }) => ({ ...b, ...(checkIns && { checkIns }), ...(avatarId && { avatarId }), ...(can.length && { guestToolsConnected: can }), ...(discordApp && { discordApp }), ...(slackApp && { slackApp }) })); // only a bot with its own app has the key
       const { rows: chats } = await db.query('SELECT surface, workspace_id AS "workspaceId", external_user_id AS "id" FROM identities WHERE user_id = $1 ORDER BY created_at, identities.id', [userId]);
       return {
         name: u.display_name,
@@ -381,6 +382,27 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, relay
       if (typeof botId !== 'string') throw new Refused('no_such_bot');
       await db.transaction(async (tx) => {
         const { rowCount } = await tx.query('UPDATE bots SET read_channels = $3 WHERE id::text = $1 AND user_id = $2 AND deleted_at IS NULL AND ready_at IS NOT NULL', [botId, userId, on === true]);
+        if (!rowCount) throw new Refused('no_such_bot');
+        await claim?.(tx);
+      });
+    },
+
+    /**
+     * May a bot write to its owner by itself when it has something for them (apps/worker/src/check-ins.js), how many full answers a day may that take, and from
+     * which hour to which not at all? zone: the browser's, for an owner who hasn't told archie theirs. A look that is going on ends. By its id, like guestTool.
+     * Throws Refused: no_such_bot, bad_field.
+     */
+    async checkIns(userId, botId, { on, perDay, from, to, zone: name } = {}, { claim } = {}) {
+      if (typeof botId !== 'string') throw new Refused('no_such_bot');
+      const within = (n, least, most) => Number.isInteger(n) && n >= least && n <= most;
+      const zone = zoneOf(name);
+      if (typeof on !== 'boolean' || !within(perDay, 1, CHECK_INS.perDay) || !within(from, 0, 23) || !within(to, 0, 23) || from === to || !zone) throw new Refused('bad_field');
+      await db.transaction(async (tx) => {
+        const { rowCount } = await tx.query(`INSERT INTO bot_check_ins AS c (user_id, bot_id, enabled, per_day, quiet_from, quiet_to, time_zone)
+            SELECT user_id, id, $3, $4, $5, $6, $7 FROM bots WHERE id::text = $1 AND user_id = $2 AND deleted_at IS NULL AND ready_at IS NOT NULL
+          ON CONFLICT (bot_id) DO UPDATE SET enabled = excluded.enabled, per_day = excluded.per_day, quiet_from = excluded.quiet_from, quiet_to = excluded.quiet_to,
+            time_zone = excluded.time_zone, next_at = CASE WHEN c.enabled THEN c.next_at ELSE now() END, status = 'waiting', claim_id = NULL, lease_until = NULL`,
+        [botId, userId, on, perDay, from, to, zone]);
         if (!rowCount) throw new Refused('no_such_bot');
         await claim?.(tx);
       });

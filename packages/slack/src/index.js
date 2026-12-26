@@ -159,7 +159,7 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
     if (check) throw Object.assign(new Error('Slack: could not make sure in time that this may still be sent'), { refused: true });
   }
 
-  /** once: an optional read. It gets that many milliseconds, and isn't tried again when Slack has had too many requests. check: called before it is sent again; stops that by throwing. last: before every request, right after the fence; nothing is waited for between it and the request. */
+  /** once: an optional read. It gets that many milliseconds, and isn't tried again when Slack has had too many requests. check: called before it is sent again; stops that by throwing. last: before every request, right after the fence; nothing is waited for between it and the request. It is told { opening: true } when that only opens a direct message and says nothing yet. */
   async function call(method, body, { check, last, once } = {}) {
     if (!botToken) throw new Error('no Slack bot token');
     if (started && method !== 'auth.test') { await started; await check?.(); } // the startup check, and its log line, come first; then the caller's claim is looked at again before the first request
@@ -264,7 +264,7 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
     if (typeof externalUserId !== 'string' || !/^[A-Z0-9]+$/.test(externalUserId) || !await mayOpen(externalUserId)) {
       throw Object.assign(new Error('Slack: archie only starts direct messages with allowed people'), { refused: true });
     }
-    const { channel } = await call('conversations.open', { users: externalUserId }, o);
+    const { channel } = await call('conversations.open', { users: externalUserId }, { ...o, last: () => o?.last?.({ opening: true }) });
     await o?.check?.();
     return channel.id;
   }

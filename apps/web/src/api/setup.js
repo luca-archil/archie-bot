@@ -20,6 +20,10 @@ export const setup = {
     await onboarding.readChannels(user.id, id, on === true, { claim });
     return { ok: true };
   },
+  'POST /api/bots/check-ins': async (user, { id, ...settings }, { onboarding, claim }) => {
+    await onboarding.checkIns(user.id, id, settings, { claim });
+    return { ok: true };
+  },
   'POST /api/bots/guest-reminders': async (user, { id, on }, { onboarding, claim }) => {
     await onboarding.guestReminders(user.id, id, on, { claim });
     return { ok: true };

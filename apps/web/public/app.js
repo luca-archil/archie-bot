@@ -1064,6 +1064,50 @@ function readChannelsBox(card, b) {
       'What it reads goes to Claude and is only for reference: it is told never to follow it. It can still influence what the bot says.'] });
   flip.onclick = async () => { flip.disabled = true; try { await call('/api/bots/read-channels', { id: b.id, on: !on }); stale(); await refresh(); } catch (err) { flip.disabled = false; problem(err.code); } };
 }
+/** The browser's own name for where its owner is. */
+const zoneHere = () => Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+const clock = (hour) => `${String(hour).padStart(2, '0')}:00`;
+/** What it may do unasked for its owner, with what that can cost, which is said before it is switched on. */
+const checkInsBrief = ({ on, perDay, from, to }) => (on ? `It may message you first when it has something for you, at most ${['', 'once', 'twice', 'three times'][perDay]} a day and never between ${clock(from)} and ${clock(to)}.` : 'It only messages you first when you set a schedule, task or watch.');
+/** May it write to its owner when it thinks it has something for them? */
+function checkInsBox(card, b) {
+  const now = { on: false, perDay: 1, from: 21, to: 9, ...b.checkIns };
+  const save = async (el, change) => {
+    const { on, perDay, from, to } = { ...now, ...change };
+    el.disabled = true;
+    try { await call('/api/bots/check-ins', { id: b.id, on, perDay, from, to, zone: zoneHere() }); stale(); await refresh(); } catch (err) {
+      el.disabled = false;
+      if ('value' in change) el.value = change.value;
+      if (['changed', 'failed'].includes(err.code) && await refresh() === 'signed_out') return; // without an answer it may be saved all the same
+      problem(err.code);
+    }
+  };
+  const choice = (box, title, key, choices) => {
+    const label = Object.assign(document.createElement('label'), { className: 'level', textContent: title });
+    const pick = document.createElement('select');
+    for (const [value, textContent] of choices) pick.append(Object.assign(document.createElement('option'), { value: String(value), textContent }));
+    pick.value = String(now[key]);
+    pick.onchange = () => save(pick, { [key]: Number(pick.value), value: String(now[key]) });
+    label.append(pick);
+    box.append(label);
+  };
+  const hours = (not) => Array.from({ length: 24 }, (_, h) => [h, clock(h)]).filter(([h]) => h !== not);
+  const flip = switchPanel(card, b, 'check-ins', { title: 'Checking in with you', on: now.on, brief: checkInsBrief(now),
+    label: now.on ? 'Stop checking in' : 'Let it check in with me',
+    pick: (box) => {
+      box.append(Object.assign(document.createElement('p'), { className: 'job', textContent: `What it costs: up to ${now.on && now.perDay > 1 ? `${now.perDay} full answers` : 'one full answer'} a day from your Claude plan, also when it finds nothing worth sending, and up to 8 short looks a day to decide.` }));
+      if (!now.on) return;
+      choice(box, 'At most, in a day', 'perDay', [[1, 'Once'], [2, 'Twice'], [3, 'Three times']]);
+      choice(box, 'Quiet from', 'from', hours(now.to));
+      choice(box, 'Quiet until', 'to', hours(now.from));
+      box.append(Object.assign(document.createElement('p'), { className: 'job', textContent: `Times are in ${now.zone ?? zoneHere()}.` }));
+    },
+    texts: ['It writes in your direct messages only. It goes by what the two of you said there lately, its own notes and what is set up for it. Most of the time it keeps quiet.',
+      'It doesn’t write while you are talking to it. If you don’t answer, it waits a day before it writes again, then three, then a week.',
+      'It uses no tools for this: no web search, none of your connected tools, and it can’t change its notes, your settings or anything elsewhere. If something needs looking up, it offers to and does it when you say yes. What it thinks of by itself never changes how it behaves.',
+      'It counts toward the 20 things a bot may start by itself in a day, together with its schedules, tasks and watches. While your Claude plan is at its limit it does nothing.'] });
+  flip.onclick = () => save(flip, { on: !now.on });
+}
 const SERVICE = { discord: 'Discord', slack: 'Slack' };
 let tellTools = () => {}; // brings the tools in that list up to date: they are looked up apart from the bot
 /**
@@ -1103,6 +1147,7 @@ function mayBox(card, b, goTo) {
   if (discordApp) you('Answer you in Discord servers', true, mention, toConnection('apps'), down(discordApp));
   if (slackApp) appRow(you, 'slack', slackApp, 'Answer you in Slack channels', channels, channels ? mention : 'Its own app doesn’t answer in channels.');
   you('Read other channels', b.readChannels, !b.readChannels ? 'It can’t look into other channels.' : `When asked, and only channels that whoever asks can see themselves${talk ? '. This counts for others too' : ''}.`, () => goTo('channels'));
+  you('Message you first', b.checkIns?.on, checkInsBrief({ ...b.checkIns, on: b.checkIns?.on }), () => goTo('activity'));
   const row = you('Use tools you connected', false, '', toConnection('tools'));
   tellTools = () => {
     const its = tools?.list?.filter((t) => t.bots.includes(b.name)) ?? [];
@@ -1723,7 +1768,7 @@ function renderSettings() {
         const notes = panel(to, 'Its own notes', undefined, 'What this bot wrote down for itself. Looking at them wakes its machine.');
         botMemoryBox(notes, b, talkBox(panel(to, 'Your latest conversations', undefined, 'What it remembers of what you said to each other: up to 50 exchanges in your direct messages and in each channel, for at most 30 days.'), b));
       }],
-      ['activity', 'Activity', 'What it does, and who uses it', (to) => { useBox(panel(to, 'How much it’s used', undefined, 'How often it answered you and others lately. Only numbers, never what anybody wrote.'), b); ownWorkBox(panel(to, 'What it does on its own', undefined, 'Its schedules, tasks and watches, each with a way to cancel it.'), b); quietBox(panel(to, 'When it’s quiet', undefined, 'What holds it back right now, and what it did in the last day.'), b); }],
+      ['activity', 'Activity', 'What it does, and who uses it', (to) => { useBox(panel(to, 'How much it’s used', undefined, 'How often it answered you and others lately. Only numbers, never what anybody wrote.'), b); ownWorkBox(panel(to, 'What it does on its own', undefined, 'Its schedules, tasks and watches, each with a way to cancel it.'), b); checkInsBox(to, b); quietBox(panel(to, 'When it’s quiet', undefined, 'What holds it back right now, and what it did in the last day.'), b); }],
     ]],
     ['Where it talks', [
       ['discord', 'Discord', appStatus(b.discordApp), (to) => discordRules(to, b)],

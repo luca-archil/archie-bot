@@ -24,7 +24,7 @@ const pause = (ms) => new Promise((r) => { setTimeout(r, ms); });
 /** For rows whose order matters: PGlite's clock only counts milliseconds, and the queue goes by it. Postgres has microseconds. */
 const inserted = async (sql, params) => { await pause(2); return (await one(sql, params)).id; };
 
-async function start(t, { leaseMs = 2000, steps = [], allowed = () => true, result = {}, run, home, sending, create, roomMs = 10, tools } = {}) {
+async function start(t, { leaseMs = 2000, steps = [], allowed = () => true, result = {}, run, home, sending, create, roomMs = 10, tools, guestReply } = {}) {
   await db.query("UPDATE runs SET status = 'cancelled' WHERE status IN ('queued', 'running')");
   await db.query("UPDATE chores SET status = 'failed' WHERE status IN ('queued', 'running')");
   // An earlier test's wakes stay due. A watch left behind would make this worker's due picker fetch a real page,
@@ -37,6 +37,7 @@ async function start(t, { leaseMs = 2000, steps = [], allowed = () => true, resu
   const did = []; // making and deleting bots
   const provisioner = {
     approved: true, closesNotes: true, abandoned: async () => [], settle: async () => {}, removeBot: async () => { did.push('remove'); },
+    guestReply, botMemory: async () => ({ files: [], lines: [], more: false }),
     writeAgents: async (user, bot, render) => { await render(); },
     runBot: async (user, bot, o) => {
       const text = o.event.text.split('\n\n(archie: ')[0]; // without archie's own notes
@@ -72,6 +73,19 @@ test('a run with no message to reply to posts its answer to the bot\'s home: its
   await w.over(id);
   assert.deepEqual(w.posted, [{ how: 'dm', to: w.who, text: 'did tea' }], 'the answer only: no "on it", no preview');
   assert.equal((await w.status(id)).status, 'succeeded');
+});
+
+test('a check-in: the worker looks by itself and writes to its owner; off, it does nothing', async (t) => {
+  const hour = (plus) => (new Date().getUTCHours() + plus) % 24;
+  for (const on of [true, false]) {
+    const w = await start(t, { guestReply: async (_u, _b, { plan }) => ({ ok: true, reply: plan.system.startsWith('You are a personal') ? 'It sails.' : '{"idea": "the ferry", "next_hours": 4}' }) });
+    await db.query("INSERT INTO bot_check_ins (user_id, bot_id, enabled, quiet_from, quiet_to, time_zone) VALUES ($1, $2, $3, $4, $5, 'UTC')", [w.user, w.bot, on, hour(12), hour(13)]);
+    await w.worker.start();
+    if (on) await until(() => w.posted.length, 'the message'); else await pause(150);
+    await w.worker.stop({ graceMs: 500 });
+    assert.deepEqual([w.posted, w.ran], [on ? [{ how: 'dm', to: w.who, text: 'It sails.' }] : [], []]);
+    await db.query('UPDATE bot_check_ins SET enabled = false');
+  }
 });
 
 test('or a channel, long answers in parts; a bot without a home runs nothing, and that doesn\'t hold up its messages', async (t) => {

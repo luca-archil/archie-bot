@@ -3,7 +3,9 @@ import { allAllowed } from '@archie/core';
 import { createPageFetcher } from './page.js';
 import { localDay, nextRun, parseWhen } from './time.js';
 
-const PER_DAY = 20;
+/** What a bot may start by itself in a day, for its owner's schedules, tasks and watches and for what it thinks of itself. */
+export const RUNS_PER_DAY = 20;
+const PER_DAY = RUNS_PER_DAY;
 const MIN_CHECK_MS = 15 * 60_000;
 const LAST_DATE_MS = 8.64e15;
 const DUE_BATCH = 32;
