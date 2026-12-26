@@ -10,6 +10,7 @@ export const KEPT_TTL_MS = 30 * 24 * 60 * 60_000; // the owner's own sign-in wit
 
 const token = () => randomBytes(32).toString('base64url');
 const TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
+const SESSION_RE = /^(kept\.)?[A-Za-z0-9_-]{43}$/;
 const hash = (t) => createHash('sha256').update(t).digest('hex');
 const inMs = (ms) => new Date(Date.now() + ms).toISOString();
 
@@ -150,11 +151,12 @@ export async function dropOffer(db, id) {
 
 /**
  * by: the chat account that signed in, { surface, externalUserId }. The session lasts only while that one may use archie.
- * kept: the owner's, which lasts for weeks. It is marked, because it also ends once they are not the owner or ARCHIE_SIGN_IN is off.
+ * kept: the owner's, which lasts for weeks. It is marked, because it also ends once they are not the owner or ARCHIE_SIGN_IN is off. Its id starts
+ * with 'kept.', which an image from before this refuses to look up: that one would not ask whether they are the owner.
  */
 export async function openSession(db, userId, by = null, { kept = false } = {}) {
   await db.query('DELETE FROM web_sessions WHERE expires_at < now()');
-  const id = token();
+  const id = `${kept ? 'kept.' : ''}${token()}`;
   const { rows } = await db.query(
     `INSERT INTO web_sessions (id_hash, user_id, expires_at, opened_by)
      SELECT $1, u.id, $3, $4 FROM users u WHERE u.id = $2 AND u.deleting_at IS NULL FOR SHARE OF u RETURNING 1`,
@@ -164,20 +166,26 @@ export async function openSession(db, userId, by = null, { kept = false } = {}) 
 
 /** The live session with this id, or null. hold: db is a transaction, and until it ends neither a sign-out nor the account's deletion gets in. */
 export async function findSession(db, id, { hold = false } = {}) {
-  if (typeof id !== 'string' || !TOKEN_RE.test(id)) return null;
+  if (typeof id !== 'string' || !SESSION_RE.test(id)) return null;
   // Held in the same order as addAccount and a deletion take them: the user first.
   const { rows } = await db.query(hold ? `WITH owner AS (
         SELECT u.id FROM users u WHERE u.id = (SELECT user_id FROM web_sessions WHERE id_hash = $1) AND u.deleting_at IS NULL FOR SHARE
       ) SELECT s.user_id, s.expires_at, s.opened_by FROM web_sessions s JOIN owner ON owner.id = s.user_id WHERE s.id_hash = $1 AND s.expires_at > now() FOR SHARE OF s`
     : 'SELECT s.user_id, s.expires_at, s.opened_by FROM web_sessions s JOIN users u ON u.id = s.user_id WHERE s.id_hash = $1 AND s.expires_at > now() AND u.deleting_at IS NULL', [hash(id)]);
   if (!rows[0]) return null;
-  const [surface, externalUserId, kept] = rows[0].opened_by?.split(':') ?? [];
-  // by: null for a session from before this was kept
-  return { id, user: rows[0].user_id, expiresAt: new Date(rows[0].expires_at).getTime(), by: surface ? { surface, externalUserId } : null, kept: kept === 'kept' };
+  const [surface, externalUserId, mark] = rows[0].opened_by?.split(':') ?? [];
+  const [kept, expiresAt] = [mark === 'kept', new Date(rows[0].expires_at).getTime()];
+  // by: null for a session from before this was kept. fresh: from a sign-in as recent as a link's, for what can't be taken back
+  return { id, user: rows[0].user_id, expiresAt, by: surface ? { surface, externalUserId } : null, kept, fresh: !kept || expiresAt - Date.now() > KEPT_TTL_MS - SESSION_TTL_MS };
 }
 
 export async function closeSession(db, id) {
   await db.query('DELETE FROM web_sessions WHERE id_hash = $1', [hash(id)]);
+}
+
+/** Every long sign-in, once ARCHIE_SIGN_IN is off: switching it on again must not bring them back. */
+export async function closeKept(db) {
+  await db.query("DELETE FROM web_sessions WHERE opened_by LIKE '%:kept'");
 }
 
 /** Every browser this person is signed in with, also one they lost. */

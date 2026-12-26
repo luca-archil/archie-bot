@@ -91,7 +91,7 @@ export function createWeb({ db, origin, oauth, onboarding, connections = null, d
   /** The session with this id, while it lasts, its owner is on the list, and so is the chat account they signed in with. A kept one: also while they own this archie. */
   const live = async (id, tx = null) => {
     const session = await findSession(tx ?? db, id, { hold: !!tx });
-    if (session?.kept && !await owner?.isOwner(session.user, tx ?? db)) return null;
+    if (session?.kept && !await owner?.isOwner(session.user, tx ?? db)) { await closeSession(tx ?? db, id); return null; } // for good, also if they become the owner again
     return session && (!session.by || await allowed(session.by, tx ?? db)) && await isInvited(tx ?? db, session.user, allowed) ? session : null;
   };
   const sessionOf = (req) => live(cookies(req)[SESSION]);
@@ -99,7 +99,7 @@ export function createWeb({ db, origin, oauth, onboarding, connections = null, d
    * Throws once that session, or its owner's place on the list, is over. For work that waited: a slow body, another service, room for a machine.
    * tx: in the transaction that makes something count. A sign-out or a change of the list then comes before it, or after all of it.
    */
-  const still = async (id, tx) => { if (!await live(id, tx)) throw new Refused('signed_out'); };
+  const still = async (id, tx) => { const session = await live(id, tx); if (!session) throw new Refused('signed_out'); return session; };
   const userOf = async (req) => (await sessionOf(req))?.user ?? null;
 
   async function json(req, max = BODY_MAX, tooBig = 'bad_request') {
@@ -341,8 +341,6 @@ export function createWeb({ db, origin, oauth, onboarding, connections = null, d
       if (add) log('account added', { user });
       return send(res, 200, { ok: true }, { 'set-cookie': cookie(ADDING, '', 0) });
     }
-    // What can't be taken back needs a sign-in as recent as a link's, not a phone that has been signed in for weeks.
-    if (at === 'POST /api/account/delete' && now.kept && now.expiresAt - Date.now() < KEPT_TTL_MS - SESSION_TTL_MS) return send(res, 200, { error: 'sign_in_again' });
     const run = Object.hasOwn(api, at) && api[at];
     if (!run) return send(res, 404, { error: 'not_found' });
     const body = at === 'POST /api/bots/avatar' ? await json(req, AVATAR_BODY_MAX, 'image_too_big') : await json(req, ['POST /api/bots', 'POST /api/bots/persona'].includes(at) ? TEXTS_BODY_MAX : BODY_MAX);

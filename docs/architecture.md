@@ -251,7 +251,9 @@ interval (e.g. 15 min free, 1 min paid).
   only to an account that exists: nothing is created. `people_owner()` tells web whose archie this is, and web can read no more of the policy. The
   state is random and in a cookie of its own; there is no row for it, because it stands for no permission. The session lasts 30 days, is marked
   (`opened_by` ends in `:kept`), and every request asks again whether the switch is on, they are still the owner and the chat account is still on
-  the list. Deleting the account takes a sign-in of the last two hours. "Sign out everywhere" ends all of the person's sessions.
+  the list. If not the owner any more, or switched off, it is deleted. Its id starts with `kept.`, which the image before this one refuses to look
+  up, so a rollback signs them out instead of keeping a session it can't check. Deleting the account takes a sign-in of the last two hours, asked
+  in the transaction that writes it. "Sign out everywhere" ends all of the person's sessions.
 - **A second chat account** joins the same archie when its link is opened in a browser that is signed in: the page names
   the account and adds it only after a yes. One that already has its own archie is refused, and stays as it is.
 - **Claude sign-in** is `claude auth login` on a terminal in the user's own sandbox, run as `archie` in its own

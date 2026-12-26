@@ -19,7 +19,7 @@ import { Refused } from '../src/onboarding.js';
 import { drawnAvatar } from '../src/drawn.js';
 import { avatars, backgrounds } from '../public/figures.js';
 import { VaultWriteUncertain } from '../src/vault.js';
-import { accountPlace, addAccount, closeSession, dropOffer, offerAccount, offeredAccount, openSession, redeemLink } from '../src/access.js';
+import { accountPlace, addAccount, closeKept, closeSession, dropOffer, offerAccount, offeredAccount, openSession, redeemLink } from '../src/access.js';
 import { asService, openTestDb } from '../../../packages/db/test/helpers.js';
 import { createFakeArchil } from '../../../packages/provision/src/fake-archil.js';
 
@@ -1930,7 +1930,8 @@ test('the long sign-in ends with the list, the owner and the switch, and can be 
   const w = await owned(t, { recheckMs: 60_000 });
   await w.link(w.u.UOWN);
   const mine = `code.T1.${w.u.UOWN}`;
-  const [one, two] = [(await w.enter('slack', mine)).session, (await w.enter('slack', mine)).session];
+  let one = (await w.enter('slack', mine)).session;
+  let two;
   const ann = (await w.link(w.u.UANN)).cookie;
   w.away.add(w.u.UOWN);
   assert.deepEqual([await w.status(one), (await w.enter('slack', mine)).to], [401, '/?problem=owner_only']);
@@ -1938,7 +1939,10 @@ test('the long sign-in ends with the list, the owner and the switch, and can be 
   await w.policy(`slack:${w.u.UANN}`);
   assert.deepEqual([await w.status(one), (await w.enter('slack', mine)).to], [401, '/?problem=owner_only'], 'somebody else is the owner now');
   await w.policy(`slack:${w.u.UOWN}`);
-  assert.equal(await w.status(one), 200);
+  assert.equal(await w.status(one), 401, 'and it does not come back');
+  [one, two] = [(await w.enter('slack', mine)).session, (await w.enter('slack', mine)).session];
+  // The image before this one looks up only ids of this form, so after a rollback a long sign-in is no sign-in there.
+  assert.ok([one, two].every((c) => !/^[A-Za-z0-9_-]{43}$/.test(c.split('=')[1])) && /^[A-Za-z0-9_-]{43}$/.test(ann.split('=')[1]));
 
   // The same sessions at a server where it is off.
   const off = await start(t);
@@ -1947,6 +1951,11 @@ test('the long sign-in ends with the list, the owner and the switch, and can be 
   assert.deepEqual(await (await fetch(`${off.origin}/api/sign-in`)).json(), { with: [] });
   assert.notEqual((await off.post('/api/sign-in', { surface: 'slack' })).status, 200);
   assert.equal((await off.back({ state: 'signin.slack.x', cookie: '__Host-archie_owner_state=signin.slack.x' }, mine)).session, null);
+
+  assert.equal(await w.status(one), 401, 'nor once it is on again');
+  await closeKept(db); // what a start with it off does, for those nobody used meanwhile
+  assert.deepEqual([await w.status(two), await w.status(ann)], [401, 200], 'links stay');
+  [one, two] = [(await w.enter('slack', mine)).session, (await w.enter('slack', mine)).session];
 
   // A terminal stays open under a session longer than a timer can count, and ends when the owner signs out everywhere from another browser.
   await w.machine({ cookie: one });
@@ -1963,9 +1972,19 @@ test('deleting the account takes a sign-in of the last two hours', async (t) => 
   const w = await owned(t);
   await w.link(w.u.UOWN);
   const cookie = (await w.enter('slack', `code.T1.${w.u.UOWN}`)).session;
-  const ask = async () => (await w.post('/api/account/delete', { confirm: 'no', chats: [] }, { cookie })).json();
-  assert.deepEqual(await ask(), { error: 'confirmation_required' });
-  await db.query("UPDATE web_sessions SET expires_at = expires_at - interval '3 hours' WHERE opened_by = $1", [`slack:${w.u.UOWN}:kept`]);
-  assert.deepEqual(await ask(), { error: 'sign_in_again' });
+  const ask = async () => (await w.post('/api/account/delete', { confirm: 'delete my account', chats: [{ surface: 'slack', workspaceId: 'T1', id: w.u.UOWN }] }, { cookie })).json();
+  const age = (hours) => db.query('UPDATE web_sessions SET expires_at = expires_at - $2 * interval \'1 hour\' WHERE opened_by = $1', [`slack:${w.u.UOWN}:kept`, hours]);
+  const { rows: [{ user_id: user }] } = await db.query('SELECT user_id FROM identities WHERE external_user_id = $1', [w.u.UOWN]);
+  // Two hours pass while the confirmation is on its way: what counts is the moment it is written.
+  let answer;
+  await db.transaction(async (tx) => {
+    await tx.query('SELECT 1 FROM users WHERE id = $1 FOR UPDATE', [user]);
+    answer = ask();
+    if (process.env.TEST_DATABASE_URL) await sleep(500); // it is past every look before the write, and waits for us
+    await tx.query("UPDATE web_sessions SET expires_at = expires_at - interval '3 hours' WHERE opened_by = $1", [`slack:${w.u.UOWN}:kept`]);
+  });
+  assert.deepEqual(await answer, { error: 'sign_in_again' });
   assert.equal(await w.status(cookie), 200, 'everything else goes on');
+  await age(-3);
+  assert.deepEqual(await ask(), { deleting: true });
 });
