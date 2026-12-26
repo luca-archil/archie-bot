@@ -74,6 +74,43 @@ test('a run with no message to reply to posts its answer to the bot\'s home: its
   assert.equal((await w.status(id)).status, 'succeeded');
 });
 
+test('a check-in: its owner gets what it has to say, or nothing at all, and never a notice', async (t) => {
+  const hour = (plus) => (new Date().getUTCHours() + plus) % 24;
+  const said = async (o, { before = async () => {}, answer, home, during } = {}) => {
+    const w = await start(t, { ...o, home, run: async (x) => { assert.equal(x.event.checkIn, undefined); await during?.(w); }, result: { ...o.result, ...(answer !== undefined && { reply: answer }), suggestions: ['Likes tea'] } });
+    await db.query("INSERT INTO bot_check_ins (user_id, bot_id, enabled, quiet_from, quiet_to, time_zone) VALUES ($1, $2, true, $3, $4, 'UTC')", [w.user, w.bot, hour(12), hour(13)]);
+    const id = (await one("INSERT INTO runs (user_id, bot_id, trigger_kind, event) VALUES ($1, $2, 'task', $3) RETURNING id", [w.user, w.bot, JSON.stringify({ kind: 'task', text: 'an idea', checkIn: true })])).id;
+    await before(w, id);
+    await w.worker.start();
+    await w.over(id);
+    await w.worker.stop({ graceMs: 500 });
+    const row = await one('SELECT said_at IS NOT NULL AS said, unanswered FROM bot_check_ins WHERE bot_id = $1', [w.bot]);
+    const talk = (await one('SELECT count(*)::int AS n FROM talk WHERE bot_id = $1', [w.bot])).n;
+    const facts = (await one('SELECT count(*)::int AS n FROM profile_facts WHERE user_id = $1', [w.user])).n;
+    assert.equal(facts, 0, 'nothing it says becomes something archie remembers');
+    return { posted: w.posted, ran: w.ran.length, status: (await w.status(id)).status, said: row.said, unanswered: row.unanswered, talk };
+  };
+  const spoke = await said({}, { answer: 'It sails.' });
+  assert.deepEqual([spoke.posted.map((p) => [p.how, p.text]), spoke.said, spoke.unanswered, spoke.talk], [[['dm', 'It sails.']], true, 1, 1]);
+  const off = (w) => db.query('UPDATE bot_check_ins SET enabled = false WHERE bot_id = $1', [w.bot]);
+  const quiet = (w) => db.query('UPDATE bot_check_ins SET quiet_from = $2, quiet_to = $3 WHERE bot_id = $1', [w.bot, hour(0), hour(2)]);
+  for (const [name, o, more, ran] of [
+    ['nothing to say', {}, { answer: 'PASS' }, 1],
+    ['an error', { result: { status: 'failed', reason: 'error' } }, {}, 1],
+    ['a plan at its limit', { result: { status: 'failed', reason: 'usage_limit' } }, {}, 1],
+    ['switched off before', {}, { before: off }, 0],
+    ['quiet hours before', {}, { before: quiet }, 0],
+    ['too old', {}, { before: (w, id) => db.query("UPDATE runs SET created_at = now() - interval '2 hours' WHERE id = $1", [id]) }, 0],
+    ['a home others can read', {}, { home: { surface: 'discord', workspaceId: '', channelId: 'home' } }, 0],
+    ['switched off meanwhile', {}, { during: off }, 1],
+    ['quiet hours meanwhile', {}, { during: quiet }, 1],
+  ]) {
+    const r = await said(o, more);
+    assert.deepEqual([r.posted, r.ran, r.said, r.talk], [[], ran, false, 0], name);
+    if (!ran) assert.equal(r.status, 'cancelled', name);
+  }
+});
+
 test('or a channel, long answers in parts; a bot without a home runs nothing, and that doesn\'t hold up its messages', async (t) => {
   const w = await start(t, { home: { surface: 'discord', workspaceId: '', channelId: 'home' } });
   const id = await w.queue('x'.repeat(30));

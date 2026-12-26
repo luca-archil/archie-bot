@@ -19,13 +19,13 @@ const GRANTS = {
     bots: 'IU', bot_connections: 'IUD', connections: 'IUD', connection_secrets: 'IUD', connect_links: 'IUD',
     gateway_copy_ack: 'IUD', identities: 'IU', oauth_states: 'IUD', users: 'IU', web_sessions: 'IUD',
     triggers: 'IUD', background_run_days: 'IU', runs: 'IU', chores: 'IU', wake_command_results: 'IU', profiles: 'IU', profile_facts: 'IUD',
-    owner_dms: 'ID', relay_grants: 'IUD', tool_approvals: 'IU', machine_slots: 'IUD', run_launches: 'IUD', user_locks: 'IU', guest_reminders: 'D',
+    owner_dms: 'ID', relay_grants: 'IUD', tool_approvals: 'IU', machine_slots: 'IUD', run_launches: 'IUD', user_locks: 'IU', guest_reminders: 'D', bot_check_ins: 'IU',
   },
   worker: {
     usage_events: 'I', bots: 'IU', runs: 'IU', threads: 'U', surface_events: 'D', connect_links: 'ID',
     relay_grants: 'IUD', connection_secrets: 'UD', machine_slots: 'IUD', run_launches: 'ID',
     user_locks: 'IU', triggers: 'U', background_run_days: 'IU', profile_facts: 'IUD', profiles: 'IU', tool_approvals: 'IUD',
-    owner_dms: 'ID', connections: 'UD', guest_messages: 'UD', join_looks: 'UD', talk: 'ID', asked_changes: 'UD', guest_reminders: 'UD', guest_days: 'IUD',
+    owner_dms: 'ID', connections: 'UD', guest_messages: 'UD', join_looks: 'UD', talk: 'ID', asked_changes: 'UD', guest_reminders: 'UD', guest_days: 'IUD', bot_check_ins: 'U',
   },
 };
 // What the gateway, the program that listens to the outside, can read: these tables, and of most only the columns its own statements name.

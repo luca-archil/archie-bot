@@ -169,6 +169,17 @@ A schedule repeats, a task runs once at a set time, and a watch wakes the bot wh
 On the web page, press **Settings** on the bot's card, open **Activity** and press **See what it does on its own** to see everything set up for that bot, when each
 schedule runs next, and **Cancel this** next to one to delete it. Work the bot has already started on goes on.
 
+### Let it check in with you
+
+A bot can also message you first when it thinks it has something for you: a thing you were waiting for, a question that was left open, a date that is close. This is
+off until you turn it on: on the web page, press **Settings** on the bot's card, open **Activity** and press **Let it check in with me**.
+
+- You choose how often, at most: once, twice or three times a day, and the quiet hours, 21:00 to 09:00 at first. It only writes in your direct messages.
+- Most of the time it keeps quiet. It doesn't write while you are talking to it. If you don't answer, it waits a day, then three days, then a week.
+- It is told to only look things up and write to you, never to change, send or set anything. What it thinks of by itself never changes how it behaves.
+- It uses your Claude plan: each day up to the number of full answers you chose, also when it finds nothing worth sending, and up to 8 short looks to decide. It
+  counts toward the 20 things a bot may start by itself in a day.
+
 ## 6. What archie remembers about you
 
 Just ask the bot in a direct message: "what do you remember about me?", or "forget that I have a cat". It shows what all your

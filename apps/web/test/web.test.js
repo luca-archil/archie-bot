@@ -1162,6 +1162,43 @@ test('bots: reading other channels is off until its owner turns it on, for that 
   assert.deepEqual((await db.query('SELECT read_channels FROM bots WHERE id = $1', [id])).rows, [{ read_channels: false }]);
 });
 
+test('bots: checking in is off until its owner turns it on, with their hours, for that bot only', async (t) => {
+  const w = await start(t);
+  const me = await w.signIn();
+  await w.machine(me);
+  for (const name of ['a', 'b']) assert.equal((await w.post('/api/bots', { name, job: 'Keep lists.' }, me)).status, 200);
+  const now = async () => (await w.state(me)).bots.map((b) => b.checkIns);
+  const [{ id }] = (await w.state(me)).bots;
+  const good = { id, on: true, perDay: 2, from: 22, to: 8, zone: 'Europe/Amsterdam' };
+  const set = async (change, who = me) => (await w.post('/api/bots/check-ins', { ...good, ...change }, who)).status;
+  assert.deepEqual(await now(), [undefined, undefined]);
+  const other = await w.signIn();
+  for (const [change, who] of [[{}, other], [{ id: 'a' }], [{ id: [id] }], [{ on: 'yes' }], [{ perDay: 0 }], [{ perDay: 4 }], [{ perDay: '2' }], [{ from: 24 }], [{ to: 1.5 }], [{ from: 8 }], [{ zone: 'Nowhere' }], [{ zone: undefined }]]) {
+    const status = await set(change, who);
+    assert.ok(status >= 400 && status < 500, `${JSON.stringify(change)}: ${status}`);
+  }
+  assert.deepEqual(await now(), [undefined, undefined]);
+  assert.equal(await set({}), 200);
+  assert.deepEqual(await now(), [{ on: true, perDay: 2, from: 22, to: 8, zone: 'Europe/Amsterdam' }, undefined]);
+  // Changed while the worker is at it: that look ends, and when it looks next stays. Off and on again looks at once.
+  const row = async () => (await db.query("SELECT enabled, status, claim_id, next_at > now() + interval '1 hour' AS later FROM bot_check_ins WHERE bot_id = $1", [id])).rows[0];
+  const busy = () => db.query("UPDATE bot_check_ins SET status = 'running', claim_id = gen_random_uuid(), lease_until = now(), next_at = now() + interval '5 hours' WHERE bot_id = $1", [id]);
+  await busy();
+  assert.equal(await set({ perDay: 1 }), 200);
+  assert.deepEqual(await row(), { enabled: true, status: 'waiting', claim_id: null, later: true });
+  await busy();
+  assert.equal(await set({ on: false }), 200);
+  assert.deepEqual(await row(), { enabled: false, status: 'waiting', claim_id: null, later: true });
+  assert.equal(await set({}), 200);
+  assert.equal((await row()).later, false);
+  await db.query("UPDATE users SET time_zone = 'Asia/Tokyo' WHERE id = (SELECT user_id FROM bots WHERE id = $1)", [id]);
+  assert.equal((await now())[0].zone, 'Asia/Tokyo', 'the one they told archie counts');
+  const { transaction } = db;
+  db.transaction = async (...a) => { db.transaction = transaction; await w.post('/api/logout', {}, me); return transaction.apply(db, a); };
+  try { assert.equal(await set({ on: false }), 401); } finally { db.transaction = transaction; }
+  assert.equal((await row()).enabled, true, 'signed out before it was written');
+});
+
 test('bots: how much one was used, by its owner, by itself and by each other person, for its owner alone', async (t) => {
   const w = await start(t);
   const [me, kim] = [await w.signIn(), await w.signIn()];
