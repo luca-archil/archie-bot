@@ -7,11 +7,12 @@
 //   surface.opens(incoming) -> boolean             can a form be opened in answer to this very command? Asked before anything else is done.
 //   surface.open(incoming, form) -> Promise<body>  opens it. body is what the service's request is answered with. There are three seconds, from the command on.
 //
-// What a person sends comes back from receive() as an Incoming of kind 'form' with form (the id below) and values (field id -> text). Its
+// What a person sends comes back from receive() as an Incoming of kind 'form' with form (the id below) and values (field id -> text, or the id of what was picked). Its
 // answer is given like a command's, and answer() gets as a third argument what is wrong with which field, for a service that can show that
 // in the form. A field the service couldn't show, or that a person left alone, may be missing from values: it is not changed.
 //
 // The id and the values come from outside: whoever sends them is looked up again, and the bot must be theirs.
+import behaviour from './behaviour.js';
 import settings from './settings.js';
 
 /**
@@ -20,7 +21,8 @@ import settings from './settings.js';
  * @property {string} label   at most 45 characters
  * @property {string} [hint]  at most 100
  * @property {string} value   what it says now
- * @property {number} max     the most characters it takes
+ * @property {number} [max]   the most characters it takes
+ * @property {{ id: string, label: string }[]} [options]   one of these is picked instead of something typed: value is its id. At most 25, a label at most 75 characters
  * @property {boolean} [lines]    may have several lines
  * @property {boolean} [required]
  *
@@ -32,8 +34,9 @@ import settings from './settings.js';
  * @typedef {object} FormKind
  * @property {(id: string) => boolean} handles
  * @property {(o: { user: { id: string }, id: string, values: Record<string, string>, bots: object[], db: object }) =>
- *   Promise<{ answer: string, errors?: Record<string, string>, chore?: { kind: string, args: object } }>} submit
+ *   Promise<{ answer?: string, errors?: Record<string, string>, chore?: { kind: string, args: object }, save?: (tx: object) => Promise<string> }>} submit
+ *   save: for what the gateway changes itself. It gets the transaction that also asks whether they may and keeps the delivery, and gives the answer.
  */
 
 /** @type {FormKind[]} */
-export const FORMS = [settings];
+export const FORMS = [settings, behaviour];

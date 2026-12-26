@@ -68,7 +68,7 @@ Tests marked `todo` are findings: the contract is silent and surfaces differ. Th
    else, `shownPrivately(request)` that the deferred answer and its follow-ups were made for that person alone,
    `mark()` / `toldPrivately(mark, user)` that what was said after the mark went to that person alone,
    `pressAgain(incoming)` delivers the same press once more, `statusTrace()` / `stoppedWorking()` what `working()` showed.
-   A surface with forms (`opens` and `open`, see `apps/gateway/src/forms/index.js`) also gives `formShown(body)` (the form as the person sees it, with `values`),
+   A surface with forms (`opens` and `open`, see `apps/gateway/src/forms/index.js`) also gives `formShown(body)` (the form as the person sees it, with `values`; of a field with `options` the id of the one picked),
    `submit(user, shown, values)` and `submitElsewhere(user, shown)` (for another app), both as requests.
    `hearInThread` returns `{ incoming, expected: { channelId, threadId } }` from the raw fixture. `hear('command', { plain: true })`
    is a command the service answers in place (no deferred answer), when `can.plainCommand`.

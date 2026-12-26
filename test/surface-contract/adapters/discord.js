@@ -47,7 +47,7 @@ export async function make() {
       };
     },
     receive: get,
-    formShown: (body) => ({ data: body.data, values: Object.fromEntries(body.data.components.map((c) => [c.component.custom_id, c.component.value ?? ''])) }),
+    formShown: (body) => ({ data: body.data, values: Object.fromEntries(body.data.components.map((c) => [c.component.custom_id, c.component.value ?? c.component.options?.find((o) => o.default)?.value ?? ''])) }),
     submit: (user, shown, values) => fake.submit(user, shown.data, values),
     submitElsewhere: (user, shown) => fake.submit(user, shown.data, {}, { application_id: 'other' }),
     async hearInThread({ user, text }) {
