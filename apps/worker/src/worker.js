@@ -645,6 +645,8 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     return taken[0] ?? null;
   }
 
+  /** Decided and saved already, and it only takes away: it is finished also for somebody who was taken off the list since. */
+  const goesOn = (c) => c.kind === 'delete_user' || (c.kind === 'edit_bot' && !!c.args.tools);
   const askerInvited = async (c) => await allowed(c.tell) && await isInvited(db, c.user_id, allowed);
   const tellAsker = (c, text) => sayWhile(() => askerInvited(c), (o) => surfaces[c.tell.surface].dm(c.tell, text, o)).catch((err) => log('could not tell', { chore: c.id, ...dbError(err) }));
   async function doChore(c, claim) {
@@ -657,7 +659,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     }
     const { name } = c.args;
     // As for runs: whoever asked may have been taken off the list since, or the list may be new.
-    if (!await askerInvited(c)) {
+    if (!goesOn(c) && !await askerInvited(c)) {
       log('chore dropped: not invited', { chore: c.id });
       await rows("UPDATE chores SET status = 'failed', lease_until = NULL WHERE id = $1 AND claim_id = $2 AND status = 'running'", [c.id, claim.id]);
       return;
@@ -705,7 +707,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
           return;
         }
         status = 'failed';
-        text = c.kind === 'new_bot' ? `I couldn't make ${name}. Try again later with /archie new.` : c.args.tools ? null /* whatever uses the sandbox next does it first */ : c.kind === 'edit_bot' ? `I couldn't change ${name}. Try again later with /archie edit.` : `I couldn't finish deleting ${name}. It's switched off, but its files may still be there.`;
+        text = c.kind === 'new_bot' ? `I couldn't make ${name}. Try again later with /archie new.` : c.args.tools ? `The tool you turned off for ${name} stays off, but I couldn't take it out of your sandbox yet. I'll do that before anything else runs there.` : c.kind === 'edit_bot' ? `I couldn't change ${name}. Try again later with /archie edit.` : `I couldn't finish deleting ${name}. It's switched off, but its files may still be there.`;
       }
     }
     if (!(await rows("UPDATE chores SET status = $3, lease_until = NULL WHERE id = $1 AND claim_id = $2 AND status = 'running' RETURNING 1", [c.id, claim.id, status])).length) return;
@@ -713,8 +715,8 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
   }
 
   function start(table, job, from, work) {
-    // Settling what a lost run left behind, and deleting an account, go on for somebody taken off the list too.
-    const wanted = work === doRun ? async () => await hears(job) && await keepsTools(job) : work === doChore && job.kind !== 'delete_user' ? () => askerInvited(job) : work === guests.answer ? () => guests.wanted(job) : work === joins.look ? () => joins.wanted(job) : undefined;
+    // Settling what a lost run left behind, deleting an account and taking a tool out of a sandbox go on for somebody taken off the list too.
+    const wanted = work === doRun ? async () => await hears(job) && await keepsTools(job) : work === doChore && !goesOn(job) ? () => askerInvited(job) : work === guests.answer ? () => guests.wanted(job) : work === joins.look ? () => joins.wanted(job) : undefined;
     const p = claimed(table, job, from, (claim) => work(job, claim), wanted)
       .catch((err) => log(err instanceof NotInvited ? `${table} stopped: not invited` : err instanceof ClaimLost ? `${table} claim lost` : `${table} job broke`, { id: job.id, ...dbError(err) })) // its claim runs out, and it is dealt with then
       .finally(() => { busy.delete(p); if (running) wake(0); });

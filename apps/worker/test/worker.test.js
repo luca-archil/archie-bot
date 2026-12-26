@@ -217,6 +217,25 @@ test("the form with a bot's tools turned one off: it is taken out of the sandbox
   assert.deepEqual([tries, done, w.fake.messages.length], [2, [id], before]);
 });
 
+test('a tool that was turned off is taken out of the sandbox also when whoever did it was taken off the list since; if it cannot be, the owner hears it', async (t) => {
+  let invited = true;
+  const done = [];
+  const w = await start(t, { worker: { retryMs: 1, allowed: () => invited, tools: { open: async () => true, direct: async () => false, catchUp: async (user) => { if (invited) throw new Error('asleep'); done.push(user); } } } });
+  const { id, who } = await w.person('notes');
+  const turnedOff = () => db.query("INSERT INTO chores (user_id, kind, args, tell) VALUES ($1, 'edit_bot', $2, $3)", [id, { name: 'notes', botId: randomUUID(), tools: true }, { surface: 'slack', workspaceId: 'T1', externalUserId: who }]);
+  await w.work();
+  await w.send(w.fake.dmFrom(who, 'hello', { ts: '3.1' }));
+  await until(() => w.fake.texts(`D${who}`, '3.1').includes('did: hello'));
+  await turnedOff();
+  await until(() => w.fake.messages.some((m) => /stays off, but I couldn't take it out of your sandbox yet/.test(m.text)));
+  invited = false;
+  const before = w.fake.messages.length;
+  await turnedOff();
+  await until(() => done.length);
+  await idle();
+  assert.deepEqual([done, w.fake.messages.length], [[id], before]);
+});
+
 // Slack's "is thinking…" and Discord's typing show while the bot works, and go however the run ends.
 for (const [how, bot, said] of [
   ['an answer', async () => {}, /^did: x$/],

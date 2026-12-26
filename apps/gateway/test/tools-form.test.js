@@ -201,6 +201,7 @@ test('without the relay no look-up is offered and nothing says it asks first; wi
   const { data } = await plain.toDiscord(plain.discord.command(who, 'tools'));
   assert.ok(!optionsOf(data).some((o) => o.value === '+weather'));
   assert.doesNotMatch(JSON.stringify(data), /waits for your Allow/);
+  assert.match(await plain.send(who, data, { tools: '' }), /docs.* off for notes\. I'm taking (it|them) out of your sandbox now\. Until that's done, work already under way may still reach/);
   const off = await start(t, { word: 'clean' });
   const said = await off.toDiscord(off.discord.command(who, 'tools'));
   assert.notEqual(said.type, 9);

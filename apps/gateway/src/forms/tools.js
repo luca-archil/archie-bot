@@ -70,8 +70,9 @@ export default {
       if (came === 'full') return { answer: `You can connect ${MOST_TOOLS} tools at most. Nothing was changed. Disconnect one on your private page first.` };
       if (came !== 'done') return { answer: again };
       const said = [[on, 'on'], [off, 'off']].filter(([which]) => which.length).map(([which, how]) => `${listed(which.map((o) => o.label))} ${which.length > 1 ? 'are' : 'is'} ${how}`).join(' and ');
-      // It is off everywhere from here on. The worker takes it out of the sandbox.
-      return { answer: `Done: ${said} for ${bot.name}.`, ...(off.length && { chore: { kind: 'edit_bot', args: { name: bot.name, botId, tools: true } } }) };
+      // Saved is not yet gone: the relay asks at each call, but without it what already runs in the sandbox can reach a tool until the worker has taken it out.
+      const still = off.length && !tools.relay ? ` I'm taking ${off.length > 1 ? 'them' : 'it'} out of your sandbox now. Until that's done, work already under way may still reach ${off.length > 1 ? 'them' : 'it'}.` : '';
+      return { answer: `Done: ${said} for ${bot.name}.${still}`, ...(off.length && { chore: { kind: 'edit_bot', args: { name: bot.name, botId, tools: true } } }) };
     } };
   },
 };
