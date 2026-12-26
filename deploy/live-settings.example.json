@@ -14,6 +14,7 @@
     "ARCHIE_OWN_APPS": "off",
     "ARCHIE_MACHINE_MB": "",
     "ARCHIE_RELAY": "off",
+    "ARCHIE_SIGN_IN": "off",
     "ARCHIE_CONTACT": ""
   }
 }
