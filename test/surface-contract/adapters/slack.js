@@ -50,7 +50,7 @@ export async function make({ minimal = false } = {}) {
       };
     },
     receive: get,
-    formShown: () => { const view = fake.views.at(-1); return { view, values: Object.fromEntries(view.blocks.filter((b) => b.type === 'input').map((b) => [b.block_id, b.element.initial_value ?? ''])) }; },
+    formShown: () => { const view = fake.views.at(-1); return { view, values: Object.fromEntries(view.blocks.filter((b) => b.type === 'input').map((b) => [b.block_id, b.element.initial_value ?? b.element.initial_option?.value ?? ''])) }; },
     submit: (user, shown, values) => fake.submit(user, shown.view, values),
     submitElsewhere: (user, shown) => fake.submit(user, shown.view, {}, { api_app_id: 'A9' }),
     /** A message in a thread that already exists, in a room. */

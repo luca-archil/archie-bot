@@ -526,7 +526,7 @@ test('slack: a form is given up in time, counting what it had to wait for first,
   const incoming = await surface.receive({ headers: r.headers, raw: Buffer.from(r.body) });
   const form = { id: 'settings:x', title: 'x', fields: [{ id: 'name', label: 'Name', value: '', max: 40 }] };
   await assert.rejects(surface.open(incoming, form), /too late/);
-  go();
+  go(); // at once: the timer may be a hair ahead of the clock
   await new Promise((done) => { setTimeout(done, 30); });
   assert.deepEqual(methods, ['auth.test']);
   await assert.rejects(surface.open(incoming, form), /too late/);

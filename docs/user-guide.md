@@ -98,6 +98,11 @@ Or change them all at once: `/archie settings <bot>` opens a form in Slack or Di
 **Save** (Slack) or **Submit** (Discord). Only you see it, and only your own bots open. With one bot you can leave out its name. In Slack a text over 3,000
 characters doesn't fit in the form: use `/archie edit` for that one.
 
+`/archie behaviour <bot>` opens a second form, with what the bot may do: whether others can talk to it and how much, whether it joins in on its own and how much,
+whether it reads other channels when asked, and whether it searches the web for others. In Slack also whether it answers in channels. It shows the bot's own app in
+the service you are in; add `slack` or `discord` at the end for the other one. A change counts as soon as you send the form, and the answer says if the app still
+needs something in its own settings. In Slack, letting others in or letting it join in also turns its channels on, and turning channels off turns those two off.
+
 You can also ask the bot itself, in a direct message: "call yourself Captain", "greet people with Ahoy", "talk drier from now on".
 You get a card with the exact words, and nothing is saved before you press **Allow**. Nobody else can do this, and in a channel the bot
 only tells you to ask in a direct message. People see the new name; to pick the bot by name in archie's own chat, still write the one you made it with.
