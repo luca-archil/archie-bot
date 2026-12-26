@@ -34,15 +34,35 @@ export function slackText(text) {
 
 const [FENCE, OPEN, CLOSE] = ['```', '```\n', '\n```'];
 
-/** Cut into messages, each to be read on its own: a code block that goes on in the next one is closed here and opened again there. */
+/**
+ * Cut into messages, each to be read on its own: a code block that goes on in the next one is closed here and opened again there. Its text stays as it is,
+ * but for the line end it is cut at: spaces at the start of a line mean something in code. Prose is cut as anywhere else.
+ */
 export function slackParts(text, max) {
   if (text.length <= max || !text.includes(FENCE)) return split(text, max);
   const out = [];
-  let open = false;
-  for (const part of split(text, max - OPEN.length - CLOSE.length)) {
-    const inside = open;
-    if (part.split(FENCE).length % 2 === 0) open = !open;
-    out.push(`${inside ? OPEN : ''}${part}${open ? CLOSE : ''}`);
+  let [rest, open] = [text, false];
+  while ((open ? OPEN.length : 0) + rest.length > max) {
+    const room = max - (open ? OPEN.length : 0) - CLOSE.length;
+    const line = rest.lastIndexOf('\n', room);
+    const code = (rest.slice(0, room).split(FENCE).length % 2 === 0) !== open; // is it code where the message is full?
+    let at = Math.max(line, code ? -1 : rest.lastIndexOf(' ', room));
+    if (at < room / 2) at = /[\uD800-\uDBFF]/.test(rest[room - 1]) ? room - 1 : room;
+    let [inside, last] = [open, -1]; // last: where the last fence before the cut begins
+    for (let s = rest.indexOf(FENCE); s >= 0 && s < at; s = rest.indexOf(FENCE, s + FENCE.length)) {
+      if (s + FENCE.length > at && s > 0) { at = s; break; } // never through a fence
+      [inside, last] = [!inside, s];
+    }
+    // Not between the line that opens a block and its first line: the block starts in the next message.
+    if (inside && last > 0 && !rest.slice(last, at).includes('\n')) [at, inside] = [last, false];
+    const part = rest.slice(0, at);
+    rest = rest.slice(at);
+    if (inside) rest = rest.replace(/^\n/, '');
+    out.push(`${open ? OPEN : ''}${inside ? part : part.trimEnd()}${inside ? CLOSE : ''}`);
+    open = inside;
+    if (open && rest.startsWith(FENCE)) [rest, open] = [rest.slice(FENCE.length), false]; // it ended just there
+    if (!open) rest = rest.replace(/^\s*\n/, '').replace(/^ +(?=\S)/, '');
   }
+  if (rest.trim()) out.push(`${open ? OPEN : ''}${rest}`);
   return out;
 }

@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createSlack } from '../src/index.js';
 import { createFakeSlack } from '../src/fake-slack.js';
-import { slackText } from '../src/format.js';
+import { slackParts, slackText } from '../src/format.js';
 
 test('Markdown becomes what Slack shows, never longer; code and what only looks like it stay', () => {
   for (const [from, to] of [
@@ -50,6 +50,26 @@ test('a code block longer than one message is code in each of them, and so in bl
   assert.ok(sent.at(-1).endsWith('```\n*After*'));
   const plain = 'word '.repeat(2000);
   assert.ok(slack.parts(plain).every((p) => p.length <= 3500 && !p.includes('`')));
+});
+
+test('cutting a code block changes nothing in it, wherever the cut falls', () => {
+  const code = Array.from({ length: 60 }, (_, i) => `${' '.repeat((i % 4) * 4)}step_${i}(a, b)${i % 7 ? '' : '\n'}`).join('\n');
+  /** The code in the messages, without the fences that were added: lines go on where they were cut. */
+  const codeOf = (parts) => parts.filter((p) => p.includes('```')).map((p) => /```(?:py)?\n([\s\S]*?)\n```/.exec(p)[1]).join('\n');
+  for (let lead = 0; lead < 260; lead++) { // so that the cut falls on every place, the fences too
+    const text = `${'x'.repeat(lead)}\n\`\`\`py\n${code}\n\`\`\`\nAnd ${'more words '.repeat(lead % 40)}`.trim();
+    const parts = slackParts(text, 200);
+    assert.ok(parts.every((p) => p.length <= 200 && p.trim() && (p.match(/`+/g) ?? []).every((t) => t === '```') && p.split('```').length % 2 === 1 && !/```\w*\n*```/.test(p)), String(lead));
+    assert.equal(codeOf(parts), code, String(lead));
+    assert.equal(parts.join('').replace(/```(py)?|\s/g, ''), text.replace(/```(py)?|\s/g, ''), String(lead));
+  }
+  const line = `\`\`\`\n${'😀'.repeat(300)}\n\`\`\``;
+  const parts = slackParts(line, 101);
+  assert.ok(parts.every((p) => p.length <= 101 && p.isWellFormed()));
+  assert.equal(parts.map((p) => p.slice(4, -4)).join(''), '😀'.repeat(300), 'one line longer than a message');
+  const start = Date.now();
+  for (const long of ['```'.repeat(5000), '``` '.repeat(5000), '`'.repeat(20_001), `${' '.repeat(9000)}\`\`\`${' '.repeat(9000)}`]) slackParts(long, 3500);
+  assert.ok(Date.now() - start < 1000);
 });
 
 test('in answers and their previews, not on a card, which shows exactly what is agreed to; no text can ping or hide an address', async () => {
