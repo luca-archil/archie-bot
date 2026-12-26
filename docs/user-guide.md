@@ -30,6 +30,10 @@ Discord). Never forward a link or paste it in a public channel.
 A second chat account (for example your Discord account) joins the same archie when you open a connect link made
 for it in a browser that is signed in already. The page names the account and asks you to confirm.
 
+**On your phone's home screen.** Open archie's web page. On an iPhone, in Safari, choose Share and then **Add to Home Screen**. On Android, in Chrome, open the menu
+and choose **Add to home screen** or **Install app**. archie then opens from its own icon, without the browser's bars. An iPhone keeps that app's sign-in apart from
+Safari's, so a link that you open in Safari doesn't sign you in there: this is most useful where the page itself has a sign-in button.
+
 ## 2. Make and talk to a bot
 
 Make a bot with a name and a job:
