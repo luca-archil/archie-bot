@@ -44,6 +44,8 @@ test('the page says something and never changes it, the other two answer and cha
   const wait = async (message, action = null) => (await web.query('INSERT INTO page_inbox (message_id, action) VALUES ($1, $2) RETURNING id::text', [message, action])).rows[0].id;
   assert.deepEqual(await take(), []);
   const card = await add(worker, { text: 'Send "secret plans"?' });
+  const buttons = (id, list) => worker.query('UPDATE page_messages SET buttons = $2 WHERE id = $1', [id, JSON.stringify(list)]);
+  await buttons(card, [{ action: 'tool:ok:1', label: 'Allow' }, { action: 'tool:no:1', label: 'No' }]);
   const [asked, pressed, odd] = [await wait(said), await wait(card, 'tool:ok:1'), await wait(card)];
   const item = (id, message, o) => [{ id, message: String(message), action: null, late: false, user, bot, text: null, ...o }];
   assert.deepEqual(await take(), item(asked, said, { text: 'hi' }));
@@ -53,6 +55,9 @@ test('the page says something and never changes it, the other two answer and cha
   await db.query("UPDATE page_inbox SET taken_at = now() - interval '2 minutes', created_at = now() - interval '11 minutes' WHERE id = $1", [asked]);
   assert.deepEqual(await take(), item(asked, said, { text: 'hi', late: true }), 'again, after a gateway that was gone');
   await gateway.query('DELETE FROM page_inbox WHERE id = $1', [asked]);
+  await buttons(card, []);
+  await db.query('UPDATE page_inbox SET taken_at = NULL WHERE id = $1', [pressed]);
+  assert.deepEqual(await take(), item(pressed, card), 'a press whose card has ended since counts for nothing');
   for (const other of [web, worker]) await assert.rejects(take(other), denied);
 
   await web.query('DELETE FROM page_messages WHERE id = $1', [card]);
@@ -78,4 +83,30 @@ test('the page says something and never changes it, the other two answer and cha
   assert.deepEqual([await count('page_messages'), await count('page_inbox')], [1, 0]);
   await db.query('DELETE FROM users WHERE id = $1', [user]);
   assert.equal(await count('page_messages'), 0);
+});
+
+test('a press and the deleting of old messages: the one that is first wins, and no press is lost unseen', { skip: !process.env.TEST_DATABASE_URL && 'needs two connections (TEST_DATABASE_URL)' }, async () => {
+  const [web, worker] = ['web', 'worker'].map((role) => asService(db, role));
+  const { rows: [{ id: user }] } = await db.query('INSERT INTO users DEFAULT VALUES RETURNING id');
+  const { rows: old } = await db.query("INSERT INTO page_messages (user_id, text) VALUES ($1, 'first'), ($1, 'second') RETURNING id", [user]);
+  await db.query('INSERT INTO page_messages (user_id, text) SELECT $1, n::text FROM generate_series(1, $2::int) n', [user, PAGE_CHAT.keep]);
+  const press = "INSERT INTO page_inbox (message_id, action) VALUES ($1, 'a')";
+  const left = async () => (await db.query('SELECT text FROM page_messages WHERE id = ANY ($1) ORDER BY id', [old.map((m) => m.id)])).rows.map((r) => r.text);
+  await web.transaction(async (tx) => {
+    await tx.query(press, [old[0].id]);
+    await worker.query('SELECT page_messages_sweep()'); // doesn't wait for it
+  });
+  assert.deepEqual(await left(), ['first']);
+  await worker.query('SELECT page_messages_sweep()');
+  assert.deepEqual(await left(), ['first']);
+
+  await db.query('DELETE FROM page_inbox');
+  let late;
+  await worker.transaction(async (tx) => {
+    await tx.query('SELECT page_messages_sweep()');
+    late = web.query(press, [old[0].id]).then(() => 'taken', (err) => err.code);
+    await new Promise((r) => { setTimeout(r, 300); });
+  });
+  assert.equal(await late, '23503');
+  assert.deepEqual(await left(), []);
 });

@@ -779,15 +779,29 @@ test('a card for something asked on the page never goes to a chat service, also 
   assert.equal(await closed(Object.assign(new Error('no such message'), { gone: true })), true);
 });
 
-test('with the chat on the page off, its cards lose their buttons and what they asked, and nothing else changes', async () => {
+test('with the chat on the page off, what was asked there is over for good, its cards lose their buttons and what they asked, and nothing else changes', async () => {
   const w = await world();
   const add = async (text, buttons) => (await db.query('INSERT INTO page_messages (user_id, bot_id, text, buttons) VALUES ($1, $2, $3, $4) RETURNING id', [w.userId, w.botId, text, JSON.stringify(buttons)])).rows[0].id;
   const card = await add('Send "secret plans"?', [{ action: 'tool:ok:1', label: 'Allow once' }]);
   const answer = await add('Hello.', []);
   const now = async (id) => (await db.query('SELECT text, buttons FROM page_messages WHERE id = $1', [id])).rows[0];
+  // What the cards on the page and in Slack ask, and a press on the page that the gateway has yet to take in.
+  const { rows: [c] } = await db.query("INSERT INTO connections (user_id, name, provider, url, host, auth, status) VALUES ($1, 'linear', 'mcp:linear', 'https://mcp.linear.app/mcp', 'mcp.linear.app', 'sign_in', 'active') RETURNING id", [w.userId]);
+  for (const [surface, status] of [['web', 'pending'], ['web', 'approved'], ['slack', 'pending'], ['slack', 'approved']]) {
+    const run = await w.message('x', { status: 'succeeded' });
+    await db.query("INSERT INTO tool_approvals (user_id, bot_id, run_id, connection_id, tool, args_json, digest, expires_at, status, card_surface) VALUES ($1, $2, $3, $4, 't', '{}', 'd', now() + interval '1 hour', $5, $6)", [w.userId, w.botId, run.id, c.id, status, surface]);
+    if (status === 'pending') await db.query("INSERT INTO asked_changes (user_id, bot_id, run_id, changes, says, expires_at, card_surface, card_ref) VALUES ($1, $2, $3, '{}', 'x', now() + interval '1 hour', $4, '{}')", [w.userId, w.botId, run.id, surface]);
+  }
+  await db.query("INSERT INTO page_inbox (message_id, action) VALUES ($1, 'tool:ok:1')", [card]);
+  const asked = async () => (await db.query(`SELECT card_surface || ' ' || status AS s FROM tool_approvals WHERE user_id = $1 UNION ALL SELECT card_surface || ' change ' || status FROM asked_changes WHERE user_id = $1 ORDER BY 1`, [w.userId])).rows.map((r) => r.s);
   await w.tick({ slack: w.surface, web: { ...w.surface, appId: 'page' } });
   assert.equal((await now(card)).buttons.length, 1, 'while it is on, a card ends by itself');
+  assert.deepEqual(await asked(), ['slack approved', 'slack change pending', 'slack pending', 'web approved', 'web change pending', 'web pending']);
   await w.tick();
   assert.deepEqual(await now(card), { text: 'This ended when the chat on this page was turned off.', buttons: [] });
   assert.deepEqual(await now(answer), { text: 'Hello.', buttons: [] });
+  assert.deepEqual(await asked(), ['slack approved', 'slack change pending', 'slack pending', 'web cancelled', 'web cancelled', 'web change expired']);
+  // Switched on again: the gateway takes in the press that waited, and it counts for nothing.
+  const { rows: [item] } = await db.query('SELECT action, message, text FROM page_inbox_take()');
+  assert.deepEqual(item, { action: null, message: String(card), text: null });
 });

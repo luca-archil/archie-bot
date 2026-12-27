@@ -2006,6 +2006,20 @@ test('the owner chats with a bot on the page; what they write waits for the gate
   assert.deepEqual([fifth.whole, fifth.messages.length, fifth.messages.at(-1).text], [true, 100, 'n100']);
 });
 
+test('a press on an old card that is just being deleted is refused, not taken along unseen', { skip: !process.env.TEST_DATABASE_URL && 'needs two connections (TEST_DATABASE_URL)' }, async (t) => {
+  const { owner } = await chatting(t);
+  await owner.open();
+  const { messageId } = await createPageChat({ db: asService(db, 'worker') }).card({ channelId: owner.id, threadId: owner.bot }, 'Send it?', [{ action: 'x', label: 'Allow' }]);
+  let press;
+  await db.transaction(async (tx) => {
+    await tx.query('DELETE FROM page_messages WHERE id = $1', [messageId]);
+    press = owner.press(messageId, 'x');
+    await new Promise((r) => { setTimeout(r, 300); });
+  });
+  const { status, error } = await press;
+  assert.deepEqual([status, error], [409, 'no_such_button']);
+});
+
 test('the chat on the page is for the owner alone, and only while it is on', async (t) => {
   const { owner, ann, state, u, post } = await chatting(t);
   await owner.open();

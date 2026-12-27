@@ -72,7 +72,8 @@ export const chat = {
     const { rows: [there] } = await tx.query(`SELECT id FROM page_messages WHERE id = $1 AND user_id = $2 AND NOT mine
       AND buttons @> jsonb_build_array(jsonb_build_object('action', $3::text))`, [message, user.id, action.replaceAll('\0', '')]);
     if (!there) throw new Refused('no_such_button');
-    await tx.query('INSERT INTO page_inbox (message_id, action) VALUES ($1, $2) ON CONFLICT (message_id) WHERE action IS NOT NULL DO NOTHING', [there.id, action]);
+    await tx.query('INSERT INTO page_inbox (message_id, action) VALUES ($1, $2) ON CONFLICT (message_id) WHERE action IS NOT NULL DO NOTHING', [there.id, action])
+      .catch((err) => { throw err.code === '23503' ? new Refused('no_such_button') : err; }); // the old card was deleted just now (page_messages_sweep)
     return {};
   }),
 };

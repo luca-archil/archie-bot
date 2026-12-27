@@ -260,8 +260,9 @@ interval (e.g. 15 min free, 1 min paid).
   web is what vouches that the owner said or pressed it: it asks for their signed-in session and that they are still the owner each time. The gateway
   reads what was said only through `page_inbox_take()`, one waiting message of the owner's at a time, and never an answer or a card. A card for something
   asked on the page goes to the page and nowhere else, and if the page can't be written to, nobody is asked and nothing is sent; any other card goes to
-  the chat the owner wrote to last. A session on the page, up to 30 days old, is enough to press Allow. With the chat switched off again, the worker takes the
-  buttons and the text off the cards that are left. Every ten minutes it also
+  the chat the owner wrote to last. A session on the page, up to 30 days old, is enough to press Allow. With the chat switched off again, the worker ends what was
+  asked on the page, also what was allowed there but not used yet, and takes the buttons and the text off those cards; a press that still waits counts for
+  nothing once its card has lost its buttons, so switching the chat on again brings nothing back. Every ten minutes the worker also
   keeps only the newest 300 messages of each bot, besides what still waits or can be pressed.
 - **The owner's sign-in without a link** (`ARCHIE_SIGN_IN`, `apps/web/src/owner.js`, migration 0050). Off by default. The signed-out page then has
   a button for Slack and one for Discord. Only the owner in `people_policy` gets in, with that chat account or another one of the same archie, and
