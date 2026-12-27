@@ -333,7 +333,7 @@ async function lookAtWakes(mine) {
   const found = await call('/api/triggers/list', {}).then((r) => r.triggers ?? null, () => null);
   if (mine !== asked) return;
   wakes = found;
-  comingShown = !document.hidden;
+  comingShown = !!state.memory; // not while the page is out of sight, or when it is not known whose session this is
   render();
 }
 
@@ -544,7 +544,7 @@ function renderRail(inside, now) {
   }
   bots.forEach((b, i) => {
     const button = $('rail-bots').children[i];
-    button.children[1].children[1].textContent = b.ready ? wakeText(b.name) : 'Not finished yet';
+    button.children[1].children[1].textContent = b.ready ? wakeText(b.id) : 'Not finished yet';
     if ((now === 'settings' && setting === b.name) || (now === 'step-bot' && finishing === b.name)) button.setAttribute('aria-current', 'page'); else button.removeAttribute('aria-current');
   });
 }
@@ -1734,7 +1734,7 @@ function renderHome() {
   $('home-lead').textContent = `Press one to see and change everything about it.${chats.length ? ` You write to them in ${chats.join(' and ')}.` : ''}`;
   renderComing();
   const now = JSON.stringify([bots, machine]);
-  const wakesShown = () => { [...$('bots').querySelectorAll('.wakes')].forEach((p, i) => { p.textContent = bots[i].ready ? wakeText(bots[i].name) : 'Not finished yet'; }); return 'paper'; };
+  const wakesShown = () => { [...$('bots').querySelectorAll('.wakes')].forEach((p, i) => { p.textContent = bots[i].ready ? wakeText(bots[i].id) : 'Not finished yet'; }); return 'paper'; };
   if ($('bots').dataset.drawn === now) return wakesShown(); // keeps the place of someone who is reading or tabbing
   $('bots').dataset.drawn = now;
   const add = (to, tag, className, textContent) => to.appendChild(Object.assign(document.createElement(tag), { className, textContent }));
@@ -1779,11 +1779,11 @@ function line(title, text, run, first = null) {
 /** What the bots do by themselves next. The words were typed in a chat, so they are only ever set as text. */
 function renderComing() {
   const { bots } = state;
-  const all = (comingShown && wakes || []).filter((t) => t.enabled && t.nextRunAt && bots.some((b) => b.ready && b.name === t.botName));
+  const all = (comingShown && wakes || []).filter((t) => t.enabled && t.nextRunAt && bots.some((b) => b.ready && b.id === t.botId));
   const next = [...all.filter((t) => t.kind !== 'watch').sort((a, b) => new Date(a.nextRunAt) - new Date(b.nextRunAt)), ...all.filter((t) => t.kind === 'watch')].slice(0, 4);
   show('coming', next.length > 0);
   const lines = next.map((t) => {
-    const i = bots.findIndex((b) => b.name === t.botName);
+    const i = bots.findIndex((b) => b.id === t.botId);
     const name = bots[i].displayName || bots[i].name;
     const watch = t.kind === 'watch' && `Watches ${new URL(t.spec.url).hostname}`;
     return { i, title: t.spec.prompt || watch || 'Something you asked for', text: `${name}, ${watch ? `every ${t.spec.intervalMinutes} minutes` : whenText(t.nextRunAt)}` };
@@ -1843,7 +1843,7 @@ function renderSettings() {
   const colour = colourOf(b, i);
   $('settings-top').className = colour;
   $('settings-title').textContent = b.displayName || b.name;
-  $('settings-wakes').textContent = wakeText(b.name);
+  $('settings-wakes').textContent = wakeText(b.id);
   draw('settings-figure', face(b, i));
   const now = JSON.stringify([b, state.machine]);
   tellTools();
@@ -2198,9 +2198,9 @@ async function connectTool(tool) {
 }
 
 /** When a bot wakes by itself next, from what is really set up for it. */
-function wakeText(name) {
+function wakeText(id) {
   if (!wakes) return '';
-  const on = wakes.filter((t) => t.botName === name && t.enabled && t.nextRunAt);
+  const on = wakes.filter((t) => t.botId === id && t.enabled && t.nextRunAt);
   const next = on.filter((t) => t.kind !== 'watch').map((t) => new Date(t.nextRunAt)).sort((a, b) => a - b)[0];
   const watch = on.find((t) => t.kind === 'watch');
   if (next) return `Wakes ${whenText(next)}`;

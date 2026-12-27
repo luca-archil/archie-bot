@@ -2137,11 +2137,11 @@ test('home shows what comes next, soonest first, leads to that bot’s Activity,
   const bots = [{ id: 'b1', name: 'owl', displayName: 'Owl', job: 'x', ready: true }, { id: 'b2', name: 'fox', job: 'x', ready: true }];
   const at = (hours) => new Date(Date.now() + hours * 3_600_000).toISOString();
   const triggers = [
-    { id: '1', botName: 'owl', kind: 'watch', enabled: true, nextRunAt: at(0.1), spec: { url: 'https://shop.example/a', intervalMinutes: 30 } },
-    { id: '2', botName: 'owl', kind: 'schedule', enabled: true, nextRunAt: at(200), spec: { when: 'x', prompt: 'the later one' } },
-    { id: '3', botName: 'fox', kind: 'task', enabled: true, nextRunAt: at(100), spec: { prompt: 'the sooner one' } },
-    { id: '4', botName: 'fox', kind: 'schedule', enabled: false, nextRunAt: at(1), spec: { prompt: 'paused' } },
-    { id: '5', botName: 'gone', kind: 'schedule', enabled: true, nextRunAt: at(1), spec: { prompt: 'of no bot here' } },
+    { id: '1', botId: 'b1', kind: 'watch', enabled: true, nextRunAt: at(0.1), spec: { url: 'https://shop.example/a', intervalMinutes: 30 } },
+    { id: '2', botId: 'b1', kind: 'schedule', enabled: true, nextRunAt: at(200), spec: { when: 'x', prompt: 'the later one' } },
+    { id: '3', botId: 'b2', kind: 'task', enabled: true, nextRunAt: at(100), spec: { prompt: 'the sooner one' } },
+    { id: '4', botId: 'b2', kind: 'schedule', enabled: false, nextRunAt: at(1), spec: { prompt: 'paused' } },
+    { id: '5', botId: 'b9', botName: 'fox', kind: 'schedule', enabled: true, nextRunAt: at(1), spec: { prompt: 'of no bot here' } },
   ];
   const answers = { state: async () => ({ body: { ...stateOf('Ann').body, bots } }), other: (path) => (path === '/api/triggers/list' ? { body: { triggers } } : {}) };
   const page = await open(answers);
@@ -2164,6 +2164,33 @@ test('home shows what comes next, soonest first, leads to that bot’s Activity,
   await page.$('logout').onclick();
   await settle();
   assert.deepEqual([page.$('coming').hidden, rows().length], [true, 0]);
+});
+
+test('home shows nothing that comes next while it is not known whose session it is, or of another account’s bot with the same name', async () => {
+  const mine = [{ id: 'mine', name: 'owl', job: 'x', ready: true }];
+  const wake = (botId, host) => [{ id: `t-${botId}`, botId, botName: 'owl', kind: 'watch', enabled: true, nextRunAt: new Date(Date.now() + 60_000).toISOString(), spec: { url: `https://${host}/`, intervalMinutes: 30, prompt: `words of ${botId}` } }];
+  let triggers = wake('mine', 'mine.example');
+  const good = async () => ({ body: { ...stateOf('Ann').body, bots: mine } });
+  const answers = { state: good, other: (path) => (path === '/api/triggers/list' ? { body: { triggers } } : {}) };
+  const page = await open(answers);
+  await settle();
+  const rows = () => page.$('coming-list').children;
+  assert.match(textOf(rows()[0]), /words of mine/);
+
+  answers.state = async () => ({ status: 500, body: { error: 'failed' } });
+  await refresh(page);
+  await settle();
+  assert.deepEqual([page.$('coming').hidden, rows().length], [true, 0], 'the triggers were answered, the account was not');
+  answers.state = good;
+  await refresh(page);
+  await settle();
+  assert.equal(rows().length, 1);
+
+  triggers = wake('theirs', 'theirs.example');
+  await refresh(page);
+  await settle();
+  assert.deepEqual([page.$('coming').hidden, rows().length], [true, 0]);
+  assert.doesNotMatch(textOf(page.$('rail-bots')), /theirs|mine\.example/);
 });
 
 test('what all bots know has a page of its own, which home and a mark in the side list lead to', async () => {
