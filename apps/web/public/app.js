@@ -531,7 +531,7 @@ function renderRail(inside, now) {
       words.append(...['name', 'status'].map((className) => Object.assign(document.createElement('span'), { className })));
       words.children[0].textContent = b.displayName || b.name;
       button.append(b.ready ? smallFace(b, i) : Object.assign(document.createElement('span'), { className: 'small-face', innerHTML: figures.asleep }), words);
-      button.onclick = () => { railOpen(false); if (b.ready) openBot(b); else makeBot(b); };
+      button.onclick = () => fromRail(() => (b.ready ? openBot(b) : makeBot(b)));
       return button;
     }));
   }
@@ -547,9 +547,20 @@ function railOpen(on) {
   if ($('rail-over').hidden === !on) return;
   show('rail-over', on);
   $('rail').classList.toggle('open', on);
-  $('pages').inert = on;
+  for (const id of ['pages', 'foot', 'rail-open']) $(id).inert = on; // all that is behind it
   $('rail-open').setAttribute('aria-expanded', String(on));
   if (on) $('to-home').focus();
+}
+function railBack() { // closed without choosing anything
+  railOpen(false);
+  $('rail-open').focus();
+}
+/** What a press in the side list does. Where the list goes away on a phone, the keyboard goes on from the page, also when it is the same one. */
+function fromRail(then) {
+  const covered = !$('rail-over').hidden;
+  railOpen(false);
+  then();
+  if (covered && $('rail').contains(document.activeElement)) $(shown).querySelector('h1').focus({ preventScroll: true });
 }
 
 /**
@@ -2270,12 +2281,12 @@ $('bot-form').onsubmit = (e) => {
 };
 $('ready-more').onclick = () => makeBot();
 $('ready-home').onclick = home;
-$('to-home').onclick = () => { railOpen(false); home(); };
-$('to-connections').onclick = () => { railOpen(false); toConnection('claude')(); };
-$('to-make').onclick = () => { railOpen(false); makeBot(); };
-$('rail-open').onclick = () => railOpen($('rail-over').hidden);
-$('rail-over').onclick = () => railOpen(false);
-document.addEventListener('keydown', ({ key }) => { if (key === 'Escape' && !$('rail-over').hidden) { railOpen(false); $('rail-open').focus(); } });
+$('to-home').onclick = () => fromRail(home);
+$('to-connections').onclick = () => fromRail(toConnection('claude'));
+$('to-make').onclick = () => fromRail(() => makeBot());
+$('rail-open').onclick = () => railOpen(true);
+$('rail-over').onclick = railBack;
+document.addEventListener('keydown', ({ key }) => { if (key === 'Escape' && !$('rail-over').hidden) railBack(); });
 window.addEventListener('resize', () => { if (window.innerWidth > 900) railOpen(false); }); // there it is always in sight
 for (const which of ['claude', 'apps', 'tools']) $(`to-${which}`).onclick = toConnection(which);
 $('tools-retry').onclick = () => act(loadTools);
@@ -2288,7 +2299,7 @@ $('tool-form').onsubmit = (e) => {
   connectTool(tool);
 };
 const toDelete = () => { want = 'delete'; failure = null; finishing = null; $('delete-words').value = ''; notice(); render(); };
-$('to-delete').onclick = () => { railOpen(false); toDelete(); };
+$('to-delete').onclick = () => fromRail(toDelete);
 $('delete-cancel').onclick = home;
 $('delete-words').oninput = () => $('delete-words').setCustomValidity('');
 $('delete-form').onsubmit = (e) => {
