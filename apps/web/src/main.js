@@ -40,6 +40,7 @@ const { vault, discordVault, provisioner, onboarding, connections, discordApps, 
 // The owner is on record only with the list of people in the database.
 const owner = config.ownerSignIn && people ? createOwnerSignIn(db, { slackTeam: config.slack.teamId }) : null;
 if (config.ownerSignIn && !people) log('ARCHIE_SIGN_IN is on, but the list of people is not in the database: signing in still takes a link');
+if (config.pageChat && !people) log('ARCHIE_PAGE_CHAT is on, but the list of people is not in the database: there is no chat on the page');
 
 // Web doesn't start with the switch off until this worked: one that was left would count once the switch is on again.
 if (!owner && db) await closeKept(db).catch((err) => {
@@ -58,6 +59,7 @@ const server = createWeb({
   allowed: accessChecks(config, people).allowed,
   people: people && createPeopleChange(db),
   owner,
+  pageChat: config.pageChat && !!people,
 });
 // Tokens of unlinked or replaced apps are deleted when that happens; this finishes what a crash left, and on a schedule.
 const sweepApps = () => discordApps?.sweep().catch((err) => log('discord token sweep failed', dbError(err)));

@@ -13,10 +13,11 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { WebSocket } from 'ws';
-import { botNamesLock, connect, isDefaultPicture, migrateUp, startPeople } from '@archie/db';
+import { botNamesLock, connect, isDefaultPicture, createPeople, migrateUp, startPeople } from '@archie/db';
 import { createPgStore, createProvisioner, MachineLimitError } from '@archie/provision';
 import { claudeKeyFrom, createConnectLink, createOAuth, createOnboarding, createOwnerSignIn, createPeopleChange, createWeb, openVault, TEMPLATES } from '../src/index.js';
 import { Refused } from '../src/onboarding.js';
+import { createPageChat } from '../src/page-chat.js';
 import { drawnAvatar } from '../src/drawn.js';
 import { avatars, backgrounds } from '../public/figures.js';
 import { VaultWriteUncertain } from '../src/vault.js';
@@ -64,7 +65,7 @@ function fakeProviders(seen) {
 }
 
 const sleep = (ms) => new Promise((r) => { setTimeout(r, ms); });
-async function start(t, { gatePassed = true, withVault = true, configured = true, recheckMs, allowed = () => true, people = null, owner = null } = {}) {
+async function start(t, { gatePassed = true, withVault = true, configured = true, recheckMs, allowed = () => true, people = null, owner = null, pageChat = false } = {}) {
   const claude = { signedIn: false, acceptKeys: true, refusal: null };
   const typed = [];
   const archil = createFakeArchil({
@@ -107,7 +108,7 @@ async function start(t, { gatePassed = true, withVault = true, configured = true
   const origin = `http://127.0.0.1:${port}`;
   const oauth = createOAuth({ redirectUri: `${origin}/auth/callback`, fetch: fakeProviders(seen),
     slack: { clientId: 'slack-id', clientSecret: 'slack-client-secret' }, discord: { clientId: 'discord-id', clientSecret: 'discord-client-secret' } });
-  const server = createWeb({ db, origin, oauth, onboarding, log, recheckMs, allowed, people, owner });
+  const server = createWeb({ db, origin, oauth, onboarding, log, recheckMs, allowed, people, owner, pageChat });
   server.listen(port, '127.0.0.1');
   await once(server, 'listening');
   const terminals = new Set();
@@ -1532,8 +1533,10 @@ test('bots: the owner sees and forgets what a bot remembers; nobody else does, a
   const lately = async () => (await db.query('SELECT 1 FROM talk WHERE bot_id = $1', [id])).rows.length;
   await db.query("INSERT INTO talk (user_id, bot_id, place, said, answer) SELECT user_id, id, 'private', 'x', 'y' FROM bots WHERE id = $1", [id]);
   await db.query("INSERT INTO threads (surface, workspace_id, channel_id, thread_id, user_id, bot_id, session_id) SELECT 'slack', 'T1', 'C9', id::text, user_id, id, gen_random_uuid() FROM bots WHERE id = $1", [id]);
+  await db.query("INSERT INTO page_messages (user_id, bot_id, text) SELECT user_id, id, 'said on the page' FROM bots WHERE id = $1", [id]);
   assert.equal(await lately(), 1);
   await ask('/forget', { id, all: true });
+  assert.equal((await db.query('SELECT 1 FROM page_messages WHERE bot_id = $1', [id])).rows.length, 0, 'the chat on the page');
   assert.equal(await lately(), 0, 'and what was said lately');
   assert.deepEqual((await db.query('SELECT session_id AS s FROM threads WHERE bot_id = $1', [id])).rows, [{ s: null }], 'and the next message starts a new session');
   assert.deepEqual(inputs.splice(0), [null, { file: 'facts/x.md' }, { line: '- x' }, { all: true }]);
@@ -1941,6 +1944,85 @@ async function owned(t, o = {}) {
 }
 const users = async () => Number((await db.query('SELECT count(*) AS n FROM users')).rows[0].n);
 
+/** The owner's page with the chat on, and UANN's: each has an account, a session and a finished bot. */
+async function chatting(t, o = {}) {
+  const w = await owned(t, { pageChat: true, allowed: createPeople(asService(db, 'web')).allowed, ...o });
+  await db.query('INSERT INTO people (person) VALUES ($1)', [`slack:${w.u.UANN}`]);
+  t.after(() => db.query('DELETE FROM people WHERE person = $1', [`slack:${w.u.UANN}`]));
+  const enter = async (name) => {
+    const me = await w.link(w.u[name]);
+    const { rows: [{ id }] } = await db.query('SELECT user_id AS id FROM identities WHERE external_user_id = $1', [w.u[name]]);
+    const { rows: [{ id: bot }] } = await db.query("INSERT INTO bots (user_id, name, job, ready_at) VALUES ($1, 'notes', 'be notes', now()) RETURNING id", [id]);
+    const ask = async (path, body) => { const res = await w.post(path, body, me); return { status: res.status, ...await res.json() }; };
+    return { me, id, bot, open: (since) => ask('/api/chat', { bot, since }), say: (text, to = bot) => ask('/api/chat/send', { bot: to, text }), press: (message, action) => ask('/api/chat/press', { message, action }) };
+  };
+  return { ...w, owner: await enter('UOWN'), ann: await enter('UANN') };
+}
+const inbox = async () => (await db.query('SELECT i.action, m.text, m.user_id AS "user", m.bot_id AS bot FROM page_inbox i JOIN page_messages m ON m.id = i.message_id ORDER BY i.id')).rows;
+
+test('the owner chats with a bot on the page; what they write waits for the gateway, and answers and cards come back', async (t) => {
+  const { owner, state } = await chatting(t);
+  assert.equal((await state(owner.me)).chat, true);
+  assert.equal((await owner.say('too early')).error, 'owner_only', 'the page is a place to chat once it was opened');
+  const first = await owner.open();
+  assert.deepEqual([first.status, first.messages, first.waiting], [200, [], false]);
+  await owner.open();
+  assert.equal((await db.query("SELECT 1 FROM identities WHERE surface = 'web'")).rows.length, 1);
+  assert.deepEqual((await state(owner.me)).chats.map((c) => c.surface), ['slack'], 'it is no account they signed in with');
+
+  const sent = await owner.say('  hello\u0000 there ');
+  assert.equal(sent.status, 200);
+  assert.deepEqual(await inbox(), [{ action: null, text: 'hello there', user: owner.id, bot: owner.bot }]);
+  const second = await owner.open(first.since);
+  assert.deepEqual([second.waiting, second.messages.map((m) => [m.id, m.mine, m.text, m.bot])], [true, [[sent.id, true, 'hello there', owner.bot]]]);
+
+  // The gateway takes it in, and the surface (as the worker) answers.
+  const page = createPageChat({ db: asService(db, 'gateway'), pollMs: 5 });
+  const heard = Promise.withResolvers();
+  const stop = page.listen(async (m) => { heard.resolve(m); return null; });
+  const m = await heard.promise;
+  await stop();
+  assert.deepEqual([m.kind, m.externalUserId, m.bot, m.text], ['message', owner.id, owner.bot, 'hello there']);
+  assert.deepEqual(await inbox(), []);
+  const card = await createPageChat({ db: asService(db, 'worker') }).card(m, 'Send it?', [{ action: 'tool:ok:1', label: 'Allow' }]);
+  const third = await owner.open(second.since);
+  assert.deepEqual(third.messages.at(-1).buttons, [{ action: 'tool:ok:1', label: 'Allow' }]);
+  assert.equal(third.waiting, false);
+
+  assert.equal((await owner.press(card.messageId, 'tool:ok:2')).error, 'no_such_button');
+  assert.equal((await owner.press(sent.id, 'tool:ok:1')).error, 'no_such_button', 'their own message has none');
+  for (let i = 0; i < 2; i++) assert.equal((await owner.press(card.messageId, 'tool:ok:1')).status, 200);
+  assert.deepEqual((await inbox()).map((r) => r.action), ['tool:ok:1'], 'pressed twice before it was taken in is once');
+  await db.query('DELETE FROM page_inbox');
+});
+
+test('the chat on the page is for the owner alone, and only while it is on', async (t) => {
+  const { owner, ann, state, u, post } = await chatting(t);
+  await owner.open();
+  assert.equal((await state(ann.me)).chat, false);
+  for (const r of [await ann.open(), await ann.say('hi'), await ann.press('1', 'x')]) assert.deepEqual([r.status, r.error], [409, 'owner_only']);
+  const { rows } = await db.query("SELECT 1 FROM identities WHERE surface = 'web' AND user_id = $1", [ann.id]);
+  assert.equal(rows.length, 0, 'nothing is made for anyone else');
+  assert.equal((await owner.say('hi', ann.bot)).error, 'no_such_bot', "nobody else's bot");
+  const { messageId } = await createPageChat({ db: asService(db, 'worker') }).card({ channelId: owner.id }, 'Do it?', [{ action: 'x', label: 'Yes' }]);
+  // Even with a row of the table for the page, as after a change of owner.
+  await db.query("INSERT INTO identities (user_id, surface, workspace_id, external_user_id) VALUES ($1::uuid, 'web', '', $1::uuid::text)", [ann.id]);
+  for (const r of [await ann.open(), await ann.say('hi'), await ann.press(messageId, 'x')]) assert.equal(r.error, 'owner_only');
+  assert.equal((await post('/api/chat', { bot: owner.bot })).status, 401);
+  assert.deepEqual(await inbox(), []);
+  assert.equal((await owner.say('')).error, 'bad_field');
+  assert.equal((await owner.say('x'.repeat(4001))).error, 'too_long');
+  assert.equal((await owner.say('語'.repeat(4000))).status, 200, 'the longest one fits, whatever its letters');
+  for (let i = 0; i < 9; i++) assert.equal((await owner.say(`n${i}`)).status, 200);
+  assert.equal((await owner.say('one more')).error, 'too_many_waiting');
+  await db.query('DELETE FROM page_inbox');
+
+  const off = await chatting(t, { pageChat: false });
+  assert.equal((await off.state(off.owner.me)).chat, false);
+  for (const r of [await off.owner.open(), await off.owner.say('hi'), await off.owner.press('1', 'x')]) assert.equal(r.error, 'chat_off');
+  assert.ok(u.UOWN);
+});
+
 test('the owner signs in without a link and stays signed in for 30 days; nobody else gets in that way', async (t) => {
   const w = await owned(t);
   assert.deepEqual(await (await fetch(`${w.origin}/api/sign-in`)).json(), { with: ['slack', 'discord'] });
@@ -2064,6 +2146,7 @@ test('deleting the account takes a sign-in of the last two hours', async (t) => 
   const ask = async (by = cookie) => (await w.post('/api/account/delete', { confirm: 'delete my account', chats: [{ surface: 'slack', workspaceId: 'T1', id: w.u.UOWN }] }, { cookie: by })).json();
   const age = (hours) => db.query('UPDATE web_sessions SET expires_at = expires_at - $2 * interval \'1 hour\' WHERE opened_by LIKE $1', [`slack:${w.u.UOWN}:kept:%`, hours]);
   const { rows: [{ user_id: user }] } = await db.query('SELECT user_id FROM identities WHERE external_user_id = $1', [w.u.UOWN]);
+  await db.query("INSERT INTO identities (user_id, surface, workspace_id, external_user_id) VALUES ($1::uuid, 'web', '', $1::uuid::text)", [user]); // they chatted here too, which the page doesn't list
   // Two hours pass while the confirmation is on its way: what counts is the moment it is written.
   let answer;
   await db.transaction(async (tx) => {
