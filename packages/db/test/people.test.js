@@ -168,11 +168,17 @@ async function person(db, called, accounts) {
   await db.query('INSERT INTO users (id, display_name) VALUES ($1, $2)', [id, called]);
   for (const [i, [who_, name = null, workspace = who_.startsWith('slack:') ? 'T1' : '']] of accounts.entries()) {
     const { surface, externalUserId } = who(who_);
-    await db.query("INSERT INTO identities (user_id, surface, workspace_id, external_user_id, name, created_at) VALUES ($1, $2, $3, $4, $5, now() + $6 * interval '1 second')", [id, surface, workspace, externalUserId, name, i]);
+    await db.query("INSERT INTO identities (user_id, surface, workspace_id, external_user_id, name, created_at) VALUES ($1, $2, $3, $4, $5, now() - interval '1 minute' + $6 * interval '1 second')", [id, surface, workspace, externalUserId, name, i]);
   }
   return id;
 }
 const signIn = (db, user, by, hash = crypto.randomUUID()) => db.query("INSERT INTO web_sessions (id_hash, user_id, expires_at, opened_by) VALUES ($1, $2, now() + interval '30 days', $3)", [hash, user, by]);
+/** A sign-in of theirs that is good now: the one there is, or a new one. */
+const signedIn = async (db, user) => {
+  const good = async () => (await db.query('SELECT id_hash FROM web_sessions WHERE user_id = $1 AND web_session_lives(id_hash) ORDER BY created_at DESC LIMIT 1', [user])).rows[0]?.id_hash;
+  if (!await good()) await signIn(db, user, (await db.query("SELECT surface || ':' || external_user_id AS p FROM identities WHERE user_id = $1 AND surface <> 'web' ORDER BY created_at LIMIT 1", [user])).rows[0].p);
+  return good();
+};
 const sessions = async (db) => (await db.query('SELECT opened_by FROM web_sessions ORDER BY 1')).rows.map((r) => r.opened_by);
 
 test('a person is one entry with all their chat accounts: letting them in and taking them off covers every one', async () => {
@@ -258,9 +264,11 @@ test('a disconnected account is out at once and the person stays; the owner\'s a
   const { db, may, tools } = await setup();
   try {
     const web = asService(db, 'web');
-    const off = async (user, surface, workspace, id) => (await web.query('SELECT account_disconnect($1, $2, $3, $4) AS s', [user, surface, workspace, id])).rows[0].s;
+    const off = async (user, surface, workspace, id) => (await web.query('SELECT account_disconnect($1, $2, $3, $4) AS s', [await signedIn(db, user), surface, workspace, id])).rows[0].s;
     const ann = await person(db, 'Ann', [['slack:UANN'], ['discord:55555']]);
     const bob = await person(db, 'Bob', [['slack:UBOB']]);
+    assert.equal(await off(bob, 'slack', 'T1', 'UBOB'), 'sign_in_again', 'not on the list');
+    await db.query("INSERT INTO people (person) VALUES ('slack:UBOB')");
     await signIn(db, ann, 'slack:UANN');
     await signIn(db, ann, 'discord:55555');
     const home = { surface: 'slack', workspaceId: 'T1', externalUserId: 'UANN' };
@@ -271,7 +279,7 @@ test('a disconnected account is out at once and the person stays; the owner\'s a
     // The list had her by her Slack account: her place on it stays with her.
     assert.equal(await off(ann, 'slack', 'T1', 'UANN'), 'done');
     assert.deepEqual([await may('slack:UANN'), await may('discord:55555'), await tools('discord:55555')], [false, true, true]);
-    assert.deepEqual(await sessions(db), ['discord:55555']);
+    assert.deepEqual(await sessions(db), ['discord:55555', 'slack:UBOB']);
     assert.equal((await db.query('SELECT 1 FROM owner_dms WHERE user_id = $1', [ann])).rows.length, 0);
     assert.deepEqual((await db.query('SELECT home_channel AS home FROM bots WHERE user_id = $1', [ann])).rows[0].home, { surface: 'discord', workspaceId: '', externalUserId: '55555' });
     assert.deepEqual((await db.query("SELECT action, person, by_owner FROM people_changes ORDER BY revision DESC LIMIT 1")).rows, [{ action: 'disconnect', person: 'slack:UANN', by_owner: 'discord:55555' }]);
@@ -287,17 +295,80 @@ test('a disconnected account is out at once and the person stays; the owner\'s a
   } finally { await db.close(); }
 });
 
+test('a session that was in use while it was ended stays over, also when the person is let in or the account connected again', async () => {
+  const { db, propose, confirm } = await setup();
+  try {
+    const web = asService(db, 'web');
+    const ann = await person(db, 'Ann', [['slack:UANN'], ['discord:55555']]);
+    for (const by of ['slack:UANN', 'discord:55555']) await signIn(db, ann, by);
+    const lives = async () => (await web.query('SELECT s.opened_by AS by FROM web_sessions s WHERE web_session_lives(s.id_hash) ORDER BY 1')).rows.map((r) => r.by);
+    // Its row was locked, so what ended it could not delete it: here it is put back as it was.
+    const during = async (change) => {
+      const { rows } = await db.query('SELECT id_hash, user_id, created_at::text AS created, expires_at::text AS expires, opened_by FROM web_sessions');
+      await change();
+      for (const r of rows) await db.query('INSERT INTO web_sessions (id_hash, user_id, created_at, expires_at, opened_by) VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING', [r.id_hash, r.user_id, r.created, r.expires, r.opened_by]);
+    };
+    assert.deepEqual(await lives(), ['discord:55555', 'slack:UANN']);
+    await during(async () => assert.equal((await web.query("SELECT account_disconnect((SELECT id_hash FROM web_sessions WHERE opened_by = 'slack:UANN'), 'discord', '', '55555') AS s")).rows[0].s, 'done'));
+    await db.query("INSERT INTO identities (user_id, surface, workspace_id, external_user_id) VALUES ($1, 'discord', '', '55555')", [ann]);
+    assert.deepEqual(await lives(), ['slack:UANN'], 'connected again');
+    await during(async () => assert.equal(await confirm((await propose('remove', 'discord:55555')).proposal), 'done'));
+    assert.equal(await confirm((await propose('allow', 'slack:UANN')).proposal), 'done');
+    assert.deepEqual(await lives(), [], 'let in again');
+    const off = async () => (await web.query("SELECT account_disconnect((SELECT id_hash FROM web_sessions WHERE opened_by = 'slack:UANN'), 'discord', '', '55555') AS s")).rows[0].s;
+    assert.equal(await off(), 'sign_in_again', 'and it changes no account');
+    await db.query('DELETE FROM web_sessions');
+    await signIn(db, ann, 'slack:UANN');
+    assert.deepEqual(await lives(), ['slack:UANN'], 'a new sign-in counts');
+    await db.query("UPDATE identities SET created_at = created_at - interval '1 day'");
+    await db.query("UPDATE web_sessions SET created_at = created_at - interval '3 hours'");
+    await db.query("UPDATE people_changes SET at = at - interval '1 day'");
+    assert.deepEqual([await lives(), await off()], [['slack:UANN'], 'sign_in_again'], 'an old one is good to look, not to change accounts');
+  } finally { await db.close(); }
+});
+
+test('the owner\'s yes is for the chat accounts that were shown: one linked or disconnected since ends it', async () => {
+  const { db, may, tools, propose } = await setup();
+  try {
+    const web = asService(db, 'web');
+    const signed = async (id) => {
+      await web.query('SELECT * FROM people_start($1, $2)', [id, STATE]);
+      return (await web.query("SELECT status FROM people_signed($1, 'slack', 'T1', 'UOWNER', $2)", [STATE, PROOF])).rows[0].status;
+    };
+    const shown = async (id) => (await web.query('SELECT asked FROM people_shown($1, $2)', [id, PROOF])).rows[0]?.asked.accounts.length;
+    const yes = async (id) => (await web.query('SELECT people_confirm($1, $2) AS s', [id, PROOF])).rows[0].s;
+    const ann = await person(db, 'Ann', [['slack:UANN']]); // may connect tools
+    const { proposal } = await propose('allow', 'discord:55555');
+    assert.deepEqual([await signed(proposal), await shown(proposal)], ['signed', 1]);
+    await db.query("INSERT INTO identities (user_id, surface, workspace_id, external_user_id) VALUES ($1, 'discord', '', '55555')", [ann]);
+    assert.deepEqual([await shown(proposal), await yes(proposal), await tools('slack:UANN')], [undefined, 'over', true]);
+    // Signed in for once more, it is shown as it is now, and that counts.
+    assert.deepEqual([await signed(proposal), await shown(proposal), await yes(proposal)], ['signed', 2, 'done']);
+    assert.deepEqual([await may('slack:UANN'), await tools('slack:UANN')], [true, false]);
+    // The owner's yes also ends with the account it was given with, once that one is no longer theirs.
+    const { rows: [{ user_id: owner }] } = await db.query("SELECT user_id FROM identities WHERE external_user_id = 'UOWNER'");
+    await db.query("INSERT INTO identities (user_id, surface, workspace_id, external_user_id) VALUES ($1, 'discord', '', '777')", [owner]);
+    const { proposal: last } = await propose('remove', 'slack:UANN');
+    await web.query('SELECT * FROM people_start($1, $2)', [last, STATE]);
+    assert.equal((await web.query("SELECT status FROM people_signed($1, 'discord', '', '777', $2)", [STATE, PROOF])).rows[0].status, 'signed');
+    assert.equal(await shown(last), 2);
+    await db.query("DELETE FROM identities WHERE external_user_id = '777'");
+    assert.deepEqual([await shown(last), await yes(last), await may('slack:UANN')], [undefined, 'over', true]);
+  } finally { await db.close(); }
+});
+
 test('an account with an empty archie of its own moves over; one where anything was made does not', async () => {
   const { db, may } = await setup();
   try {
     const web = asService(db, 'web');
-    const move = async (user, surface, workspace, id, go = true) => (await web.query('SELECT account_move($1, $2, $3, $4, $5, $6) AS s', [user, surface, workspace, id, 'dee', go])).rows[0].s;
+    const move = async (user, surface, workspace, id, go = true) => (await web.query('SELECT account_move($1, $2, $3, $4, $5, $6) AS s', [await signedIn(db, user), surface, workspace, id, 'dee', go])).rows[0].s;
     const ann = await person(db, 'Ann', [['slack:UANN']]);
     const dee = await person(db, 'Dee', [['discord:55555']]);
     await signIn(db, dee, 'discord:55555');
     assert.equal(await move(ann, 'discord', '', '88888'), 'over', 'nobody\'s');
     assert.equal(await move(ann, 'slack', 'T1', 'UOWNER'), 'over', 'she has one there');
-    assert.equal(await move(dee, 'slack', 'T1', 'UOWNER', false), 'owner_account', 'the owner\'s archie is nobody else\'s to take');
+    assert.equal(await move(dee, 'slack', 'T1', 'UX', false), 'sign_in_again', 'not on the list');
+    assert.equal(await move(await person(db, 'Bob', [['discord:12345']]), 'slack', 'T1', 'UOWNER', false), 'owner_account', 'the owner\'s archie is nobody else\'s to take');
     await db.query("INSERT INTO bots (user_id, name, job, deleted_at) VALUES ($1, 'b', 'j', now())", [dee]);
     assert.equal(await move(ann, 'discord', '', '55555'), 'not_empty', 'also with a deleted bot');
     await db.query('DELETE FROM bots WHERE user_id = $1', [dee]);
@@ -312,11 +383,11 @@ test('an account with an empty archie of its own moves over; one where anything 
     assert.equal(await may('discord:55555'), true, 'it comes with her');
     assert.deepEqual((await db.query("SELECT user_id AS u, name FROM identities WHERE external_user_id = '55555'")).rows, [{ u: ann, name: 'dee' }]);
     assert.equal((await db.query('SELECT 1 FROM users WHERE id = $1', [dee])).rows.length, 0);
-    assert.deepEqual(await sessions(db), []);
+    assert.deepEqual(await sessions(db), ['discord:12345', 'slack:UANN']);
     // Only web may do either, and nobody may write the list.
-    for (const program of ['gateway', 'worker']) await denied(asService(db, program).query("SELECT account_move($1, 'slack', 'T1', 'UX', '', true)", [ann]), program);
-    for (const program of ['gateway', 'worker']) await denied(asService(db, program).query("SELECT account_disconnect($1, 'slack', 'T1', 'UANN')", [ann]), program);
-    for (const call of ["people_owners('slack:UANN', NULL)", "people_same('slack:UANN')", "people_entry('slack:UANN', true, false)", 'people_listed()']) await denied(web.query(`SELECT ${call}`), call);
+    for (const program of ['gateway', 'worker']) await denied(asService(db, program).query("SELECT account_move('x', 'slack', 'T1', 'UX', '', true)"), program);
+    for (const program of ['gateway', 'worker']) await denied(asService(db, program).query("SELECT account_disconnect('x', 'slack', 'T1', 'UANN')"), program);
+    for (const call of ["people_owners('slack:UANN', NULL)", "people_same('slack:UANN')", "people_entry('slack:UANN', true, false)", 'people_listed()', "web_session_sure('x')"]) await denied(web.query(`SELECT ${call}`), call);
   } finally { await db.close(); }
 });
 
@@ -334,7 +405,7 @@ test('a list that came back can be corrected first: it stays held through that, 
     assert.equal(await confirm(remove.proposal), 'done');
     await out('one person taken off');
     const seen = await propose('look', null);
-    await db.query('UPDATE people_proposals SET proof_hash = $1', [PROOF]);
+    await db.query('UPDATE people_proposals SET proof_hash = $1, signed_as = $2, signed_workspace = $3', [PROOF, 'slack:UOWNER', 'T1']);
     const { rows: [shown] } = await asService(db, 'web').query('SELECT * FROM people_shown($1, $2)', [seen.proposal, PROOF]);
     assert.deepEqual([shown.held, brief(shown.list)], [true, [['slack:UOWNER', true], ['slack:UANN', true]]]);
     assert.equal(await confirm((await propose('allow', 'slack:UANN')).proposal), 'done');
@@ -343,7 +414,7 @@ test('a list that came back can be corrected first: it stays held through that, 
     await out('somebody added');
     assert.equal(await may('discord:99999'), false);
     // A confirmation of the list as it was before those changes ends nothing.
-    await db.query("INSERT INTO people_proposals (revision, action, tools, expires_at, delivery, proof_hash) SELECT revision - 1, 'look', false, now() + interval '1 hour', 'old', $1 FROM people_policy", [PROOF]);
+    await db.query("INSERT INTO people_proposals (revision, action, tools, expires_at, delivery, proof_hash, signed_as, signed_workspace) SELECT revision - 1, 'look', false, now() + interval '1 hour', 'old', $1, owner, owner_workspace FROM people_policy", [PROOF]);
     const { rows: [old] } = await db.query("SELECT id FROM people_proposals WHERE delivery = 'old'");
     assert.equal((await asService(db, 'web').query('SELECT people_confirm($1, $2) AS s', [old.id, PROOF])).rows[0].s, 'over');
     await out('an older list confirmed');

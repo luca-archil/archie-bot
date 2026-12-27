@@ -69,8 +69,8 @@ const COLUMNS = `c.id, c.user_id, c.bot_id, c.per_day AS "perDay", c.quiet_from 
   c.looked_on::text AS "lookedOn", c.looks, c.wrote_on::text AS "wroteOn", c.writes, c.said_at AS "saidAt", c.said_at::text AS "saidText", c.unanswered,
   ${HEARD} AS heard, ${HEARD}::text AS "heardText", b.home_channel AS home`;
 
-/** @param {object} o   as for createGuests; allowed: may this chat account use archie? clock: for tests */
-export function createCheckIns({ rows, provisioner, surfaceOf, invited, allowed, talk, LEASE, log, clock = Date.now }) {
+/** @param {object} o   as for createGuests; reaches: may this chat account use archie, and is it that person's? clock: for tests */
+export function createCheckIns({ rows, provisioner, surfaceOf, invited, reaches, talk, LEASE, log, clock = Date.now }) {
   const [dayOf, hourOf] = [(c) => clockAt(clock(), c.zone).slice(0, 10), (c) => Number(clockAt(clock(), c.zone).slice(11, 13))];
   /** When it may next look, if not now. */
   function holdUntil(c, now) {
@@ -193,7 +193,7 @@ export function createCheckIns({ rows, provisioner, surfaceOf, invited, allowed,
 
   return {
     look,
-    wanted: async (c) => await invited(c.user_id) && await allowed(c.home) && (await rows(`SELECT 1 ${FROM} WHERE c.id = $1 AND ${OPEN}`, [c.id])).length > 0,
+    wanted: async (c) => await invited(c.user_id) && await reaches(c.user_id, c.home) && (await rows(`SELECT 1 ${FROM} WHERE c.id = $1 AND ${OPEN}`, [c.id])).length > 0,
     /** One at a time for each owner, and not while the bot has anything else to do. What may not look yet is put off, by an hour at most: what holds it back can change. */
     async take() {
       const due = await rows(`SELECT ${COLUMNS}

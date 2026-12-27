@@ -1,5 +1,6 @@
 import { accessChecks, loadConfig, ownAppsOn, stopWithLauncher, cgroupFields, memoryView } from '@archie/core';
 import { connectRuntime, createPeople, dbError, requireRuntimeLogin } from '@archie/db';
+import { closeWithoutLink } from './access.js';
 import { createMachines } from './machines.js';
 import { createOAuth } from './oauth.js';
 import { createOwnerSignIn } from './owner.js';
@@ -40,6 +41,12 @@ const { vault, discordVault, provisioner, onboarding, connections, discordApps, 
 const owner = config.ownerSignIn && people ? createOwnerSignIn(db, { slackTeam: config.slack.teamId }) : null;
 if (config.ownerSignIn && !people) log('ARCHIE_SIGN_IN is on, but the list of people is not in the database: signing in still takes a link');
 if (config.pageChat && !people) log('ARCHIE_PAGE_CHAT is on, but the list of people is not in the database: there is no chat on the page');
+
+// Web doesn't start with the switch off until this worked: one that was left would count once the switch is on again.
+if (!owner && db) await closeWithoutLink(db).catch((err) => {
+  log('ending the sign-ins without a link failed', dbError(err));
+  process.exit(1);
+});
 
 const server = createWeb({
   db, origin, log,

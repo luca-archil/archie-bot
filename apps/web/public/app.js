@@ -403,7 +403,7 @@ function forget() {
   for (const id of ['key', 'bot-name', 'bot-job', 'tool-name', 'tool-url', 'tool-key', 'delete-words']) $(id).value = '';
   railOpen(false);
   for (const id of ['bot-templates', 'bot-voice', 'bots', 'rail-bots', 'part-list', 'bot-parts', 'bot-apps', 'terminal', 'delete-chats', 'delete-again', 'chat-accounts', 'people-list']) $(id).replaceChildren();
-  delete $('chat-accounts').dataset.drawn;
+  for (const id of ['chat-accounts', 'delete-again']) delete $(id).dataset.drawn;
   for (const id of ['doing', 'settings-title', 'settings-wakes', 'adding-text', 'claude-text', 'bot-title', 'bot-unfinished', 'bot-tag', 'ready-title', 'ready-text', 'ready-say', 'delete-bots', 'delete-posts', 'delete-claude', 'delete-tools']) $(id).textContent = '';
   $('ready-open').removeAttribute('href');
   stale();
@@ -498,6 +498,7 @@ function screen() {
   if (offer) return 'adding';
   if (terminalOpen) return bots.length ? 'connections' : 'step-claude';
   if (want === 'delete') return 'delete';
+  if (want === 'accounts') return 'connections'; // before there is a machine or a bot as well
   if (machine === 'none' || (machine !== 'ready' && !bots.length)) return 'step-machine';
   if (want === 'ready' && made) return 'step-ready';
   if (['claude', 'apps', 'tools', 'accounts'].includes(want) && bots.length) return 'connections';
@@ -517,13 +518,14 @@ function render() {
   show('logout-all', true);
   show('nav', inside);
   show('to-delete', !terminalOpen && now !== 'adding');
-  show('progress', !bots.length && !['adding', 'delete'].includes(now));
+  show('to-chats', !inside && !terminalOpen && !['adding', 'step-ready'].includes(now)); // there is no Connections yet
+  show('progress', !bots.length && !['adding', 'delete', 'connections'].includes(now));
   const step = ['step-machine', 'step-claude', 'step-bot'].indexOf(now);
   [...$('progress').children].forEach((li, i) => {
     li.className = i < step && (i !== 1 || state.claude.signedIn) ? 'done' : i === step ? 'now' : '';
     if (i === step) li.setAttribute('aria-current', 'step'); else li.removeAttribute('aria-current');
   });
-  for (const [id, on] of [['to-home', now === 'home'], ['to-make', now === 'step-bot' && !finishing], ['to-connections', now === 'connections'], ['to-delete', now === 'delete']]) {
+  for (const [id, on] of [['to-home', now === 'home'], ['to-make', now === 'step-bot' && !finishing], ['to-connections', now === 'connections'], ['to-chats', now === 'connections'], ['to-delete', now === 'delete']]) {
     if (on) $(id).setAttribute('aria-current', 'page'); else $(id).removeAttribute('aria-current');
   }
   renderRail(inside, now);
@@ -1851,7 +1853,10 @@ const disconnect = ({ surface, workspaceId, id }, service) => act(async () => {
 function renderConnections() {
   const { claude, bots } = state;
   const now = terminalOpen ? 'claude' : want;
-  if ($('claude-do').parentElement !== $('connection-claude')) $('connection-claude').append($('claude-do'));
+  show('connection-list', bots.length > 0);
+  show('accounts-back', !bots.length);
+  $('connections-about').textContent = bots.length ? 'Your Claude account, your bots’ apps and your tools' : 'The chat accounts you use archie from';
+  if (bots.length && $('claude-do').parentElement !== $('connection-claude')) $('connection-claude').append($('claude-do'));
   renderClaude();
   renderTools();
   renderAccounts();
@@ -2369,6 +2374,8 @@ $('ready-more').onclick = () => makeBot();
 $('ready-home').onclick = home;
 $('to-home').onclick = () => fromRail(home);
 $('to-connections').onclick = () => fromRail(toConnection('claude'));
+$('to-chats').onclick = toConnection('accounts');
+$('accounts-back').onclick = home;
 $('to-make').onclick = () => fromRail(() => makeBot());
 $('rail-open').onclick = () => railOpen(true);
 $('rail-over').onclick = railBack;
@@ -2400,7 +2407,7 @@ $('delete-form').onsubmit = (e) => {
 };
 /** The page is cleared first: from here on the account may be going, also if no answer comes back. */
 async function deleteAccount(confirm) {
-  const { chats } = state; // the ones the page showed
+  const chats = state.chats.map(({ surface, workspaceId, id }) => ({ surface, workspaceId, id })); // the ones the page showed
   const more = signOutOfClaude(state.claude);
   welcome('', 'Deleting your account…');
   draw('crew', figures.asleep);

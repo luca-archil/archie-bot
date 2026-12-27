@@ -1,5 +1,20 @@
 -- What the service calls this account, from its last sign-in, so that people see a name and not an ID. NULL: not signed in since this was kept.
 ALTER TABLE identities ADD COLUMN name text;
+-- Whose sessions a removal ended. Kept here, because a session that is in use at that moment can't be deleted by it.
+ALTER TABLE people_changes ADD COLUMN user_id uuid;
+-- What the owner's yes is for: the chat accounts the person had when the owner signed in, with which account they did, and the session of archie's
+-- page that vouched, if one did.
+ALTER TABLE people_proposals ADD COLUMN about text[], ADD COLUMN signed_as text, ADD COLUMN signed_workspace text, ADD COLUMN session_hash text;
+-- The owner signed in without a link: over when that is switched off.
+ALTER TABLE web_sessions ADD COLUMN without_link boolean NOT NULL DEFAULT false;
+
+-- Is this session of archie's page still good? Not once its person was taken off the list, or the account that signed in was disconnected, after it
+-- began: being let in or connected again later doesn't bring it back.
+CREATE FUNCTION web_session_lives(p_hash text) RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER AS $f$
+  SELECT EXISTS (SELECT 1 FROM web_sessions s WHERE s.id_hash = p_hash AND s.expires_at > now()
+    AND (s.opened_by IS NULL OR EXISTS (SELECT 1 FROM identities i WHERE i.user_id = s.user_id AND i.surface || ':' || i.external_user_id = s.opened_by AND i.created_at <= s.created_at))
+    AND NOT EXISTS (SELECT 1 FROM people_changes c WHERE c.action = 'remove' AND c.user_id = s.user_id AND c.at >= s.created_at))
+$f$;
 
 -- Is this chat account one of the owner's: the one on record, or another one of the same archie account? p_workspace: NULL for any.
 CREATE FUNCTION people_owners(p_person text, p_workspace text) RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER AS $f$
@@ -93,6 +108,21 @@ BEGIN
 END
 $f$;
 
+-- Whose session this is, if it is good for what can't be taken back: its account may use archie now, and signed in within two hours (FRESH_MS in
+-- apps/web/src/access.js). Without a policy the list is in the settings, and web asks there.
+CREATE FUNCTION web_session_sure(p_hash text) RETURNS uuid LANGUAGE sql SECURITY DEFINER AS $f$
+  SELECT s.user_id FROM web_sessions s WHERE s.id_hash = p_hash AND s.opened_by IS NOT NULL AND s.created_at > clock_timestamp() - interval '2 hours'
+    AND web_session_lives(p_hash) AND (NOT EXISTS (SELECT 1 FROM people_policy) OR people_may(s.opened_by, false))
+$f$;
+
+-- A proposal the owner has signed in for and that still is what it was then: the same chat accounts, the owner's own account that signed in, and the
+-- session if one vouched.
+CREATE FUNCTION people_answered(p_proposal uuid, p_proof text) RETURNS SETOF people_proposals LANGUAGE sql SECURITY DEFINER AS $f$
+  SELECT a.* FROM people_open(p_proposal) a WHERE a.proof_hash = p_proof AND (a.person IS NULL OR a.about = people_same(a.person))
+    AND (EXISTS (SELECT 1 FROM people_policy WHERE (owner, owner_workspace) = (a.signed_as, a.signed_workspace)) OR people_owners(a.signed_as, a.signed_workspace))
+    AND (a.session_hash IS NULL OR web_session_sure(a.session_hash) IS NOT NULL)
+$f$;
+
 CREATE OR REPLACE FUNCTION people_signed(p_state text, p_surface text, p_workspace text, p_actor text, p_proof text) RETURNS TABLE (status text, proposal uuid)
 LANGUAGE plpgsql SECURITY DEFINER AS $f$
 DECLARE
@@ -107,16 +137,21 @@ BEGIN
       OR (NOT held AND p_workspace IS NOT NULL AND people_owners(p_surface || ':' || p_actor, p_workspace))) THEN
     RETURN QUERY SELECT 'not_owner', NULL::uuid; RETURN;
   END IF;
-  UPDATE people_proposals SET proof_hash = p_proof WHERE id = asked;
+  UPDATE people_proposals SET proof_hash = p_proof, session_hash = NULL, about = people_same(person), signed_as = p_surface || ':' || p_actor, signed_workspace = p_workspace WHERE id = asked;
   RETURN QUERY SELECT 'signed', asked;
 END
+$f$;
+
+-- It wasn't a sign-in of its own but this session's: the proof ends with it.
+CREATE FUNCTION people_vouched(p_proposal uuid, p_proof text, p_session text) RETURNS boolean LANGUAGE sql SECURITY DEFINER AS $f$
+  UPDATE people_proposals SET session_hash = p_session WHERE id = p_proposal AND proof_hash = p_proof AND p_session IS NOT NULL RETURNING true
 $f$;
 
 -- What the owner is shown after it: the change, who it is about, and the whole list as it is now.
 DROP FUNCTION people_shown(uuid, text);
 CREATE FUNCTION people_shown(p_proposal uuid, p_proof text) RETURNS TABLE (action text, person text, tools boolean, held boolean, owner text, list jsonb, asked jsonb) LANGUAGE sql SECURITY DEFINER AS $f$
   SELECT a.action, a.person, a.tools, p.held, p.owner, people_listed(), CASE WHEN a.person IS NOT NULL THEN people_entry(a.person, a.tools, false) END
-  FROM people_open(p_proposal) a CROSS JOIN people_policy p WHERE a.proof_hash = p_proof
+  FROM people_answered(p_proposal, p_proof) a CROSS JOIN people_policy p
 $f$;
 
 -- Which chat account is the owner's one on record, for that person themselves; NULL for everybody else.
@@ -138,7 +173,7 @@ DECLARE
 BEGIN
   PERFORM pg_advisory_xact_lock('people_policy'::regclass::oid::bigint);
   SELECT * INTO policy FROM people_policy;
-  SELECT * INTO asked FROM people_open(p_proposal) a WHERE a.proof_hash = p_proof;
+  SELECT * INTO asked FROM people_answered(p_proposal, p_proof);
   IF asked.id IS NULL OR (asked.action = 'look' AND NOT policy.held)
     OR people_owners(asked.person, NULL) /* linked to the owner since it was asked */ THEN RETURN 'over'; END IF;
   IF asked.action = 'allow' THEN
@@ -146,26 +181,30 @@ BEGIN
     INSERT INTO people (person, tools) VALUES (asked.person, asked.tools);
   ELSIF asked.action = 'remove' THEN
     DELETE FROM people WHERE person = ANY (people_same(asked.person));
-    -- One that is in use this moment holds its row and waits for the lock above: it finds the person gone, and web ends it then.
+    -- One that is in use this moment holds its row and waits for the lock above. The change written down below ends that one (web_session_lives).
     DELETE FROM web_sessions WHERE id_hash IN (SELECT s.id_hash FROM web_sessions s JOIN identities i ON i.user_id = s.user_id
       WHERE i.surface || ':' || i.external_user_id = asked.person FOR UPDATE OF s SKIP LOCKED);
   END IF;
   UPDATE people_proposals SET used_at = now(), proof_hash = NULL WHERE id = asked.id;
   UPDATE people_policy SET revision = policy.revision + 1, held = policy.held AND asked.action <> 'look';
-  INSERT INTO people_changes (revision, action, person, tools, by_owner)
-    VALUES (policy.revision + 1, CASE asked.action WHEN 'look' THEN 'keep' ELSE asked.action END, asked.person, asked.tools, policy.owner);
+  INSERT INTO people_changes (revision, action, person, tools, by_owner, at, user_id)
+    VALUES (policy.revision + 1, CASE asked.action WHEN 'look' THEN 'keep' ELSE asked.action END, asked.person, asked.tools, policy.owner, clock_timestamp(), (SELECT i.user_id FROM identities i
+      WHERE i.surface || ':' || i.external_user_id = asked.person AND i.surface <> 'web' ORDER BY i.created_at LIMIT 1));
   RETURN 'done';
 END
 $f$;
 
 -- The person takes one of their chat accounts off their archie. That account has no access any more, unless it is let in again.
-CREATE FUNCTION account_disconnect(p_user uuid, p_surface text, p_workspace text, p_id text) RETURNS text LANGUAGE plpgsql SECURITY DEFINER AS $f$
+CREATE FUNCTION account_disconnect(p_session text, p_surface text, p_workspace text, p_id text) RETURNS text LANGUAGE plpgsql SECURITY DEFINER AS $f$
 DECLARE
+  p_user uuid;
   gone text := p_surface || ':' || p_id;
   stays identities%ROWTYPE;
   had boolean;
 BEGIN
   PERFORM pg_advisory_xact_lock('people_policy'::regclass::oid::bigint);
+  p_user := web_session_sure(p_session); -- only now: they may have been taken off the list while this waited
+  IF p_user IS NULL THEN RETURN 'sign_in_again'; END IF;
   PERFORM 1 FROM users WHERE id = p_user AND deleting_at IS NULL FOR SHARE;
   IF NOT FOUND THEN RETURN 'over'; END IF;
   PERFORM 1 FROM identities WHERE (user_id, surface, workspace_id, external_user_id) = (p_user, p_surface, p_workspace, p_id) AND surface <> 'web' FOR UPDATE;
@@ -192,13 +231,16 @@ BEGIN
 END
 $f$;
 
--- A chat account that has an archie of its own joins the one of p_user, who just signed in to both. Only if nothing was ever made in the other
+-- A chat account that has an archie of its own joins the one of whoever has this session, who just signed in to both. Only if nothing was ever made in the other
 -- one: then that empty account is removed. p_go: false only asks whether it could.
-CREATE FUNCTION account_move(p_user uuid, p_surface text, p_workspace text, p_id text, p_name text, p_go boolean) RETURNS text LANGUAGE plpgsql SECURITY DEFINER AS $f$
+CREATE FUNCTION account_move(p_session text, p_surface text, p_workspace text, p_id text, p_name text, p_go boolean) RETURNS text LANGUAGE plpgsql SECURITY DEFINER AS $f$
 DECLARE
+  p_user uuid;
   other uuid;
 BEGIN
   PERFORM pg_advisory_xact_lock('people_policy'::regclass::oid::bigint);
+  p_user := web_session_sure(p_session);
+  IF p_user IS NULL THEN RETURN 'sign_in_again'; END IF;
   PERFORM 1 FROM users WHERE id = p_user AND deleting_at IS NULL FOR SHARE;
   IF NOT FOUND OR p_surface = 'web' OR EXISTS (SELECT 1 FROM identities WHERE user_id = p_user AND surface = p_surface) THEN RETURN 'over'; END IF;
   SELECT user_id INTO other FROM identities WHERE (surface, workspace_id, external_user_id) = (p_surface, p_workspace, p_id);
@@ -257,11 +299,21 @@ BEGIN
   EXECUTE format('ALTER FUNCTION %I.people_look(uuid, uuid) SET search_path = pg_catalog, %I, pg_temp', s, s);
   EXECUTE format('REVOKE ALL ON FUNCTION %I.people_look(uuid, uuid) FROM PUBLIC, %I, %I, %I', s, 'archie_gateway', 'archie_web', 'archie_worker');
   EXECUTE format('GRANT EXECUTE ON FUNCTION %I.people_look(uuid, uuid) TO %I', s, 'archie_web');
-  EXECUTE format('ALTER FUNCTION %I.account_disconnect(uuid, text, text, text) SET search_path = pg_catalog, %I, pg_temp', s, s);
-  EXECUTE format('REVOKE ALL ON FUNCTION %I.account_disconnect(uuid, text, text, text) FROM PUBLIC, %I, %I, %I', s, 'archie_gateway', 'archie_web', 'archie_worker');
-  EXECUTE format('GRANT EXECUTE ON FUNCTION %I.account_disconnect(uuid, text, text, text) TO %I', s, 'archie_web');
-  EXECUTE format('ALTER FUNCTION %I.account_move(uuid, text, text, text, text, boolean) SET search_path = pg_catalog, %I, pg_temp', s, s);
-  EXECUTE format('REVOKE ALL ON FUNCTION %I.account_move(uuid, text, text, text, text, boolean) FROM PUBLIC, %I, %I, %I', s, 'archie_gateway', 'archie_web', 'archie_worker');
-  EXECUTE format('GRANT EXECUTE ON FUNCTION %I.account_move(uuid, text, text, text, text, boolean) TO %I', s, 'archie_web');
+  EXECUTE format('ALTER FUNCTION %I.account_disconnect(text, text, text, text) SET search_path = pg_catalog, %I, pg_temp', s, s);
+  EXECUTE format('REVOKE ALL ON FUNCTION %I.account_disconnect(text, text, text, text) FROM PUBLIC, %I, %I, %I', s, 'archie_gateway', 'archie_web', 'archie_worker');
+  EXECUTE format('GRANT EXECUTE ON FUNCTION %I.account_disconnect(text, text, text, text) TO %I', s, 'archie_web');
+  EXECUTE format('ALTER FUNCTION %I.account_move(text, text, text, text, text, boolean) SET search_path = pg_catalog, %I, pg_temp', s, s);
+  EXECUTE format('REVOKE ALL ON FUNCTION %I.account_move(text, text, text, text, text, boolean) FROM PUBLIC, %I, %I, %I', s, 'archie_gateway', 'archie_web', 'archie_worker');
+  EXECUTE format('GRANT EXECUTE ON FUNCTION %I.account_move(text, text, text, text, text, boolean) TO %I', s, 'archie_web');
+  EXECUTE format('ALTER FUNCTION %I.web_session_lives(text) SET search_path = pg_catalog, %I, pg_temp', s, s);
+  EXECUTE format('REVOKE ALL ON FUNCTION %I.web_session_lives(text) FROM PUBLIC, %I, %I, %I', s, 'archie_gateway', 'archie_web', 'archie_worker');
+  EXECUTE format('GRANT EXECUTE ON FUNCTION %I.web_session_lives(text) TO %I', s, 'archie_web');
+  EXECUTE format('ALTER FUNCTION %I.people_answered(uuid, text) SET search_path = pg_catalog, %I, pg_temp', s, s);
+  EXECUTE format('REVOKE ALL ON FUNCTION %I.people_answered(uuid, text) FROM PUBLIC, %I, %I, %I', s, 'archie_gateway', 'archie_web', 'archie_worker');
+  EXECUTE format('ALTER FUNCTION %I.people_vouched(uuid, text, text) SET search_path = pg_catalog, %I, pg_temp', s, s);
+  EXECUTE format('REVOKE ALL ON FUNCTION %I.people_vouched(uuid, text, text) FROM PUBLIC, %I, %I, %I', s, 'archie_gateway', 'archie_web', 'archie_worker');
+  EXECUTE format('GRANT EXECUTE ON FUNCTION %I.people_vouched(uuid, text, text) TO %I', s, 'archie_web');
+  EXECUTE format('ALTER FUNCTION %I.web_session_sure(text) SET search_path = pg_catalog, %I, pg_temp', s, s);
+  EXECUTE format('REVOKE ALL ON FUNCTION %I.web_session_sure(text) FROM PUBLIC, %I, %I, %I', s, 'archie_gateway', 'archie_web', 'archie_worker');
 END
 $grants$;

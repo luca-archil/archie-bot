@@ -1,6 +1,6 @@
 -- The accounts stay linked; each one needs its own place on the list again, as before.
-DROP FUNCTION account_move(uuid, text, text, text, text, boolean);
-DROP FUNCTION account_disconnect(uuid, text, text, text);
+DROP FUNCTION account_move(text, text, text, text, text, boolean);
+DROP FUNCTION account_disconnect(text, text, text, text);
 DROP FUNCTION people_look(uuid, uuid);
 DROP FUNCTION people_recorded(uuid);
 DROP FUNCTION people_shown(uuid, text);
@@ -111,10 +111,17 @@ BEGIN
 END
 $f$;
 
+DROP FUNCTION people_vouched(uuid, text, text);
+DROP FUNCTION people_answered(uuid, text);
+DROP FUNCTION web_session_sure(text);
+DROP FUNCTION web_session_lives(text);
 DROP FUNCTION people_listed();
 DROP FUNCTION people_entry(text, boolean, boolean);
 DROP FUNCTION people_same(text);
 DROP FUNCTION people_owners(text, text);
+ALTER TABLE people_proposals DROP COLUMN about, DROP COLUMN signed_as, DROP COLUMN signed_workspace, DROP COLUMN session_hash;
+ALTER TABLE web_sessions DROP COLUMN without_link;
+ALTER TABLE people_changes DROP COLUMN user_id;
 ALTER TABLE identities DROP COLUMN name;
 
 DO $grants$

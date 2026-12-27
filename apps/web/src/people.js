@@ -28,10 +28,11 @@ export function createPeopleChange(db) {
       const r = await one('SELECT * FROM people_signed($1, $2, $3, $4, $5)', [hash(STATE.exec(state)[2]), surface, who.workspaceId, who.externalUserId, hash(secret)]);
       return r?.status === 'signed' ? { proof: `${r.proposal}.${secret}` } : { problem: r?.status === 'not_owner' ? 'wrong_account' : 'link_expired' };
     },
-    /** For the owner who signed in here a moment ago, with this account: no other sign-in. null: it takes one. @returns {Promise<string|null>} the proof */
-    async signedIn(proposal, who) {
+    /** For the owner who signed in here a moment ago, with this account: no other sign-in. session: the one that vouches; the proof ends with it. null: it takes one. @returns {Promise<string|null>} the proof */
+    async signedIn(proposal, who, session) {
       const started = await this.start(proposal);
-      return started && ((await this.signed(started.state, who.surface, who)).proof ?? null);
+      const { proof } = started ? await this.signed(started.state, who.surface, who) : {};
+      return proof && (await one('SELECT people_vouched($1, $2, $3) AS ok', [...parts(proof), hash(session)]))?.ok ? proof : null;
     },
     /** Only the list, for the owner who is signed in here, however long ago. null: it is a change, it is over, or they are not the owner. */
     look: (proposal, userId) => (typeof proposal === 'string' && UUID.test(proposal) ? one('SELECT * FROM people_look($1, $2)', [proposal, userId]) : null),

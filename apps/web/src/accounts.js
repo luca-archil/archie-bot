@@ -24,7 +24,5 @@ export function createAccounts(db, { slackTeam = null, people = false } = {}) {
     },
     /** The owner's account on record (surface:id), which can't be taken off here: archie starts with it. null for everybody else. */
     recorded: async (userId) => (people ? (await db.query('SELECT people_recorded($1) AS p', [userId])).rows[0].p : null),
-    /** at: a transaction that has the session. @returns {Promise<'done'|'over'|'owner_account'|'last_account'>} */
-    disconnect: async (at, userId, { surface, workspaceId, id }) => (await at.query('SELECT account_disconnect($1, $2, $3, $4) AS s', [userId, surface, workspaceId, id])).rows[0].s,
   };
 }

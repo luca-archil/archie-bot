@@ -168,11 +168,16 @@ export async function addAccount(db, sessionId, id, name = null) {
 }
 
 /**
- * Take an account that has an empty archie of its own over to this person's (account_move in packages/db). db is a transaction that has the session.
- * go: false only asks. @returns {Promise<'can'|'done'|'not_empty'|'owner_account'|'over'>}
+ * Take an account that has an empty archie of its own over to the one signed in here (account_move in packages/db). db is a transaction that has the session.
+ * go: false only asks. @returns {Promise<'can'|'done'|'not_empty'|'owner_account'|'over'|'sign_in_again'>}
  */
-export async function moveAccount(db, userId, { surface, workspaceId, externalUserId }, { go = false, name = null } = {}) {
-  return (await db.query('SELECT account_move($1, $2, $3, $4, $5, $6) AS s', [userId, surface, workspaceId, externalUserId, name || null, go])).rows[0].s;
+export async function moveAccount(db, session, { surface, workspaceId, externalUserId }, { go = false, name = null } = {}) {
+  return (await db.query('SELECT account_move($1, $2, $3, $4, $5, $6) AS s', [hash(session), surface, workspaceId, externalUserId, name || null, go])).rows[0].s;
+}
+
+/** db: a transaction that has the session. @returns {Promise<'done'|'over'|'owner_account'|'last_account'|'sign_in_again'>} */
+export async function disconnectAccount(db, session, { surface, workspaceId, id }) {
+  return (await db.query('SELECT account_disconnect($1, $2, $3, $4) AS s', [hash(session), surface, workspaceId, id])).rows[0].s;
 }
 
 /** @returns {Promise<boolean>} false when there was nothing to drop: it was added already, or it is too late */
@@ -182,20 +187,20 @@ export async function dropOffer(db, id) {
 
 /**
  * by: the chat account that signed in, { surface, externalUserId }. The session lasts only while that one belongs to this person and may use archie.
+ * withoutLink: the owner's, by ARCHIE_SIGN_IN, or one that came from such a session. It ends when that is switched off (closeWithoutLink).
  */
-export async function openSession(db, userId, by = null) {
+export async function openSession(db, userId, by = null, { withoutLink = false } = {}) {
   await db.query('DELETE FROM web_sessions WHERE expires_at < now()');
   const id = `stay.${token()}`;
   const { rows } = await db.query(
-    `INSERT INTO web_sessions (id_hash, user_id, expires_at, opened_by)
-     SELECT $1, u.id, $3, $4 FROM users u WHERE u.id = $2 AND u.deleting_at IS NULL FOR SHARE OF u RETURNING 1`,
-    [hash(id), userId, inMs(SESSION_TTL_MS), by && `${by.surface}:${by.externalUserId}`]);
+    `INSERT INTO web_sessions (id_hash, user_id, expires_at, opened_by, without_link)
+     SELECT $1, u.id, $3, $4, $5 FROM users u WHERE u.id = $2 AND u.deleting_at IS NULL FOR SHARE OF u RETURNING 1`,
+    [hash(id), userId, inMs(SESSION_TTL_MS), by && `${by.surface}:${by.externalUserId}`, withoutLink]);
   return rows.length ? id : null;
 }
 
-const SESSION = 's.user_id, s.expires_at, s.opened_by, s.created_at';
-const LIVE = `s.id_hash = $1 AND s.expires_at > now()
-  AND (s.opened_by IS NULL OR EXISTS (SELECT 1 FROM identities i WHERE i.user_id = s.user_id AND i.surface || ':' || i.external_user_id = s.opened_by))`;
+const SESSION = 's.user_id, s.expires_at, s.opened_by, s.created_at, s.without_link';
+const LIVE = 's.id_hash = $1 AND web_session_lives(s.id_hash)';
 
 /** The live session with this id, or null. hold: db is a transaction, and until it ends neither a sign-out nor the account's deletion gets in. */
 export async function findSession(db, id, { hold = false } = {}) {
@@ -209,7 +214,7 @@ export async function findSession(db, id, { hold = false } = {}) {
   const [surface, externalUserId] = rows[0].opened_by?.split(':') ?? [];
   const expiresAt = new Date(rows[0].expires_at).getTime();
   if (expiresAt <= Date.now()) return null; // now() above is when the transaction began, and it may have waited since
-  return { id, user: rows[0].user_id, expiresAt, by: surface ? { surface, externalUserId } : null, fresh: Date.now() - new Date(rows[0].created_at) < FRESH_MS };
+  return { id, user: rows[0].user_id, expiresAt, by: surface ? { surface, externalUserId } : null, withoutLink: rows[0].without_link, fresh: Date.now() - new Date(rows[0].created_at) < FRESH_MS };
 }
 
 /** A visit begins the 30 days anew, written down once a day. fresh stays what it was: that is about the sign-in. @returns {Promise<boolean>} whether it did */
@@ -222,6 +227,11 @@ export async function closeSession(db, id) {
   await db.query('DELETE FROM web_sessions WHERE id_hash = $1', [hash(id)]);
 }
 
+/** Every sign-in without a link, once ARCHIE_SIGN_IN is off: switching it on again must not bring them back. */
+export async function closeWithoutLink(db) {
+  await db.query('DELETE FROM web_sessions WHERE without_link');
+}
+
 /** Every browser this person is signed in with, also one they lost. */
 export async function closeSessions(db, userId) {
   await db.query('DELETE FROM web_sessions WHERE user_id = $1', [userId]);
@@ -232,4 +242,9 @@ export async function isInvited(db, userId, allowed) {
   const { rows } = await db.query('SELECT surface, external_user_id FROM identities WHERE user_id = $1', [userId]);
   for (const r of rows) if (await allowed({ surface: r.surface, externalUserId: r.external_user_id }, db)) return true;
   return false;
+}
+
+/** Is this chat account one of this person's now? What waited to be sent may be for one they have disconnected since. */
+export async function isTheirs(db, userId, { surface, workspaceId = null, externalUserId }) {
+  return (await db.query('SELECT 1 FROM identities WHERE (user_id, surface, external_user_id) = ($1, $2, $3) AND ($4::text IS NULL OR workspace_id = $4)', [userId, surface, externalUserId, workspaceId])).rows.length > 0;
 }

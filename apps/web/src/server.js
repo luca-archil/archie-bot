@@ -12,7 +12,7 @@ import { WebSocketServer } from 'ws';
 import { SIGN_IN_SURFACES } from '@archie/core';
 import { createMemoryStore } from '@archie/memory';
 import { API } from './api/index.js';
-import { accountPlace, addAccount, closeSession, closeSessions, dropOffer, findSession, isInvited, linkOf, moveAccount, nameAccount, offerAccount, offeredAccount, openSession, redeemLink, renewSession, startSignIn, takeState, SESSION_TTL_MS, STATE_TTL_MS } from './access.js';
+import { accountPlace, addAccount, closeSession, closeSessions, disconnectAccount, dropOffer, findSession, isInvited, linkOf, moveAccount, nameAccount, offerAccount, offeredAccount, openSession, redeemLink, renewSession, startSignIn, takeState, SESSION_TTL_MS, STATE_TTL_MS } from './access.js';
 import { createAccounts } from './accounts.js';
 import { ToolError } from '@archie/connectors';
 import { drawnAvatar } from './drawn.js';
@@ -170,8 +170,8 @@ export function createWeb({ db, origin, oauth, onboarding, connections = null, d
     }
     const had = await sessionOf(req);
     /** This browser is this person's from now on. Its earlier sign-in ends: nobody could end that one any more. */
-    const signIn = async (user, by, next) => {
-      const session = await openSession(db, user, by);
+    const signIn = async (user, by, next, withoutLink = false) => {
+      const session = await openSession(db, user, by, { withoutLink });
       if (!session) return null;
       if (had) await end(had.id);
       log('signed in', { user });
@@ -181,7 +181,7 @@ export function createWeb({ db, origin, oauth, onboarding, connections = null, d
     const offer = async (from, place) => {
       if (!had.fresh) return back('sign_in_again'); // a link stays good
       if (place === 'apart') {
-        const can = await moveAccount(db, had.user, account);
+        const can = await moveAccount(db, had.id, account);
         if (can !== 'can') return back(can === 'owner_account' ? 'owner_archie' : 'separate_account');
       }
       return back(null, [offerCookie(await offerAccount(db, from, had.id, who.account, called))], '/#add');
@@ -189,7 +189,7 @@ export function createWeb({ db, origin, oauth, onboarding, connections = null, d
     if (own) {
       const user = await owner.signed(own, who);
       if (!user || !await allowed(account)) return back('owner_only');
-      return (await signIn(user, account, '/') ?? (() => back('owner_only')))();
+      return (await signIn(user, account, '/', true) ?? (() => back('owner_only')))();
     }
     if (mine) {
       if (!had) return back('signed_out');
@@ -198,7 +198,7 @@ export function createWeb({ db, origin, oauth, onboarding, connections = null, d
       if (place === 'other') return back('other_account');
       if (place !== 'mine') return people || await allowed(account) ? offer(account, place) : back('not_invited');
       if (!await allowed(account)) return back('not_invited');
-      return (await signIn(had.user, account, '/#accounts') ?? (() => back('signed_out')))();
+      return (await signIn(had.user, account, '/#accounts', had.withoutLink) ?? (() => back('signed_out')))();
     }
     // The link is for one account. Anyone else who gets hold of it stops here, and it stays usable for its owner.
     if (who.externalUserId !== link.externalUserId || who.workspaceId !== link.workspaceId) return back('wrong_account');
@@ -350,7 +350,7 @@ export function createWeb({ db, origin, oauth, onboarding, connections = null, d
       if (list) return send(res, 200, { list });
       if (here?.fresh && here.by) {
         const { rows: [by] } = await db.query('SELECT surface, workspace_id AS "workspaceId", external_user_id AS "externalUserId" FROM identities WHERE (user_id, surface, external_user_id) = ($1, $2, $3)', [here.user, here.by.surface, here.by.externalUserId]);
-        const proof = by && await people.signedIn(proposal, by);
+        const proof = by && await people.signedIn(proposal, by, here.id);
         if (proof) return send(res, 200, { ready: true }, { 'set-cookie': cookie(PEOPLE, proof, STATE_TTL_MS) });
       }
       const started = await people.start(proposal);
@@ -396,7 +396,7 @@ export function createWeb({ db, origin, oauth, onboarding, connections = null, d
         if (!session) throw new Refused('signed_out');
         if (!session.fresh) throw new Refused('sign_in_again');
         // The routine takes the list's lock whole, so nothing here may have a share of it before. Whoever was taken off the list has no session by now.
-        return accounts.disconnect(tx, user, account);
+        return disconnectAccount(tx, id, account);
       });
       if (result !== 'done') throw new Refused(result === 'over' ? 'account_gone' : result);
       log('account disconnected', { user });
@@ -421,8 +421,9 @@ export function createWeb({ db, origin, oauth, onboarding, connections = null, d
         // Its own empty archie goes with it, which the page has said. account_move takes the list's lock whole, so it comes before allowed has a share of it.
         const moves = add && await accountPlace(tx, account, user) === 'apart';
         if (moves !== (add && move === true)) throw new Refused('offer_over');
-        if (moves && await moveAccount(tx, user, account, { go: true, name: called }) !== 'done') throw new Refused('separate_account');
-        if (add) await still(id, tx);
+        const moved = moves && await moveAccount(tx, id, account, { go: true, name: called });
+        if (moves && moved !== 'done') throw new Refused(moved === 'sign_in_again' ? moved : 'separate_account');
+        if (add && !(await still(id, tx)).fresh) throw new Refused('sign_in_again'); // the locks above may have taken a while
         // On the list in the database a person is let in with all their accounts. The one in the settings knows single accounts.
         if (add && !people && !await allowed(account, tx)) throw new Refused('not_invited');
         if (!await (add && !moves ? addAccount(tx, id, account.id, called) : dropOffer(tx, account.id))) throw new Refused('offer_over');

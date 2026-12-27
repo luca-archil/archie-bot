@@ -152,9 +152,10 @@ export const RUNTIME_ROUTINES = Object.freeze({
   'people_signed(text, text, text, text, text)': ['web'],
   'people_shown(uuid, text)': ['web'],
   'people_owners(text, text)': [], 'people_same(text)': [], 'people_entry(text, boolean, boolean)': [], 'people_listed()': [], // migration 0057
+  'web_session_lives(text)': ['web'], 'web_session_sure(text)': [], 'people_answered(uuid, text)': [], 'people_vouched(uuid, text, text)': ['web'],
   'people_recorded(uuid)': ['web'], 'people_look(uuid, uuid)': ['web'],
-  'account_disconnect(uuid, text, text, text)': ['web'], // the one way a chat account leaves an archie account that goes on
-  'account_move(uuid, text, text, text, text, boolean)': ['web'],
+  'account_disconnect(text, text, text, text)': ['web'], // the one way a chat account leaves an archie account that goes on
+  'account_move(text, text, text, text, text, boolean)': ['web'],
   'people_owner(text)': ['web'], // migration 0050: whose archie this is, for the owner's sign-in without a link
   'people_confirm(uuid, text)': ['web'], // never the gateway: it proposes, and its word is not proof of who the owner is
 });

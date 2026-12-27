@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { crc32 } from 'node:zlib';
 import { PNG } from 'pngjs';
 import jpeg from 'jpeg-js';
+import { fork } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -20,7 +21,7 @@ import { createPageChat } from '../src/page-chat.js';
 import { drawnAvatar } from '../src/drawn.js';
 import { avatars, backgrounds } from '../public/figures.js';
 import { VaultWriteUncertain } from '../src/vault.js';
-import { accountPlace, addAccount, closeSession, dropOffer, offerAccount, offeredAccount, openSession, redeemLink } from '../src/access.js';
+import { accountPlace, addAccount, closeSession, closeWithoutLink, dropOffer, findSession, offerAccount, offeredAccount, openSession, redeemLink } from '../src/access.js';
 import { asService, openTestDb } from '../../../packages/db/test/helpers.js';
 import { createFakeArchil } from '../../../packages/provision/src/fake-archil.js';
 
@@ -1921,7 +1922,10 @@ test('an answer to another sign-in does not end the one under way in this browse
 });
 
 /** A server where the owner can sign in without a link: Slack's UOWN of T1, with Discord's 777 in the same archie. UANN is allowed and isn't the owner. */
+/** These tests make sign-ins older than they are; the chat accounts they were made with are older still, as a sign-in ends with its account. */
+const longKnown = () => db.exec("ALTER TABLE identities ALTER COLUMN created_at SET DEFAULT now() - interval '1 year'");
 async function owned(t, o = {}) {
+  await longKnown();
   const u = Object.fromEntries(['UOWN', 'UANN', 'UNEW'].map((n) => [n, `${n}${randomBytes(4).toString('hex').toUpperCase()}`]));
   const discord = `7${Math.floor(Math.random() * 1e15)}`;
   const away = new Set();
@@ -2294,11 +2298,71 @@ test('the owner who is signed in sees the list at once, and a change takes no ot
   assert.ok((await ask(change, owner)).url, 'the sign-in is too old for that');
   await db.query('UPDATE web_sessions SET created_at = now()');
   assert.ok((await ask(change, ann)).url);
-  const { ready, proof } = await ask(change, owner);
+  // A yes that this session vouched for ends with it, in every way it can end, and when it is no longer a recent one.
+  const spare = async () => (await w.link(w.u.UOWN)).cookie;
+  const yes = async (cookie, p) => (await w.post('/api/people', { id: change }, { cookie: `${cookie}; ${p}` })).status;
+  for (const over of [(c) => w.post('/api/logout', {}, { cookie: c }), (c) => w.post('/api/logout/everywhere', {}, { cookie: c }),
+    () => db.query("UPDATE web_sessions SET created_at = created_at - interval '3 hours'")]) {
+    const mine = await spare();
+    const { proof: p } = await ask(change, mine);
+    assert.ok(p);
+    await over(mine);
+    assert.equal(await yes(mine, p), 409);
+  }
+  const { cookie: last } = await w.link(w.u.UOWN);
+  const { ready, proof } = await ask(change, last);
   assert.equal(ready, true);
   assert.equal(await w.status(ann), 200, 'nothing before the yes');
-  assert.equal((await w.post('/api/people', { id: change }, { cookie: `${owner}; ${proof}` })).status, 200);
+  assert.equal((await w.post('/api/people', { id: change }, { cookie: `${last}; ${proof}` })).status, 200);
   assert.equal(await w.status(ann), 401);
+});
+
+test('web does not start with the switch off until every sign-in without a link is gone', { skip: !process.env.TEST_DATABASE_URL }, async (t) => {
+  const own = await openTestDb();
+  t.after(() => own.close());
+  await migrateUp(own);
+  const { rows: [{ id: user }] } = await own.query("INSERT INTO users (display_name) VALUES ('Sam') RETURNING id");
+  await own.query("INSERT INTO identities (user_id, surface, workspace_id, external_user_id) VALUES ($1, 'slack', 'T1', 'UOWN')", [user]);
+  const kept = await openSession(own, user, { surface: 'slack', externalUserId: 'UOWN' }, { withoutLink: true });
+  const link = await openSession(own, user, { surface: 'slack', externalUserId: 'UOWN' });
+  const url = new URL(process.env.TEST_DATABASE_URL);
+  url.searchParams.set('options', `-c search_path=${own.schema}`);
+  /** Until it listens or ends. */
+  const run = async () => {
+    const child = fork(new URL('../src/main.js', import.meta.url), [], { cwd: dir, silent: true, env: { PATH: process.env.PATH, DATABASE_URL: url.href, ARCHIE_WEB_PORT: '0' } });
+    t.after(() => child.kill('SIGKILL'));
+    let out = '';
+    for (const s of [child.stdout, child.stderr]) s.on('data', (d) => { out += d; });
+    const up = await Promise.race([once(child, 'message').then(() => true), once(child, 'exit').then(([code]) => code)]);
+    if (up === true) { child.kill('SIGKILL'); await once(child, 'exit'); }
+    return { up, out };
+  };
+  const left = async () => [!!await findSession(own, kept), !!await findSession(own, link)];
+  await own.exec(`CREATE FUNCTION no() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'no'; END $$;
+    CREATE TRIGGER no BEFORE DELETE ON web_sessions FOR EACH ROW EXECUTE FUNCTION no();`);
+  const first = await run();
+  assert.equal(first.up, 1, first.out);
+  assert.match(first.out, /ending the sign-ins without a link failed/);
+  assert.deepEqual(await left(), [true, true]);
+  await own.exec('DROP TRIGGER no ON web_sessions');
+  const second = await run();
+  assert.equal(second.up, true, second.out);
+  assert.deepEqual(await left(), [false, true]);
+});
+
+test('a sign-in without a link is told from one with a link, also when it is made anew, and only it ends with the switch', async (t) => {
+  const w = await owned(t, { slackTeam: 'T1' });
+  await w.link(w.u.UOWN);
+  const { session } = await w.enter('slack', `code.T1.${w.u.UOWN}`);
+  const begin = async () => {
+    const res = await w.post('/api/accounts/start', { surface: 'slack' }, { cookie: session });
+    return w.back({ state: new URL((await res.json()).url).searchParams.get('state'), cookie: `${res.headers.get('set-cookie').split(';')[0]}; ${session}` }, `code.T1.${w.u.UOWN}`);
+  };
+  const { session: again } = await begin();
+  const { cookie: linked } = await w.link(w.u.UANN);
+  assert.deepEqual([await w.status(again), await w.status(linked)], [200, 200]);
+  await closeWithoutLink(db);
+  assert.deepEqual([await w.status(again), await w.status(linked)], [401, 200]);
 });
 
 test('How to use opens without a sign-in, and the home and tools pages lead there', async (t) => {

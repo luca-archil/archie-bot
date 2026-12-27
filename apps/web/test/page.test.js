@@ -970,6 +970,18 @@ test('the owner sees the change and the list after signing in for it, and it cou
   }
 });
 
+test('the chat accounts can be reached before there is a machine or a bot', async () => {
+  const chats = [{ surface: 'slack', workspaceId: 'T1', id: 'U1', name: 'Sam' }];
+  const page = await open({ state: () => { const s = stateOf('Sam'); Object.assign(s.body, { machine: 'none', bots: [], chats, accounts: { add: ['discord'], again: ['slack'], kept: null, here: 'slack:U1', fresh: true } }); return s; } });
+  await settle();
+  assert.deepEqual([page.$('step-machine').hidden, page.$('to-chats').hidden], [false, false]);
+  page.$('to-chats').onclick();
+  assert.deepEqual([page.$('connections').hidden, page.$('connection-accounts').hidden, page.$('connection-list').hidden, page.$('accounts-back').hidden], [false, false, true, false]);
+  assert.match(textOf(page.$('chat-accounts')), /Sam[^]*Add Discord/);
+  page.$('accounts-back').onclick();
+  assert.equal(page.$('step-machine').hidden, false);
+});
+
 test('under Connections are the person\'s chat accounts: added by signing in, disconnected after a second press', async () => {
   const slack = { surface: 'slack', workspaceId: 'T1', id: 'U1', name: 'Sam' };
   const discord = { surface: 'discord', workspaceId: '', id: '5', name: 'sammy' };
