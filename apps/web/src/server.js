@@ -9,7 +9,7 @@ import { timingSafeEqual } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
-import { SURFACES } from '@archie/core';
+import { SIGN_IN_SURFACES } from '@archie/core';
 import { createMemoryStore } from '@archie/memory';
 import { API } from './api/index.js';
 import { accountPlace, addAccount, closeSession, closeSessions, dropOffer, findSession, isInvited, linkOf, offerAccount, offeredAccount, openSession, redeemLink, startSignIn, takeState, KEPT_TTL_MS, SESSION_TTL_MS, STATE_TTL_MS } from './access.js';
@@ -231,7 +231,7 @@ export function createWeb({ db, origin, oauth, onboarding, connections = null, d
       // In one answer, so that the page can't show one person's facts with another's account.
       return send(res, 200, { ...await onboarding.state(session.user), memory: await createMemoryStore(db).list(session.user), stays: session.kept });
     }
-    if (at === 'GET /api/sign-in') return send(res, 200, { with: owner ? SURFACES.filter(oauth.configured) : [] });
+    if (at === 'GET /api/sign-in') return send(res, 200, { with: owner ? SIGN_IN_SURFACES.filter(oauth.configured) : [] });
     if (at === 'GET /api/adding') {
       const session = await sessionOf(req);
       if (!session) return send(res, 401, { error: 'signed_out' });
@@ -305,7 +305,7 @@ export function createWeb({ db, origin, oauth, onboarding, connections = null, d
     }
     if (owner && at === 'POST /api/sign-in') {
       const { surface } = await json(req);
-      if (!SURFACES.includes(surface)) throw new Refused('bad_request');
+      if (!SIGN_IN_SURFACES.includes(surface)) throw new Refused('bad_request');
       if (!oauth.configured(surface)) throw new Refused('not_configured');
       const started = owner.start(surface);
       return send(res, 200, { url: oauth.authorizeUrl(surface, started) }, { 'set-cookie': cookie(OWNER_STATE, started.state, STATE_TTL_MS) });

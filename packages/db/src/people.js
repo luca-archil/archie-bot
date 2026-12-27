@@ -14,6 +14,45 @@ $f$;
 `;
 }
 
+// Only the owner chats on archie's own page, as their archie account: nobody can be put on the list for it. As SQL, between two lines of people_may.
+const OWNERS_OWN = `  IF split_part(p_person, ':', 1) = 'web' THEN
+    RETURN EXISTS (SELECT 1 FROM identities i JOIN identities o ON o.user_id = i.user_id
+      WHERE (i.surface, i.workspace_id, i.external_user_id) = ('web', '', substr(p_person, strpos(p_person, ':') + 1))
+        AND (o.surface, o.workspace_id, o.external_user_id) = (split_part(policy.owner, ':', 1), policy.owner_workspace, split_part(policy.owner, ':', 2)));
+  END IF;
+`;
+const maySql = (create = 'CREATE', more = '') => `-- May this person use archie (or, with p_tools, connect their own tools) now? No policy: nobody. Held after a restore: only the owner.
+-- The shared lock lasts as long as the caller's transaction, so what that transaction admits comes before a removal or not at all.
+${create} FUNCTION people_may(p_person text, p_tools boolean) RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER AS $f$
+DECLARE
+  policy people_policy%ROWTYPE;
+BEGIN
+  PERFORM pg_advisory_xact_lock_shared('people_policy'::regclass::oid::bigint);
+  SELECT * INTO policy FROM people_policy;
+  IF NOT FOUND OR p_person IS NULL OR p_tools IS NULL THEN RETURN false; END IF;
+  IF p_person = policy.owner THEN RETURN true; END IF;
+${more}  RETURN NOT policy.held AND EXISTS (SELECT 1 FROM people WHERE person = p_person AND (tools OR NOT p_tools));
+END
+$f$;
+`;
+
+/** Migration 0054: archie's own page as a place to chat, where people_may lets in only the owner. */
+export const placesSql = () => `-- archie's own page can be a place to talk to a bot. A sign-in link (connect_links) stays with Slack and Discord.
+ALTER TABLE identities DROP CONSTRAINT identities_surface_check,
+  ADD CONSTRAINT identities_surface_check CHECK (surface IN ('slack', 'discord', 'web')),
+  -- On the page the account is the person's archie account itself, so no row can stand for somebody else.
+  ADD CONSTRAINT identities_web_check CHECK (surface <> 'web' OR (workspace_id = '' AND external_user_id = user_id::text));
+ALTER TABLE threads DROP CONSTRAINT threads_surface_check, ADD CONSTRAINT threads_surface_check CHECK (surface IN ('slack', 'discord', 'web'));
+
+${maySql('CREATE OR REPLACE', OWNERS_OWN)}`;
+export const placesUndoSql = () => `-- What was said there can't be kept: the version before has no place for it.
+DELETE FROM threads WHERE surface NOT IN ('slack', 'discord');
+DELETE FROM identities WHERE surface NOT IN ('slack', 'discord');
+ALTER TABLE threads DROP CONSTRAINT threads_surface_check, ADD CONSTRAINT threads_surface_check CHECK (surface IN ('slack', 'discord'));
+ALTER TABLE identities DROP CONSTRAINT identities_web_check, DROP CONSTRAINT identities_surface_check, ADD CONSTRAINT identities_surface_check CHECK (surface IN ('slack', 'discord'));
+
+${maySql('CREATE OR REPLACE')}`;
+
 /** Migration 0029's tables and routines. */
 export function peopleSql() {
   return `CREATE TABLE people_policy (
@@ -52,20 +91,7 @@ CREATE TABLE people_changes (
 -- Which chat account signed in for a web session, as service:id. Taken off the list, that account's sessions end, whatever else is linked.
 ALTER TABLE web_sessions ADD COLUMN opened_by text;
 
--- May this person use archie (or, with p_tools, connect their own tools) now? No policy: nobody. Held after a restore: only the owner.
--- The shared lock lasts as long as the caller's transaction, so what that transaction admits comes before a removal or not at all.
-CREATE FUNCTION people_may(p_person text, p_tools boolean) RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER AS $f$
-DECLARE
-  policy people_policy%ROWTYPE;
-BEGIN
-  PERFORM pg_advisory_xact_lock_shared('people_policy'::regclass::oid::bigint);
-  SELECT * INTO policy FROM people_policy;
-  IF NOT FOUND OR p_person IS NULL OR p_tools IS NULL THEN RETURN false; END IF;
-  IF p_person = policy.owner THEN RETURN true; END IF;
-  RETURN NOT policy.held AND EXISTS (SELECT 1 FROM people WHERE person = p_person AND (tools OR NOT p_tools));
-END
-$f$;
-
+${maySql()}
 -- The owner asks for a change, in their recorded one-to-one direct message with archie's own app. Nothing changes yet. The newest one counts.
 -- p_delivery: the service's id for this message. Delivered again it gets the same proposal, or 'repeat' once that is over: it never replaces one.
 CREATE FUNCTION people_propose(p_surface text, p_workspace text, p_actor text, p_channel text, p_action text, p_person text, p_tools boolean, p_delivery text)

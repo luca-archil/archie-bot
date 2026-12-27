@@ -1,6 +1,7 @@
 // What to do with something a person wrote to archie: start a run for the right bot, or answer them directly.
 // It knows nothing about a particular chat service. Everything that must not be lost is in the database before the
 // service gets its answer; posting comes after that, in `later`.
+import { SIGN_IN_SURFACES } from '@archie/core';
 import { createConnectLink } from '@archie/web/access';
 import { COMMANDS } from './commands/index.js';
 import { peopleAsked, proposePeople } from './commands/people.js';
@@ -12,7 +13,7 @@ const DELETING = 'Your account is being deleted.';
 export const MAX_QUEUED = 20; // per user
 
 const CLOSED = "archie isn't open yet: bots and signing in to Claude are still switched off. I'll be more use soon.";
-const invitedOnly = (m) => `archie is only for people who were invited, for now. Whoever runs it can add you, as ${m.surface}:${m.externalUserId}.`;
+const invitedOnly = (m) => (linksHere(m) ? `archie is only for people who were invited, for now. Whoever runs it can add you, as ${m.surface}:${m.externalUserId}.` : 'Here archie only answers its owner.');
 
 /**
  * @param {object} o
@@ -31,13 +32,16 @@ const invitedOnly = (m) => `archie is only for people who were invited, for now.
 const NOT_OPEN = "Connecting your own tools isn't open yet.";
 const STALE = 'I can\'t use that form any more. Open it again.';
 
+/** A sign-in link is for an account on Slack or Discord. On archie's own page, where only the owner is, there is none to send. */
+const linksHere = (m) => SIGN_IN_SURFACES.includes(m.surface);
+
 /** The place a conversation is kept under: an own app's is its own, and each generation of it, so none shares a Claude session with the shared app or an older one. */
 const here = (m) => (m.via ? `${m.via}#${m.gen}` : m.workspaceId);
 
 export function createRouter({ db, surfaces, origin, botsOn, allowed = () => false, watchAllowed = allowed, toolsAllowed = () => false, people = false, tools = null, commands = COMMANDS, presses = PRESSES, forms = FORMS }) {
   const help = `You can write:\n${commands.map((c) => c.help).join('\n')}\nThen message me, starting with the bot's name.`;
   const rows = async (sql, params) => (await db.query(sql, params)).rows;
-  const link = (m, accountSettings = false, tool = null) => createConnectLink(db, { origin, surface: m.surface, workspaceId: m.workspaceId, externalUserId: m.externalUserId, accountSettings, tool });
+  const link = async (m, accountSettings = false, tool = null) => (!linksHere(m) ? origin : createConnectLink(db, { origin, surface: m.surface, workspaceId: m.workspaceId, externalUserId: m.externalUserId, accountSettings, tool }));
   const bots = (userId) => rows('SELECT id, name, job, display_name, ready_at IS NOT NULL AS ready FROM bots WHERE user_id = $1 AND deleted_at IS NULL ORDER BY created_at, id', [userId]);
   const userOf = async (m, q = db) => (await q.query(`SELECT u.id, u.claude_signed_in, u.login_expired_at, u.sandbox_id, u.deleting_at FROM identities i JOIN users u ON u.id = i.user_id
     WHERE i.surface = $1 AND i.workspace_id = $2 AND i.external_user_id = $3`, [m.surface, m.workspaceId, m.externalUserId])).rows[0] ?? null;
@@ -88,6 +92,7 @@ export function createRouter({ db, surfaces, origin, botsOn, allowed = () => fal
     if (user) await rememberDm(m, user);
     const ready = all.filter((b) => b.ready);
     if ((!user?.claude_signed_in && !user?.login_expired_at) || !all.length) {
+      if (!linksHere(m)) return say(`Your bots need something from you first. Open archie's page: ${origin}`);
       const url = await link(m); // before first(): if it fails, the event must still count as new when it is sent again
       if (!url) return say(DELETING);
       if (!await first(m, null, user?.id)) return {};
@@ -159,6 +164,7 @@ export function createRouter({ db, surfaces, origin, botsOn, allowed = () => fal
   }
 
   const linkAnswer = async (m) => {
+    if (!linksHere(m)) return { answer: `You do that on archie's page: ${origin}` };
     const url = await link(m);
     return { answer: url ? `First connect your account and sign in to Claude here:\n${url}\nIt works once, for 15 minutes, and only for you.` : DELETING };
   };
@@ -200,7 +206,7 @@ export function createRouter({ db, surfaces, origin, botsOn, allowed = () => fal
   /** What a command leads to. */
   async function decide(m, user, asked, args) {
     if (!asked) return { answer: help };
-    if (!user || (!user.sandbox_id && asked.needsMachine !== false)) return { ...await linkAnswer(m), secret: true };
+    if (!user || (!user.sandbox_id && asked.needsMachine !== false) || (asked.privateLink && !linksHere(m))) return { ...await linkAnswer(m), secret: true };
     return asked.run({ user, args, bots: await bots(user.id), db, requestId: m.dedupeKey, origin, connect: (accountSettings) => link(m, accountSettings), canOpen: canOpen(m), surface: m.surface, tools });
   }
 

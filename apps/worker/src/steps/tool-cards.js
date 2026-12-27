@@ -1,5 +1,5 @@
 import { dbError } from '@archie/db';
-import { firstAllowed } from '@archie/core';
+import { firstAllowed, SURFACES } from '@archie/core';
 // The cards that ask a person before a bot's tool call goes out, and the closing of them when the request is over.
 // The call itself waits in the web service (the relay); this only delivers and tidies the card. See packages/connectors/src/relay/approvals.js.
 import { createApprovals, closedText, ENDED } from '@archie/connectors';
@@ -18,7 +18,7 @@ export default function createToolCardsStep({ db, surfaces, surfaceOf = async ()
 
   async function deliver() {
     // A DM with a shared app that is not the configured one any more is no place to send anything: it is forgotten, and cards for it end.
-    for (const [name, s] of Object.entries(surfaces)) if (s?.appId !== undefined && ['slack', 'discord'].includes(name)) await approvals.forgetOtherApps(name, String(s.appId));
+    for (const [name, s] of Object.entries(surfaces)) if (s?.appId !== undefined && SURFACES.includes(name)) await approvals.forgetOtherApps(name, String(s.appId));
     for (let f; (f = await approvals.takeCard(linkTo));) {
       const to = await firstAllowed(f.to, (who) => surfaces[who.surface] && who.app === String(surfaces[who.surface].appId ?? ''), allowed);
       if (!to || !f.text) continue;

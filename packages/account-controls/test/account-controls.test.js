@@ -249,6 +249,18 @@ test('the expiry notification gives the owner a local app sign-in link through a
   assert.deepEqual(await f.rows('SELECT external_user_id FROM connect_links'), [{ external_user_id: 'U1' }]);
 });
 
+test('the expiry notification on archie\'s own page says where that is, and makes no link', async (t) => {
+  const f = await fixture(t);
+  await f.rows("INSERT INTO identities (user_id, surface, external_user_id) VALUES ($1, 'web', $1::uuid::text)", [f.user]);
+  const run = await f.makeRun(f.user, new Date(), { surface: 'web', workspaceId: '', channelId: 'page' });
+  const messages = [];
+  const notify = createLimitNotifier({ db: f.db, origin: 'https://archie.example', allowed: () => true, surfaces: { web: { async dm(target, text) { messages.push({ target, text }); } } } });
+  await saveOutcome(f, createLimitStep({ db: f.db, notify }), run, { loginExpired: true });
+  assert.deepEqual(messages.map((m) => m.target), [{ externalUserId: f.user, workspaceId: '', surface: 'web' }]);
+  assert.match(messages[0].text, /\nhttps:\/\/archie\.example$/);
+  assert.deepEqual(await f.rows('SELECT 1 FROM connect_links'), []);
+});
+
 test('deletion waits for a launch and safely retries after a worker loses its claim halfway through key removal', async (t) => {
   const f = await fixture(t);
   const run = await f.makeRun(f.user, new Date());

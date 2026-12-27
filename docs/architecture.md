@@ -250,6 +250,9 @@ interval (e.g. 15 min free, 1 min paid).
   URL fragment, so link previews and access logs never see it. The person then signs in with Slack or Discord, and
   the link counts only if that is the account it was made for. A two-hour session follows. The same link signs someone
   in to Claude again later.
+- **archie's own page as a place to chat** (`SURFACES` in `packages/core/src/types.js`, migration 0054). `identities` and `threads` also take
+  `web`, archie's own page. It is not a service to sign in with (`SIGN_IN_SURFACES`), so archie names its page there instead of sending a link, and
+  nobody can be put on the list of people for it: `people_may` says yes only for the archie account of the owner on record. Nothing chats there yet.
 - **The owner's sign-in without a link** (`ARCHIE_SIGN_IN`, `apps/web/src/owner.js`, migration 0050). Off by default. The signed-out page then has
   a button for Slack and one for Discord. Only the owner in `people_policy` gets in, with that chat account or another one of the same archie, and
   only to an account that exists: nothing is created. `people_owner(text)` tells web whose archie this is, and web can read no more of the policy. The

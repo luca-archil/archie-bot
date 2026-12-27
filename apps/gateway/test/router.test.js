@@ -121,6 +121,31 @@ test('/archie connect gives a private link to the page, where the key is typed',
   assert.equal(await count('surface_events', "dedupe_key = $1 AND answer LIKE '%#connect=%'", [`d:${who}:1`]), 0, 'the link is not kept');
 });
 
+test('on its own page archie says where to do it instead of making a link', async () => {
+  const links = await count('connect_links');
+  const user = await person('discord', id());
+  await db.query("INSERT INTO identities (user_id, surface, external_user_id) VALUES ($1, 'web', $1::uuid::text)", [user]);
+  const told = [];
+  const web = { ...fakeDiscord(), name: 'web', reply: async (to, text) => { told.push(text); } };
+  const route = createRouter({ db: asService(db, 'gateway'), surfaces: { web }, origin: 'https://archie.example.com', botsOn: true, allowed: () => true, toolsAllowed: () => true });
+  let n = 0;
+  const m = (kind, text) => ({ kind, dedupeKey: `web:${user}:${n += 1}`, surface: 'web', workspaceId: '', externalUserId: user, text, channelId: user, threadId: user, private: true });
+  for (const text of ['connect', 'sign-in', 'delete-account']) assert.equal((await route(m('command', text))).answer, "You do that on archie's page: https://archie.example.com", text);
+  assert.match((await route(m('command', 'list'))).answer, /notes/);
+  await route(m('message', 'hello'));
+  assert.equal(await count('runs', 'user_id = $1', [user]), 1, 'a bot answers there');
+  await db.query('UPDATE users SET claude_signed_in = false WHERE id = $1', [user]);
+  await (await route(m('message', 'hello again'))).later();
+  assert.deepEqual(told, ["Your bots need something from you first. Open archie's page: https://archie.example.com"]);
+  const form = { handles: () => true, connects: true, submit: async () => ({ answer: 'Next.' }), link: async () => ({ label: 'Connect it', tool: { name: 'x', was: '', bot: 'b' } }) };
+  const formed = createRouter({ db: asService(db, 'gateway'), surfaces: { web }, origin: 'https://archie.example.com', botsOn: true, allowed: () => true, toolsAllowed: () => true, forms: [form] });
+  const sent = await formed({ ...m('form'), form: 'x', values: {} });
+  assert.deepEqual([sent.answer, sent.link], ['Next.', { label: 'Connect it', url: 'https://archie.example.com' }], 'the button under a form too');
+  assert.equal(await count('connect_links'), links);
+  const closed = createRouter({ db: asService(db, 'gateway'), surfaces: { web }, origin: 'https://archie.example.com', botsOn: true });
+  assert.equal((await closed(m('command', 'list'))).answer, 'Here archie only answers its owner.', 'nobody can be added there');
+});
+
 test('in a one-to-one direct message on Discord, connect and sign-in can be typed, and the link comes back there only', async (t) => {
   const w = await start(t);
   const who = id();
