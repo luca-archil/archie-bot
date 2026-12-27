@@ -120,7 +120,7 @@ test('nothing goes when it is not clear, not found, everything, too much or no a
   const w = await world({ lines: Array.from({ length: 30 }, (_, i) => `- line ${i}`) });
   await w.fact('Works at night');
   const all = ({ kept }) => ({ ...NONE, forget: kept.map((k) => k.number) });
-  for (const [pick, says] of [[{ ...NONE, ask: 'Which  one?' }, /^Which one\?$/], [NONE, /^I didn't find anything/], [{ ...NONE, everything: true }, /open Memory, press “See what it remembers” and then “Forget everything”/], [all, /more than 20 notes/],
+  for (const [pick, says] of [[{ ...NONE, ask: 'Which  one?' }, /^Which one\?$/], [NONE, /^I didn't find anything/], [{ ...NONE, everything: true }, /open “What it remembers”, press “See what it remembers” and then “Forget everything”/], [all, /more than 20 notes/],
     [{ ...NONE, forget: [999] }, /nothing has changed/], [{ ...NONE, forget: ['1'] }, /nothing has changed/], [{ ok: true, reply: 'Sure!' }, /nothing has changed/], [{ ok: false, reason: 'error' }, /nothing has changed/]]) {
     const out = await w.say('forget it', pick);
     assert.match(out.says, says);

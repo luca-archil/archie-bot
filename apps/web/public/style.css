@@ -148,11 +148,12 @@ form .row, #key-form button { margin-top: 24px; }
 .lines .words span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
 .lines .status { margin-top: 3px; font-size: 16px; font-weight: 500; }
 #settings-top, #connections-top { display: flex; justify-content: space-between; align-items: flex-end; gap: 24px; padding: 20px 40px 0; background: var(--back); }
+#settings { width: 100%; max-width: 840px; margin: 0 auto; }
 #settings-top > div:first-child, #connections-top > div:first-child { padding-bottom: 26px; }
 #settings-top h1, #connections-top h1 { font-size: clamp(38px, 4.4vw, 62px); }
 #connections-top p, #settings-wakes { font-weight: 700; margin-top: 10px; }
 #settings-back { margin-bottom: 6px; }
-#settings-back::before, #part-back::before { content: ""; width: 10px; height: 10px; margin-right: 10px; border: solid currentColor; border-width: 0 0 3px 3px; transform: rotate(45deg); }
+#settings-back::before { content: ""; width: 10px; height: 10px; margin-right: 10px; border: solid currentColor; border-width: 0 0 3px 3px; transform: rotate(45deg); }
 #settings-figure { flex: none; width: 130px; }
 #connections-figure { flex: 0 1 460px; display: flex; align-items: flex-end; min-width: 0; }
 #connections-figure svg { flex: 1 1 0; min-width: 0; }
@@ -161,17 +162,35 @@ form .row, #key-form button { margin-top: 24px; }
 .panel-head .small-face { width: 56px; margin: 0; }
 .pick .portrait { border-width: 1.5px; }
 .panel-head .small-face + h3 { margin-right: auto; }
-#settings-body, #connections-body { display: grid; grid-template-columns: 300px minmax(0, 760px); gap: 56px; padding: 40px 40px 64px; }
-#part-list, #connection-list { display: flex; flex-direction: column; gap: 6px; align-self: start; position: sticky; top: 24px; }
-#part-list button, #connection-list button { flex-direction: column; align-items: flex-start; min-height: 44px; padding: 11px 16px; border-color: transparent; background: none; color: inherit; text-align: left; }
-#part-list button:hover, #connection-list button:hover { border-color: var(--ink); }
-#part-list [aria-current], #connection-list [aria-current] { background: var(--ink); color: var(--on-ink); }
-#part-list .status, #connection-list .status { font-size: 15px; font-weight: 500; margin-top: 3px; overflow-wrap: anywhere; }
-#bot-parts h2, .part > h2 { font-size: 34px; margin-bottom: 20px; }
-#part-list { gap: 26px; }
-#part-list .group { display: flex; flex-direction: column; gap: 4px; }
-#part-list h2 { font-size: 15px; line-height: 1.3; letter-spacing: 0; padding: 0 18px 4px; }
-#part-back { display: none; }
+#connections-body { display: grid; grid-template-columns: 300px minmax(0, 760px); gap: 56px; padding: 40px 40px 64px; }
+#connection-list { display: flex; flex-direction: column; gap: 6px; align-self: start; position: sticky; top: 24px; }
+#connection-list button { flex-direction: column; align-items: flex-start; min-height: 44px; padding: 11px 16px; border-color: transparent; background: none; color: inherit; text-align: left; }
+#connection-list button:hover { border-color: var(--ink); }
+#connection-list [aria-current] { background: var(--ink); color: var(--on-ink); }
+#connection-list .status { font-size: 15px; font-weight: 500; margin-top: 3px; overflow-wrap: anywhere; }
+.part > h2 { font-size: 34px; margin-bottom: 20px; }
+#settings-body { padding: 0 40px 64px; }
+#part-list h2 { font-size: 24px; margin: 34px 0 14px; }
+#part-list .lines { background: var(--paper); }
+#part-list button:hover { background: color-mix(in srgb, var(--ink) 8%, var(--paper)); }
+#part-list button::after { content: ""; flex: none; width: 9px; height: 9px; margin: 0 4px 0 12px; border: solid currentColor; border-width: 3px 3px 0 0; transform: rotate(45deg); }
+#part-list .value { flex: none; margin-left: 14px; font-size: 16px; }
+/* One part of a bot, in a small window at the side of its page. On a phone it comes up from below. */
+#sheet { --back: var(--paper); position: fixed; inset: 14px 14px 14px auto; width: min(560px, calc(100% - 28px)); height: auto; max-width: none; max-height: none; margin: 0; padding: 0; border: 2.5px solid var(--ink); border-radius: 30px; background: var(--paper); color: inherit; overflow: hidden; animation: aside .22s ease-out; }
+#sheet[open] { display: flex; flex-direction: column; }
+#sheet::backdrop { background: #0f0a1a99; }
+#sheet-top { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 16px 16px 12px 26px; }
+#sheet-top h2 { font-size: 28px; }
+#sheet-top h2:focus { outline: none; }
+#sheet-close { flex: none; width: 48px; min-height: 48px; padding: 11px; border: 0; border-radius: 50%; background: color-mix(in srgb, var(--ink) 10%, var(--paper)); color: inherit; }
+#sheet-close svg { fill: none; stroke: currentColor; stroke-width: 2.8; stroke-linecap: round; }
+#sheet-room { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+#sheet-room > #notice { flex: none; max-height: 45%; overflow-y: auto; margin: 0 20px 12px; padding: 12px 18px; border: 2.5px solid var(--ink); border-radius: 14px; background: var(--coral); }
+#sheet-room > #notice.good { background: var(--mint); }
+#sheet-room > #doing { flex: none; margin: 0; padding: 12px 26px 16px; border-top: 2.5px solid var(--ink); }
+#bot-parts { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 6px 26px 34px; }
+@keyframes aside { from { transform: translateX(40px); opacity: 0; } }
+@keyframes up { from { transform: translateY(60px); opacity: 0; } }
 .part > .do { max-width: none; border: 2.5px solid var(--ink); border-radius: 14px; padding: 22px 24px 24px; }
 #tool-form fieldset { margin-top: 20px; }
 #tool-preset-list .small { margin: 0; }
@@ -204,7 +223,6 @@ form .row, #key-form button { margin-top: 24px; }
 .more .job + .job { margin-top: 0; padding-top: 10px; }
 #know { width: 100%; max-width: 900px; margin: 0 auto; padding: 38px 40px 60px; }
 #memory { margin-top: 14px; }
-#bot-parts h2:focus { outline: none; }
 #memory-text { font-size: 20px; margin-bottom: 26px; }
 #memory h2 { font-size: 24px; margin: 34px 0 14px; }
 #memory ul { list-style: none; padding: 0; display: grid; gap: 16px; }
@@ -251,7 +269,8 @@ form .row, #key-form button { margin-top: 24px; }
   .framed header strong { padding: 0; }
   .framed #rail-open { display: grid; place-items: center; width: 48px; min-height: 48px; padding: 0; border: 0; background: none; color: inherit; }
   #rail-open svg { width: 28px; fill: none; stroke: currentColor; stroke-width: 2.6; stroke-linecap: round; }
-  .framed #rail { position: fixed; z-index: 7; inset: 0 auto 0 0; width: min(310px, 86vw); padding: 22px 14px 16px; background: var(--bar); overflow-y: auto; transform: translateX(-100%); visibility: hidden; transition: transform .2s, visibility .2s; }
+  .framed #rail { position: fixed; z-index: 7; inset: 0 auto 0 0; width: min(310px, 86vw); padding: 22px 14px 16px; background: var(--bar); overflow-y: auto; transform: translateX(-100%); visibility: hidden; }
+  .framed #rail.slides { transition: transform .2s, visibility .2s; }
   .framed #rail:not(.open) { pointer-events: none; } /* a press while it slides away is for what is under it */
   .framed #rail.open { transform: none; visibility: visible; transition: transform .2s; } /* in sight at once: what isn't can't take the focus */
   #rail-over { display: block; position: fixed; z-index: 4; inset: 0; background: #0f0a1a99; }
@@ -283,20 +302,15 @@ form .row, #key-form button { margin-top: 24px; }
   #connections-top { flex-direction: column; align-items: flex-start; }
   #connections-top > div:first-child { padding-bottom: 0; }
   #connections-figure { flex: none; width: 100%; max-width: 300px; }
-  #settings-body, #connections-body { display: block; padding: 22px 22px 44px; }
-  #part-list, #connection-list { position: static; flex-flow: row wrap; gap: 8px; margin-bottom: 30px; }
-  #part-list button, #connection-list button { padding: 8px 14px; border-color: var(--ink); font-size: 16px; }
-  #part-list .status, #connection-list .status { display: none; }
-  #part-list { display: block; margin: 0; }
-  #part-list .group + .group { margin-top: 30px; }
-  #part-list .group { gap: 0; }
-  #part-list h2 { font-size: 22px; padding: 0 0 8px; }
-  #part-list button, #part-list [aria-current] { position: relative; width: 100%; padding: 12px 34px 12px 0; border: 0; border-top: 2.5px solid var(--ink); border-radius: 0; background: none; color: inherit; font-size: 18px; }
-  #part-list button::after { content: ""; position: absolute; right: 6px; top: 50%; width: 9px; height: 9px; margin-top: -6px; border: solid currentColor; border-width: 3px 3px 0 0; transform: rotate(45deg); }
-  #part-list .status { display: block; }
-  [data-open] #part-list, #settings-body:not([data-open]) #bot-parts { display: none; }
-  [data-open] #part-back { display: inline-flex; margin-bottom: 14px; }
-  #bot-parts h2, .part > h2 { font-size: 30px; }
+  #connections-body { display: block; padding: 22px 22px 44px; }
+  #settings-body { padding: 0 22px 44px; }
+  #connection-list { position: static; flex-flow: row wrap; gap: 8px; margin-bottom: 30px; }
+  #connection-list button { padding: 8px 14px; border-color: var(--ink); font-size: 16px; }
+  #connection-list .status { display: none; }
+  #sheet { inset: 44px 0 0; width: auto; border-width: 2.5px 0 0; border-radius: 28px 28px 0 0; animation-name: up; }
+  #sheet-top { padding-left: 20px; }
+  #bot-parts { padding-inline: 20px; padding-bottom: calc(34px + env(safe-area-inset-bottom)); }
+  .part > h2 { font-size: 30px; }
   .panel { padding: 18px 18px 20px; }
   #memory-text { font-size: 18px; }
 }
@@ -369,4 +383,4 @@ main .avatars input { position: absolute; inset: 0; width: 100%; height: 100%; m
 #how-to .state.off { background: var(--sun); }
 #how-to .state + p { margin-top: 0; }
 @media (max-width: 900px) { #how-to { padding: 28px 22px 50px; } #how-to h2 { font-size: 29px; } }
-@media (prefers-reduced-motion: reduce) { .framed #rail, .framed #rail.open, .bot { transition: none; } .bot:has(.open:hover) { transform: none; } }
+@media (prefers-reduced-motion: reduce) { .framed #rail.slides, .framed #rail.open, .bot { transition: none; } #sheet { animation: none; } .bot:has(.open:hover) { transform: none; } }

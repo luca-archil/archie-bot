@@ -45,7 +45,7 @@ const SAY = {
   failed: "I couldn't look at what I remember just now, so nothing has changed. Ask me again, or see your settings page.",
   halfway: "I couldn't finish that: some of it may be forgotten and some not. Ask me what I remember to see what is left, or see your settings page.",
   nothing: "I didn't find anything kept about that, so there was nothing to forget.",
-  everything: 'To make me forget everything, go to my settings on your archie page, open Memory, press “See what it remembers” and then “Forget everything”. Nothing has changed.',
+  everything: 'To make me forget everything, go to my settings on your archie page, open “What it remembers”, press “See what it remembers” and then “Forget everything”. Nothing has changed.',
   many: `That is more than ${FORGET_MAX} notes at once, so nothing has changed. Tell me a part of it, or do it on your settings page.`,
 };
 
