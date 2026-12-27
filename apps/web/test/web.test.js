@@ -1651,18 +1651,32 @@ test('bots: which drawing one has is found from its picture, for those from befo
   const own = new PNG({ width: 20, height: 20 });
   own.data.fill(Buffer.from(`${backgrounds.sky[1].slice(1)}ff`, 'hex')); // the colour of one of ours, and nothing drawn on it
   assert.equal((await w.post('/api/bots/avatar', { bot: 'c', image: PNG.sync.write(own).toString('base64') }, me)).status, 200);
-  await db.query('UPDATE bots SET avatar_figure = NULL, avatar_background = NULL');
+  const [a, , c] = (await w.state(me)).bots.map((bot) => bot.id);
+  await db.query('UPDATE bots SET avatar_figure = NULL, avatar_background = NULL, avatar_drawn_id = NULL WHERE user_id = (SELECT user_id FROM bots WHERE id = $1)', [a]);
   const bots = async () => (await w.state(me)).bots.map((b) => [b.avatarId, b.drawing]);
   const before = await bots();
   assert.deepEqual(before.map(([, drawing]) => drawing), [undefined, undefined, undefined]);
   const o = createOnboarding({ db, provisioner: w.provisioner, vault: w.vault, log: () => {} });
-  const { rows: [{ avatar_png: good }] } = await db.query("SELECT avatar_png FROM bots WHERE name = 'a'");
-  await db.query("UPDATE bots SET avatar_png = 'not a picture' WHERE name = 'a'");
+  const { rows: [{ avatar_png: good }] } = await db.query('SELECT avatar_png FROM bots WHERE id = $1', [a]);
+  await db.query("UPDATE bots SET avatar_png = 'not a picture' WHERE id = $1", [a]);
   await o.nameDrawings();
   assert.deepEqual((await bots()).map(([, drawing]) => drawing), [undefined, { figure: 'toast', background: 'pink' }, undefined], 'one that can’t be read doesn’t stop the others');
-  await db.query("UPDATE bots SET avatar_png = $1 WHERE name = 'a'", [good]);
+  await db.query('UPDATE bots SET avatar_png = $2 WHERE id = $1', [a, good]);
   await o.nameDrawings();
   assert.deepEqual(await bots(), [[before[0][0], { figure: 'page', background: 'lilac' }], [before[1][0], { figure: 'toast', background: 'pink' }], before[2]], 'the same pictures, now known');
+
+  // An earlier version of archie, back for a while, changes a picture and doesn't know of the rest.
+  const older = (id, png) => db.query('UPDATE bots SET avatar_png = $2, avatar_id = $3 WHERE id = $1', [id, png, randomBytes(16).toString('hex')]);
+  await older(a, drawnAvatar('cat', 'sky'));
+  assert.equal((await bots())[0][1], undefined, 'what was written down is not said of another picture');
+  await o.nameDrawings();
+  assert.deepEqual((await bots())[0][1], { figure: 'cat', background: 'sky' });
+  const { rows: [{ avatar_png: sent }] } = await db.query('SELECT avatar_png FROM bots WHERE id = $1', [c]);
+  await older(a, sent);
+  await o.nameDrawings();
+  assert.equal((await bots())[0][1], undefined);
+  assert.equal((await w.post('/api/bots/avatar', { bot: 'a', image: PNG.sync.write(own).toString('base64') }, me)).status, 200);
+  assert.equal((await bots())[0][1], undefined, 'nor is the colour of a picture it no longer had');
 });
 
 test('the list of archie’s own pictures is of the pictures it makes', () => {
