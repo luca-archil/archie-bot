@@ -182,6 +182,8 @@ export function createFakeDiscord({ appId = '100', self = '200', botToken = rand
         fake.reactions.push({ channel: react[1], message: react[2], emoji: decodeURIComponent(react[3]) });
         return new Response(null, { status: 204 });
       }
+      const [, inside, person] = /^\/channels\/(\d+)\/thread-members\/(\d+)$/.exec(path) ?? [];
+      if (inside) return channels.get(inside)?.people?.includes(person) ? answer({ id: inside, user_id: person }) : no(10007, 404);
       const [, channel, what, message, threads] = /^\/channels\/(\d+)(?:\/(messages)(?:\/(\d+)(\/threads)?)?)?$/.exec(path) ?? [];
       const c = channels.get(channel);
       if (!c) return no(10003, 404);

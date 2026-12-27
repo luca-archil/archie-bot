@@ -69,3 +69,23 @@ test('slack: an own app does it only while its owner has channels on, and not on
   const late = start({ channels: async () => true, fence: async () => { if (late.fake.calls.length >= 4) throw new Error('fenced'); } });
   await assert.rejects(late.slack.channels(dm), /fenced/);
 });
+
+test('slack: whether somebody is still in a channel; an app that may not see that kind can\'t tell, and that is a no', async () => {
+  const { fake, slack } = start();
+  const there = (channelId) => slack.ownerThere({ channelId, externalUserId: 'U7' });
+  assert.deepEqual([await there('C1'), await there('G5'), await there('C3')], [true, true, false]);
+  fake.members.G5 = ['UBOT'];
+  assert.equal(await there('G5'), false);
+  fake.members.G5 = ['UBOT', 'U7'];
+  fake.scopes = ['channels:read'];
+  assert.deepEqual([await there('C1'), await there('C3'), await there('G5')], [true, false, false]);
+  fake.scopes = [];
+  assert.equal(await there('C1'), false);
+});
+
+test('slack: a card links the channels archie names on it, and nothing else in it becomes a link', async () => {
+  const { fake, slack } = start();
+  await slack.card({ workspaceId: 'T1', channelId: 'DU7' }, 'remind <#C3> & <@U8>\nC1 is <#C1>\nG5 is <#G5>', [{ action: 'a', label: 'Allow' }], { channels: ['C1', 'G5'] });
+  const [, sent] = fake.calls.find(([m]) => m === 'chat.postMessage');
+  assert.equal(sent.blocks[0].text.text, 'remind &lt;#C3&gt; &amp; &lt;@U8&gt;\nC1 is <#C1>\nG5 is <#G5>');
+});

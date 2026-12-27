@@ -31,7 +31,7 @@ async function start(t, { leaseMs = 2000, steps = [], allowed = () => true, resu
   // and while that fetch is out it picks nothing else: on CI, the resumed one-shot then waited past `until`.
   await db.query('UPDATE triggers SET enabled = false WHERE enabled');
   const posted = [];
-  const put = (how) => async (to, text) => { await sending?.(text); posted.push({ how, to: to.channelId ?? to.externalUserId, text }); return { channelId: to.channelId, messageId: String(posted.length) }; };
+  const put = (how) => async (to, text, o) => { await o?.last?.(); await sending?.(text, to); posted.push({ how, to: to.channelId ?? to.externalUserId, text, ...(o?.mention && { mention: o.mention }) }); return { channelId: to.channelId, messageId: String(posted.length) }; };
   const discord = { name: 'discord', parts: (x) => x.match(/[\s\S]{1,20}/g) ?? [''], reply: put('reply'), post: put('post'), dm: put('dm'), edit: put('edit') };
   const ran = [];
   const did = []; // making and deleting bots
@@ -147,6 +147,129 @@ test('steps: they tick, hold a run back without using up a try, and hear how it 
   assert.deepEqual(seen, [['before', 'tea', w.who], ['after', 'hello', 'succeeded', true], ['before', 'tea', w.who], ['after', 'tea', 'succeeded', true]]);
   assert.ok(ticks > 1001, 'every step ticks');
   assert.ok(w.logged.some((l) => /step failed.*broken.*afterRun/.test(l)));
+});
+
+/** A run of a wake that was set with this spec. */
+async function woken(w, spec, text) {
+  const trigger = (await one("INSERT INTO triggers (bot_id, kind, spec, enabled) VALUES ($1, 'task', $2, false) RETURNING id", [w.bot, { due: new Date().toISOString(), prompt: text, ...spec }])).id;
+  return inserted("INSERT INTO runs (user_id, bot_id, trigger_id, trigger_kind, event) VALUES ($1, $2, $3, 'task', $4) RETURNING id", [w.user, w.bot, trigger, { kind: 'task', text }]);
+}
+const refusing = (channel) => async (_text, to) => { if (to.channelId === channel) throw Object.assign(new Error('not in that channel'), { refused: true }); };
+const placesOf = async (w) => (await db.query('SELECT place, answer FROM talk WHERE bot_id = $1 ORDER BY id', [w.bot])).rows;
+
+test('a wake asked for in a channel is posted there, for its owner by name, made without the notes; one from a direct message stays there', async (t) => {
+  const seen = [];
+  const w = await start(t, { run: async (o) => { seen.push(o.inChannel); } });
+  const there = { surface: 'discord', workspaceId: '', channelId: 'c9', externalUserId: w.who };
+  const ids = [await woken(w, { to: there }, 'a long list of news'), await woken(w, {}, 'mail')];
+  await w.worker.start();
+  for (const id of ids) await w.over(id);
+  assert.deepEqual(w.posted, [{ how: 'post', to: 'c9', text: 'did a long list of n', mention: w.who }, { how: 'post', to: 'c9', text: 'ews' }, { how: 'dm', to: w.who, text: 'did mail' }]);
+  assert.deepEqual(seen, [true, false]);
+  assert.deepEqual((await db.query('SELECT reply_to, status FROM runs WHERE id = ANY($1)', [ids])).rows, [{ reply_to: null, status: 'succeeded' }, { reply_to: null, status: 'succeeded' }]);
+  const kept = await placesOf(w);
+  assert.ok(kept[0].place.includes('c9') && !kept[1].place.includes('c9'));
+});
+
+test('a channel the bot can\'t post in any more: its owner gets it in private and is told why, once', async (t) => {
+  for (const [name, o, to] of [
+    ['taken out of it', { sending: refusing('c9') }, {}],
+    ['its app is gone', {}, { via: 'discord:1', botId: randomUUID(), userId: randomUUID(), gen: 1 }],
+    ['switched off there', { off: true }, {}],
+    ['switched off while it worked', { offLater: true }, {}],
+    ['its owner is not in it any more', { left: async () => false }, {}],
+    ['nobody can say whether its owner is', { left: async () => { throw new Error('no answer'); } }, {}],
+  ]) {
+    const w = await start(t, o);
+    if (o.off) w.surface.inChannels = async () => false;
+    if (o.offLater) w.surface.inChannels = async () => !w.ran.length;
+    if (o.left) w.surface.ownerThere = o.left;
+    const id = await woken(w, { to: { surface: 'discord', workspaceId: '', channelId: 'c9', externalUserId: w.who, ...to } }, 'tea');
+    await w.worker.start();
+    await w.over(id);
+    assert.equal(w.posted.map((p) => p.text).join(''), "I can't post this where you asked for it, so here it is:\ndid tea", name);
+    assert.ok(w.posted.every((p) => p.how === 'dm' && p.to === w.who && !p.mention), name);
+    assert.equal((await w.status(id)).status, 'succeeded', name);
+    assert.ok((await placesOf(w)).every((k) => !k.place.includes('c9')), name);
+    await w.worker.stop({ graceMs: 500 });
+  }
+  // Switched off right before the request itself, after every other look: the adapter asks once more.
+  const late = await start(t);
+  let looks = 0;
+  late.surface.inChannels = async () => (looks += 1) < 3;
+  const last = await woken(late, { say: true, to: { surface: 'discord', workspaceId: '', channelId: 'c9', externalUserId: late.who } }, 'tea');
+  await late.worker.start();
+  await late.over(last);
+  assert.equal(looks, 3);
+  assert.ok(late.posted.length && late.posted.every((p) => p.how === 'dm'));
+  await late.worker.stop({ graceMs: 500 });
+  // Its owner leaves while the chat service makes it wait: asked again before the second try.
+  const left = await start(t);
+  let tries = 0;
+  left.surface.ownerThere = async () => tries < 1;
+  const send = left.surface.post;
+  left.surface.post = async (to, text, o) => { await o.last(); tries += 1; return send(to, text, o); };
+  const again = await woken(left, { say: true, to: { surface: 'discord', workspaceId: '', channelId: 'c9', externalUserId: left.who } }, 'tea');
+  await left.worker.start();
+  await left.over(again);
+  assert.equal(tries, 1);
+  assert.ok(left.posted.length && left.posted.every((p) => p.how === 'dm'));
+  await left.worker.stop({ graceMs: 500 });
+  // Its app is unlinked, or the run is somebody else's, while the chat service says who is in the channel: nothing goes to the channel.
+  for (const gone of ['app', 'claim']) {
+    const w = await start(t);
+    let asks = 0; // the second one is right before the request
+    let unlinked = false;
+    w.surface.fence = async () => { if (unlinked) throw Object.assign(new Error('unlinked'), { fenced: true, refused: true }); };
+    let id;
+    w.surface.ownerThere = async () => {
+      if ((asks += 1) === 2 && gone === 'app') unlinked = true;
+      else if (asks === 2) await db.query('UPDATE runs SET claim_id = gen_random_uuid() WHERE id = $1', [id]);
+      return true;
+    };
+    id = await woken(w, { say: true, to: { surface: 'discord', workspaceId: '', channelId: 'c9', externalUserId: w.who } }, 'tea');
+    await w.worker.start();
+    if (gone === 'app') await w.over(id);
+    else for (let i = 0; asks < 2 && i < 500; i++) await new Promise((r) => { setTimeout(r, 20); });
+    await w.worker.stop({ graceMs: 500 });
+    assert.equal(asks, 2, gone);
+    assert.deepEqual(w.posted.filter((p) => p.how !== 'dm'), [], gone);
+    assert.equal(w.posted.length > 0, gone === 'app', gone);
+  }
+  // It may be there already: then it isn't said again elsewhere.
+  const w = await start(t, { sending: async (_text, to) => { if (to.channelId) throw new Error('no answer'); } });
+  const id = await woken(w, { to: { surface: 'discord', workspaceId: '', channelId: 'c9', externalUserId: w.who } }, 'tea');
+  await w.worker.start();
+  await w.over(id);
+  assert.deepEqual([w.posted, (await w.status(id)).error], [[], 'reply not delivered']);
+  await w.worker.stop({ graceMs: 500 });
+  // Nor when its first part is there, or may be, and only the next one is refused.
+  for (const first of ['there', 'no answer']) {
+    let n = 0;
+    const two = await start(t, { sending: async (_text, to) => {
+      if (!to.channelId) return;
+      if ((n += 1) === 2) throw Object.assign(new Error('no'), { refused: true });
+      if (first === 'no answer') throw new Error('no answer');
+    } });
+    two.surface.parts = (x) => [x.slice(0, 3), x.slice(3)];
+    const cut = await woken(two, { to: { surface: 'discord', workspaceId: '', channelId: 'c9', externalUserId: two.who } }, 'tea');
+    await two.worker.start();
+    await two.over(cut);
+    assert.deepEqual([n, two.posted.map((p) => p.how), (await two.status(cut)).error], [2, first === 'there' ? ['post'] : [], 'reply not delivered'], first);
+    await two.worker.stop({ graceMs: 500 });
+  }
+});
+
+test('a plain reminder is only its words, where it was asked for: no Claude, and nothing that holds Claude back holds it', async (t) => {
+  const w = await start(t, { steps: [() => ({ name: 's', beforeRun: async () => ({ notBefore: new Date(Date.now() + 1e6) }) })] });
+  w.surface.parts = (x) => [x];
+  const ids = [await woken(w, { say: true, to: { surface: 'discord', workspaceId: '', channelId: 'c9', externalUserId: w.who } }, 'water the plants'), await woken(w, { say: true }, 'pills')];
+  await w.worker.start();
+  for (const id of ids) await w.over(id);
+  assert.deepEqual(w.posted, [{ how: 'post', to: 'c9', text: 'You asked me to remind you: water the plants', mention: w.who }, { how: 'dm', to: w.who, text: 'You asked me to remind you: pills' }]);
+  assert.deepEqual(w.ran, []);
+  assert.deepEqual((await placesOf(w)).map((k) => k.answer), ['You asked me to remind you: water the plants', 'You asked me to remind you: pills']);
+  assert.deepEqual((await db.query('SELECT status, wake_state FROM runs WHERE id = ANY($1)', [ids])).rows, Array(2).fill({ status: 'succeeded', wake_state: 'dispatched' }));
 });
 
 test('a background run whose worker died is closed, its home is told, and steps hear of it', async (t) => {

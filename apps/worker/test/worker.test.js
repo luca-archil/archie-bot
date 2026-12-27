@@ -1346,7 +1346,7 @@ for (const on of ['slack', 'discord']) {
     assert.deepEqual(await saved(), [], 'nothing before their Allow');
     const sent = card();
     assert.equal(sent.channel, at.channel, 'their own direct message');
-    assert.match(sent.text, /\nSet: every weekday at 09:00: “Remind the user to stretch\.” \(first on [^\n]+ at 09:00\) \(Europe\/Berlin\)\n/);
+    assert.match(sent.text, /\nSet: every weekday at 09:00: “Remind the user to stretch\.” \(first on [^\n]+ at 09:00\) \(Europe\/Berlin\)\. It arrives in your direct messages\.\n/);
     const [asking] = (await db.query('SELECT id FROM asked_changes WHERE user_id = $1', [id])).rows;
     const pressed = w.fake.press(who, `wake:ok:${asking.id}`, sent);
     await w.send(pressed);

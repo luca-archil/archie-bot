@@ -256,10 +256,11 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
 
   /** Text as blocks. Escaping can make it five times as long. */
   const sections = (text, as = escape, cutUp = split) => [BLOCK, BLOCK / 5].map((n) => cutUp(text, n).map(as)).find((x) => x.every((part) => part.length <= BLOCK)).map((part) => ({ type: 'section', text: { type: 'mrkdwn', text: part } }));
-  function blocksOf(text, buttons) {
+  /** channels: ids whose <#id> in a card is archie's own link, not somebody's words. All else in a card stays as it is. */
+  function blocksOf(text, buttons, channels = []) {
     if (!buttons.length || buttons.some((b) => !b.action || b.action.length > ACTION_MAX)) throw new TypeError(`a card needs buttons, with ids of at most ${ACTION_MAX} characters`);
     return [
-      ...sections(text),
+      ...sections(text, (part) => channels.reduce((s, c) => s.replaceAll(`&lt;#${c}&gt;`, `<#${c}>`), escape(part))),
       { type: 'actions', elements: buttons.map((b) => ({ type: 'button', action_id: b.action, text: { type: 'plain_text', text: b.label }, ...(b.style ? { style: b.style } : {}) })) },
     ];
   }
@@ -427,6 +428,10 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
     const open = here?.is_ext_shared === false && here.is_pending_ext_shared !== true;
     const shown = [...mine.found.values()].filter((c) => theirs.found.has(c.id) && (!here || c.id === channelId || (open && c.is_private === false)));
     return { channels: shown.map((c) => ({ id: c.id, name: nameOf(c.name), private: c.is_private !== false })), more: mine.more || theirs.more, lacks: [...new Set([...mine.lacks, ...theirs.lacks])] };
+  }
+  /** Is that person in that channel? Only when Slack lists it for them: without the scope to see that kind (channels:read, groups:read) it can't be told, and that is a no. */
+  async function ownerThere({ channelId, externalUserId }, o) {
+    return (await channelsOf(externalUserId, o)).found.has(channelId);
   }
   async function stillReads(to, ids, o) {
     const { channels: all, lacks } = await channels(to, o);
@@ -745,6 +750,9 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
         : send(channelId, threadId, text, o, null, as));
       return { channelId, messageId: ts };
     },
+    /** May it write in channels at all? An own app's owner can switch that off. */
+    ...(own?.channels && { inChannels: own.channels }),
+    ownerThere,
     async post({ channelId, as }, text, o) {
       const { ts } = await send(channelId, null, text, o, null, as);
       return { channelId, messageId: ts };
@@ -752,7 +760,7 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
     async card({ workspaceId, channelId, threadId, externalUserId, as }, text, buttons, o) {
       // A user id means someone else, or nobody, in another workspace.
       if (workspaceId !== undefined && workspaceId !== teamId) throw Object.assign(new Error('Slack: not our workspace'), { refused: true });
-      const blocks = blocksOf(text, buttons);
+      const blocks = blocksOf(text, buttons, o?.channels);
       const to = channelId ?? await open(externalUserId, o);
       await o?.check?.(); // immediately before the first send, not only before a retry
       const { ts } = await send(to, channelId ? threadId : null, text, o, blocks, as);

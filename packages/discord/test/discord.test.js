@@ -181,3 +181,18 @@ test('discord: a card whose recipient check fails sends nothing, not even the fi
   await assert.rejects(discord.card({ channelId: '300', externalUserId: '1' }, 'sure?', [{ action: 'yes', label: 'Yes' }], { single: true, check: async () => { throw new Error('stale'); } }), /stale/);
   assert.equal(fake.messages.length, before);
 });
+
+test('discord: a post can call somebody by name, and nobody else; with no room for the name it goes ahead of the words', async () => {
+  const { fake, discord } = pair();
+  await discord.post({ channelId: '300' }, 'tea, <@9> @everyone', { mention: '7' });
+  const [, , sent] = fake.calls.at(-1);
+  assert.match(sent.content, /^<@7> .*tea/s);
+  assert.deepEqual(sent.allowed_mentions, { parse: [], users: ['7'] });
+  let checks = 0;
+  const before = fake.calls.length;
+  await discord.post({ channelId: '300' }, 'x'.repeat(1999), { mention: '7', check: async () => { checks += 1; } });
+  const two = fake.calls.slice(before).map((c) => c[2]).filter((b) => b?.content);
+  assert.deepEqual(two.map((b) => [b.content.length, b.allowed_mentions]), [[4, { parse: [], users: ['7'] }], [1999, { parse: [] }]]);
+  assert.ok(checks >= 1);
+  await assert.rejects(discord.post({ channelId: '300' }, 'x', { mention: '7> @everyone' }), { refused: true });
+});
