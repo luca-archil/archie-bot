@@ -51,7 +51,7 @@ const schema = new Map(Object.entries({
   bot_connections: 'pkey bot_id_user_id_fkey connection_id_user_id_fkey',
   bot_discord_apps: 'pkey app_id_check app_id_key app_name_check bot_id_fkey bot_user_id_check bot_user_key status_check sync_note_check user_id_fkey',
   bot_slack_apps: 'pkey app_id_check app_id_key app_name_check bot_id_fkey bot_user_id_check status_check team_id_check user_id_fkey',
-  bots: 'pkey avatar_id_check avatar_id_key avatar_pair avatar_png_check disk_id_key display_name_check greeting_check icon_check id_user_id_key name_check personality_check sandbox_id_key user_id_fkey user_name_live_idx',
+  bots: 'pkey avatar_background_check avatar_drawing avatar_figure_check avatar_id_check avatar_id_key avatar_pair avatar_png_check disk_id_key display_name_check greeting_check icon_check id_user_id_key name_check personality_check sandbox_id_key user_id_fkey user_name_live_idx',
   chores: 'pkey kind_check one_running_per_user_idx status_check user_id_fkey',
   connect_links: 'pkey surface_check',
   connection_secrets: 'pkey user_id_fkey',

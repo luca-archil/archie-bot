@@ -73,7 +73,8 @@ const signedOut = { status: 401, body: { error: 'signed_out' } };
 
 /** Everything under an element, and the way a person gets to a bot's settings: all its parts are on the page, one is in sight. */
 const within = (el) => (typeof el === 'string' ? [] : [el, ...el.children.flatMap(within)]);
-const openSettings = (page) => within(page.$('bots')).find((el) => el.textContent === 'Settings').onclick();
+const openCard = (page) => within(page.$('bots')).find((el) => el.className === 'open').onclick();
+const openSettings = openCard;
 const openApps = (page) => page.$('to-apps').onclick();
 const tick = () => new Promise((r) => { setImmediate(r); });
 /** Presses a button that brings the page up to date, and waits until it has. */
@@ -341,13 +342,13 @@ test('a new bot starts from a ready-made personality that can be changed, and an
   page.clock();
   await settle();
   page.$('to-home').onclick();
-  within(page.$('bots')).find((el) => el.textContent === 'Finish owl').onclick();
+  openCard(page);
   assert.deepEqual([field().value, pick().value], ['Hoots.', 'own']);
   page.$('bot-form').onsubmit({ preventDefault() {} });
   await settle();
   assert.equal(sent[3], undefined, 'nor does what it was filled in with');
   page.$('to-home').onclick();
-  within(page.$('bots')).find((el) => el.textContent === 'Finish owl').onclick();
+  openCard(page);
   choose('Nothing special');
   page.$('bot-form').onsubmit({ preventDefault() {} });
   await settle();
@@ -986,7 +987,7 @@ test('the settings page has a part for each thing that says how it stands, and s
   const page = await open(answers);
   await settle();
   const card = within(page.$('bots'));
-  assert.deepEqual(card.filter((el) => el.textContent && !el.children.length).map((el) => el.textContent).filter((x) => /app|Settings/.test(x)), ['Its own app, others can talk to it, joins in', 'Its own app', 'Settings']);
+  assert.deepEqual(card.map((el) => el.textContent).filter((x) => /app/.test(x)), [], 'an app that works needs no words on the card');
   openSettings(page);
   const parts = () => page.$('bot-parts').children;
   const groups = () => page.$('part-list').children;
@@ -1453,7 +1454,7 @@ test('Back and Forward to the form for a bot find the bot it was for', async () 
   await settle();
   const press = (text) => within(page.$('bots')).find((el) => el.textContent === text).onclick();
   const form = () => [page.$('bot-title').textContent, page.$('bot-name').value];
-  press('Finish owl');
+  openCard(page);
   page.$('bot-job').value = 'sing louder';
   page.walk(-1);
   page.walk(1);
@@ -2130,6 +2131,99 @@ test('the side list has every bot one press away and is empty for the next perso
   assert.deepEqual([rail().length, page.$('rail-over').hidden, page.$('pages').inert, page.$('rail-open').hidden], [0, true, false, true]);
 });
 
+test('home says on a bot’s card what is wrong with its app, and only that', async () => {
+  const app = (more) => ({ id: 'a', version: 1, name: 'Owl', status: 'ok', permissions: { channels: true }, ...more });
+  const bots = [{ id: 'b1', name: 'owl', job: 'x', ready: true, discordApp: app({ status: 'token_refused' }), slackApp: app() }, { id: 'b2', name: 'fox', job: 'x', ready: true, discordApp: app() }];
+  const page = await open({ state: async () => ({ body: { ...stateOf('Ann').body, bots } }) });
+  const troubles = page.$('bots').children.map((card) => within(card).filter((el) => el.className === 'trouble').map((el) => el.textContent));
+  assert.deepEqual([troubles[0].length, troubles[1]], [1, []]);
+  assert.match(troubles[0][0], /^Discord: /);
+  assert.equal(page.$('home-lead').textContent.includes('Slack'), true, 'where this person writes to them');
+});
+
+test('home shows what comes next, soonest first, leads to that bot’s Activity, and is empty when the page is left or signed out', async () => {
+  const bots = [{ id: 'b1', name: 'owl', displayName: 'Owl', job: 'x', ready: true }, { id: 'b2', name: 'fox', job: 'x', ready: true }];
+  const at = (hours) => new Date(Date.now() + hours * 3_600_000).toISOString();
+  const triggers = [
+    { id: '1', botId: 'b1', kind: 'watch', enabled: true, nextRunAt: at(0.1), spec: { url: 'https://shop.example/a', intervalMinutes: 30 } },
+    { id: '2', botId: 'b1', kind: 'schedule', enabled: true, nextRunAt: at(200), spec: { when: 'x', prompt: 'the later one' } },
+    { id: '3', botId: 'b2', kind: 'task', enabled: true, nextRunAt: at(100), spec: { prompt: 'the sooner one' } },
+    { id: '4', botId: 'b2', kind: 'schedule', enabled: false, nextRunAt: at(1), spec: { prompt: 'paused' } },
+    { id: '5', botId: 'b9', botName: 'fox', kind: 'schedule', enabled: true, nextRunAt: at(1), spec: { prompt: 'of no bot here' } },
+  ];
+  const answers = { state: async () => ({ body: { ...stateOf('Ann').body, bots } }), other: (path) => (path === '/api/triggers/list' ? { body: { triggers } } : {}) };
+  const page = await open(answers);
+  await settle();
+  const rows = () => page.$('coming-list').children;
+  const says = () => rows().map((li) => within(li).find((el) => el.className === 'name').textContent);
+  assert.deepEqual([page.$('coming').hidden, says()], [false, ['the sooner one', 'the later one', 'Watches shop.example']]);
+  assert.match(textOf(rows()[2]), /Owl, every 30 minutes/);
+  rows()[0].children[0].onclick();
+  assert.deepEqual([page.$('settings').hidden, page.$('settings-title').textContent, page.$('settings-body').dataset.open], [false, 'fox', 'yes']);
+  assert.equal(page.$('bot-parts').children.find((el) => !el.hidden).children[0].textContent, 'Activity');
+
+  page.$('to-home').onclick();
+  page.show(false);
+  assert.deepEqual([page.$('coming').hidden, rows().length], [true, 0], 'somebody else may be at the screen next');
+  page.show(true);
+  await settle();
+  assert.equal(rows().length, 3);
+  answers.state = async () => signedOut;
+  await page.$('logout').onclick();
+  await settle();
+  assert.deepEqual([page.$('coming').hidden, rows().length], [true, 0]);
+});
+
+test('home shows nothing that comes next while it is not known whose session it is, or of another account’s bot with the same name', async () => {
+  const mine = [{ id: 'mine', name: 'owl', job: 'x', ready: true }];
+  const wake = (botId, host) => [{ id: `t-${botId}`, botId, botName: 'owl', kind: 'watch', enabled: true, nextRunAt: new Date(Date.now() + 60_000).toISOString(), spec: { url: `https://${host}/`, intervalMinutes: 30, prompt: `words of ${botId}` } }];
+  let triggers = wake('mine', 'mine.example');
+  const good = async () => ({ body: { ...stateOf('Ann').body, bots: mine } });
+  const answers = { state: good, other: (path) => (path === '/api/triggers/list' ? { body: { triggers } } : {}) };
+  const page = await open(answers);
+  await settle();
+  const rows = () => page.$('coming-list').children;
+  assert.match(textOf(rows()[0]), /words of mine/);
+
+  answers.state = async () => ({ status: 500, body: { error: 'failed' } });
+  await refresh(page);
+  await settle();
+  assert.deepEqual([page.$('coming').hidden, rows().length], [true, 0], 'the triggers were answered, the account was not');
+  answers.state = good;
+  await refresh(page);
+  await settle();
+  assert.equal(rows().length, 1);
+
+  triggers = wake('theirs', 'theirs.example');
+  await refresh(page);
+  await settle();
+  assert.deepEqual([page.$('coming').hidden, rows().length], [true, 0]);
+  assert.doesNotMatch(textOf(page.$('rail-bots')), /theirs|mine\.example/);
+});
+
+test('what all bots know has a page of its own, which home and a mark in the side list lead to', async () => {
+  let memory = stateOf('Ann').body.memory;
+  const page = await open({ state: async () => ({ body: { ...stateOf('Ann').body, memory } }) });
+  await settle();
+  page.document.querySelectorAll = (q) => (q === 'main > section' ? ['home', 'know', 'settings'].map((id) => { const el = page.$(id); el.id = id; return el; }) : []);
+  page.$('to-home').onclick();
+  const rows = () => page.$('known-list').children;
+  assert.deepEqual([page.$('know-waits').hidden, page.$('know').hidden, rows().length], [false, true, 2]);
+  assert.match(textOf(rows()[0]), /notes suggests something to remember.*Ann is loud/);
+  assert.match(textOf(rows()[1]), /One thing about you.*Ann is tall/);
+  rows()[0].children[0].onclick();
+  assert.deepEqual([page.$('know').hidden, page.$('home').hidden, page.$('memory').hidden], [false, true, false]);
+  page.walk(-1);
+  assert.deepEqual([page.$('know').hidden, page.$('home').hidden], [true, false]);
+
+  memory = { facts: [], suggestions: [] };
+  await refresh(page);
+  assert.deepEqual([page.$('know-waits').hidden, rows().length], [true, 1]);
+  assert.match(textOf(rows()[0]), /Nothing yet/);
+  page.show(false);
+  assert.deepEqual([page.$('known').hidden, page.$('know-waits').hidden, rows().length], [true, true, 0]);
+});
+
 test('with as many bots as one may have, the side list offers no new one', async () => {
   const page = await open({ state: async () => ({ body: { ...stateOf('Ann').body, maxBots: 1 } }) });
   assert.equal(page.$('to-make').hidden, true);
@@ -2140,6 +2234,7 @@ test('Connections opens also when the tools could not be looked up', async () =>
   await settle();
   page.$('to-connections').onclick();
   assert.equal(page.$('connections').hidden, false);
+  assert.deepEqual([page.$('to-tools').hidden, page.$('tools-status').textContent], [false, 'Couldn’t look them up']);
 });
 
 /** An archie whose owner may chat on the page. asked: what the page asked of the chat; said: what the next look at it finds. */
@@ -2157,18 +2252,19 @@ function chatty(more = {}) {
   return Object.assign(chat, { answers });
 }
 const message = (id, text, more = {}) => ({ id, bot: 'b1', mine: false, text, buttons: [], at: '2026-12-27T10:00:00.000Z', ...more });
-const chatWith = async (page, nth = 0) => { within(page.$('bots')).filter((el) => el.textContent === 'Chat')[nth].onclick(); await settle(); };
+const chatWith = async (page, nth = 0) => { within(page.$('bots')).filter((el) => el.className === 'open')[nth].onclick(); await settle(); };
 const type = (page, text) => { page.$('chat-text').value = text; page.$('chat-text').oninput(); };
 const sendIt = async (page) => { page.$('chat-form').onsubmit({ preventDefault() {} }); await settle(); };
 
 test('the chat: only where it is switched on, for bots that are ready, asking for what is new, and sooner while something is to be answered', async () => {
   let page = await open({ state: () => stateOf('Sam') });
-  assert.ok(!within(page.$('bots')).some((el) => el.textContent === 'Chat'));
+  await chatWith(page);
+  assert.deepEqual([page.$('chat-title').textContent, page.$('settings-title').textContent !== ''], ['', true], 'switched off: a press on a bot opens its settings');
   const { answers, asked, ...chat } = chatty();
   chat.said.messages = [message('9', 'hello'), message('10', 'from archie', { bot: null })];
   answers.other = ((other) => async (path, sent) => (path === '/api/chat' ? (asked.push(['', sent]), { body: chat.said }) : other(path, sent)))(answers.other);
   page = await open(answers);
-  assert.equal(within(page.$('bots')).filter((el) => el.textContent === 'Chat').length, 2);
+  assert.match(page.$('home-lead').textContent, /^Press one to talk to it\./);
   await chatWith(page);
   assert.equal(page.$('chat').hidden, false);
   assert.equal(page.$('chat-title').textContent, 'Chat with Nora');
@@ -2426,6 +2522,18 @@ test('a message or a press that gets no answer is given up, and never holds up t
   held[3]({ body: { id: '8' } });
   await settle();
   assert.deepEqual([send.disabled, page.$('chat-text').value], [false, '']);
+});
+
+test('with the chat on, a line of what comes next still opens that part of the bot’s settings', async () => {
+  const triggers = [{ id: 's1', kind: 'schedule', botId: 'b1', enabled: true, nextRunAt: '2027-01-02T10:00:00.000Z', spec: { prompt: 'the report' } }];
+  const { answers } = chatty();
+  answers.other = ((other) => async (path, sent) => (path === '/api/triggers/list' ? { body: { triggers } } : other(path, sent)))(answers.other);
+  const page = await open(answers);
+  await settle();
+  within(page.$('coming-list')).find((el) => el.onclick).onclick();
+  await settle();
+  assert.deepEqual([page.$('chat-title').textContent, page.$('settings-title').textContent], ['', 'Nora']);
+  assert.equal(page.$('settings-body').dataset.open, 'yes');
 });
 
 test('what a bot wrote: Markdown as elements, never as HTML, and a link shows where it leads', () => {
