@@ -12,7 +12,7 @@ const AsyncFunction = (async () => {}).constructor;
 function element() {
   return {
     hidden: false, disabled: false, textContent: '', value: '', className: '', children: [], dataset: {}, style: { setProperty() {} },
-    classList: { toggle() {} },
+    classList: { toggle() {} }, open: false, showModal() { this.open = true; }, close() { this.open = false; },
     append(...kids) { for (const kid of kids) this.appendChild(kid); },
     appendChild(kid) { this.children.push(kid); if (typeof kid !== 'string') kid.remove = () => { this.children = this.children.filter((k) => k !== kid); }; return kid; },
     replaceChildren(...kids) { this.children = kids; },
@@ -48,7 +48,9 @@ async function open(answers, browser = new Set()) {
     pushState(state, _, url = been[at].url) { been.splice(++at, Infinity, { state: structuredClone(state), url }); },
   };
   const walk = (steps) => { at += steps; heard.popstate({ state: been[at].state }); };
-  Object.assign(history, { go: walk, back: () => walk(-1) });
+  const page = {}; // later: the browser takes its time to go back, until the test calls it
+  const go = (steps) => { if (!page.later) return walk(steps); const before = page.later; page.later = () => { page.later = null; if (before !== true) before(); walk(steps); }; };
+  Object.assign(history, { go, back: () => go(-1) });
   Object.defineProperty(history, 'state', { get: () => been[at].state });
   const window = { addEventListener: (name, fn) => { heard[name] = fn; }, scrollTo() {}, localStorage: answers.device ?? { getItem: () => null, setItem() {} }, ResizeObserver: class { constructor(fn) { this.fn = fn; } observe(el) { el.resized = this.fn; } } };
   const figures = { bots: [{ figure: '', colour: 'sun' }], machine: '', asleep: '', oops: '', crew: '', avatars: { cat: ['Cat', ''], mug: ['Mug', ''] }, backgrounds: { sun: ['Yellow', '#ffc83a'], sky: ['Blue', '#90d0ff'] } };
@@ -63,7 +65,7 @@ async function open(answers, browser = new Set()) {
     { hash: answers.hash ?? '', search: answers.search ?? '', origin: 'https://archie.test', assign: (to) => { went.push(to); } }, history, fetch, (fn, ms, ...args) => { waits.set(++n, { ms, fn: () => fn(...args) }); return n; }, (id) => { waits.delete(id); }, AbortSignal, { locks: { request: async (...args) => args.at(-1)() } }, sessionStorage);
   const due = () => [...waits.values()].map((w) => w.ms);
   const clock = () => { const now = [...waits.values()]; waits.clear(); for (const w of now) w.fn(); };
-  return { $, document, went, kept, been, walk, at: () => at, show, due, clock, giveUp: () => giveUp(), shown: () => ['memory', 'memory-facts', 'memory-suggestions'].map((id) => textOf($(id))).join(' ') };
+  return Object.assign(page, { $, document, went, kept, been, walk, at: () => at, show, due, clock, giveUp: () => giveUp(), shown: () => ['memory', 'memory-facts', 'memory-suggestions'].map((id) => textOf($(id))).join(' ') });
 }
 const stateOf = (name) => ({ body: {
   machine: 'ready', chats: [{ surface: 'slack', workspaceId: 'T1', id: 'U1' }], claude: { auth: 'login', signedIn: true, checkedAt: null }, bots: [{ id: 'b-notes', name: 'notes', job: 'x', ready: true }], maxBots: 3, signInOpen: true, ownKeyOpen: false, templates: [{ id: 'notes', title: 'Notes', job: 'x' }],
@@ -75,6 +77,7 @@ const signedOut = { status: 401, body: { error: 'signed_out' } };
 const within = (el) => (typeof el === 'string' ? [] : [el, ...el.children.flatMap(within)]);
 const openCard = (page) => within(page.$('bots')).find((el) => el.className === 'open').onclick();
 const openSettings = openCard;
+const rowOf = (page, name) => within(page.$('part-list')).find((el) => el.onclick && textOf(el).includes(name));
 const openApps = (page) => page.$('to-apps').onclick();
 const tick = () => new Promise((r) => { setImmediate(r); });
 /** Presses a button that brings the page up to date, and waits until it has. */
@@ -991,33 +994,37 @@ test('the settings page has a part for each thing that says how it stands, and s
   openSettings(page);
   const parts = () => page.$('bot-parts').children;
   const groups = () => page.$('part-list').children;
-  const list = () => groups().flatMap((el) => el.children.slice(1));
-  const heads = () => list().map((el) => el.children.map((x) => x.textContent));
-  const inSight = () => parts().map((el, i) => (el.hidden ? null : heads()[i][0])).filter(Boolean);
+  const list = () => groups().filter((el) => el.className === 'lines').flatMap((ul) => ul.children.map((li) => li.children[0]));
+  const heads = () => list().map((el) => within(el).filter((x) => ['name', 'status', 'value'].includes(x.className)).map((x) => x.textContent));
+  const inSight = () => (page.$('sheet').open ? parts().map((el, i) => (el.hidden ? null : heads()[i][0])).filter(Boolean) : []);
   const holds = (el, text) => within(el).some((x) => x.textContent === text);
-  assert.deepEqual(groups().map((el) => [el.children[0].textContent, el.children.length - 1]), [['The bot itself', 3], ['Where it talks', 2], ['What it may do', 3]]);
-  assert.deepEqual(heads(), [['Look and personality', 'Name, picture and how it talks'], ['Memory', 'Its notes and latest conversations'], ['Activity', 'What it does, and who uses it'],
-    ['Discord', 'Its own app, others can talk to it, joins in'], ['Slack', 'Its own app'], ['Everything in one list', 'Others can talk to it, it joins in'], ['What others can use', 'Web search'], ['Other channels', 'Off']]);
-  assert.deepEqual(inSight(), ['Look and personality']);
+  assert.deepEqual(groups().map((el) => el.textContent || el.children.length), ['The bot itself', 3, 'What it may do', 4, 'Where it talks', 2]);
+  assert.deepEqual(heads(), [['Look and personality', 'Name, picture and how it talks'], ['What it remembers', 'Its notes and latest conversations'], ['Activity', 'What it does, and who uses it'],
+    ['Everything in one list', 'Others can talk to it, it joins in'], ['Message you first', 'Only for schedules, tasks and watches you set', 'Off'], ['What others can use', 'Web search'], ['Read other channels', 'It can’t look into them', 'Off'],
+    ['Discord', 'Its own app, others can talk to it, joins in'], ['Slack', 'Its own app']]);
+  assert.deepEqual(inSight(), [], 'it starts with the rows, and nothing over them');
   for (const [i, text] of [[1, 'See what it remembers'], [2, 'See what it does on its own'], [2, 'See how much it’s used'], [2, 'Why has it been quiet?']]) assert.ok(holds(parts()[i], text), text);
 
-  list()[3].onclick();
-  assert.deepEqual(inSight(), ['Discord']);
-  const more = () => within(parts()[3]).filter((el) => el.className === 'more');
+  list()[7].onclick();
+  assert.deepEqual([inSight(), page.$('sheet-title').textContent], [['Discord'], 'Discord']);
+  const more = () => within(parts()[7]).filter((el) => el.className === 'more');
   assert.ok(more().every((el) => !el.open), 'explanations are folded at first');
   Object.assign(more()[0], { open: true }).ontoggle();
   bot.guestTools = [];
   bot.slackApp = app({ public: true });
   await refresh(page);
-  assert.deepEqual(heads().slice(3).map(([, status]) => status), ['Its own app, others can talk to it, joins in', 'Warning: its app is public', 'Others can talk to it, it joins in', 'Nothing yet', 'Off']);
+  assert.deepEqual([3, 5, 7, 8].map((i) => heads()[i][1]), ['Others can talk to it, it joins in', 'Nothing yet', 'Its own app, others can talk to it, joins in', 'Warning: its app is public']);
   assert.deepEqual(inSight(), ['Discord']);
   assert.deepEqual(more().map((el) => el.open), [true, false]);
-  list()[6].onclick();
+  list()[5].onclick();
+  assert.deepEqual(inSight(), ['What others can use']);
+  bot.checkIns = { on: true, perDay: 2, from: 22, to: 8 };
   delete bot.slackApp;
   bot.discordApp = app({ status: 'broken', permissions: {} });
   await refresh(page);
-  assert.equal(heads()[3][1], 'Stopped working: needs a new token');
-  assert.deepEqual(inSight(), ['Look and personality'], 'the part that was open is gone');
+  assert.deepEqual(heads()[4], ['Message you first', 'At most twice a day, never between 22:00 and 08:00', 'On']);
+  assert.equal(heads()[6][1], 'Stopped working: needs a new token');
+  assert.deepEqual(inSight(), [], 'the part that was open is gone, and its window with it');
 
   openApps(page);
   const settings = () => within(page.$('bot-apps')).find((el) => el.className === 'more');
@@ -1111,14 +1118,14 @@ test('one list says everything a bot may do, for its owner and for others, and c
   assert.deepEqual(late.read().filter((x) => x.what === 'Get reminders from it').map((x) => [x.state, x.about]), [['Not now', 'Nobody else can talk to it until its own app works again.']]);
 
   const { page, read } = await look({ guests: true }, {});
-  const inSight = () => page.$('bot-parts').children.find((el) => !el.hidden).children[0].textContent;
-  for (const [what, part] of [['Talk to it on Slack', 'Slack'], ['Hear from it unasked on Discord', 'Discord'], ['Read other channels', 'Other channels'], ['Get answers with web search', 'What others can use'], ['Get reminders from it', 'What others can use']]) {
+  const inSight = () => page.$('sheet').open && page.$('sheet-title').textContent;
+  for (const [what, part] of [['Talk to it on Slack', 'Slack'], ['Hear from it unasked on Discord', 'Discord'], ['Read other channels', 'Read other channels'], ['Message you first', 'Message you first'], ['Get answers with web search', 'What others can use'], ['Get reminders from it', 'What others can use']]) {
     read().find((x) => x.what === what).change.onclick();
     assert.equal(inSight(), part, `Change: ${what}`);
   }
   const quiet = await look({}, {});
   quiet.read().find((x) => x.what === 'Get answers with web search').change.onclick();
-  assert.equal(quiet.page.$('bot-parts').children.find((el) => !el.hidden).children[0].textContent, 'Discord', 'where others are let in first');
+  assert.equal(quiet.page.$('sheet-title').textContent, 'Discord', 'where others are let in first');
 });
 
 test('reading other channels has one switch in the bot\'s settings, off at first', async () => {
@@ -1348,32 +1355,106 @@ test('what the keyboard moves to stops below the message, however long that is',
   }
 });
 
-test('on a phone a bot’s settings start as a list; a part takes its place, and All settings goes back to it', async () => {
+test('a part of a bot’s settings opens in a window over its page, and closing it leads back to its row', async () => {
   let bots = ['owl'];
   const page = await open({ state: () => { const s = stateOf('Sam'); s.body.bots = bots.map((name) => ({ id: name, name, job: 'x', ready: true, discordApp: { id: name, version: 1, name, status: 'ok', permissions: { guests: bots.length < 2 } } })); return s; } });
   await settle();
   openSettings(page);
-  const isOpen = () => page.$('settings-body').dataset.open === 'yes';
-  const part = (name) => within(page.$('part-list')).find((el) => el.onclick && el.children[0].textContent === name);
-  const phone = (el) => { const went = []; Object.assign(el, { offsetParent: null }); for (const p of page.$('bot-parts').children) p.children[0].focus = () => went.push(p.children[0].textContent); return went; };
+  const sheet = page.$('sheet');
+  const isOpen = () => { assert.equal(sheet.open, page.$('settings-body').dataset.open === 'yes'); return sheet.open; };
+  const part = (name) => rowOf(page, name);
   assert.equal(isOpen(), false);
-  const went = phone(part('Memory'));
-  part('Memory').onclick();
-  assert.deepEqual([isOpen(), went], [true, ['Memory']], 'its heading is read out');
+  let read = 0;
+  page.$('sheet-title').focus = () => { read++; };
+  part('What it remembers').onclick();
+  assert.deepEqual([isOpen(), read > 0], [true, true], 'its heading is read out');
+  assert.equal(page.$('sheet-room').children.includes(page.$('notice')) && page.$('sheet-room').children.includes(page.$('doing')), true, 'what goes wrong is said inside it: the page behind is out of reach');
   let back = 0;
-  part('Memory').focus = () => { back++; };
-  page.$('part-back').onclick();
-  assert.deepEqual([isOpen(), back], [false, 1], 'and the list is where it was');
+  part('What it remembers').focus = () => { back++; };
+  page.$('sheet-close').onclick();
+  assert.deepEqual([isOpen(), back], [false, 1], 'and the row is where it was');
+
+  const press = (from, to) => { sheet.onpointerdown({ target: from }); sheet.onclick({ target: to }); };
+  const kept = { target: sheet, preventDefault() { this.stopped = true; } };
+  for (const [close, how] of [[() => sheet.oncancel(kept), 'Escape'], [() => press(sheet, sheet), 'a press beside it'], [() => { sheet.close(); sheet.onclose(); }, 'the browser itself']]) {
+    part('Activity').onclick();
+    assert.equal(isOpen(), true);
+    close();
+    assert.equal(isOpen(), false, how);
+  }
+  assert.equal(kept.stopped, true, 'the page closes it, so that history follows');
+  part('Activity').onclick();
+  press({}, sheet);
+  press(sheet, {});
+  sheet.oncancel({ target: {}, preventDefault() {} });
+  assert.equal(isOpen(), true, 'not for a press that began or ended inside, or a file field left without a choice');
+  page.$('sheet-close').onclick();
 
   part('What others can use').onclick();
   await refresh(page);
   assert.equal(isOpen(), true, 'drawing it again leaves it open');
   bots = ['owl', 'cat'];
   await refresh(page);
-  assert.equal(isOpen(), false, 'the part that was open is gone, so it is the list again');
-  part('Memory').onclick();
+  assert.equal(isOpen(), false, 'the part that was open is gone, and its window with it');
+  part('Activity').onclick();
   openSettings(page);
-  assert.equal(isOpen(), false, 'opening settings starts at the list');
+  assert.equal(isOpen(), false, 'opening a bot starts at its page');
+});
+
+test('what goes wrong in the window of a part is said in it, and what was typed is still there after closing it', async () => {
+  const page = await open({ state: () => { const s = stateOf('Sam'); s.body.bots = [{ id: 'b1', name: 'owl', job: 'x', ready: true }]; return s; }, other: (path) => (path === '/api/bots/persona' ? { status: 500, body: { error: 'failed' } } : {}) });
+  await settle();
+  openSettings(page);
+  rowOf(page, 'Look and personality').onclick();
+  const field = () => within(page.$('bot-parts')).find((el) => el.ariaLabel === 'Personality' && el.maxLength);
+  field().value = 'half a thought';
+  within(page.$('bot-parts')).find((el) => el.type === 'file').files = [];
+  await within(page.$('bot-parts')).find((el) => el.onsubmit).onsubmit({ preventDefault() {} });
+  assert.deepEqual([page.$('sheet').open, page.$('notice').hidden, page.$('sheet-room').children.includes(page.$('notice'))], [true, false, true]);
+  page.$('sheet-close').onclick();
+  assert.equal(page.$('sheet').open, false);
+  rowOf(page, 'Look and personality').onclick();
+  assert.equal(field().value, 'half a thought');
+});
+
+test('closing a window that led to another one goes back to the page both belong to, and one opened from home leaves no window behind', async () => {
+  const page = await open({ state: () => { const s = stateOf('Sam'); s.body.bots = [{ id: 'b1', name: 'owl', job: 'x', ready: true }]; return s; }, other: (path) => (path === '/api/triggers/list' ? { body: { triggers: [{ id: '1', botId: 'b1', kind: 'task', enabled: true, nextRunAt: new Date(Date.now() + 3_600_000).toISOString(), spec: { prompt: 'x' } }] } } : {}) });
+  await settle();
+  page.document.querySelectorAll = (q) => (q === 'main > section' ? ['home', 'settings'].map((id) => Object.assign(page.$(id), { id })) : []);
+  openSettings(page);
+  const list = page.at();
+  rowOf(page, 'Everything in one list').onclick();
+  within(page.$('bot-parts')).find((el) => el.ariaLabel === 'Change: Message you first').onclick();
+  assert.deepEqual([page.at(), page.$('sheet-title').textContent], [list + 2, 'Message you first']);
+  page.walk(-1);
+  assert.deepEqual([page.$('sheet').open, page.$('sheet-title').textContent], [true, 'Everything in one list'], 'Back leads to the list it came from');
+  page.walk(1);
+  page.later = true;
+  page.$('sheet-close').onclick();
+  page.$('sheet-close').onclick();
+  page.later();
+  assert.deepEqual([page.at(), page.$('sheet').open], [list, false], 'once, also when it is pressed twice');
+
+  const reached = [];
+  for (const name of ['Everything in one list', 'Message you first', 'Slack']) rowOf(page, name).focus = () => { reached.push(name); };
+  rowOf(page, 'Slack').onclick();
+  page.walk(-1);
+  assert.deepEqual(reached, ['Slack'], 'the browser’s Back leads the keyboard to the row that was pressed');
+  for (const close of [() => page.$('sheet-close').onclick(), () => { page.walk(-1); page.walk(-1); }]) {
+    rowOf(page, 'Everything in one list').onclick();
+    within(page.$('bot-parts')).find((el) => el.ariaLabel === 'Change: Message you first').onclick();
+    close();
+    assert.equal(reached.pop(), 'Everything in one list', 'also when that window led to another');
+  }
+
+  page.$('to-home').onclick();
+  const home = page.at();
+  page.$('coming-list').children[0].children[0].onclick();
+  assert.deepEqual([page.at(), page.$('sheet').open], [home + 1, true]);
+  page.$('sheet-close').onclick();
+  assert.deepEqual([page.at(), page.$('sheet').open, page.$('settings').hidden], [home + 1, false, false]);
+  page.walk(-1);
+  assert.equal(page.$('home').hidden, false, 'not to a window that was closed');
 });
 
 test('Back leads through the places the person was, a part of a bot’s settings too, and Forward to where they were', async () => {
@@ -1387,17 +1468,19 @@ test('Back leads through the places the person was, a part of a bot’s settings
   assert.equal(page.been.length, 1, 'nor does looking again');
 
   openSettings(page);
-  const part = (name) => within(page.$('part-list')).find((el) => el.onclick && el.children[0].textContent === name);
-  part('Memory').onclick();
+  const part = (name) => rowOf(page, name);
+  part('What it remembers').onclick();
   openApps(page);
+  assert.equal(page.$('sheet').open, false, 'the window goes with the page it was over');
   assert.equal(page.been.length, 4);
   assert.doesNotMatch(JSON.stringify(page.been), /owl|secret|Sam/, 'no names or texts are kept there');
   assert.equal(new Set(page.been.map(({ url }) => url)).size, 1, 'the address stays as it is');
 
   const isOpen = () => page.$('settings-body').dataset.open === 'yes';
   page.walk(-1);
-  assert.deepEqual([now(), isOpen()], ['settings', true]);
+  assert.deepEqual([now(), isOpen(), page.$('sheet').open, page.$('sheet-title').textContent], ['settings', true, true, 'What it remembers']);
   page.walk(-1);
+  assert.equal(page.$('sheet').open, false);
   assert.deepEqual([now(), isOpen()], ['settings', false], 'the list of parts');
   page.walk(-1);
   assert.equal(now(), 'home');
@@ -1432,18 +1515,17 @@ test('Back while something is being done goes nowhere, and leads on as before wh
   assert.deepEqual(page.been, before);
 });
 
-test('“All settings” goes back to the list, so Back after it leaves the settings', async () => {
+test('closing a part goes back to the bot’s page, so Back after it leaves the settings', async () => {
   const page = await open({ state: () => { const s = stateOf('Sam'); s.body.bots = [{ id: 'b1', name: 'owl', job: 'x', ready: true }]; return s; } });
   await settle();
   page.document.querySelectorAll = (q) => (q === 'main > section' ? ['home', 'settings'].map((id) => Object.assign(page.$(id), { id })) : []);
   openSettings(page);
   const list = page.at();
-  const memory = within(page.$('part-list')).find((el) => el.onclick && el.children[0].textContent === 'Memory');
+  const memory = rowOf(page, 'What it remembers');
   memory.onclick();
   assert.deepEqual([page.at(), page.$('settings-body').dataset.open], [list + 1, 'yes']);
-  page.$('part-back').onclick();
+  page.$('sheet-close').onclick();
   assert.deepEqual([page.at(), page.$('settings-body').dataset.open], [list, undefined]);
-  assert.equal(page.$('bot-parts').children.find((el) => !el.hidden).children[0].textContent, 'Memory', 'at the part they came from');
   page.walk(-1);
   assert.equal(page.$('settings').hidden, true);
 });
@@ -2160,7 +2242,7 @@ test('home shows what comes next, soonest first, leads to that bot’s Activity,
   assert.match(textOf(rows()[2]), /Owl, every 30 minutes/);
   rows()[0].children[0].onclick();
   assert.deepEqual([page.$('settings').hidden, page.$('settings-title').textContent, page.$('settings-body').dataset.open], [false, 'fox', 'yes']);
-  assert.equal(page.$('bot-parts').children.find((el) => !el.hidden).children[0].textContent, 'Activity');
+  assert.deepEqual([page.$('sheet').open, page.$('sheet-title').textContent], [true, 'Activity']);
 
   page.$('to-home').onclick();
   page.show(false);
