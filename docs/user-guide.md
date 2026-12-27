@@ -120,7 +120,7 @@ You get a card with the exact words, and nothing is saved before you press **All
 only tells you to ask in a direct message. People see the new name; to pick the bot by name in archie's own chat, still write the one you made it with.
 
 archie says it is changing the bot and messages you when it is done. The bot reads the change from its next run. You can
-also change these on the web page: press **Settings** on the bot's card. On a phone you first see the list of settings: tap one to open it, and **All settings**, or your browser's Back button, to go back. **Look and personality** has ready-made personalities,
+also change these on the web page: press the bot. On a phone you first see the list of settings: tap one to open it, and **All settings**, or your browser's Back button, to go back. **Look and personality** has ready-made personalities,
 greetings and jobs to pick from, or you write your own. Every bot comes with one of archie's own
 drawings as its picture. Under **Change its picture** you pick another, on a background you choose, or a file of yours. archie never replaces one you chose.
 
@@ -179,13 +179,13 @@ The same with chat commands; what these set arrives in your direct messages. Eac
 
 A schedule repeats, a task runs once at a set time, and a watch wakes the bot when the page you named changes.
 
-On the web page, press **Settings** on the bot's card, open **Activity** and press **See what it does on its own** to see everything set up for that bot, when each
+On the web page, press the bot, open **Activity** and press **See what it does on its own** to see everything set up for that bot, when each
 schedule runs next, and **Cancel this** next to one to delete it. Work the bot has already started on goes on.
 
 ### Let it check in with you
 
 A bot can also message you first when it thinks it has something for you: a thing you were waiting for, a question that was left open, a date that is close. This is
-off until you turn it on: on the web page, press **Settings** on the bot's card, open **Activity** and press **Let it check in with me**.
+off until you turn it on: on the web page, press the bot, open **Activity** and press **Let it check in with me**.
 
 - You choose how often, at most: once, twice or three times a day, and the quiet hours, 21:00 to 09:00 at first. It only writes in your direct messages.
 - Most of the time it keeps quiet. It doesn't write while you are talking to it. If you don't answer, it waits a day, then three days, then a week.
@@ -211,8 +211,8 @@ pending and are not part of the shared profile until you save them. `/archie for
 bot that is already starting or working can still use it, and a bot's own notes or earlier conversations can still
 contain it.
 
-**A bot's own notes.** Each bot also writes down things for itself, and is asked to say so in its answer when it does. Notes are for facts: how it should behave belongs in its instructions, which only change with your Allow (section 3). On the web page, press **Settings** on
-the bot's card, open **Memory** and press **See what it remembers** to read them, and **Forget** next to one to delete it, or **Forget everything**. This wakes the bot's
+**A bot's own notes.** Each bot also writes down things for itself, and is asked to say so in its answer when it does. Notes are for facts: how it should behave belongs in its instructions, which only change with your Allow (section 3). On the web page, press the bot,
+open **Memory** and press **See what it remembers** to read them, and **Forget** next to one to delete it, or **Forget everything**. This wakes the bot's
 machine if it is asleep. The bot's earlier conversations and work files can still contain what you deleted, and it can
 write it down again.
 
@@ -337,7 +337,7 @@ archie. Ask private things in a direct message.
 4. On archie's web page, open **Connections**, then **Bots on Discord and Slack**. Under the bot's name choose **Give it its own Discord app**, paste the token and **Save token**.
 5. Send the new bot a direct message in Discord, or mention it in a channel it can see.
 
-**Letting others talk to it.** Press **Settings** on the bot's card, open **Discord** and choose **Let others talk to it**. Anybody in a server the bot is in can then
+**Letting others talk to it.** Press the bot, open **Discord** and choose **Let others talk to it**. Anybody in a server the bot is in can then
 mention it and get a reply. It has the same personality and instructions with them as with you: the ones saved in its settings. With
 others it doesn't use its notes or your private chats with it. It does see what was said with it lately in that same channel, which can include what you or the bot wrote there (section 6).
 So write under **Look and personality** what should count with them. They only get a reply: the bot can't use your connected tools (unless you turn one on for others, see below), your files or what it knows about you, and it
@@ -425,7 +425,7 @@ messages and, once you allow it, in channels where you mention it. Anybody else 
 
 **Channels (off until you turn it on).** It takes two steps, one on archie's page and one in Slack:
 
-1. Press **Settings** on the bot's card, open **Slack** and choose **Let it answer you in channels**.
+1. Press the bot, open **Slack** and choose **Let it answer you in channels**.
 2. Open the app in Slack. Under **OAuth & Permissions** add the bot token scope `app_mentions:read`, and under **Event Subscriptions** the
    bot event `app_mention`. Reinstall the app. If Slack gives you a new bot token, choose **New tokens** (under **Connections**, in the bot's **App settings**) and paste both again.
 
