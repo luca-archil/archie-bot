@@ -72,7 +72,7 @@
   <section id="files">
     <h2>Send pictures and files</h2>
     <p class="state">On from the start</p>
-    <p>Attach them to your message. The bot opens pictures, PDFs, text and tables: up to 8 at a time, 10 MB each and 15 MB together. archie doesn’t keep them, so send a file again to use it later.</p>
+    <p>Attach them to your message. The bot opens pictures, PDFs, text and tables: up to 8 at a time, 10 MB each and 15 MB together. archie doesn’t keep them, so send a file again to use it later. If a bot with its own Slack app can’t open them, that app may need the permission <code>files:read</code>: add it in Slack and reinstall the app.</p>
     <h3>Type</h3>
     <ul class="type">
       <li><code>shopper what do I need for this recipe?</code> with a photo</li>
@@ -107,8 +107,8 @@
 
   <section id="later">
     <h2>Reminders and schedules</h2>
-    <p class="state">On from the start, and it asks you each time</p>
-    <p>A bot can remind you, do something at a set time, or watch a web page for changes. You get a card first, and it counts once you press Allow.</p>
+    <p class="state">On from the start</p>
+    <p>A bot can remind you, do something at a set time, or watch a web page for changes. When you ask for it in your own words, you get a card first, and it counts once you press Allow.</p>
     <h3>Type</h3>
     <ul class="type">
       <li><code>remind me every weekday at 9 to stretch</code></li>
@@ -117,6 +117,7 @@
       <li><code>cancel the stretching one</code> in a direct message</li>
     </ul>
     <h3>Or with commands</h3>
+    <p>These count right away, without a card.</p>
     <ul class="type">
       <li><code>/archie schedule add shopper daily 09:00 | What do I need today?</code></li>
       <li><code>/archie task add shopper 2027-01-15T09:00-08:00 | Remind me to order the cake</code></li>
@@ -164,7 +165,7 @@
       <li><code>shopper do I need an umbrella in Lisbon tomorrow?</code></li>
       <li><code>shopper what’s on my TickTick list for today?</code></li>
     </ul>
-    <p>Before a bot uses a tool you connected, you get a card in your direct messages that shows what it will send. It goes out only if you press Allow once within 10 minutes. The look-ups don’t ask. With GitHub and Notion a bot can only read.</p>
+    <p>When you ask a bot something and it wants to use a tool you connected, you get a card in your direct messages that shows what it will send. It goes out only if you press Allow once within 10 minutes. The look-ups don’t ask. With GitHub and Notion a bot can only read.</p>
   </section>
 
   <section id="own-app">
@@ -209,7 +210,7 @@
     <ul>
       <li><b>Let it search the web for others</b>: it looks something up when their question needs it. <code>@shopper is the market open on Sunday?</code></li>
       <li><b>Let others ask for reminders</b>: it mentions them in the same channel when it’s time. <code>@shopper remind me tomorrow at 3 to send the report</code></li>
-      <li><b>Let it use Linear for others</b>: only while Linear is connected to that bot. You get a card for each request, and nothing is asked in Linear unless you allow it. <code>@shopper what’s the status of the login bug?</code></li>
+      <li><b>Let it use Linear for others</b>: only while Linear is connected to that bot. You get a card for each request, and nothing is asked in Linear unless you press Allow once within 4 minutes. What Linear sends back can end up in the bot’s answer, where everybody in the channel can read it, so allow only what they may see. While this is on, the bot doesn’t search the web for others. <code>@shopper what’s the status of the login bug?</code></li>
     </ul>
   </section>
 
@@ -228,14 +229,14 @@
   <section id="channels">
     <h2>Let it read other channels</h2>
     <p class="state off">Off until you turn it on</p>
-    <p>Ask in one place what was said in another. The bot only reads channels that the person asking can see too, and never direct messages.</p>
+    <p>Ask in one place what was said in another. The bot only reads channels that the person asking can see too, and never direct messages. When you ask in a channel, it reads only that channel and public ones, because others see the answer.</p>
     <h3>Turn it on</h3>
     <p><code>/archie behaviour shopper</code>, then “Reads other channels when asked”. Or on your page: Settings, <b>Other channels</b>, <b>Let it read other channels</b>. If the app needs another permission for it, the bot says so.</p>
     <h3>Then type</h3>
     <ul class="type">
       <li><code>shopper what did #launch decide this week?</code></li>
     </ul>
-    <p>Ask about private channels in a direct message.</p>
+    <p>To ask about another private channel, write the bot a direct message.</p>
   </section>
 
   <section id="activity">
@@ -252,7 +253,11 @@
 
   <section id="phone">
     <h2>On your phone</h2>
-    <p>Put your page on your home screen. On an iPhone, open it in Safari, choose Share, then Add to Home Screen. On Android, open it in Chrome and choose Add to home screen in the menu.</p>
+    <p>Put your page on your home screen, so it opens from its own icon.</p>
+    <ul>
+      <li><strong>iPhone:</strong> open your page in Safari and sign in there first. Then choose Share, Add to Home Screen, with Open as Web App on if you see it. A link that archie sends later opens in Safari, and doesn’t sign you in behind the icon.</li>
+      <li><strong>Android:</strong> open your page in Chrome, open the menu and choose Add to home screen or Install app.</li>
+    </ul>
   </section>
 
   <section id="account">
