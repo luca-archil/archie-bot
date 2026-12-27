@@ -5,6 +5,7 @@
 //    statement does that, and one statement consumes an approval, so each is used once, whatever the timing.
 //  - Anything that can't be shown whole and safely is not asked: the call is refused instead.
 import { createHash } from 'node:crypto';
+import { dmOrder } from '@archie/db';
 import { GOING, listedSql, listParams } from './grants.js';
 
 /** The same things the relay's own grant check needs, so a card is only sent while the approval could still be used. */
@@ -191,7 +192,7 @@ export function createApprovals({ db, eligible = async () => true, lists = [], s
           ORDER BY p.created_at LIMIT 1 FOR UPDATE OF p SKIP LOCKED)
         RETURNING a.id, a.card_tries AS try, a.tool, a.args_json, a.shown AS connection, a.guest_id IS NOT NULL AS guest, (SELECT m.reply_to || jsonb_build_object('botId', m.bot_id, 'userId', m.user_id, 'gen', m.gen) FROM guest_messages m WHERE m.id = a.guest_id) AS place,
           (SELECT name FROM bots WHERE id = a.bot_id) AS bot,
-          (SELECT jsonb_agg(jsonb_build_object('surface', d.surface, 'workspaceId', d.workspace_id, 'externalUserId', d.external_user_id, 'channelId', d.channel_id, 'app', d.app, 'verif', d.verif) ORDER BY d.verified_at DESC)
+          (SELECT jsonb_agg(jsonb_build_object('surface', d.surface, 'workspaceId', d.workspace_id, 'externalUserId', d.external_user_id, 'channelId', d.channel_id, 'app', d.app, 'verif', d.verif) ORDER BY ${dmOrder('a')})
              FROM owner_dms d WHERE d.user_id = a.user_id) AS "to"`);
       if (!r) return null;
       const where = r.place && await linkTo(r.place).catch(() => null);

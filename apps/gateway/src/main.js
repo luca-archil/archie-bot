@@ -3,6 +3,7 @@ import { connectRuntime, createPeople, dbError, requireRuntimeLogin } from '@arc
 import { createDiscord } from '@archie/discord';
 import { createSlack } from '@archie/slack';
 import { openVault } from '@archie/web';
+import { createPageChat } from '@archie/web/page-chat';
 import { openProjection } from '@archie/web/projection';
 import { toolsFrom } from '@archie/web/tools-here';
 import { liveSession } from './live-session.js';
@@ -50,6 +51,7 @@ if (db && scopedLogins) await requireRuntimeLogin(db, 'gateway', runtimeLogin).c
 });
 may = accessChecks(config, config.peopleInDatabase ? createPeople(db) : null);
 const origin = config.web.origin ?? `http://localhost:${config.web.port}`;
+if (any && config.pageChat && config.peopleInDatabase && db) surfaces.web = createPageChat({ db, log });
 const route = any ? createRouter({ db, surfaces, ...may, people: config.peopleInDatabase, origin, botsOn: config.archil.ready, tools: toolsFrom(env.ARCHIE_TOOLS_HERE, config.web.origin) }) : null;
 const server = createGateway(config, { surfaces, route, log });
 // Bots with their own Discord or Slack app: the gateway reads their tokens from the vault for own apps (its own key), read only, and nowhere else.
@@ -62,7 +64,7 @@ const vault = copy ?? (discordVault && { get: (name) => discordVault.get(name) }
 const own = vault ? [manageOwnApps, manageOwnSlackApps].map((manage) => manage({ db, vault, surfaces, route, log, origin, allowed: may.allowed })) : [];
 for (const apps of own) apps.tick();
 const stops = await Promise.all(Object.entries(surfaces).filter(([, s]) => s.listen)
-  .map(([name, s]) => s.listen(listener(route, log), liveSession(db, `${name}:${config[name].appId}`))));
+  .map(([name, s]) => s.listen(listener(route, log), name === 'web' ? undefined : liveSession(db, `${name}:${config[name].appId}`))));
 server.listen(config.gateway.port, config.host, () => {
   process.send?.({ up: true, port: server.address().port }); // when started by deploy/start.js
   console.log(`gateway listening on :${server.address().port}`);

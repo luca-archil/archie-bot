@@ -2,7 +2,7 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { connect, migrateUp } from '@archie/db';
+import { connect, dmOrder, migrateUp } from '@archie/db';
 import { EXAMPLES } from '../src/examples.js';
 import { sharedExamples } from '../../../packages/provision/src/examples.js';
 import { createAskedWakes, inWords, previewWithoutWakes, readPlan, takeWakes, wakesNote } from '../src/asked-wakes.js';
@@ -733,4 +733,17 @@ test('a text that is too long, empty or not a text is refused, and one too long 
   for (const bad of [{ to: 7 }, { more: ' ' }, { more: ['a'] }, {}, { to: 'a', more: 'b' }]) assert.match(await w.say('x', one(bad)), /couldn't tell which setting/, JSON.stringify(bad));
   assert.match(await w.say('x', { do: [...one({ to: 'a' }).do, ...one({ more: 'b' }).do] }), /don't go together/);
   assert.deepEqual(await w.waiting(), []);
+});
+
+test('the card goes to the page first for what was asked there, and to the chat service for the rest', async () => {
+  for (const [to, first] of [[{ surface: 'web', workspaceId: '', channelId: 'x', threadId: 'y', private: true }, 'web'], [DM, 'slack']]) {
+    const w = await world();
+    await db.query("INSERT INTO identities (user_id, surface, workspace_id, external_user_id) VALUES ($1::uuid, 'web', '', $1::uuid::text)", [w.userId]);
+    // The other one was written to last.
+    await db.query(`INSERT INTO owner_dms (user_id, surface, workspace_id, external_user_id, channel_id, app, verified_at) VALUES ($1::uuid, 'web', '', $1::uuid::text, $1::uuid::text, 'page', now() ${first === 'web' ? '-' : '+'} interval '1 hour')`, [w.userId]);
+    const run = await w.message('remind me', { to });
+    const { rows } = await w.worker.query(`SELECT d.surface FROM owner_dms d, (SELECT $2::uuid AS run_id) a WHERE d.user_id = $1 ORDER BY ${dmOrder('a')}`, [w.userId, run.id]);
+    assert.equal(rows[0].surface, first);
+    assert.equal(rows.length, 2);
+  }
 });

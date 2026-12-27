@@ -1,4 +1,4 @@
-import { dbError } from '@archie/db';
+import { dbError, dmOrder } from '@archie/db';
 import { firstAllowed } from '@archie/core';
 // The cards that ask a bot's owner before a schedule, task or watch they asked for in chat is saved, and the closing of them. The press itself does
 // the change, in the database (asked_changes_press in packages/db). See ../asked-wakes.js.
@@ -21,7 +21,7 @@ export default function createWakeCardsStep({ db, surfaces, log, allowed }) {
     WHERE a.id = (SELECT p.id FROM asked_changes p JOIN users u ON u.id = p.user_id AND u.deleting_at IS NULL JOIN bots b ON b.id = p.bot_id AND b.deleted_at IS NULL
       WHERE p.status = 'pending' AND p.card_ref IS NULL AND p.card_after <= now() AND p.card_tries < 5 AND p.expires_at > now() ORDER BY p.created_at LIMIT 1 FOR UPDATE OF p SKIP LOCKED)
     RETURNING a.id, a.card_tries AS try, a.says, (SELECT name FROM bots WHERE id = a.bot_id) AS bot,
-      (SELECT jsonb_agg(jsonb_build_object('surface', d.surface, 'workspaceId', d.workspace_id, 'externalUserId', d.external_user_id, 'channelId', d.channel_id, 'app', d.app, 'verif', d.verif) ORDER BY d.verified_at DESC)
+      (SELECT jsonb_agg(jsonb_build_object('surface', d.surface, 'workspaceId', d.workspace_id, 'externalUserId', d.external_user_id, 'channelId', d.channel_id, 'app', d.app, 'verif', d.verif) ORDER BY ${dmOrder('a')})
          FROM owner_dms d WHERE d.user_id = a.user_id) AS "to"`))[0];
 
   async function deliver() {

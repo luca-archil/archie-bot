@@ -195,10 +195,14 @@ test('making or deleting a bot is dropped too when whoever asked is no longer on
   const ended = [];
   const w = await start(t, { steps: [() => ({ name: 's', afterRun: async (run, r) => { ended.push([run.id, r]); } })] });
   const waiting = await w.queue('tea', { notBefore: new Date(Date.now() + 3_600_000) });
+  const said = (bot) => one('INSERT INTO page_messages (user_id, bot_id, text) VALUES ($1, $2, $3) RETURNING id', [w.user, bot, 'x']);
+  await said(w.bot);
+  const { id: archies } = await said(null);
   const ids = [await chore(w, 'new_bot', { name: 'extra', job: 'x' }), await chore(w, 'delete_bot', { name: 'notes', botId: w.bot })];
   await w.worker.start();
   for (const id of ids) assert.equal(await settled(id), 'done', 'control: listed');
   assert.deepEqual(w.did, ['create', 'remove']);
+  assert.deepEqual(await one('SELECT array_agg(id) AS ids FROM page_messages WHERE user_id = $1', [w.user]), { ids: [archies] }, 'its chat on the page goes with it');
   assert.deepEqual(ended, [[waiting, { status: 'cancelled', reason: 'bot deleted' }]], 'steps hear of what was waiting for it');
 });
 
