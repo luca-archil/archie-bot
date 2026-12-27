@@ -3,6 +3,7 @@ import { FitAddon } from '/xterm-fit.js';
 import { WebLinksAddon } from '/xterm-links.js';
 import * as figures from '/figures.js';
 import { PERSONALITIES } from '/personalities.js';
+import { createChat } from '/chat.js';
 
 const $ = (id) => document.getElementById(id);
 const show = (id, on) => { $(id).hidden = !on; };
@@ -166,8 +167,8 @@ let listed = 0; // which look at the tools is the newest
 let timer = 0;
 let working = false;
 let terminalOpen = null; // the open terminal, so that one closing late can't be taken for the one after it
-let want = null; // a screen the person asked for: 'claude', 'apps' or 'tools' (the parts of Connections), 'bot', 'settings', 'ready' or 'delete'
-let setting = null; // the bot whose settings those are, by name
+let want = null; // a screen the person asked for: 'claude', 'apps' or 'tools' (the parts of Connections), 'bot', 'settings', 'chat', 'ready' or 'delete'
+let setting = null; // the bot whose settings or chat that is, by name
 let part = 'look'; // and the part of them that is on the screen
 let placed = null; // the place the browser's history has for what is on the screen, as text. null: none yet
 let nth = history.state?.n ?? 0; // which of the page's entries in the browser's history that is, also after a reload
@@ -193,6 +194,7 @@ const stale = () => { for (const id of ['bots', 'rail-bots', 'bot-parts', 'bot-a
 /** Buttons that wait for an answer. A look at the server in between leaves them waiting (render). */
 const wait = (buttons, on) => { for (const b of buttons) { b.disabled = on; if (on) b.dataset.waits = 'yes'; else delete b.dataset.waits; } };
 const closeNotes = new Set(); // takes away the notes of a bot that are on the page, or on their way to it
+const chat = createChat({ $, call, wait, document, setTimeout, clearTimeout, AbortSignal, touch: () => !!window.matchMedia?.('(pointer: coarse)').matches, over: () => refresh(), storage: () => window.localStorage });
 
 /** Run one action: its buttons wait, problems are shown, and the page is brought up to date after it. */
 async function act(fn, doing = '') {
@@ -335,7 +337,7 @@ async function lookAtWakes(mine) {
 
 // Someone else may have signed in to this browser since this tab last asked. So its facts go when another tab signs in or
 // out and when it is out of sight, and come back only with a fresh answer.
-function hideNotes() { for (const close of closeNotes) close(); }
+function hideNotes() { chat.hide(); for (const close of closeNotes) close(); }
 function hideMemory() {
   hideNotes();
   if (state) state.memory = null;
@@ -344,6 +346,7 @@ function hideMemory() {
 /** What was typed, made or asked may be an earlier person's: it doesn't stay for the next one. */
 function dropTyped() {
   hideNotes();
+  chat.drop();
   unasked ||= !!offer; // if it is still the same person, the question is asked again
   dropped = unasked;
   for (const id of ['adding-yes', 'adding-no']) $(id).disabled = true; // until it is
@@ -393,10 +396,11 @@ function forget() {
   unfolded.clear();
   openFolds.clear();
   closeNotes.clear();
+  chat.drop();
   for (const id of ['key', 'bot-name', 'bot-job', 'tool-name', 'tool-url', 'tool-key', 'delete-words']) $(id).value = '';
   railOpen(false);
-  for (const id of ['bot-templates', 'bot-voice', 'bots', 'rail-bots', 'part-list', 'bot-parts', 'bot-apps', 'terminal', 'delete-chats']) $(id).replaceChildren();
-  for (const id of ['doing', 'settings-title', 'settings-wakes', 'adding-text', 'claude-text', 'bot-title', 'bot-unfinished', 'bot-tag', 'ready-title', 'ready-text', 'ready-say', 'delete-bots', 'delete-posts', 'delete-claude', 'delete-tools']) $(id).textContent = '';
+  for (const id of ['bot-templates', 'bot-voice', 'bots', 'rail-bots', 'part-list', 'bot-parts', 'bot-apps', 'chat-figure', 'terminal', 'delete-chats']) $(id).replaceChildren();
+  for (const id of ['doing', 'settings-title', 'settings-wakes', 'chat-title', 'chat-name', 'chat-empty', 'adding-text', 'claude-text', 'bot-title', 'bot-unfinished', 'bot-tag', 'ready-title', 'ready-text', 'ready-say', 'delete-bots', 'delete-posts', 'delete-claude', 'delete-tools']) $(id).textContent = '';
   $('ready-open').removeAttribute('href');
   stale();
   drawTools();
@@ -480,6 +484,7 @@ function screen() {
   if (want === 'claude') return 'step-claude';
   if (want === 'bot' && machine === 'ready' && (finishing || bots.length < state.maxBots)) return 'step-bot';
   if (want === 'settings' && bots.some((b) => b.ready && b.name === setting)) return 'settings';
+  if (want === 'chat' && state.chat && bots.some((b) => b.ready && b.name === setting)) return 'chat';
   if (bots.length) return 'home';
   return claude.signedIn && signInOpen ? 'step-bot' : 'step-claude';
 }
@@ -504,10 +509,11 @@ function render() {
   }
   renderRail(inside, now);
   for (const c of document.querySelectorAll('.count')) c.hidden = bots.length > 0;
-  const colour = { adding: renderAdding, 'step-machine': renderMachine, 'step-claude': renderClaude, 'step-bot': renderBot, 'step-ready': renderReady, connections: renderConnections, delete: renderDelete, settings: renderSettings, home: renderHome }[now]();
+  const colour = { adding: renderAdding, 'step-machine': renderMachine, 'step-claude': renderClaude, 'step-bot': renderBot, 'step-ready': renderReady, connections: renderConnections, delete: renderDelete, settings: renderSettings, chat: renderChat, home: renderHome }[now]();
+  if (now !== 'chat') chat.hide();
   renderMemory(state.memory);
   for (const b of document.querySelectorAll('main button')) b.disabled = working || state.machine === 'starting' || !!b.dataset.waits;
-  for (const b of document.querySelectorAll('#nav button, #memory button, #settings-back, #part-back, #part-list button, #connection-list button')) b.disabled = working; // these don't need the machine
+  for (const b of document.querySelectorAll('#nav button, #memory button, #settings-back, #part-back, #part-list button, #connection-list button, #chat button')) b.disabled = working || !!b.dataset.waits; // these don't need the machine
   if (state.waiting) for (const b of document.querySelectorAll('#tool-list [data-off]')) b.disabled = working; // that can take long, and a tool can be taken away meanwhile
   for (const i of document.querySelectorAll('#tool-list input')) i.disabled = working || (state.machine === 'starting' && !(state.waiting && i.checked)) || (!tools?.open && !i.checked);
   $('login-cancel').disabled = false;
@@ -538,7 +544,7 @@ function renderRail(inside, now) {
   bots.forEach((b, i) => {
     const button = $('rail-bots').children[i];
     button.children[1].children[1].textContent = b.ready ? wakeText(b.name) : 'Not finished yet';
-    if ((now === 'settings' && setting === b.name) || (now === 'step-bot' && finishing === b.name)) button.setAttribute('aria-current', 'page'); else button.removeAttribute('aria-current');
+    if ((['settings', 'chat'].includes(now) && setting === b.name) || (now === 'step-bot' && finishing === b.name)) button.setAttribute('aria-current', 'page'); else button.removeAttribute('aria-current');
   });
 }
 
@@ -569,7 +575,7 @@ function fromRail(then) {
  */
 function place(now) {
   const open = $('settings-body').dataset.open ? part : null;
-  const at = { want: now === 'home' ? null : now === 'connections' && terminalOpen ? 'claude' : want, ...(now === 'settings' && { bot: state.bots.find((b) => b.name === setting).id, part: open }), ...(now === 'step-bot' && finishing && { bot: state.bots.find((b) => b.name === finishing)?.id }) };
+  const at = { want: now === 'home' ? null : now === 'connections' && terminalOpen ? 'claude' : want, ...(now === 'settings' && { bot: state.bots.find((b) => b.name === setting).id, part: open }), ...(now === 'chat' && { bot: state.bots.find((b) => b.name === setting).id }), ...(now === 'step-bot' && finishing && { bot: state.bots.find((b) => b.name === finishing)?.id }) };
   const text = JSON.stringify(at);
   if (!placed) history.replaceState({ at, n: nth, listed: !!at.part && !!history.state?.listed }, '');
   else if (text !== placed) history.pushState({ at, n: ++nth, listed: !!at.part && placed === JSON.stringify({ ...at, part: null }) }, ''); // listed: opened from the list, which is the entry before
@@ -594,6 +600,7 @@ window.addEventListener('popstate', ({ state: kept }) => {
       part = kept.at.part ?? backTo ?? 'look';
       if (kept.at.part) $('settings-body').dataset.open = 'yes'; else delete $('settings-body').dataset.open;
     }
+    if (want === 'chat') setting = state.bots.find((b) => b.id === kept.at.bot)?.name ?? null;
     if (want === 'bot') {
       const bot = state.bots.find((b) => b.id === kept.at.bot && !b.ready);
       if (kept.at.bot && !bot) want = null; // finished since, or gone
@@ -1700,7 +1707,7 @@ function renderDelete() {
 const signOutOfClaude = ({ auth }) => (auth === 'api_key' ? 'If you made the API key just for archie, delete it in the Claude Console too. ' : '')
   + 'If you signed in with your Claude plan, sign archie out in Claude’s settings too: deleting your account here may not end that sign-in.';
 
-const openBot = (b) => { want = 'settings'; setting = b.name; part = 'look'; failure = finishing = null; delete $('settings-body').dataset.open; notice(); render(); };
+const openSettings = (b) => { want = 'settings'; setting = b.name; part = 'look'; failure = finishing = null; delete $('settings-body').dataset.open; notice(); render(); };
 function renderHome() {
   const { machine, claude, bots, signInOpen } = state;
   const [text, button, run] = machine === 'starting' ? [atWork()]
@@ -1714,7 +1721,7 @@ function renderHome() {
   $('home-alert-do').textContent = button ?? '';
   $('home-alert-do').onclick = run ?? null;
 
-  const now = JSON.stringify([bots, machine]);
+  const now = JSON.stringify([bots, machine, state.chat]);
   const wakesShown = () => { [...$('bots').querySelectorAll('.wakes')].forEach((p, i) => { p.textContent = bots[i].ready ? wakeText(bots[i].name) : 'Not finished yet'; }); return 'paper'; };
   if ($('bots').dataset.drawn === now) return wakesShown(); // keeps the place of someone who is reading or tabbing
   $('bots').dataset.drawn = now;
@@ -1745,9 +1752,15 @@ function renderHome() {
         add(fact, 'dt', '', where);
         add(fact, 'dd', '', how);
       }
-      const open = add(card, 'button', 'small', 'Settings');
+      const row = state.chat ? add(card, 'div', 'row', '') : card;
+      if (state.chat) {
+        const talk = add(row, 'button', 'small', 'Chat');
+        talk.ariaLabel = `Chat with ${b.displayName || b.name}`;
+        talk.onclick = () => openChat(b);
+      }
+      const open = add(row, 'button', state.chat ? 'small quiet' : 'small', 'Settings');
       open.ariaLabel = `Settings of ${b.displayName || b.name}`;
-      open.onclick = () => openBot(b);
+      open.onclick = () => openSettings(b);
     }
     add(card, 'div', 'who', '').innerHTML = b.ready ? face(b, i) : figures.asleep;
     return card;
@@ -1761,6 +1774,24 @@ function renderHome() {
     $('bots').append(card);
   }
   return wakesShown();
+}
+
+const openChat = (b) => { want = 'chat'; setting = b.name; failure = finishing = null; notice(); render(); };
+/** What a press on a bot opens: the chat with it, where there is one. */
+const openBot = (b) => (state.chat ? openChat(b) : openSettings(b));
+/** The owner's chat with one bot. */
+function renderChat() {
+  const index = state.bots.findIndex((x) => x.name === setting);
+  const b = state.bots[index];
+  const name = b.displayName || b.name;
+  $('chat-title').textContent = `Chat with ${name}`;
+  $('chat-name').textContent = name;
+  draw('chat-figure', face(b, index));
+  $('chat-settings').onclick = () => openSettings(b);
+  $('chat-text').placeholder = `Message ${name}`;
+  $('chat-empty').textContent = `Write to ${name} here like in Slack or Discord. It has the same memory and tools. You can’t send it files here yet.`;
+  chat.show({ id: b.id, name });
+  return look(index).colour;
 }
 
 /** Everything archie is connected to: the Claude account, each bot's own apps, and the tools. */
@@ -2370,6 +2401,13 @@ for (const surface of ['slack', 'discord']) {
   };
 }
 window.addEventListener('resize', typed);
+// An iPhone's keyboard lies over the page instead of making it smaller. The chat fits in what is left, so that its field and newest message stay in sight.
+window.visualViewport?.addEventListener('resize', () => {
+  const { height, scale } = window.visualViewport;
+  if (scale > 1.01) return; // zoomed in
+  document.documentElement.style.setProperty('--tall', `${height}px`);
+  if (shown === 'chat') window.scrollTo(0, 0);
+});
 const answer = (add) => () => act(async () => {
   const { id, surface } = offer;
   try {
