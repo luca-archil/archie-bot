@@ -175,7 +175,8 @@ let part = 'look'; // and the part of them that is on the screen
 let placed = null; // the place the browser's history has for what is on the screen, as text. null: none yet
 let nth = history.state?.n ?? 0; // which of the page's entries in the browser's history that is, also after a reload
 let formFor; // the id of the unfinished bot that the form for a bot was last opened for. null: a new one
-let backTo = null; // the part that was closed, while the browser goes back to the list
+let pressed = null; // the row whose window is open, or was last: the keyboard goes back to it
+let closing = false; // while the browser goes back to the bot's page
 let choosePart = () => {}; // shows the part that is open in a bot's settings, and what that takes the focus to
 let offer = null; // another chat account that just signed in here: { id, surface, name }
 let dropped = false; // the question was for whoever was signed in before another tab changed that
@@ -394,7 +395,8 @@ function forget() {
   terminalOpen = null;
   unasked ||= !!offer; // should the session turn out to live on, it is asked again
   hideComing();
-  state = wakes = tools = goal = want = offer = failure = made = finishing = placed = backTo = null;
+  state = wakes = tools = goal = want = offer = failure = made = finishing = placed = pressed = null;
+  closing = false;
   working = offline = looking = unsure = false;
   held = newPicture = newVoice = null;
   openFolds.clear();
@@ -490,9 +492,10 @@ function seat(id) {
 }
 /** Closes that window: back to the bot's page, which is an earlier entry of the browser's history unless the window was opened from elsewhere. */
 function shut() {
-  if (working || backTo) return; // it is on its way already: a second press would lead further back
+  if (working || closing) return; // it is on its way already: a second press would lead further back
   const { listed } = history.state ?? {};
-  if (listed) { backTo = part; return history.go(-listed); }
+  if (listed) { closing = true; return history.go(-listed); }
+  part = pressed ?? part;
   delete $('settings-body').dataset.open;
   placed = null; // the page takes the window's place
   place('settings');
@@ -625,8 +628,9 @@ window.addEventListener('popstate', ({ state: kept }) => {
     failure = finishing = null;
     if (want === 'delete') $('delete-words').value = '';
     if (want === 'settings') {
+      const before = setting;
       setting = state.bots.find((b) => b.id === kept.at.bot)?.name ?? null;
-      part = kept.at.part ?? backTo ?? 'look';
+      part = kept.at.part ?? ((setting === before && pressed) || 'look');
       if (kept.at.part) $('settings-body').dataset.open = 'yes'; else delete $('settings-body').dataset.open;
     }
     if (want === 'bot') {
@@ -637,7 +641,7 @@ window.addEventListener('popstate', ({ state: kept }) => {
     }
     notice();
   }
-  backTo = null;
+  closing = false;
   const was = shown;
   render();
   if (was === 'settings' && shown === 'settings') choosePart(true);
@@ -1739,6 +1743,7 @@ const openBot = (b, at = null) => {
   want = 'settings';
   setting = b.name;
   part = at ?? 'look';
+  pressed = at ?? null;
   failure = finishing = null;
   if (at) $('settings-body').dataset.open = 'yes'; else delete $('settings-body').dataset.open;
   notice();
@@ -1909,6 +1914,7 @@ function renderSettings() {
     const rows = add($('part-list'), 'ul', 'lines', '');
     return parts.map(([key, title, status, fill, on]) => {
       const open = () => {
+        if (!$('settings-body').dataset.open) pressed = key; // not from inside another window
         part = key;
         $('settings-body').dataset.open = 'yes';
         choosePart(true);

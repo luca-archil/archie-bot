@@ -1434,6 +1434,18 @@ test('closing a window that led to another one goes back to the page both belong
   page.later();
   assert.deepEqual([page.at(), page.$('sheet').open], [list, false], 'once, also when it is pressed twice');
 
+  const reached = [];
+  for (const name of ['Everything in one list', 'Message you first', 'Slack']) rowOf(page, name).focus = () => { reached.push(name); };
+  rowOf(page, 'Slack').onclick();
+  page.walk(-1);
+  assert.deepEqual(reached, ['Slack'], 'the browser’s Back leads the keyboard to the row that was pressed');
+  for (const close of [() => page.$('sheet-close').onclick(), () => { page.walk(-1); page.walk(-1); }]) {
+    rowOf(page, 'Everything in one list').onclick();
+    within(page.$('bot-parts')).find((el) => el.ariaLabel === 'Change: Message you first').onclick();
+    close();
+    assert.equal(reached.pop(), 'Everything in one list', 'also when that window led to another');
+  }
+
   page.$('to-home').onclick();
   const home = page.at();
   page.$('coming-list').children[0].children[0].onclick();
