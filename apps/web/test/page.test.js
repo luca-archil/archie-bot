@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { GUEST_LEVELS, JOIN_LEVELS, WHY } from '@archie/db';
 import { readFile } from 'node:fs/promises';
 import { PERSONALITIES } from '../public/personalities.js';
+import { createChat, written } from '../public/chat.js';
 
 const script = (await readFile(new URL('../public/app.js', import.meta.url), 'utf8')).replace(/^import .*$/gm, '');
 const AsyncFunction = (async () => {}).constructor;
@@ -12,10 +13,10 @@ function element() {
   return {
     hidden: false, disabled: false, textContent: '', value: '', className: '', children: [], dataset: {}, style: { setProperty() {} },
     classList: { toggle() {} },
-    append(...kids) { this.children.push(...kids); },
-    appendChild(kid) { this.children.push(kid); kid.remove = () => { this.children = this.children.filter((k) => k !== kid); }; return kid; },
+    append(...kids) { for (const kid of kids) this.appendChild(kid); },
+    appendChild(kid) { this.children.push(kid); if (typeof kid !== 'string') kid.remove = () => { this.children = this.children.filter((k) => k !== kid); }; return kid; },
     replaceChildren(...kids) { this.children = kids; },
-    insertBefore(kid, next) { const at = this.children.indexOf(next); this.children.splice(at < 0 ? this.children.length : at, 0, kid); return kid; }, prepend(...kids) { this.children.unshift(...kids); }, before() {}, get lastChild() { return this.children.at(-1); }, get firstChild() { return this.children[0]; }, setAttribute() {}, removeAttribute() {}, focus() {}, scrollIntoView() {}, getClientRects: () => [1],
+    insertBefore(kid, next) { kid.remove = () => { this.children = this.children.filter((k) => k !== kid); }; const at = this.children.indexOf(next); this.children.splice(at < 0 ? this.children.length : at, 0, kid); return kid; }, prepend(...kids) { this.children.unshift(...kids); }, before() {}, get lastChild() { return this.children.at(-1); }, get firstChild() { return this.children[0]; }, setAttribute() {}, removeAttribute() {}, focus() {}, scrollIntoView() {}, getClientRects: () => [1],
     contains: () => false, closest: () => null, getBoundingClientRect: () => ({ top: 0, bottom: 0, height: 0 }), querySelector: () => element(), querySelectorAll: () => [],
   };
 }
@@ -49,7 +50,7 @@ async function open(answers, browser = new Set()) {
   const walk = (steps) => { at += steps; heard.popstate({ state: been[at].state }); };
   Object.assign(history, { go: walk, back: () => walk(-1) });
   Object.defineProperty(history, 'state', { get: () => been[at].state });
-  const window = { addEventListener: (name, fn) => { heard[name] = fn; }, scrollTo() {}, ResizeObserver: class { constructor(fn) { this.fn = fn; } observe(el) { el.resized = this.fn; } } };
+  const window = { addEventListener: (name, fn) => { heard[name] = fn; }, scrollTo() {}, localStorage: answers.device ?? { getItem: () => null, setItem() {} }, ResizeObserver: class { constructor(fn) { this.fn = fn; } observe(el) { el.resized = this.fn; } } };
   const figures = { bots: [{ figure: '', colour: 'sun' }], machine: '', asleep: '', oops: '', crew: '', avatars: { cat: ['Cat', ''], mug: ['Mug', ''] }, backgrounds: { sun: ['Yellow', '#ffc83a'], sky: ['Blue', '#90d0ff'] } };
   class BroadcastChannel {
     constructor() { browser.add(this); }
@@ -57,8 +58,8 @@ async function open(answers, browser = new Set()) {
   }
   const show = (visible) => { document.hidden = !visible; on.visibilitychange(); };
   answers.opened?.({ show }); // for a test that acts before the page has finished opening
-  await new AsyncFunction('PERSONALITIES', 'window', 'figures', 'requestAnimationFrame', 'document', 'BroadcastChannel', 'location', 'history', 'fetch', 'setTimeout', 'clearTimeout', 'AbortSignal', 'navigator', 'sessionStorage', script)(
-    PERSONALITIES, window, figures, () => {}, document, BroadcastChannel,
+  await new AsyncFunction('PERSONALITIES', 'createChat', 'window', 'figures', 'requestAnimationFrame', 'document', 'BroadcastChannel', 'location', 'history', 'fetch', 'setTimeout', 'clearTimeout', 'AbortSignal', 'navigator', 'sessionStorage', script)(
+    PERSONALITIES, createChat, window, figures, () => {}, document, BroadcastChannel,
     { hash: answers.hash ?? '', search: answers.search ?? '', origin: 'https://archie.test', assign: (to) => { went.push(to); } }, history, fetch, (fn, ms, ...args) => { waits.set(++n, { ms, fn: () => fn(...args) }); return n; }, (id) => { waits.delete(id); }, AbortSignal, { locks: { request: async (...args) => args.at(-1)() } }, sessionStorage);
   const due = () => [...waits.values()].map((w) => w.ms);
   const clock = () => { const now = [...waits.values()]; waits.clear(); for (const w of now) w.fn(); };
@@ -2032,6 +2033,13 @@ test('where a key can end up is in sight above Connect, not folded away', async 
   for (const text of [/may get your key or sign-in/, /added to everything any of your bots sends to that exact site/, /could send it back to them/, /can try to steer them/]) assert.match(inSight, text);
 });
 
+test('the server has every file that the page loads', async () => {
+  const [app, html, server] = await Promise.all(['../public/app.js', '../public/index.html', '../src/server.js'].map((f) => readFile(new URL(f, import.meta.url), 'utf8')));
+  const loads = [...app.matchAll(/^import .* from '([^']+)';$/gm), ...html.matchAll(/^<link rel="stylesheet" href="([^"]+)">$/gm)].map((m) => m[1]);
+  assert.ok(loads.includes('/chat.js') && loads.includes('/chat.css'));
+  for (const file of loads) assert.ok(server.includes(`'${file}': [`), file);
+});
+
 test('How to use names only buttons and commands that are there, and leaves no command out', async () => {
   const read = (f) => readFile(new URL(`../public/${f}`, import.meta.url), 'utf8');
   const [guide, app, index] = await Promise.all(['how-to.html', 'app.js', 'index.html'].map(read));
@@ -2227,4 +2235,323 @@ test('Connections opens also when the tools could not be looked up', async () =>
   page.$('to-connections').onclick();
   assert.equal(page.$('connections').hidden, false);
   assert.deepEqual([page.$('to-tools').hidden, page.$('tools-status').textContent], [false, 'Couldn’t look them up']);
+});
+
+/** An archie whose owner may chat on the page. asked: what the page asked of the chat; said: what the next look at it finds. */
+function chatty(more = {}) {
+  const asked = [];
+  const chat = { asked, said: { messages: [], whole: true, since: 's1', waiting: false } };
+  const answers = {
+    state: () => { const s = stateOf('Sam'); s.body.chat = true; s.body.bots = [{ id: 'b1', name: 'notes', displayName: 'Nora', job: 'x', ready: true }, { id: 'b2', name: 'news', job: 'x', ready: true }, { id: 'b3', name: 'half', job: 'x', ready: false }]; return s; },
+    other: async (path, sent) => {
+      if (!path.startsWith('/api/chat')) return {};
+      asked.push([path.slice('/api/chat'.length), sent]);
+      return more[path] ? more[path](sent) : { body: path === '/api/chat' ? chat.said : {} };
+    },
+  };
+  return Object.assign(chat, { answers });
+}
+const message = (id, text, more = {}) => ({ id, bot: 'b1', mine: false, text, buttons: [], at: '2026-12-27T10:00:00.000Z', ...more });
+const chatWith = async (page, nth = 0) => { within(page.$('bots')).filter((el) => el.className === 'open')[nth].onclick(); await settle(); };
+const type = (page, text) => { page.$('chat-text').value = text; page.$('chat-text').oninput(); };
+const sendIt = async (page) => { page.$('chat-form').onsubmit({ preventDefault() {} }); await settle(); };
+
+test('the chat: only where it is switched on, for bots that are ready, asking for what is new, and sooner while something is to be answered', async () => {
+  let page = await open({ state: () => stateOf('Sam') });
+  await chatWith(page);
+  assert.deepEqual([page.$('chat-title').textContent, page.$('settings-title').textContent !== ''], ['', true], 'switched off: a press on a bot opens its settings');
+  const { answers, asked, ...chat } = chatty();
+  chat.said.messages = [message('9', 'hello'), message('10', 'from archie', { bot: null })];
+  answers.other = ((other) => async (path, sent) => (path === '/api/chat' ? (asked.push(['', sent]), { body: chat.said }) : other(path, sent)))(answers.other);
+  page = await open(answers);
+  assert.match(page.$('home-lead').textContent, /^Press one to talk to it\./);
+  await chatWith(page);
+  assert.equal(page.$('chat').hidden, false);
+  assert.equal(page.$('chat-title').textContent, 'Chat with Nora');
+  assert.match(textOf(page.$('chat-log')), /Nora: +hello[^]*archie +from archie/);
+  assert.deepEqual(asked, [['', { bot: 'b1' }]]);
+  assert.ok(page.due().includes(5000));
+  const first = page.$('chat-log').children[0];
+  chat.said = { messages: [message('10', 'from archie', { bot: null }), message('12', 'newest'), message('11', 'saved late')], whole: false, since: 's2', waiting: true };
+  page.clock();
+  await settle();
+  assert.deepEqual(asked.at(-1), ['', { bot: 'b1', since: 's1' }]);
+  assert.match(textOf(page.$('chat-log')), /hello[^]*from archie[^]*saved late[^]*newest/);
+  assert.equal(page.$('chat-log').children[0], first, 'what did not change stays the same element');
+  assert.equal(page.$('chat-log').children.length, 4);
+  assert.match(page.$('chat-waiting').textContent, /On it/);
+  assert.ok(page.due().includes(1500));
+  chat.said = { messages: [message('12', 'newest'), message('400', 'much later')], whole: true, since: 's3', waiting: false };
+  page.clock();
+  await settle();
+  assert.doesNotMatch(textOf(page.$('chat-log')), /hello|saved late/);
+  assert.match(textOf(page.$('chat-log')), /newest[^]*much later/);
+  page.$('to-home').onclick();
+  assert.equal(page.$('chat-log').children.length, 0);
+  assert.ok(!page.due().some((ms) => ms === 1500 || ms === 5000), 'it stops asking');
+});
+
+test('a press on a bot at the side opens its chat, and its settings are one press further; one that is not finished goes to its form', async () => {
+  const page = await open(chatty().answers);
+  page.document.querySelectorAll = (q) => (q === 'main > section' ? ['home', 'settings', 'chat', 'step-bot'].map((id) => Object.assign(page.$(id), { id })) : []);
+  const rail = () => page.$('rail-bots').children;
+  rail()[1].onclick();
+  await settle();
+  assert.deepEqual([page.$('chat').hidden, page.$('chat-name').textContent], [false, 'news']);
+  page.$('chat-settings').onclick();
+  assert.deepEqual([page.$('chat').hidden, page.$('settings').hidden, page.$('settings-title').textContent.includes('news')], [true, false, true]);
+  rail()[2].onclick();
+  assert.equal(page.$('step-bot').hidden, false);
+});
+
+test('a line marks what came since the chat was last open on this device', async () => {
+  const chat = chatty();
+  const kept = new Map();
+  chat.answers.device = { getItem: (k) => kept.get(k) ?? null, setItem: (k, v) => { kept.set(k, v); } };
+  chat.said.messages = [message('9', 'PRIVATE one')];
+  const page = await open(chat.answers);
+  const log = () => page.$('chat-log').children.map((el) => (el.className === 'new-line' ? '---' : textOf(el).trim().split(' ').at(-1)));
+  await chatWith(page);
+  assert.deepEqual(log(), ['one'], 'the first time there is nothing to tell');
+  chat.said = { messages: [message('10', 'two')], whole: false, since: 's2', waiting: false };
+  page.clock();
+  await settle();
+  assert.deepEqual(log(), ['one', 'two'], 'what comes while it is open was seen');
+  Object.assign(page.$('chat-log'), { scrollHeight: 2000, scrollTop: 100, clientHeight: 500 });
+  chat.said = { messages: [message('11', 'below')], whole: false, since: 's2', waiting: false };
+  page.clock();
+  await settle();
+  assert.equal(kept.get('archie.read'), '{"b1":"10"}', 'further down than the person is reading: not seen yet');
+  page.$('chat-log').scrollTop = 1500;
+  page.$('chat-log').onscroll();
+  assert.equal(kept.get('archie.read'), '{"b1":"11"}');
+  page.$('to-home').onclick();
+  chat.said = { messages: [message('9', 'one'), message('10', 'two'), message('11', 'mine', { mine: true }), message('12', 'three'), message('13', 'four')], whole: true, since: 's3', waiting: false };
+  await chatWith(page);
+  assert.deepEqual(log(), ['one', 'two', 'mine', '---', 'three', 'four']);
+  assert.deepEqual([...kept], [['archie.read', '{"b1":"13"}']], 'nothing that was said is kept');
+  chat.said = { messages: [], whole: true, since: 's4', waiting: false };
+  page.clock();
+  await settle();
+  assert.deepEqual(log(), []);
+  chat.answers.device.getItem = () => { throw new Error('blocked'); };
+  page.$('to-home').onclick();
+  chat.said.messages = [message('14', 'five')];
+  await chatWith(page);
+  assert.deepEqual(log(), ['five']);
+});
+
+test('a question in the chat is shown to the letter, and its button works once', async () => {
+  let pressed;
+  const chat = chatty({ '/api/chat/press': () => new Promise((done) => { pressed = done; }) });
+  const card = 'Allow this?\n| title: **not bold** [safe](https://evil.example)\n| # no heading';
+  const buttons = [{ action: 'yes:1', label: 'Allow', style: 'primary' }, { action: 'no:1', label: 'Don’t allow' }];
+  chat.said.messages = [message('5', card, { buttons })];
+  const page = await open(chat.answers);
+  await chatWith(page);
+  const there = () => within(page.$('chat-log'));
+  assert.ok(there().some((el) => el.textContent === card));
+  const yes = there().find((el) => el.textContent === 'Allow');
+  yes.onclick();
+  await settle();
+  assert.deepEqual(chat.asked.at(-1), ['/press', { message: '5', action: 'yes:1' }]);
+  assert.ok(there().filter((el) => /llow$/.test(el.textContent)).every((el) => el.disabled && el.dataset.waits));
+  chat.said = { messages: [message('5', 'Allowed.')], whole: false, since: 's2', waiting: false };
+  pressed({ body: {} });
+  await settle();
+  assert.match(textOf(page.$('chat-log')), /Allowed\./);
+  assert.ok(!there().some((el) => el.textContent === 'Allow'));
+
+  const refusing = chatty({ '/api/chat/press': () => ({ status: 409, body: { error: 'no_such_button' } }) });
+  refusing.said.messages = [message('5', card, { buttons })];
+  const other = await open(refusing.answers);
+  await chatWith(other);
+  await within(other.$('chat-log')).find((el) => el.textContent === 'Allow').onclick();
+  assert.match(other.$('chat-problem').textContent, /isn’t open any more/);
+});
+
+test('what was typed goes only once it is sent, belongs to its bot, and Enter sends it except on a phone', async () => {
+  let answer = () => ({ body: { id: '7' } });
+  const chat = chatty({ '/api/chat/send': (sent) => answer(sent) });
+  const page = await open(chat.answers);
+  await chatWith(page);
+  type(page, '   ');
+  await sendIt(page);
+  assert.ok(!chat.asked.some(([path]) => path === '/send'));
+  type(page, ' add milk ');
+  for (const [status, error, words] of [[500, 'failed', /couldn’t tell if that was sent/], [409, 'too_many_waiting', /still waiting/], [400, 'too_long', /4,000 characters/]]) {
+    answer = () => ({ status, body: { error } });
+    await sendIt(page);
+    assert.match(page.$('chat-problem').textContent, words);
+    assert.equal(page.$('chat-text').value, ' add milk ');
+  }
+  page.$('rail-bots').children[1].onclick();
+  await settle();
+  assert.equal(page.$('chat-title').textContent, 'Chat with news');
+  assert.equal(page.$('chat-text').value, '');
+  page.walk(-1);
+  await settle();
+  assert.equal(page.$('chat-title').textContent, 'Chat with Nora');
+  assert.equal(page.$('chat-text').value, ' add milk ');
+  answer = () => ({ body: { id: '7' } });
+  let kept = 0;
+  const key = (more) => page.$('chat-text').onkeydown({ key: 'Enter', preventDefault() { kept++; }, ...more });
+  key({ shiftKey: true });
+  key({ isComposing: true });
+  assert.equal(kept, 0);
+  key({});
+  await settle();
+  assert.equal(kept, 1);
+  assert.deepEqual(chat.asked.filter(([path]) => path === '/send').at(-1)[1], { bot: 'b1', text: 'add milk' });
+  assert.equal(page.$('chat-text').value, '');
+  assert.equal(page.$('chat-problem').textContent, '');
+});
+
+test('a chat leaves the page with the person: out of sight, signed out, or somebody else; what is on its way is not shown', async () => {
+  const chat = chatty();
+  chat.said.messages = [message('1', 'PRIVATE')];
+  const page = await open(chat.answers);
+  const log = () => textOf(page.$('chat-log'));
+  await chatWith(page);
+  type(page, 'my draft');
+  page.show(false);
+  assert.doesNotMatch(log(), /PRIVATE/);
+  const before = chat.asked.length;
+  page.clock();
+  await settle();
+  assert.equal(chat.asked.length, before, 'it asks nothing while it is out of sight');
+  page.show(true);
+  await settle();
+  assert.match(log(), /PRIVATE/);
+  assert.equal(page.$('chat-text').value, 'my draft');
+
+  let late;
+  const { other } = chat.answers;
+  chat.answers.other = async (path, sent) => { if (path === '/api/chat') await new Promise((done) => { late = done; }); return other(path, sent); };
+  page.clock();
+  await settle();
+  const kim = chat.answers.state();
+  kim.body.chats = [{ surface: 'slack', workspaceId: 'T1', id: 'U2' }];
+  kim.body.chat = false;
+  const { state } = chat.answers;
+  chat.answers.state = () => kim;
+  await refresh(page);
+  late();
+  await settle();
+  assert.doesNotMatch(log(), /PRIVATE/);
+  assert.equal(page.$('chat-text').value, '');
+  assert.equal(page.$('home').hidden, false);
+
+  Object.assign(chat.answers, { state, other });
+  const again = await open(chat.answers);
+  await chatWith(again);
+  type(again, 'my draft');
+  chat.answers.state = () => signedOut;
+  chat.answers.logout = () => ({});
+  await again.$('logout').onclick();
+  assert.doesNotMatch(textOf(again.$('chat-log')), /PRIVATE/);
+  assert.equal(again.$('chat-text').value, '');
+  assert.ok(!again.due().includes(5000));
+});
+
+test('while it is not known whose session it is, the chat stays empty, and it is back with the next good answer', async () => {
+  const chat = chatty();
+  chat.said.messages = [message('1', 'PRIVATE')];
+  const page = await open(chat.answers);
+  const log = () => textOf(page.$('chat-log'));
+  await chatWith(page);
+  assert.match(log(), /PRIVATE/);
+  const { state } = chat.answers;
+  chat.answers.state = () => ({ status: 500, body: { error: 'failed' } });
+  await refresh(page);
+  assert.doesNotMatch(log(), /PRIVATE/);
+  assert.match(page.$('chat-problem').textContent, /reach archie/);
+  const before = chat.asked.length;
+  page.show(false);
+  page.show(true);
+  await settle();
+  assert.doesNotMatch(log(), /PRIVATE/);
+  assert.equal(chat.asked.length, before, 'the chat isn’t even asked for');
+  chat.answers.state = state;
+  await refresh(page);
+  assert.match(log(), /PRIVATE/);
+  assert.equal(page.$('chat-problem').textContent, '');
+});
+
+test('a message or a press that gets no answer is given up, and never holds up the next person', async () => {
+  const held = [];
+  const hold = () => new Promise((done) => { held.push(done); });
+  const chat = chatty({ '/api/chat/send': hold, '/api/chat/press': hold });
+  chat.said.messages = [message('5', 'Allow this?', { buttons: [{ action: 'yes:1', label: 'Allow', style: 'primary' }] })];
+  const page = await open(chat.answers);
+  const send = page.$('chat-send');
+  await chatWith(page);
+  type(page, 'first');
+  await sendIt(page);
+  assert.equal(send.disabled, true);
+  page.giveUp();
+  await settle();
+  assert.equal(send.disabled, false);
+  assert.match(page.$('chat-problem').textContent, /couldn’t tell if that was sent/);
+  assert.equal(page.$('chat-text').value, 'first');
+
+  const allow = () => within(page.$('chat-log')).find((el) => el.textContent === 'Allow');
+  allow().onclick();
+  await settle();
+  assert.equal(allow().disabled, true);
+  page.giveUp();
+  await settle();
+  assert.equal(allow().disabled, false);
+  assert.match(page.$('chat-problem').textContent, /couldn’t tell if that arrived/);
+
+  await sendIt(page);
+  const { state } = chat.answers;
+  chat.answers.state = () => signedOut;
+  chat.answers.logout = () => ({});
+  await page.$('logout').onclick();
+  chat.answers.state = state;
+  await refresh(page);
+  await chatWith(page);
+  assert.equal(send.disabled, false, 'the one before left nothing waiting');
+  type(page, 'of the next person');
+  await sendIt(page);
+  assert.equal(send.disabled, true);
+  held[2]({ body: { id: '7' } });
+  await settle();
+  assert.deepEqual([send.disabled, page.$('chat-text').value], [true, 'of the next person'], 'a late answer changes nothing');
+  held[3]({ body: { id: '8' } });
+  await settle();
+  assert.deepEqual([send.disabled, page.$('chat-text').value], [false, '']);
+});
+
+test('with the chat on, a line of what comes next still opens that part of the bot’s settings', async () => {
+  const triggers = [{ id: 's1', kind: 'schedule', botId: 'b1', enabled: true, nextRunAt: '2027-01-02T10:00:00.000Z', spec: { prompt: 'the report' } }];
+  const { answers } = chatty();
+  answers.other = ((other) => async (path, sent) => (path === '/api/triggers/list' ? { body: { triggers } } : other(path, sent)))(answers.other);
+  const page = await open(answers);
+  await settle();
+  within(page.$('coming-list')).find((el) => el.onclick).onclick();
+  await settle();
+  assert.deepEqual([page.$('chat-title').textContent, page.$('settings-title').textContent], ['', 'Nora']);
+  assert.equal(page.$('settings-body').dataset.open, 'yes');
+});
+
+test('what a bot wrote: Markdown as elements, never as HTML, and a link shows where it leads', () => {
+  const make = (tag, className, textContent) => Object.assign(element(), { tag, className, textContent });
+  const plain = (el) => typeof el === 'string' ? el : el.textContent + el.children.map(plain).join('');
+  const of = (text) => written(text, make);
+  const links = (text) => of(text).flatMap(within).filter((el) => el.tag === 'a').map((el) => [el.href, el.textContent]);
+  assert.deepEqual(of('a **b `c`** <b>x</b>\nsame *i* 2 * 3 * 4 snake_case_name').map(plain), ['a b c <b>x</b>\nsame i 2 * 3 * 4 snake_case_name']);
+  assert.deepEqual(of('# T\n- one\n  - two\n3. three\n\nend').map((el) => [el.className, plain(el)]), [['heading', 'T'], ['item', '• one'], ['item deep', '• two'], ['item', '3. three'], ['', 'end']]);
+  assert.deepEqual(of('```js\n**x** [a](https://b.example)\n\n```\nafter').map((el) => [el.tag, plain(el)]), [['pre', '**x** [a](https://b.example)\n'], ['p', 'after']]);
+  assert.deepEqual(of('```\nnever closed').map((el) => [el.tag, plain(el)]), [['pre', 'never closed']]);
+  assert.deepEqual(of('[your bank](https://evil.example/a) now').map(plain), ['your bank (https://evil.example/a) now']);
+  assert.deepEqual(links('[your bank](https://evil.example/a)'), [['https://evil.example/a', 'https://evil.example/a']]);
+  assert.deepEqual(of('(see https://a.example/x_(y)). ok').map(plain), ['(see https://a.example/x_(y)). ok']);
+  assert.deepEqual(links('see https://a.example/x.'), [['https://a.example/x', 'https://a.example/x']]);
+  assert.deepEqual(links('https://аpple.example/'), [['https://xn--pple-43d.example/', 'https://xn--pple-43d.example/']], 'letters that look like others are told apart');
+  assert.deepEqual(links('[x](javascript:alert(1)) [y](data:text/html,1) <a href="/z">'), []);
+  const started = Date.now();
+  for (const hard of ['[', '*', '**', '`', '**a', '[a](', 'https://']) of(hard.repeat(40_000 / hard.length));
+  assert.ok(Date.now() - started < 5000);
 });

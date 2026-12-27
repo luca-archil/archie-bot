@@ -1,0 +1,302 @@
+// The owner's chat with one of their bots, on archie's page (apps/web/src/api/chat.js). app.js says when it is on the screen, and with which bot.
+
+/** How soon it asks again: while something is still to be answered, and otherwise. Only while it is in sight. */
+const SOON = 1500;
+const LATER = 5000;
+const ANSWER_MS = 10_000;
+const PAUSE = 30 * 60_000; // after this long, a message says when it came
+const READ = 'archie.read';
+const PRESSED_MS = 15_000; // a card that nothing happened to by then can be pressed again
+
+const WORDS = {
+  chat_off: 'Chatting here has been switched off.',
+  owner_only: 'Only the person who runs this archie can chat here.',
+  no_such_bot: 'You don’t have that bot any more.',
+  too_long: 'That’s too long for one message. It can have up to 4,000 characters.',
+  too_many_waiting: 'Your last messages are still waiting to be read. Give it a moment, then send this one.',
+  no_such_button: 'That question isn’t open any more.',
+};
+const OVER = ['chat_off', 'owner_only', 'no_such_bot']; // asking again doesn't help
+
+const LINK = String.raw`https?:\/\/[^\s<>"]{1,2000}`;
+const INLINE = new RegExp(String.raw`\x60([^\x60\n]{1,2000})\x60|\*\*([^\n]{1,2000}?)\*\*|\[([^\]\n]{1,500})\]\((${LINK}?)\)|(${LINK})|(?<![\w*])\*([^\s*][^*\n]{0,500})\*(?![\w*])`, 'g');
+
+/**
+ * What a bot wrote, as elements: bots write Markdown. Nothing in it is ever read as HTML, and a link always shows the address it leads to.
+ * make(tag, className, text): a new element.
+ */
+export function written(text, make) {
+  const inline = (to, s) => {
+    let from = 0;
+    for (const m of s.matchAll(INLINE)) {
+      const [all, code, bold, title, address, bare, slanted] = m;
+      let rest = '';
+      let kid;
+      if (code !== undefined) kid = make('code', '', code);
+      else if (bold !== undefined) { kid = make('strong', '', ''); inline(kid, bold); }
+      else if (slanted !== undefined) kid = make('em', '', slanted);
+      else {
+        let url = address ?? bare;
+        if (bare) { url = bare.replace(/[.,;:!?'*_)\]]+$/, (end) => { rest = end; return ''; }); if (rest.startsWith(')') && url.includes('(')) { url += ')'; rest = rest.slice(1); } }
+        let href = null;
+        try { ({ href } = new URL(url)); } catch { /* no address after all */ }
+        if (!href) continue;
+        if (title !== undefined && title !== url) to.append(s.slice(from, m.index), `${title} (`);
+        else to.append(s.slice(from, m.index));
+        kid = Object.assign(make('a', '', href), { href, target: '_blank', rel: 'noopener noreferrer' });
+        to.append(kid, title !== undefined && title !== url ? ')' : rest);
+        from = m.index + all.length;
+        continue;
+      }
+      to.append(s.slice(from, m.index), kid);
+      from = m.index + all.length;
+    }
+    to.append(s.slice(from));
+    return to;
+  };
+  const out = [];
+  let lines = []; // of the paragraph that is being read
+  const end = () => { if (lines.length) out.push(inline(make('p', '', ''), lines.join('\n'))); lines = []; };
+  let fence = null;
+  for (const line of text.split('\n')) {
+    const mark = /^\s*(`{3,}|~{3,})/.exec(line)?.[1];
+    if (fence) {
+      if (mark?.startsWith(fence.mark) && !line.trim().slice(mark.length)) { out.push(make('pre', '', fence.lines.join('\n'))); fence = null; } else fence.lines.push(line);
+      continue;
+    }
+    if (mark) { end(); fence = { mark, lines: [] }; continue; }
+    const [, title] = /^#{1,6}\s+(.+)$/.exec(line) ?? [];
+    const [, room, point, said] = /^(\s*)([-*•]|\d{1,4}[.)])\s+(.+)$/.exec(line) ?? [];
+    if (title) { end(); out.push(inline(make('p', 'heading', ''), title)); } else if (point) {
+      end();
+      const item = make('p', room.length > 1 ? 'item deep' : 'item', '');
+      item.append(/\d/.test(point) ? `${point} ` : '• ');
+      out.push(inline(item, said));
+    } else if (line.trim()) lines.push(line); else end();
+  }
+  end();
+  if (fence) out.push(make('pre', '', fence.lines.join('\n'))); // never closed
+  return out;
+}
+
+/** A number too long for a number: which of two came first. */
+const later = (a, b) => (a.length === b.length ? a > b : a.length > b.length);
+
+/**
+ * @param {object} o
+ *   call(path, body, signal): asks the server; fails with a code. wait(buttons, on): buttons that wait for an answer.
+ *   touch: Enter starts a new line, as on a phone. over(): there is no such chat any more, so the page has to look what there is.
+ *   storage(): what this browser keeps. Only the newest message that was on the screen, by bot: its number, nothing it says.
+ */
+export function createChat({ $, call, wait, over, touch, storage, document, setTimeout, clearTimeout, AbortSignal }) {
+  const make = (tag, className, textContent) => Object.assign(document.createElement(tag), { className, textContent });
+  const field = $('chat-text');
+  const log = $('chat-log');
+  const drafts = new Map(); // what was typed and not sent, by bot
+  const pressed = new Map(); // the buttons of a card that was answered here, until the card says so: { buttons, at, focus }. focus: the keyboard was on one of them
+  const shown = new Map(); // the messages on the page, by id: { el, key, at }
+  let bot = null; // whose chat is on the screen: { id, name }
+  let typedFor = null; // the bot that what is in the field is for
+  let since; // what the last answer gave
+  let turn = 0; // which look is the newest
+  let person = 0; // goes up when somebody else may be here
+  let timer = 0;
+  let sending = false;
+  let toEnd = true; // the newest message is to be in sight, wherever the person has scrolled
+  let trouble = ''; // with what they did last
+  let lost = false; // the last look failed
+  let line = null; // the one above what came since the chat was last open here: { el, over }
+
+  const seen = () => { try { return JSON.parse(storage().getItem(READ)) ?? {}; } catch { return {}; } };
+  const saw = (id) => { const all = seen(); if (all[bot.id] === id) return; try { storage().setItem(READ, JSON.stringify({ ...all, [bot.id]: id })); } catch { /* then there is no line */ } };
+  const atEnd = () => !(log.scrollHeight - log.scrollTop - log.clientHeight >= 80);
+  /** The newest message was on the screen, not only below what the person is reading. */
+  const read = () => { if (bot && shown.size && !document.hidden && atEnd()) saw([...shown.keys()].reduce((a, b) => (later(a, b) ? a : b))); };
+  log.onscroll = read;
+  const busy = (on) => { $('chat-waiting').textContent = on ? 'On it…' : 'Here when you need me'; $('chat-top').classList.toggle('works', on); };
+
+  const status = () => { $('chat-problem').textContent = trouble || (lost ? 'Can’t reach archie just now. Trying again…' : ''); };
+  const grow = () => { field.style.height = 'auto'; if (field.scrollHeight) field.style.height = `${field.scrollHeight}px`; };
+
+  /** Takes the messages off the page. What was typed stays, for when the same person is back. cut: because the server can't be reached. */
+  function hide(cut = false) {
+    turn++;
+    clearTimeout(timer);
+    bot = null;
+    since = undefined;
+    trouble = '';
+    lost = cut;
+    toEnd = true;
+    shown.clear();
+    pressed.clear();
+    log.replaceChildren();
+    line = null;
+    $('chat-waiting').textContent = '';
+    $('chat-top').classList.toggle('works', false);
+    $('chat-empty').hidden = true;
+    status();
+  }
+  /** Somebody else may be here now: what was typed goes too. */
+  function drop() {
+    person++;
+    sending = false; // what is on its way is the last person's
+    wait([$('chat-send')], false);
+    hide();
+    drafts.clear();
+    typedFor = null;
+    field.value = '';
+    grow();
+  }
+  /** This bot's chat is on the screen. Said each time the page is drawn. */
+  function show(b) {
+    if (document.hidden) return; // it looks again when it is back in sight
+    if (bot?.id === b.id) { bot = b; return; }
+    hide();
+    bot = b;
+    if (typedFor !== b.id) {
+      typedFor = b.id;
+      field.value = drafts.get(b.id) ?? '';
+      grow();
+    }
+    look();
+  }
+
+  async function look() {
+    clearTimeout(timer);
+    const mine = ++turn;
+    let next = LATER;
+    try {
+      const found = await call('/api/chat', { bot: bot.id, ...(since !== undefined && { since }) }, AbortSignal.timeout(ANSWER_MS));
+      if (mine !== turn) return;
+      if (!Array.isArray(found.messages)) throw Object.assign(new Error(), { code: 'failed' });
+      draw(found);
+      since = found.since;
+      lost = false;
+      if (found.waiting) next = SOON;
+    } catch (err) {
+      if (mine !== turn) return;
+      if (OVER.includes(err.code)) { trouble = WORDS[err.code]; status(); over(); return; }
+      lost = true;
+    }
+    status();
+    timer = setTimeout(look, next);
+  }
+
+  function draw({ messages, whole, waiting }) {
+    const low = toEnd || atEnd();
+    log.ariaLive = shown.size ? 'polite' : 'off'; // a chat that opens isn't read out from the start
+    if (whole) {
+      const now = new Set(messages.map((m) => m.id));
+      for (const [id, { el }] of shown) if (!now.has(id)) { el.remove(); shown.delete(id); pressed.delete(id); }
+    }
+    if (line && ![...shown.values()].some(({ el }) => el === line.over)) { line.el.remove(); line = null; }
+    const last = since === undefined ? seen()[bot.id] : null;
+    let changed = false;
+    for (const m of messages) {
+      const key = JSON.stringify([m.text, m.buttons]);
+      const had = shown.get(m.id);
+      if (had?.key === key) continue;
+      changed = true;
+      if (had) { had.key = key; fill(had.el, m, had.when); continue; }
+      const all = [...shown];
+      const after = all.filter(([id]) => later(id, m.id)).sort(([a], [b]) => (later(a, b) ? 1 : -1))[0]; // one that was saved a little late goes to its place
+      const before = Math.max(0, ...all.filter(([id]) => later(m.id, id)).map(([, x]) => x.at));
+      const at = Date.parse(m.at);
+      const when = at - before > PAUSE;
+      const el = make('div', '', '');
+      el.tabIndex = -1;
+      fill(el, m, when);
+      if (after) log.insertBefore(el, after[1].el); else log.append(el);
+      shown.set(m.id, { el, key, at, when });
+    }
+    const first = typeof last === 'string' && messages.filter((m) => !m.mine && later(m.id, last)).map((m) => m.id).sort((a, b) => (later(a, b) ? 1 : -1))[0];
+    if (first) {
+      line = { el: make('p', 'new-line', 'New'), over: shown.get(first).el };
+      log.insertBefore(line.el, line.over);
+    }
+    for (const [id, { buttons, at }] of pressed) if (!waiting && Date.now() - at > PRESSED_MS) { wait(buttons, false); pressed.delete(id); }
+    busy(waiting);
+    $('chat-empty').hidden = shown.size > 0;
+    if (low && (changed || waiting)) log.scrollTop = log.scrollHeight;
+    if (first && log.scrollTop > line.el.offsetTop) log.scrollTop = line.el.offsetTop; // more is new than fits: from its start
+    toEnd = false;
+    read();
+  }
+
+  function fill(el, m, when) {
+    const here = el.contains(document.activeElement) || (pressed.get(m.id)?.focus && document.activeElement === document.body);
+    pressed.delete(m.id);
+    el.className = `message ${m.mine ? 'mine' : m.bot ? 'theirs' : 'theirs archie'}`;
+    const say = make('div', 'bubble', '');
+    if (m.buttons.length) say.className = 'bubble ask';
+    say.append(make('span', m.mine || m.bot ? 'unseen' : 'from', m.mine ? 'You: ' : m.bot ? `${bot.name}: ` : 'archie'));
+    // A question is shown as it was written, to the letter: what is allowed there must be what is read there.
+    if (m.mine || m.buttons.length) say.append(make('p', '', m.text)); else say.append(...written(m.text, make));
+    if (m.buttons.length) {
+      const row = make('div', 'row', '');
+      const buttons = m.buttons.map(({ action, label, style }) => {
+        const b = make('button', style === 'primary' ? 'small' : 'small quiet', label);
+        b.onclick = () => press(m.id, action, buttons);
+        return b;
+      });
+      row.append(...buttons);
+      say.append(row);
+    }
+    const parts = when ? [make('p', 'when', new Date(m.at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }))] : [];
+    el.replaceChildren(...parts, say);
+    if (here) el.focus({ preventScroll: true }); // the button that had it is gone
+  }
+
+  async function press(message, action, buttons) {
+    const who = person;
+    const from = bot;
+    pressed.set(message, { buttons, at: Date.now(), focus: buttons.includes(document.activeElement) }); // a button that waits loses it
+    wait(buttons, true);
+    trouble = '';
+    status();
+    let code = null;
+    try { await call('/api/chat/press', { message, action }, AbortSignal.timeout(ANSWER_MS)); } catch (err) { code = err.code ?? 'failed'; }
+    if (who !== person || !bot || bot.id !== from.id) return;
+    if (code) {
+      wait(buttons, false);
+      pressed.delete(message);
+      trouble = WORDS[code] ?? 'We couldn’t tell if that arrived. If nothing changes in a moment, press it again.';
+      status();
+    }
+    look();
+  }
+
+  async function send() {
+    const text = field.value.trim();
+    if (!text || sending || !bot) return;
+    const who = person;
+    const to = bot.id;
+    sending = true;
+    wait([$('chat-send')], true);
+    trouble = '';
+    status();
+    let code = null;
+    try { await call('/api/chat/send', { bot: to, text }, AbortSignal.timeout(ANSWER_MS)); } catch (err) { code = err.code ?? 'failed'; }
+    if (who !== person) return;
+    sending = false;
+    wait([$('chat-send')], false);
+    if (!code) {
+      if (drafts.get(to)?.trim() === text) drafts.delete(to);
+      if (typedFor === to && field.value.trim() === text) { field.value = ''; grow(); }
+    }
+    if (bot?.id !== to) return;
+    if (code) trouble = WORDS[code] ?? 'We couldn’t tell if that was sent. If it doesn’t show up above in a moment, send it again.';
+    else toEnd = true;
+    status();
+    look();
+  }
+
+  field.oninput = () => { if (typedFor) drafts.set(typedFor, field.value); grow(); };
+  field.onkeydown = (e) => {
+    if (e.key !== 'Enter' || e.shiftKey || e.isComposing || touch()) return;
+    e.preventDefault();
+    send();
+  };
+  $('chat-form').onsubmit = (e) => { e.preventDefault(); field.focus({ preventScroll: true }); send(); }; // for the next one: a phone's keyboard stays open
+  return { show, hide, drop };
+}
