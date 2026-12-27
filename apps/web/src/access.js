@@ -1,16 +1,17 @@
 // Who may use archie web: one-time connect links, the OAuth round trip that proves the person is who the link was
-// made for, and the short session that follows. The database sees only hashes of the random values.
+// made for, and the session that follows. The database sees only hashes of the random values.
 import { createHash, randomBytes } from 'node:crypto';
 import { SIGN_IN_SURFACES } from '@archie/core';
 
 export const LINK_TTL_MS = 15 * 60_000;
 export const STATE_TTL_MS = 10 * 60_000;
-export const SESSION_TTL_MS = 2 * 60 * 60_000;
-export const KEPT_TTL_MS = 30 * 24 * 60 * 60_000; // the owner's own sign-in without a link (owner.js)
+export const SESSION_TTL_MS = 30 * 24 * 60 * 60_000; // from the last visit: each one begins the time anew
+export const FRESH_MS = 2 * 60 * 60_000; // how long after the sign-in itself it also counts for what can't be taken back
+const DAY_MS = 24 * 60 * 60_000;
 
 const token = () => randomBytes(32).toString('base64url');
 const TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
-const SESSION_RE = /^(kept\.)?[A-Za-z0-9_-]{43}$/;
+const SESSION_RE = /^stay\.[A-Za-z0-9_-]{43}$/; // an image from before 0057 looks up none of these: it would not ask what live() in server.js does
 const hash = (t) => createHash('sha256').update(t).digest('hex');
 const inMs = (ms) => new Date(Date.now() + ms).toISOString();
 
@@ -96,37 +97,47 @@ export async function redeemLink(db, link, displayName) {
 }
 
 /**
- * Whose the link's account is, for someone signed in already: 'new' (nobody's yet, so it can be added to theirs),
- * 'apart' (someone else's: it has its own archie) or null (theirs, or they have another account on that service).
+ * Whose this chat account is, for someone signed in already: 'mine', 'other' (they have another one on that service), 'new' (nobody's yet, so it
+ * can be added to theirs) or 'apart' (someone else's: it has its own archie).
  */
-export async function accountPlace(db, link, userId) {
+export async function accountPlace(db, account, userId) {
   const { rows: [r] } = await db.query(
     `SELECT (SELECT user_id FROM identities WHERE (surface, workspace_id, external_user_id) = ($1, $2, $3)) AS owner,
             EXISTS (SELECT 1 FROM identities WHERE user_id = $4 AND surface = $1) AS has`,
-    [link.surface, link.workspaceId, link.externalUserId, userId]);
-  if (r.has) return null;
+    [account.surface, account.workspaceId, account.externalUserId, userId]);
+  if (r.owner === userId) return 'mine';
+  if (r.has) return 'other';
   return r.owner ? 'apart' : 'new';
+}
+
+/** What the lists call this account, from its latest sign-in. */
+export async function nameAccount(db, { surface, workspaceId, externalUserId }, name) {
+  if (name) await db.query('UPDATE identities SET name = $4 WHERE (surface, workspace_id, external_user_id) = ($1, $2, $3) AND name IS DISTINCT FROM $4', [surface, workspaceId, externalUserId, name]);
 }
 
 // The proof that this browser signed in to the account, until the person says whether to add it. It is kept beside the
 // sign-in states, but made so that a state can't pass for one, and it holds only with the same web session and name.
 // The page gets this hash too and sends it back, so that an answer counts only for the account it was shown.
-const proof = (sessionId, { secret, name }) => hash(`add:${sessionId}:${secret}:${name}`);
+// name is what the question says, called what the lists will say.
+const proof = (sessionId, { secret, name, called }) => hash(JSON.stringify(['add', sessionId, secret, name, called]));
 
-/** The account has just been confirmed. Returns what the browser keeps until the person has decided. */
-export async function offerAccount(db, link, sessionId, name) {
-  const offer = { secret: token(), name: name ?? '' };
-  await db.query('INSERT INTO oauth_states (state_hash, link_hash, expires_at) VALUES ($1, $2, $3)', [proof(sessionId, offer), link.id, inMs(STATE_TTL_MS)]);
+/** The account has just been confirmed. link: the one it came with, or without an id the account alone. Returns what the browser keeps until the person has decided. */
+export async function offerAccount(db, link, sessionId, name, called = name) {
+  const offer = { secret: token(), name: name ?? '', called: called ?? '' };
+  // An offer hangs on a link. Without one it gets its own, which nobody has the secret of.
+  const id = link.id ?? hash(token());
+  if (!link.id) await db.query('INSERT INTO connect_links (token_hash, surface, workspace_id, external_user_id, expires_at) VALUES ($1, $2, $3, $4, $5)', [id, link.surface, link.workspaceId, link.externalUserId, inMs(STATE_TTL_MS)]);
+  await db.query('INSERT INTO oauth_states (state_hash, link_hash, expires_at) VALUES ($1, $2, $3)', [proof(sessionId, offer), id, inMs(STATE_TTL_MS)]);
   return offer;
 }
 
-/** The account that waits to be added, or null. @returns {Promise<{ id: string, surface: string, externalUserId: string } | null>} */
+/** The account that waits to be added, or null. @returns {Promise<{ id: string, surface: string, workspaceId: string, externalUserId: string } | null>} */
 export async function offeredAccount(db, sessionId, offer) {
   const id = proof(sessionId, offer);
   const { rows: [r] } = await db.query(
-    `SELECT l.surface, l.external_user_id FROM oauth_states p JOIN connect_links l ON l.token_hash = p.link_hash
+    `SELECT l.surface, l.workspace_id, l.external_user_id FROM oauth_states p JOIN connect_links l ON l.token_hash = p.link_hash
      WHERE p.state_hash = $1 AND p.expires_at > now() AND l.used_at IS NULL AND l.expires_at > now()`, [id]);
-  return r ? { id, surface: r.surface, externalUserId: r.external_user_id } : null;
+  return r ? { id, surface: r.surface, workspaceId: r.workspace_id, externalUserId: r.external_user_id } : null;
 }
 
 /**
@@ -134,7 +145,7 @@ export async function offeredAccount(db, sessionId, offer) {
  * session and the proof before anything else, so once a logout or a no is done this can't add anything, and the other
  * way around. One account per service is up to the index: a second one at the same moment undoes the whole statement.
  */
-export async function addAccount(db, sessionId, id) {
+export async function addAccount(db, sessionId, id, name = null) {
   try {
     const { rows } = await db.query(
       `WITH owner AS (
@@ -148,12 +159,20 @@ export async function addAccount(db, sessionId, id) {
              WHERE l.token_hash = proof.link_hash AND l.used_at IS NULL AND l.expires_at > now()
              RETURNING proof.user_id, l.surface, l.workspace_id, l.external_user_id
            )
-       INSERT INTO identities (user_id, surface, workspace_id, external_user_id) SELECT * FROM link RETURNING user_id`, [id, hash(sessionId)]);
+       INSERT INTO identities (user_id, surface, workspace_id, external_user_id, name) SELECT link.*, $3 FROM link RETURNING user_id`, [id, hash(sessionId), name || null]);
     return rows.length > 0;
   } catch (err) {
     if (err.code === '23505') return false; // the account, or the place for one, was taken meanwhile
     throw err;
   }
+}
+
+/**
+ * Take an account that has an empty archie of its own over to this person's (account_move in packages/db). db is a transaction that has the session.
+ * go: false only asks. @returns {Promise<'can'|'done'|'not_empty'|'owner_account'|'over'>}
+ */
+export async function moveAccount(db, userId, { surface, workspaceId, externalUserId }, { go = false, name = null } = {}) {
+  return (await db.query('SELECT account_move($1, $2, $3, $4, $5, $6) AS s', [userId, surface, workspaceId, externalUserId, name || null, go])).rows[0].s;
 }
 
 /** @returns {Promise<boolean>} false when there was nothing to drop: it was added already, or it is too late */
@@ -162,19 +181,21 @@ export async function dropOffer(db, id) {
 }
 
 /**
- * by: the chat account that signed in, { surface, externalUserId }. The session lasts only while that one may use archie.
- * kept: for the owner's, which lasts for weeks, the change of the list it was let in on (since in owner.js). It is marked, because it also ends once they are not the owner or ARCHIE_SIGN_IN is off. Its id starts
- * with 'kept.', which an image from before this refuses to look up: that one would not ask whether they are the owner.
+ * by: the chat account that signed in, { surface, externalUserId }. The session lasts only while that one belongs to this person and may use archie.
  */
-export async function openSession(db, userId, by = null, { kept = null } = {}) {
+export async function openSession(db, userId, by = null) {
   await db.query('DELETE FROM web_sessions WHERE expires_at < now()');
-  const id = `${kept ? 'kept.' : ''}${token()}`;
+  const id = `stay.${token()}`;
   const { rows } = await db.query(
     `INSERT INTO web_sessions (id_hash, user_id, expires_at, opened_by)
      SELECT $1, u.id, $3, $4 FROM users u WHERE u.id = $2 AND u.deleting_at IS NULL FOR SHARE OF u RETURNING 1`,
-    [hash(id), userId, inMs(kept ? KEPT_TTL_MS : SESSION_TTL_MS), by && `${by.surface}:${by.externalUserId}${kept ? `:kept:${kept}` : ''}`]);
+    [hash(id), userId, inMs(SESSION_TTL_MS), by && `${by.surface}:${by.externalUserId}`]);
   return rows.length ? id : null;
 }
+
+const SESSION = 's.user_id, s.expires_at, s.opened_by, s.created_at';
+const LIVE = `s.id_hash = $1 AND s.expires_at > now()
+  AND (s.opened_by IS NULL OR EXISTS (SELECT 1 FROM identities i WHERE i.user_id = s.user_id AND i.surface || ':' || i.external_user_id = s.opened_by))`;
 
 /** The live session with this id, or null. hold: db is a transaction, and until it ends neither a sign-out nor the account's deletion gets in. */
 export async function findSession(db, id, { hold = false } = {}) {
@@ -182,23 +203,23 @@ export async function findSession(db, id, { hold = false } = {}) {
   // Held in the same order as addAccount and a deletion take them: the user first.
   const { rows } = await db.query(hold ? `WITH owner AS (
         SELECT u.id FROM users u WHERE u.id = (SELECT user_id FROM web_sessions WHERE id_hash = $1) AND u.deleting_at IS NULL FOR SHARE
-      ) SELECT s.user_id, s.expires_at, s.opened_by FROM web_sessions s JOIN owner ON owner.id = s.user_id WHERE s.id_hash = $1 AND s.expires_at > now() FOR SHARE OF s`
-    : 'SELECT s.user_id, s.expires_at, s.opened_by FROM web_sessions s JOIN users u ON u.id = s.user_id WHERE s.id_hash = $1 AND s.expires_at > now() AND u.deleting_at IS NULL', [hash(id)]);
+      ) SELECT ${SESSION} FROM web_sessions s JOIN owner ON owner.id = s.user_id WHERE ${LIVE} FOR SHARE OF s`
+    : `SELECT ${SESSION} FROM web_sessions s JOIN users u ON u.id = s.user_id WHERE ${LIVE} AND u.deleting_at IS NULL`, [hash(id)]);
   if (!rows[0]) return null;
-  const [surface, externalUserId, mark, since] = rows[0].opened_by?.split(':') ?? [];
-  const [kept, expiresAt] = [mark === 'kept', new Date(rows[0].expires_at).getTime()];
+  const [surface, externalUserId] = rows[0].opened_by?.split(':') ?? [];
+  const expiresAt = new Date(rows[0].expires_at).getTime();
   if (expiresAt <= Date.now()) return null; // now() above is when the transaction began, and it may have waited since
-  // by: null for a session from before this was kept. fresh: from a sign-in as recent as a link's, for what can't be taken back
-  return { id, user: rows[0].user_id, expiresAt, by: surface ? { surface, externalUserId } : null, kept, since, fresh: !kept || expiresAt - Date.now() > KEPT_TTL_MS - SESSION_TTL_MS };
+  return { id, user: rows[0].user_id, expiresAt, by: surface ? { surface, externalUserId } : null, fresh: Date.now() - new Date(rows[0].created_at) < FRESH_MS };
+}
+
+/** A visit begins the 30 days anew, written down once a day. fresh stays what it was: that is about the sign-in. @returns {Promise<boolean>} whether it did */
+export async function renewSession(db, { id, expiresAt }) {
+  if (expiresAt - Date.now() > SESSION_TTL_MS - DAY_MS) return false;
+  return (await db.query('UPDATE web_sessions SET expires_at = $2 WHERE id_hash = $1 AND expires_at > now() RETURNING 1', [hash(id), inMs(SESSION_TTL_MS)])).rows.length > 0;
 }
 
 export async function closeSession(db, id) {
   await db.query('DELETE FROM web_sessions WHERE id_hash = $1', [hash(id)]);
-}
-
-/** Every long sign-in, once ARCHIE_SIGN_IN is off: switching it on again must not bring them back. */
-export async function closeKept(db) {
-  await db.query("DELETE FROM web_sessions WHERE opened_by LIKE '%:kept:%'");
 }
 
 /** Every browser this person is signed in with, also one they lost. */

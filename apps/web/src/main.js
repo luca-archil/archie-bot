@@ -1,6 +1,5 @@
 import { accessChecks, loadConfig, ownAppsOn, stopWithLauncher, cgroupFields, memoryView } from '@archie/core';
 import { connectRuntime, createPeople, dbError, requireRuntimeLogin } from '@archie/db';
-import { closeKept } from './access.js';
 import { createMachines } from './machines.js';
 import { createOAuth } from './oauth.js';
 import { createOwnerSignIn } from './owner.js';
@@ -42,12 +41,6 @@ const owner = config.ownerSignIn && people ? createOwnerSignIn(db, { slackTeam: 
 if (config.ownerSignIn && !people) log('ARCHIE_SIGN_IN is on, but the list of people is not in the database: signing in still takes a link');
 if (config.pageChat && !people) log('ARCHIE_PAGE_CHAT is on, but the list of people is not in the database: there is no chat on the page');
 
-// Web doesn't start with the switch off until this worked: one that was left would count once the switch is on again.
-if (!owner && db) await closeKept(db).catch((err) => {
-  log('ending the long sign-ins failed', dbError(err));
-  process.exit(1);
-});
-
 const server = createWeb({
   db, origin, log,
   oauth: createOAuth({
@@ -59,6 +52,7 @@ const server = createWeb({
   allowed: accessChecks(config, people).allowed,
   people: people && createPeopleChange(db),
   owner,
+  slackTeam: config.slack.teamId,
   pageChat: config.pageChat && !!people,
 });
 // Tokens of unlinked or replaced apps are deleted when that happens; this finishes what a crash left, and on a schedule.

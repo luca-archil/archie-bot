@@ -1,5 +1,5 @@
-// The owner's yes to a change of who may use archie. The gateway only proposed it; it counts after the owner's own new sign-in with Slack or
-// Discord, begun here for that one proposal, in the browser that began it. A session, or a link from the gateway, is not enough.
+// The owner's yes to a change of who may use archie. The gateway only proposed it; it counts after the owner's own sign-in with Slack or Discord in
+// the browser that answers: one of the last two hours, or a new one begun here for that one proposal. A link from the gateway is never enough.
 import { createHash, randomBytes } from 'node:crypto';
 
 const token = () => randomBytes(32).toString('base64url');
@@ -28,6 +28,13 @@ export function createPeopleChange(db) {
       const r = await one('SELECT * FROM people_signed($1, $2, $3, $4, $5)', [hash(STATE.exec(state)[2]), surface, who.workspaceId, who.externalUserId, hash(secret)]);
       return r?.status === 'signed' ? { proof: `${r.proposal}.${secret}` } : { problem: r?.status === 'not_owner' ? 'wrong_account' : 'link_expired' };
     },
+    /** For the owner who signed in here a moment ago, with this account: no other sign-in. null: it takes one. @returns {Promise<string|null>} the proof */
+    async signedIn(proposal, who) {
+      const started = await this.start(proposal);
+      return started && ((await this.signed(started.state, who.surface, who)).proof ?? null);
+    },
+    /** Only the list, for the owner who is signed in here, however long ago. null: it is a change, it is over, or they are not the owner. */
+    look: (proposal, userId) => (typeof proposal === 'string' && UUID.test(proposal) ? one('SELECT * FROM people_look($1, $2)', [proposal, userId]) : null),
     /** The change and the list, for the page. null: over. */
     async shown(proof) {
       const p = parts(proof);

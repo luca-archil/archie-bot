@@ -18,7 +18,7 @@ archie is invite only. Your operator adds your Slack account to the allowed list
 
 1. Send archie a direct message. If you are allowed and have no account yet, archie replies with a **one-time
    connect link** in that direct message. It works once, for 15 minutes, and only for your Slack account.
-2. Open the link and **sign in with Slack**. A two-hour session starts.
+2. Open the link and **sign in with Slack**. You stay signed in on that device for 30 days, and each visit starts the 30 days again. So use only your own devices.
 3. **Sign in to Claude.** Choose one:
    - Sign in with your Claude account. A terminal on the page runs the sign-in in your own sandbox. It can run only
      that one command.
@@ -29,12 +29,17 @@ archie is invite only. Your operator adds your Slack account to the allowed list
 Links go only to your direct messages, or to the private reply to your own slash command (shown only to you in Slack or
 Discord). Never forward a link or paste it in a public channel.
 
-A second chat account (for example your Discord account) joins the same archie when you open a connect link made
-for it in a browser that is signed in already. The page names the account and asks you to confirm.
+**Slack and Discord as one person.** On archie's page, open **Connections**, then **Your chat accounts**, and press **Add Discord** or **Add Slack**. Sign in there and
+confirm the account the page names. After that you have the same bots, memory and settings in both. **Disconnect** takes an account off again; your bots stay. If that other account
+already has its own archie, an empty one is removed when you confirm. One with bots in it stays as it is: sign in to it, delete it there, and then add the account.
+
+If you signed in more than two hours ago, adding or disconnecting an account and deleting your account ask you to sign in again first. If you lose a device, sign in on another
+and press **Sign out everywhere** at the bottom of the page.
 
 **If you run this archie yourself**, you can also open its web page without a link, once your operator settings switch that on: press **Sign in with Slack**
-or **Sign in with Discord**. You need to have used a link once before. You stay signed in on that device for 30 days, so use only your own devices. If you
-lose one, sign in on another and press **Sign out everywhere** at the bottom of the page. Deleting your account, or adding another chat account to it, needs a sign-in from the last two hours.
+or **Sign in with Discord**. You need to have used a link once before.
+To see who may use archie, write `/archie people`: each person is listed once, with their linked chat accounts. `/archie allow @Sam` lets somebody in, with any chat account they add to
+theirs later, and `/archie remove @Sam` takes them off with all of them. Each opens a page that shows the change, and it counts when you confirm it there.
 
 **On your phone's home screen.** Open archie's web page. On an iPhone, in Safari, choose Share and then **Add to Home Screen**, with **Open as Web App** on if it is shown. On Android, in Chrome, open the menu
 and choose **Add to home screen** or **Install app**. archie then opens from its own icon, without the browser's bars. On an iPhone,

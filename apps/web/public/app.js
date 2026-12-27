@@ -14,13 +14,19 @@ const PROBLEMS = {
   wrong_account: "You're signed in to a different account than the one this link was sent to. Switch accounts, then open the link again.",
   not_invited: 'archie is only for people who were invited, for now. Whoever runs it can add you. After that, ask archie for a new link in a direct message.',
   offer_over: 'That question is no longer open. If your bots don’t answer you in that account and you want them to, open the link from archie again, or ask it for a new one.',
-  separate_account: 'That account already has its own archie, so it can’t be added to the one you’re signed in to here. To open its own, use Sign out on this page, then open the link again.',
-  signed_out: 'Your session has ended. Ask archie for a new link in a direct message.',
+  separate_account: 'That account already has its own archie, with something in it, so nothing was changed. To have one archie for both, sign in to that one, delete it there (Delete account), and then add the account here again.',
+  owner_archie: 'That account belongs to the person who runs this archie, so it can’t be added here. If that’s you, sign in with it and add this account from there.',
+  other_account: 'You already have another account from that service here, and there is room for one. Disconnect that one first to use this one instead.',
+  other_workspace: 'That’s your account in another Slack workspace. Sign in to the workspace where archie is.',
+  owner_account: 'archie knows you as its owner by that account, so it stays.',
+  last_account: 'That’s your only account here, so it stays. To leave archie, use Delete account.',
+  account_gone: 'That account isn’t connected here any more.',
+  signed_out: 'You’re signed out here. For a new link, write /archie sign-in in Slack or Discord.',
   sign_in_over: 'That sign-in was started in another browser or took too long. Try again below.',
   sign_in_cancelled: 'You cancelled the sign-in. Try again below.',
   sign_in_failed: 'We couldn’t confirm your account just now. Try again below in a minute.',
   owner_only: 'Without a link, only the person who runs this archie can sign in, once they have used a link before. Send archie a direct message to get one.',
-  sign_in_again: 'Nothing was changed. For this, sign in again first: use Sign out on this page, then sign in.',
+  sign_in_again: 'Nothing was changed, because you signed in here more than two hours ago. Sign in again first, under Connections, Your chat accounts, or with the link that /archie sign-in gives you. Then try once more.',
   not_configured: "This part of archie isn't set up yet.",
   gate_closed: "Signing in to Claude isn't open yet. We're still finishing the safety checks on the machines.",
   no_machine: 'Create your machine first.',
@@ -289,8 +295,9 @@ async function refresh(quiet = false) {
 
 /** A chat account is one person's, so someone who added one still has another that was there before. */
 function samePerson(before, after) {
-  const now = after.map((c) => JSON.stringify(c));
-  return String(before.map((c) => JSON.stringify(c))) === String(now) || before.some((c) => now.includes(JSON.stringify(c)));
+  const key = (c) => JSON.stringify([c.surface, c.workspaceId, c.id]); // its name may change
+  const now = after.map(key);
+  return String(before.map(key)) === String(now) || before.some((c) => now.includes(key(c)));
 }
 
 /** Someone signed in here has just signed in to another chat account: is that still to be answered? */
@@ -395,7 +402,8 @@ function forget() {
   closeNotes.clear();
   for (const id of ['key', 'bot-name', 'bot-job', 'tool-name', 'tool-url', 'tool-key', 'delete-words']) $(id).value = '';
   railOpen(false);
-  for (const id of ['bot-templates', 'bot-voice', 'bots', 'rail-bots', 'part-list', 'bot-parts', 'bot-apps', 'terminal', 'delete-chats']) $(id).replaceChildren();
+  for (const id of ['bot-templates', 'bot-voice', 'bots', 'rail-bots', 'part-list', 'bot-parts', 'bot-apps', 'terminal', 'delete-chats', 'delete-again', 'chat-accounts', 'people-list']) $(id).replaceChildren();
+  delete $('chat-accounts').dataset.drawn;
   for (const id of ['doing', 'settings-title', 'settings-wakes', 'adding-text', 'claude-text', 'bot-title', 'bot-unfinished', 'bot-tag', 'ready-title', 'ready-text', 'ready-say', 'delete-bots', 'delete-posts', 'delete-claude', 'delete-tools']) $(id).textContent = '';
   $('ready-open').removeAttribute('href');
   stale();
@@ -413,7 +421,7 @@ function greet(text, title) {
   $('welcome-text').textContent = text;
   $('crew').classList.toggle('one', !!title);
   draw('crew', title ? figures.oops : figures.bots.map((b) => b.figure).join(''));
-  for (const id of ['welcome-more', 'logout', 'logout-all', 'to-delete', 'nav', 'rail-open', 'progress', 'sign-in', 'connect', 'connect-note', 'retry']) show(id, false);
+  for (const id of ['welcome-more', 'people-list', 'logout', 'logout-all', 'to-delete', 'nav', 'rail-open', 'progress', 'sign-in', 'connect', 'connect-note', 'retry']) show(id, false);
   go('welcome', 'coral');
 }
 /** The welcome screen for someone who isn't signed in, with the owner's way in without a link where that is switched on. */
@@ -427,20 +435,36 @@ async function signedOut(text, title) {
 }
 const stopped = (code) => signedOut(PROBLEMS[code] ?? PROBLEMS.failed, WELCOME_TITLES[code] ?? 'That didn’t work.');
 
-/** What the owner proposed in the chat, after their sign-in for it. Nothing has changed until they press the button. */
-async function changePeople() {
-  const { id, action, person, tools, held, owner, list } = await call('/api/people');
-  const named = (p) => `${p.person}${p.tools ? ' (may connect tools)' : ''}`;
-  const loses = !tools && list.some((p) => p.person === person && p.tools);
-  const [title, text, yes] = action === 'allow' ? [loses ? 'Take their tools away?' : 'Let them in?', `${person} may use archie${tools ? ', and may connect their own tools' : ', but may not connect tools'}.${loses ? ' If one of their bots is working on something now, it is stopped, usually within seconds.' : ''}`, loses ? 'Take away' : 'Allow']
-    : action === 'remove' ? ['Take them off?', `${person} may no longer use archie. Their bots stop, and nothing more is sent to them.`, 'Remove']
+/** A chat account in words: its name, or its number while nobody has signed in with it since archie keeps names. */
+const accountName = ({ surface, id, name }) => (name ? `${CHATS[surface]?.title ?? surface}: ${name}` : `${CHATS[surface]?.title ?? surface} account ${id}`);
+/** Everybody who may use archie, each once, with all their chat accounts. */
+function drawPeople(list) {
+  $('people-list').replaceChildren(...list.map((p) => {
+    const li = document.createElement('li');
+    const line = (className, textContent) => li.append(Object.assign(document.createElement('p'), { className, textContent }));
+    line('name', p.owner ? `${p.name ?? 'You'} (you, the owner)` : p.name ?? 'Hasn’t signed in yet');
+    line('job', p.accounts.map(accountName).join(' · '));
+    if (p.tools && !p.owner) line('job', 'May connect their own tools');
+    return li;
+  }));
+  show('people-list', true);
+}
+/** What the owner proposed in the chat, once it is known to be them. Nothing has changed until they press the button. found: a list they only look at. */
+async function changePeople(found = null) {
+  const { id, action, person, tools, held, list, asked: about } = found ?? await call('/api/people');
+  const who = about?.name ?? (about ? accountName(about.accounts[0]) : person);
+  const which = about?.name ? ` (${about.accounts.map(accountName).join(', ')})` : '';
+  const loses = !tools && list.some((p) => p.tools && !p.owner && p.accounts.some((a) => `${a.surface}:${a.id}` === person));
+  const [title, text, yes] = action === 'allow' ? [loses ? 'Take their tools away?' : 'Let them in?', `${who}${which} may use archie${tools ? ', and may connect their own tools' : ', but may not connect tools'}. That goes for any chat account they add to theirs too.${loses ? ' If one of their bots is working on something now, it is stopped.' : ''}`, loses ? 'Take away' : 'Allow']
+    : action === 'remove' ? ['Take them off?', `${who}${which} may no longer use archie, from any of their chat accounts. Their bots stop, and nothing more is sent to them.`, 'Remove']
       : held ? ['Is this list right?', 'archie was restored from a backup, so only you get in until you confirm who else may. Somebody you took off since that backup can be on it again.', 'Yes, let them in']
-        : ['Who may use archie', '', null];
+        : ['Who may use archie', 'To let somebody in or take them off, write to archie: /archie allow or /archie remove, and who.', null];
   const waits = held && action !== 'look'; // saved, but the restored list is still to be confirmed as a whole
   greet(waits ? `${text} archie was restored from a backup, so still only you get in until you confirm the whole list.` : text, title);
   draw('crew', figures.bots[0].figure);
-  $('welcome-more').textContent = `${action === 'look' ? 'The list' : 'The list now'}: ${[`${owner} (you)`, ...list.map(named)].join(', ')}.`;
-  show('welcome-more', true);
+  $('welcome-more').textContent = action === 'look' ? 'The list:' : 'The list now:';
+  show('welcome-more', action !== 'look');
+  drawPeople(list);
   if (!yes) return;
   $('connect').textContent = yes;
   show('connect', true);
@@ -476,7 +500,7 @@ function screen() {
   if (want === 'delete') return 'delete';
   if (machine === 'none' || (machine !== 'ready' && !bots.length)) return 'step-machine';
   if (want === 'ready' && made) return 'step-ready';
-  if (['claude', 'apps', 'tools'].includes(want) && bots.length) return 'connections';
+  if (['claude', 'apps', 'tools', 'accounts'].includes(want) && bots.length) return 'connections';
   if (want === 'claude') return 'step-claude';
   if (want === 'bot' && machine === 'ready' && (finishing || bots.length < state.maxBots)) return 'step-bot';
   if (want === 'settings' && bots.some((b) => b.ready && b.name === setting)) return 'settings';
@@ -490,7 +514,7 @@ function render() {
   const now = screen();
   const inside = bots.length > 0 && !['adding', 'step-ready'].includes(now);
   show('logout', true);
-  show('logout-all', !!state.stays);
+  show('logout-all', true);
   show('nav', inside);
   show('to-delete', !terminalOpen && now !== 'adding');
   show('progress', !bots.length && !['adding', 'delete'].includes(now));
@@ -610,7 +634,7 @@ window.addEventListener('popstate', ({ state: kept }) => {
 
 function renderAdding() {
   const service = CHATS[offer.surface]?.title ?? 'chat';
-  $('adding-text').textContent = `Add the ${service} account ${offer.name ? `“${offer.name}”` : 'you just signed in to'} to the archie you’re signed in to here? It will reach the same bots, and can do everything you can.`;
+  $('adding-text').textContent = `Add the ${service} account ${offer.name ? `“${offer.name}”` : 'you just signed in to'} to the archie you’re signed in to here? It will reach the same bots, and can do everything you can.${offer.move ? ' That account has an archie of its own with nothing in it, which is removed.' : ''}`;
   draw('adding-figure', figures.bots[0].figure);
   return 'lilac';
 }
@@ -1685,7 +1709,8 @@ function renderDelete() {
     $('delete-words').value = ''; // typed for another list
     $('delete-chats').replaceChildren(...lines.map((textContent) => Object.assign(document.createElement('li'), { textContent })));
   }
-  $('delete-others').textContent = 'If you use archie from any other chat account, that one is separate and stays.';
+  $('delete-others').textContent = 'If you use archie from a chat account that isn’t listed here, that one is separate and stays.';
+  signInAgain($('delete-again'), 'Deleting the account');
   $('delete-bots').textContent = bots.length ? `${all(bots.map((b) => b.displayName || b.name))}: ${bots.length > 1 ? 'their jobs' : 'its job'}, the chats archie keeps, and anything set to wake ${bots.length > 1 ? 'them' : 'it'}. Work going on now stops.`
     : 'Everything archie keeps about you. You have no bots.';
   $('delete-posts').textContent = `Messages already posted in ${where}.`;
@@ -1763,6 +1788,65 @@ function renderHome() {
   return wakesShown();
 }
 
+const AGAIN = 'archie-again'; // what they were at when they went to sign in again
+/** Off to that service to sign in: with an account they have, or with the one to add. */
+const toAccount = (surface) => () => act(async () => {
+  const { url } = await call('/api/accounts/start', { surface });
+  sessionStorage.setItem(AGAIN, want === 'delete' ? 'delete' : 'accounts');
+  location.assign(url);
+});
+/** What some things ask for first, when the last sign-in is over two hours ago. what: the thing. Drawn anew only when it changes. */
+function signInAgain(to, what) {
+  const { fresh = true, again = [] } = state.accounts ?? {};
+  const drawn = JSON.stringify([fresh, again]);
+  if (to.dataset.drawn === drawn) return;
+  to.dataset.drawn = drawn;
+  to.replaceChildren();
+  if (fresh) return;
+  const box = panel(to, 'Sign in again first', undefined, `${what} takes a sign-in from the last two hours, in case somebody else has your device.`);
+  for (const surface of again) box.append(Object.assign(document.createElement('button'), { className: 'small', textContent: `Sign in with ${CHATS[surface].title}`, onclick: toAccount(surface) }));
+}
+/** The chat accounts this person uses archie from. Everything about them is in this one container. */
+function renderAccounts() {
+  const to = $('chat-accounts');
+  const { chats, accounts = {} } = state;
+  const { add: more = [], kept = null, here = null, fresh = true } = accounts;
+  const drawn = JSON.stringify([chats, accounts]);
+  if (to.dataset.drawn === drawn) return; // keeps a question that is open
+  to.dataset.drawn = drawn;
+  to.replaceChildren();
+  const add = (into, tag, className, textContent, o = {}) => into.appendChild(Object.assign(document.createElement(tag), { className, textContent, ...o }));
+  if (!fresh) signInAgain(add(to, 'div', '', ''), 'Adding or disconnecting an account');
+  for (const c of chats) {
+    const service = CHATS[c.surface]?.title ?? c.surface;
+    const key = `${c.surface}:${c.id}`;
+    const box = panel(to, service, undefined, c.name || `Account ${c.id}`);
+    if (key === here) add(box, 'p', 'job', 'You signed in here with this one.');
+    if (key === kept) add(box, 'p', 'job', 'archie knows you as its owner by this account, so it stays.');
+    else if (chats.length > 1 && fresh) {
+      const first = add(box, 'button', 'quiet small', 'Disconnect', { ariaLabel: `Disconnect ${service}`, onclick: () => {
+        first.remove();
+        const sure = add(box, 'p', 'job', `Bots stop answering you in this ${service} account, and anything they send you by themselves goes to your other one. Your bots and what they know stay.${key === here ? ' You are signed out here.' : ''} `, { tabIndex: -1 });
+        add(sure, 'button', 'small', 'Yes, disconnect it', { onclick: () => disconnect(c, service) });
+        add(sure, 'button', 'quiet small', 'Keep it', { onclick: () => { delete to.dataset.drawn; renderAccounts(); $('connection-accounts').querySelector('button')?.focus(); } });
+        sure.focus({ preventScroll: true }); // the question, not its button: a key held down would answer it
+      } });
+    }
+  }
+  if (!fresh) return;
+  for (const surface of more) {
+    const service = CHATS[surface].title;
+    const box = panel(to, service, undefined, `Not added. Sign in to ${service}, and your bots answer you there too. You are asked once more before it is added.`);
+    add(box, 'button', 'small', `Add ${service}`, { onclick: toAccount(surface) });
+  }
+}
+const disconnect = ({ surface, workspaceId, id }, service) => act(async () => {
+  const { signedOut: out } = await call('/api/accounts/disconnect', { surface, workspaceId, id });
+  if (!out) { notice(`${service} is disconnected.`, true); return; }
+  signedOut(`${service} is disconnected, and you signed in here with it. To sign in with your other account, write /archie sign-in there.`, 'You’re signed out.');
+  tabs.postMessage('ended');
+});
+
 /** Everything archie is connected to: the Claude account, each bot's own apps, and the tools. */
 function renderConnections() {
   const { claude, bots } = state;
@@ -1770,6 +1854,7 @@ function renderConnections() {
   if ($('claude-do').parentElement !== $('connection-claude')) $('connection-claude').append($('claude-do'));
   renderClaude();
   renderTools();
+  renderAccounts();
   const ready = bots.filter((b) => b.ready);
   const own = ready.flatMap((b) => [b.discordApp, b.slackApp]).filter(Boolean);
   const connected = tools?.list?.length ?? 0;
@@ -1777,9 +1862,10 @@ function renderConnections() {
     claude: !claude.signedIn ? 'Not signed in' : claude.auth === 'api_key' ? 'Your API key' : 'Your Claude plan',
     apps: own.some((a) => a.status !== 'ok') ? 'One needs a new token' : own.length ? `${own.length} ${own.length === 1 ? 'app' : 'apps'} of their own` : 'All on the shared archie',
     tools: !tools ? '' : tools.failed ? 'Couldn’t look them up' : tools.list.some((t) => t.state === 'sign_in_again') ? 'One needs you to sign in again' : connected ? `${connected} connected` : 'None yet',
+    accounts: all(state.chats.map((c) => CHATS[c.surface]?.title ?? c.surface)),
   };
   if (!tools?.failed) show('to-tools', now === 'tools' || !!tools?.open || connected > 0);
-  for (const key of ['claude', 'apps', 'tools']) {
+  for (const key of ['claude', 'apps', 'tools', 'accounts']) {
     $(`${key}-status`).textContent = status[key];
     $(`connection-${key}`).hidden = key !== now;
     if (key === now) $(`to-${key}`).setAttribute('aria-current', 'true'); else $(`to-${key}`).removeAttribute('aria-current');
@@ -2288,7 +2374,7 @@ $('rail-open').onclick = () => railOpen(true);
 $('rail-over').onclick = railBack;
 document.addEventListener('keydown', ({ key }) => { if (key === 'Escape' && !$('rail-over').hidden) railBack(); });
 window.addEventListener('resize', () => { if (window.innerWidth > 900) railOpen(false); }); // there it is always in sight
-for (const which of ['claude', 'apps', 'tools']) $(`to-${which}`).onclick = toConnection(which);
+for (const which of ['claude', 'apps', 'tools', 'accounts']) $(`to-${which}`).onclick = toConnection(which);
 $('tools-retry').onclick = () => act(loadTools);
 for (const id of ['tool-name', 'tool-url']) $(id).oninput = () => show('tool-key-where', false); // typed: no longer the pick
 $('tool-form').onsubmit = (e) => {
@@ -2371,16 +2457,17 @@ for (const surface of ['slack', 'discord']) {
 }
 window.addEventListener('resize', typed);
 const answer = (add) => () => act(async () => {
-  const { id, surface } = offer;
+  const { id, surface, move } = offer;
   try {
-    if ((await call('/api/adding', { add, id })).ok !== true) throw Object.assign(new Error(), { code: 'failed' });
+    if ((await call('/api/adding', { add, id, move: add && move === true })).ok !== true) throw Object.assign(new Error(), { code: 'failed' });
   } catch (err) {
     if (refused(err)) answered(); else unasked = true; // it may have arrived all the same: the server knows
     throw err;
   }
   answered();
+  want = 'accounts';
   notice(add ? `Added. Your bots ${state.bots.length ? 'now' : 'will'} answer you in ${CHATS[surface]?.title ?? 'that chat'} too.`
-    : 'Not added. To give that account its own archie, use Sign out on this page, then open the link again.', true);
+    : 'Not added. Nothing was changed.', true);
 });
 $('adding-yes').onclick = answer(true);
 $('adding-no').onclick = answer(false);
@@ -2389,6 +2476,7 @@ const [, token, tool, was, bot] = /^#connect=([A-Za-z0-9_-]+)(?:&tool=([a-z0-9-]
 const change = /^#people(?:=([\da-f-]{36}))?$/.exec(location.hash); // the owner changes who may use archie: the link from the chat, or back from its sign-in
 const came = new URLSearchParams(location.search).get('problem');
 const account = location.hash === '#account'; // from /archie delete-account
+const accountsFirst = location.hash === '#accounts'; // back from signing in again
 const toolsFirst = location.hash === '#tools'; // back from a tool's sign-in
 const atTool = sessionStorage.getItem(AT_TOOL);
 sessionStorage.removeItem(AT_TOOL);
@@ -2420,20 +2508,27 @@ if (token && bot && !await here()) {
     try { location.assign((await call('/api/connect', { token })).url); } catch (err) { stopped(err.code); }
   };
 } else if (change?.[1]) {
-  greet('Sign in once more with your own chat account, so that archie knows it’s you. You’ll see the change before it counts.', 'Who may use archie');
+  greet('This is for the person who runs this archie. If you haven’t signed in here lately, you do that first. You see any change before it counts.', 'Who may use archie');
   draw('crew', figures.bots[0].figure);
   show('connect', true);
   show('connect-note', true);
   $('connect').onclick = async () => {
     $('connect').disabled = true;
-    try { location.assign((await call('/api/people/start', { proposal: change[1] })).url); } catch (err) { stopped(err.code); }
+    try {
+      const { list, ready, url } = await call('/api/people/start', { proposal: change[1] });
+      if (list || ready) await changePeople(list); else location.assign(url);
+    } catch (err) { stopped(err.code); }
   };
 } else if (change) {
   await changePeople().catch((err) => stopped(err.code));
 } else {
   watchSession();
   const slow = setTimeout(() => { if (shown === null) { greet('', 'One moment…'); draw('crew', figures.asleep); } }, 400);
+  const again = sessionStorage.getItem(AGAIN);
+  sessionStorage.removeItem(AGAIN);
   if (account) want = 'delete';
+  if (again && (accountsFirst || came)) want = again;
+  else if (accountsFirst) want = 'accounts';
   if (toolsFirst || (atTool && came) || next) want = 'tools';
   await refresh();
   clearTimeout(slow);

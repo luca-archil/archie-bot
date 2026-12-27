@@ -328,7 +328,9 @@ scenario('someone taken off the list is shut out at once, waiting work included,
 
   await w.stop();
   await w.start();
-  assert.deepEqual((await kim.state()).bots.map((b) => b.name), ['notes'], 'still signed in on the page, with the bot');
+  assert.deepEqual(await kim.state(), { error: 'signed_out' }, 'the sign-in from before is over for good');
+  await w.openLink(kim, await w.command(KIM, 'sign-in'), { user: KIM });
+  assert.deepEqual((await kim.state()).bots.map((b) => b.name), ['notes'], 'signed in again, with the bot');
   await w.say(KIM, 'notes back again', /You said: back again/, { ms: 60_000 });
 });
 
