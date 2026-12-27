@@ -398,6 +398,16 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
     return server?.id === serverId && bot?.user?.id === me ? { server, person, bot } : null;
   }
   const bothRead = ({ server, person, bot }, c) => TEXT_CHANNELS.includes(c?.type) && mayReadChannel(server, bot, c) && mayReadChannel(server, person, c);
+  /** Can that person still read that channel or thread? Asked of Discord each time; what it won't say is a no. */
+  async function ownerThere({ channelId, externalUserId }, o) {
+    const get = (path) => call('GET', path, undefined, o).catch((err) => { if (err.refused && !err.slow) return null; throw err; });
+    const at = await get(`/channels/${id(channelId)}`);
+    const thread = [10, 11, 12].includes(at?.type);
+    if (at?.type === 12 && !await get(`/channels/${id(channelId)}/thread-members/${id(externalUserId)}`)) return false; // a private thread has its own list
+    const c = thread ? await get(`/channels/${id(at.parent_id)}`) : at;
+    const both = c?.guild_id ? await serverOf(c.guild_id, externalUserId, o) : null;
+    return !!both && mayReadChannel(both.server, both.person, c);
+  }
   /** Asked in a server: which one. null: a direct message. Throws for anything else. */
   async function askedIn({ channelId, threadId }, o) {
     const c = await call('GET', `/channels/${id(channelId)}`, undefined, o);
@@ -452,6 +462,7 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
     paths: own ? [] : ['/discord/interactions'],
     via, file, filesAt,
     ...(own ? { recent, current: async (to) => (to?.channelId && to.channelId === to.threadId ? own.fence() : current()), listenIn, linkTo, fence: own.fence } : {}), // the shared archie reads nothing by itself before a mention: Message Content is one switch for everybody's bots
+    ownerThere,
     channels: listChannels, readChannel, stillReads, // only for a bot whose owner lets it (bots.read_channels), for whoever asks
 
     /** Commands and presses. Throws NotFromDiscord unless Discord signed it for our app, recently. */
@@ -567,7 +578,15 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
       const [whole, less] = [fit(words), fit(words.slice(0, TEXT_OUT / 2 - 1))];
       return sendInThread(to, body((whole.length + under.length <= TEXT_OUT ? whole : less) + under), o);
     },
-    post: (to, text, o) => send(to.channelId, body(plain(own ? text : named(to, text))), o),
+    /** o.mention: as for reply. */
+    async post(to, text, o) {
+      const [who, told] = o?.mention ? mentioning(o.mention) : ['', {}];
+      const words = plain(own ? text : named(to, text));
+      if (!who || who.length + words.length <= TEXT_OUT) return send(to.channelId, body(who + words, told), o);
+      await send(to.channelId, body(who.trim(), told), o); // no room for the name with it
+      await o?.check?.();
+      return send(to.channelId, body(words), o);
+    },
     /** Put an emoji on a message (name: one of REACTIONS). No new setting is needed, but the bot must be allowed to add reactions where it is. */
     async react({ channelId, messageId }, name, o) {
       if (!Object.hasOwn(REACTIONS, name)) throw Object.assign(new TypeError('not an allowed reaction'), { refused: true });

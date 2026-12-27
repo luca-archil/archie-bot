@@ -1696,7 +1696,7 @@ test('what a bot does on its own is shown on its card and cancelled after a seco
   const soon = new Date(Date.now() + 3_600_000).toISOString();
   const row = (id, kind, spec, more) => ({ id, botId: 'b-notes', botName: 'notes', kind, spec, enabled: true, nextRunAt: soon, ...more });
   let list = [
-    row('s1', 'schedule', { when: 'daily 09:00', prompt: 'Say <b>hi</b>' }),
+    row('s1', 'schedule', { when: 'daily 09:00', prompt: 'Say <b>hi</b>', to: { surface: 'slack', channelId: 'C1' } }),
     row('t1', 'task', { due: soon, prompt: 'Order cake' }, { enabled: false }),
     row('t2', 'task', { due: '2026-01-01T09:00:00Z', prompt: 'LONG GONE' }, { enabled: false, nextRunAt: null }),
     row('s2', 'schedule', { when: 'every 6h', prompt: 'Look around' }, { nextRunAt: null }),
@@ -1716,6 +1716,7 @@ test('what a bot does on its own is shown on its card and cancelled after a seco
   page.$('bot-parts').querySelectorAll = (which) => all(page.$('bot-parts')).filter((el) => `.${el.className}` === which);
   await button('See what it does on its own').onclick();
   assert.match(shown(), /Repeats: daily 09:00[^]*Next: [^]*Say <b>hi<\/b>[^]*Once: [^]*Paused[^]*Order cake[^]*Watches https:\/\/example\.com\/news, every 15 minutes/);
+  assert.match(shown(), /hi<\/b>[^]*Arrives in the Slack channel where you asked for it[^]*Order cake[^]*Arrives in your direct messages/);
   assert.doesNotMatch(shown(), /Invalid Date/);
   assert.doesNotMatch(shown(), /LONG GONE/, 'a task that has run is over');
   button('Cancel this: Repeats: daily 09:00').onclick();

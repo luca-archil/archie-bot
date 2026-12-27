@@ -1362,6 +1362,7 @@ function ownWorkBox(card, b) {
       if (!t.enabled) add(li, 'p', 'job', 'Paused');
       else if (t.kind === 'schedule' && t.nextRunAt) add(li, 'p', 'job', `Next: ${at(t.nextRunAt)}`);
       if (spec.prompt) add(li, 'p', 'fact', spec.prompt);
+      add(li, 'p', 'job', spec.to ? `Arrives in the ${spec.to.surface === 'slack' ? 'Slack' : 'Discord'} channel where you asked for it` : 'Arrives in your direct messages');
       cancelButton(li, what, () => cancel(t, list, li), () => draw(list));
     }
     if (list.length) add(box, 'p', 'job', 'If it is already working on one of these, cancelling doesn’t stop that.');

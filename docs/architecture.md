@@ -157,6 +157,11 @@ and puts the exact changes on record (`asked_changes_propose`), which the databa
 message started. Nothing is saved yet: the owner gets a card with every change in full in their own direct message with archie
 (`apps/worker/src/steps/wake-cards.js`), and only their Allow on that card, within an hour, does what is on record: all of it at
 once, or nothing (`asked_changes_press`, which only the gateway may call). The card then says what was saved. A list needs no card.
+What is set in a channel arrives there: the trigger's `spec.to` is that place, taken by archie from the run and never from the second call's
+answer, and the card says so. Such a run still counts as one nobody asked for (no `reply_to`, so the daily limits hold), but it is posted in the
+channel and so works like any answer there: without notes, files, logs and profile. When the bot can't write there any more (its app replaced or
+gone, channels switched off, taken out of the channel), or it can't be sure that its owner is still in it (asked again right before every request; a Slack app without `channels:read` or `groups:read` never is), it goes to the bot's home, its owner's direct messages; what is meant for those never goes
+to a channel. A plain reminder (`spec.say`) is only its words: the worker posts them without starting Claude or a machine.
 That call also knows the owner's time zone, so what it asks back is only passed on in a direct message; in a channel archie says something fixed.
 
 The bot's settings can be changed the same way (`apps/worker/src/asked-settings.js`), but only in a direct message: in a channel every such request gets the same fixed answer, and nothing is read for it. They are: answering in Slack channels, others talking to it, joining in,

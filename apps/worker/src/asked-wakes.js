@@ -49,7 +49,9 @@ Write {"do": [...], "list": true or false, "settings": true or false, "time_zone
 - {"add": "task", "at": "2027-01-15T09:00", "prompt": "..."} for something done once, at that time where they are. For "in 20 minutes" write "in_minutes": 20 instead of "at".
 - {"add": "watch", "url": "https://...", "every_minutes": 60, "prompt": "..."} for when a public web page changes. At least 15 minutes; 60 if they don't say.
 - {"cancel": 2} for number 2 of "set".
-To change one, add the new one and cancel the old one. If they name one by a number or its place in a list, don't guess: ask which one, by what it does. When "set" is null and they want to change or cancel one, write only {"cancel": 0}.
+When they only want to be reminded of something, a schedule or a task has "say" in place of "prompt": the bare words to remind them of, in their language and with every detail they gave, such as "water the plants". They get exactly these words at that time. It is "prompt" as soon as the assistant has to look something up, write, think or do anything then.
+A new one arrives where they are writing now. Add "dm": true to it when they ask for it in private or in their direct messages. "where" says where each one in "set" arrives.
+To change one, add the new one and cancel the old one. If they don't ask for it to arrive somewhere else, add "place_of": 2 to the new one, the number of the old one, so that it goes on arriving there. To get one of a channel into their direct messages, leave "place_of" out. One can only be moved into a channel by asking for it in that channel: say so in "ask". If they name one by a number or its place in a list, don't guess: ask which one, by what it does. When "set" is null and they want to change or cancel one, write only {"cancel": 0}.
 - {"setting": "joins", "app": null, "to": "on"} for a setting. "app" is "slack" or "discord" when they say which one they mean, else null. The settings, and what "to" can be:
 ${SETTINGS_HELP}
 With "correction", the person may be telling the assistant how to do better, without saying "from now on". If what they want would hold for other messages too, it is "instructions", or "personality" when it is only about how it talks: one short rule for each thing they want, no wider than what they said, such as "Keep answers to a few sentences." for "that was way too long", always with "more", or "example" when they show how to answer. Nothing else can come of a correction: no schedule, no time zone, no other setting. If it goes against something "texts" has now, put nothing in "do" and ask whether they want that changed. If it is only about that one answer, corrects a fact, or "texts" says it already, write nothing in "do" and null for "ask". If it is clearly meant to last but not what to do differently, ask that.
@@ -76,7 +78,7 @@ export const dayAndTime = (moment, zone) => `${new Intl.DateTimeFormat('en-US', 
 
 /** In words: "every weekday at 09:00: “…”". */
 export function inWords({ kind, spec }, zone, max = SHORT) {
-  const what = spec.prompt ? `: “${short(spec.prompt, max)}”` : '';
+  const what = spec.prompt ? `${spec.say ? ', remind you' : ''}: “${short(spec.prompt, max)}”` : '';
   if (kind === 'task') return `once, on ${dayAndTime(spec.due, zone)}${what}`;
   if (kind === 'watch') return `when ${spec.url} changes, checked every ${spec.intervalMinutes} minutes${what}`;
   const [, hours] = /^every (\d+)/.exec(spec.when) ?? [];
@@ -85,6 +87,14 @@ export function inWords({ kind, spec }, zone, max = SHORT) {
   if (!type) return `${spec.when}${what}`;
   return `every ${type === 'weekdays' ? 'weekday' : type === 'weekly' ? DAYS[day.slice(0, 3)] : 'day'} at ${time.padStart(5, '0')}${what}`;
 }
+
+const SERVICES = { slack: 'Slack', discord: 'Discord' };
+/** Where a wake arrives: the channel it was asked for in (spec.to), or else the owner's direct messages. */
+const whereOf = (spec) => (spec.to ? `in a ${SERVICES[spec.to.surface] ?? spec.to.surface} channel` : 'in your direct messages');
+/** Which one, for the card: its line under the reminders shows the name, but only in the same chat app. */
+const idOf = (to) => `${SERVICES[to.surface] ?? to.surface} ${to.channelId}`;
+/** That place, from a message: the channel or the thread itself (react says which), and no single message in it. */
+const placeFrom = ({ surface, workspaceId, channelId, react, externalUserId, via, botId, gen, userId }) => ({ surface, workspaceId, channelId: react?.channelId ?? channelId, externalUserId, ...(via && { via, botId, gen, userId }) });
 
 /** What that Claude wrote, or null when it isn't what was asked of it. Nothing in it is trusted to be of the right kind. */
 export function readPlan(reply) {
@@ -114,13 +124,16 @@ const SAY = {
   bad_zone: "I don't know that time zone. Tell me the nearest big city. Nothing is set yet.",
 };
 
+/** Is it only to say the words, without the bot having to do anything? */
+const says = (d) => d.add !== 'watch' && typeof d.say === 'string' && d.prompt === undefined;
 /** The new wake that was asked for, as wakeDetails() wants it. */
 function inputOf(d, zone, now) {
-  if (d.add === 'schedule') return { when: d.when, prompt: d.prompt };
+  const prompt = says(d) ? d.say : d.prompt;
+  if (d.add === 'schedule') return { when: d.when, prompt };
   if (d.add === 'watch') return { url: d.url, intervalMinutes: d.every_minutes ?? 60, prompt: d.prompt ?? '' };
   if (d.add !== 'task') throw new TriggerError('That is nothing I can set.');
   const due = Number.isFinite(d.in_minutes) && d.in_minutes > 0 && d.in_minutes < 1e7 ? new Date(now + d.in_minutes * 60_000) : momentOf(d.at, zone);
-  return { due: due?.toISOString(), prompt: d.prompt };
+  return { due: due?.toISOString(), prompt };
 }
 /** Does it go by the clock where they are? */
 const byClock = (d) => (d.add === 'schedule' && !/^\s*every\s+\d/i.test(String(d.when))) || (d.add === 'task' && d.in_minutes === undefined);
@@ -134,10 +147,10 @@ export function createAskedWakes({ rows, provisioner, log, clock = Date.now }) {
   const setNow = (run) => rows(`SELECT id, kind, spec, enabled, next_run_at AS "nextRunAt" FROM triggers
     WHERE bot_id = $1 AND kind IN ('schedule', 'task', 'watch') AND (enabled OR kind <> 'task') ORDER BY created_at, id`, [run.bot_id]);
   const listed = (wakes, zone) => (wakes.length
-    ? `What I have set${zone ? ` (times in ${zone})` : ''}:\n${wakes.map((w) => `• ${inWords(w, zone)}${w.enabled ? '' : ' (paused)'}`).join('\n')}`
+    ? `What I have set${zone ? ` (times in ${zone})` : ''}:\n${wakes.map((w) => `• ${inWords(w, zone)}${w.spec.to ? `, ${whereOf(w.spec)}` : ''}${w.enabled ? '' : ' (paused)'}`).join('\n')}`
     : 'I have nothing set.');
 
-  async function carryOut(run, claim, fence, learn) {
+  async function carryOut(run, claim, fence, learn, stays) {
     const held = async () => { await claim.check(); await fence(); };
     const [owner] = await rows('SELECT u.time_zone AS zone, b.name AS bot, b.home_channel IS NOT NULL AS home FROM users u JOIN bots b ON b.user_id = u.id WHERE u.id = $1 AND b.id = $2', [run.user_id, run.bot_id]);
     const to = run.reply_to;
@@ -154,7 +167,7 @@ export function createAskedWakes({ rows, provisioner, log, clock = Date.now }) {
     const now = clock();
     const here = clockAt(now, owner.zone);
     const out = await provisioner.guestReply(run.user_id, run.bot_id, {
-      id: run.id, claim: claim.check, signal: claim.signal, plan: { system: SYSTEM, input: { message: run.event.text, ...(learn && { correction: true }), earlier, set: alone ? before.map((w, i) => ({ number: i + 1, what: inWords(w, owner.zone, 300) })) : null,
+      id: run.id, claim: claim.check, signal: claim.signal, plan: { system: SYSTEM, input: { message: run.event.text, ...(learn && { correction: true }), earlier, set: alone ? before.map((w, i) => ({ number: i + 1, what: inWords(w, owner.zone, 300), where: whereOf(w.spec) })) : null,
         texts: alone ? { ...textsOf(settings), name: textsOf(settings).name ?? owner.bot } : null, settings: alone ? settings.filter((s) => !(s.name in textsOf(settings))).map(({ app, name, value }) => ({ setting: name, app, now: { true: 'on', false: 'off' }[value] ?? value })) : null, here: to.surface, now: here,
         weekday: DAYS[Object.keys(DAYS)[new Date(`${here}Z`).getUTCDay()]], time_zone: owner.zone ?? null } },
     });
@@ -182,11 +195,20 @@ export function createAskedWakes({ rows, provisioner, log, clock = Date.now }) {
     const moved = zone !== owner.zone;
     if (!zone && adds.some(byClock)) return SAY.zone;
     let news;
-    try { news = adds.map((d, i) => ({ kind: d.add, at: now + i, ...wakeDetails(d.add, inputOf(d, zone, now), zone, now + i) })); } catch (err) { // + i: they keep their order
+    // It arrives where it was asked for. From a direct message only what takes the place of one in a channel, that very one being cancelled, goes on there.
+    const gone = [...new Set(plan.do.filter((d) => d.add === undefined && d.setting === undefined).map((d) => before[d.cancel - 1]))];
+    const placeOf = (n) => (Number.isInteger(n) && gone.includes(before[n - 1]) && adds.filter((d) => d.place_of === n).length === 1 ? before[n - 1]?.spec.to : null);
+    const unsure = new Set(); // asked for in a channel that it couldn't be sent to now: those go to the direct messages, and the card says why
+    const places = new Map();
+    for (const d of adds) {
+      const place = d.dm === true ? null : alone ? placeOf(d.place_of) : placeFrom(to);
+      if (place && !await stays(place)) unsure.add(d); else if (place) places.set(d, place);
+    }
+    const placed = (d) => ({ ...(says(d) && { say: true }), ...(places.has(d) && { to: places.get(d) }) });
+    try { news = adds.map((d, i) => { const w = wakeDetails(d.add, inputOf(d, zone, now), zone, now + i); return { kind: d.add, unsure: unsure.has(d), at: now + i, next: w.next, spec: { ...w.spec, ...placed(d) } }; }); } catch (err) { // + i: they keep their order
       if (!(err instanceof TriggerError)) throw err;
       return `I couldn't set that: ${err.message} Nothing has changed.`;
     }
-    const gone = [...new Set(plan.do.filter((d) => d.add === undefined && d.setting === undefined).map((d) => before[d.cancel - 1]))];
     if (gone.includes(undefined)) return [plan.ask ?? "I don't know which one you want to cancel. Nothing has changed.", listed(before, owner.zone)].join('\n');
     const said = [];
     if (moved || news.length || gone.length || switched.length) {
@@ -202,14 +224,16 @@ export function createAskedWakes({ rows, provisioner, log, clock = Date.now }) {
         // What makes these answers for everybody, once this is allowed (examples.js).
         ...(switched.some((c) => c.shares) && { examples: switched.flatMap((c) => c.shares ?? []) }),
       };
+      const arrives = ({ spec, unsure: not }) => (spec.to ? `${alone ? 'in the same channel as the one it replaces' : 'in the channel where you asked'} (${idOf(spec.to)}), where others can read it`
+        : `in your direct messages${not ? `, as I can't make sure that you are in that channel${alone || to.surface !== 'slack' ? '' : ' (my Slack app needs channels:read for that, or groups:read if it is private)'}` : ''}`);
       // Whole: what they allow is what they read.
       const says = [
         ...(moved ? [cardLine('Time zone', `${zone}, for all your bots`)] : []),
-        ...news.map((w) => cardLine('Set', `${inWords(w, zone, Infinity)}${w.kind === 'schedule' ? ` (first on ${dayAndTime(w.next, zone)})` : ''}${w.kind !== 'watch' && zone ? ` (${zone})` : ''}`)),
-        ...gone.map((w) => cardLine('Cancel', inWords(w, zone, Infinity))),
+        ...news.map((w) => cardLine('Set', `${inWords(w, zone, Infinity)}${w.kind === 'schedule' ? ` (first on ${dayAndTime(w.next, zone)})` : ''}${w.kind !== 'watch' && zone ? ` (${zone})` : ''}. It arrives ${arrives(w)}.`)),
+        ...gone.map((w) => cardLine('Cancel', `${inWords(w, zone, Infinity)}${w.spec.to ? `, ${whereOf(w.spec)} (${idOf(w.spec.to)})` : ''}`)),
         ...settingLines(switched, settings, owner.bot),
       ].join('\n');
-      if (!askedCard({ id: run.id, bot: owner.bot, says })) return SAY.long;
+      if (!askedCard({ id: run.id, bot: owner.bot, says, places: [...news, ...gone].map((w) => w.spec.to) })) return SAY.long;
       await held();
       const [{ came }] = await rows('SELECT asked_changes_propose($1, $2, $3, $4, $5) AS came', [run.id, claim.id, JSON.stringify(changes), says, WAIT_MS]);
       if (!['asked', 'no_dm', 'many'].includes(came)) throw new Error('changes refused');
@@ -224,9 +248,9 @@ export function createAskedWakes({ rows, provisioner, log, clock = Date.now }) {
 
   return {
     /** What to tell the owner. claim: as for the run, which has to be one their own message started. fence: throws once the app it came through is no longer the bot's.
-     * learn: the bot only took the message for a correction (takeWakes). Then '' when there is no rule in it. */
-    async handle(run, claim, fence = async () => {}, { learn = false } = {}) {
-      try { return await carryOut(run, claim, fence, learn); } catch (err) {
+     * learn: the bot only took the message for a correction (takeWakes). Then '' when there is no rule in it. stays: whether something could be sent to a place now (worker.js staysThere). */
+    async handle(run, claim, fence = async () => {}, { learn = false, stays = async () => true } = {}) {
+      try { return await carryOut(run, claim, fence, learn, stays); } catch (err) {
         await claim.check(); // no longer ours: nothing is said for it
         log('wakes not changed', { run: run.id, ...dbError(err) });
         return (learn ? NO_RULE : SAY).failed;
