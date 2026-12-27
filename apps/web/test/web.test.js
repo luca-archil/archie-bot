@@ -2153,7 +2153,8 @@ test('a sign-in ends with the list, stays over, and can be ended everywhere', as
 });
 
 test('adding another chat account takes a sign-in of the last two hours', async (t) => {
-  const w = await owned(t);
+  let meanwhile = null; // what happens while the transaction that adds it waits for the list
+  const w = await owned(t, { allowed: async (_who, on) => { if (meanwhile && on !== db) await meanwhile(on); return true; } });
   await w.link(w.u.UOWN);
   const { session } = await w.enter('slack', `code.T1.${w.u.UOWN}`);
   const age = (hours) => db.query("UPDATE web_sessions SET created_at = created_at - $2 * interval '1 hour' WHERE opened_by = $1", [`slack:${w.u.UOWN}`, hours]);
@@ -2171,6 +2172,9 @@ test('adding another chat account takes a sign-in of the last two hours', async 
   await age(3); // the question was left open
   assert.deepEqual([await add(), await linked()], [{ error: 'sign_in_again' }, 0]);
   await age(-3);
+  meanwhile = (on) => on.query("UPDATE web_sessions SET created_at = created_at - interval '3 hours' WHERE opened_by = $1", [`slack:${w.u.UOWN}`]);
+  assert.deepEqual([await add(), await linked()], [{ error: 'sign_in_again' }, 0], 'two hours passed in that wait');
+  meanwhile = null;
   assert.deepEqual([await add(), await linked()], [{ ok: true }, 1]);
 });
 

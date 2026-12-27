@@ -102,7 +102,7 @@ export function createWeb({ db, origin, oauth, onboarding, connections = null, d
   const live = async (id, tx = null) => {
     const session = await findSession(tx ?? db, id, { hold: !!tx });
     if (!session) return null;
-    if ((!session.by || await allowed(session.by, tx ?? db)) && await isInvited(tx ?? db, session.user, allowed)) return session;
+    if ((!session.by || await allowed(session.by, tx ?? db)) && await isInvited(tx ?? db, session.user, allowed)) return tx ? findSession(tx, id) : session; // in a transaction the list may have made this wait: as it is now
     if (!tx) await closeSession(db, id); // for good, also if they are let in again. In a transaction the next look does it
     return null;
   };
@@ -423,7 +423,7 @@ export function createWeb({ db, origin, oauth, onboarding, connections = null, d
         if (moves !== (add && move === true)) throw new Refused('offer_over');
         const moved = moves && await moveAccount(tx, id, account, { go: true, name: called });
         if (moves && moved !== 'done') throw new Refused(moved === 'sign_in_again' ? moved : 'separate_account');
-        if (add && !(await still(id, tx)).fresh) throw new Refused('sign_in_again'); // the locks above may have taken a while
+        if (add && !(await still(id, tx)).fresh) throw new Refused('sign_in_again');
         // On the list in the database a person is let in with all their accounts. The one in the settings knows single accounts.
         if (add && !people && !await allowed(account, tx)) throw new Refused('not_invited');
         if (!await (add && !moves ? addAccount(tx, id, account.id, called) : dropOffer(tx, account.id))) throw new Refused('offer_over');

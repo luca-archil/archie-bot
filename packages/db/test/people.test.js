@@ -354,6 +354,45 @@ test('the owner\'s yes is for the chat accounts that were shown: one linked or d
     assert.equal(await shown(last), 2);
     await db.query("DELETE FROM identities WHERE external_user_id = '777'");
     assert.deepEqual([await shown(last), await yes(last), await may('slack:UANN')], [undefined, 'over', true]);
+    await db.query("INSERT INTO identities (user_id, surface, workspace_id, external_user_id) VALUES ($1, 'discord', '', '777')", [owner]);
+    assert.deepEqual([await shown(last), await yes(last), await may('slack:UANN')], [undefined, 'over', true], 'linked again, the old sign-in stays over');
+  } finally { await db.close(); }
+});
+
+test('a sign-out comes before the yes its session vouched for, or after all of it', { skip: !process.env.TEST_DATABASE_URL && 'needs two connections (TEST_DATABASE_URL)' }, async () => {
+  const { db, may, propose } = await setup();
+  try {
+    const { rows: [{ id: owner }] } = await db.query("INSERT INTO users DEFAULT VALUES RETURNING id");
+    await db.query("INSERT INTO identities (user_id, surface, workspace_id, external_user_id, created_at) VALUES ($1, 'slack', 'T1', 'UOWNER', now() - interval '1 minute')", [owner]);
+    const ready = async () => {
+      const { proposal } = await propose('remove', 'slack:UANN');
+      const session = await signedIn(db, owner);
+      await db.query('SELECT * FROM people_start($1, $2)', [proposal, STATE]);
+      await db.query("SELECT status FROM people_signed($1, 'slack', 'T1', 'UOWNER', $2)", [STATE, PROOF]);
+      await db.query('SELECT people_vouched($1, $2, $3)', [proposal, PROOF, session]);
+      return { session, yes: async (on) => (await on.query('SELECT people_confirm($1, $2) AS s', [proposal, PROOF])).rows[0].s };
+    };
+    const wait = () => new Promise((r) => { setTimeout(r, 300); });
+    // The sign-out is first: the yes waits for it, and is over.
+    let { session, yes } = await ready();
+    let other;
+    await db.transaction(async (tx) => {
+      await tx.query('DELETE FROM web_sessions WHERE id_hash = $1', [session]);
+      other = db.transaction(yes);
+      await wait();
+    });
+    assert.deepEqual([await other, await may('slack:UANN')], ['over', true]);
+    // The yes is first: the sign-out waits until it is written.
+    ({ session, yes } = await ready());
+    const order = [];
+    await db.transaction(async (tx) => {
+      assert.equal(await yes(tx), 'done');
+      other = db.transaction((o) => o.query('DELETE FROM web_sessions WHERE id_hash = $1', [session])).then(() => { order.push('signed out'); });
+      await wait();
+      order.push('written');
+    });
+    await other;
+    assert.deepEqual([order, await may('slack:UANN')], [['written', 'signed out'], false]);
   } finally { await db.close(); }
 });
 
@@ -505,7 +544,7 @@ test('a removal waits for what was let in before it, and the next question is an
   const { db, may, propose, confirm } = await setup();
   try {
     const { proposal } = await propose('remove', 'slack:UANN');
-    await db.query('UPDATE people_proposals SET proof_hash = $1', [PROOF]);
+    await db.query("UPDATE people_proposals SET proof_hash = $1, about = people_same(person), signed_as = 'slack:UOWNER', signed_workspace = 'T1'", [PROOF]);
     const order = [];
     let removal;
     await db.transaction(async (tx) => {

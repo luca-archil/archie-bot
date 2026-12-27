@@ -4,7 +4,8 @@ ALTER TABLE identities ADD COLUMN name text;
 ALTER TABLE people_changes ADD COLUMN user_id uuid;
 -- What the owner's yes is for: the chat accounts the person had when the owner signed in, with which account they did, and the session of archie's
 -- page that vouched, if one did.
-ALTER TABLE people_proposals ADD COLUMN about text[], ADD COLUMN signed_as text, ADD COLUMN signed_workspace text, ADD COLUMN session_hash text;
+ALTER TABLE people_proposals ADD COLUMN about text[], ADD COLUMN signed_as text, ADD COLUMN signed_workspace text, ADD COLUMN signed_link uuid,
+  ADD COLUMN session_hash text;
 -- The owner signed in without a link: over when that is switched off.
 ALTER TABLE web_sessions ADD COLUMN without_link boolean NOT NULL DEFAULT false;
 
@@ -109,17 +110,20 @@ END
 $f$;
 
 -- Whose session this is, if it is good for what can't be taken back: its account may use archie now, and signed in within two hours (FRESH_MS in
--- apps/web/src/access.js). Without a policy the list is in the settings, and web asks there.
-CREATE FUNCTION web_session_sure(p_hash text) RETURNS uuid LANGUAGE sql SECURITY DEFINER AS $f$
-  SELECT s.user_id FROM web_sessions s WHERE s.id_hash = p_hash AND s.opened_by IS NOT NULL AND s.created_at > clock_timestamp() - interval '2 hours'
-    AND web_session_lives(p_hash) AND (NOT EXISTS (SELECT 1 FROM people_policy) OR people_may(s.opened_by, false))
+-- apps/web/src/access.js). Without a policy the list is in the settings, and web asks there. A sign-out comes before this, or after the caller's transaction.
+CREATE FUNCTION web_session_sure(p_hash text) RETURNS uuid LANGUAGE plpgsql SECURITY DEFINER AS $f$
+BEGIN
+  PERFORM 1 FROM web_sessions WHERE id_hash = p_hash FOR SHARE;
+  RETURN (SELECT s.user_id FROM web_sessions s WHERE s.id_hash = p_hash AND s.opened_by IS NOT NULL AND s.created_at > clock_timestamp() - interval '2 hours'
+    AND web_session_lives(p_hash) AND (NOT EXISTS (SELECT 1 FROM people_policy) OR people_may(s.opened_by, false)));
+END
 $f$;
 
--- A proposal the owner has signed in for and that still is what it was then: the same chat accounts, the owner's own account that signed in, and the
--- session if one vouched.
+-- A proposal the owner has signed in for and that still is what it was then: the same chat accounts, the owner's own account that signed in (not one
+-- that was disconnected and linked again: signed_link is that link), and the session if one vouched.
 CREATE FUNCTION people_answered(p_proposal uuid, p_proof text) RETURNS SETOF people_proposals LANGUAGE sql SECURITY DEFINER AS $f$
   SELECT a.* FROM people_open(p_proposal) a WHERE a.proof_hash = p_proof AND (a.person IS NULL OR a.about = people_same(a.person))
-    AND (EXISTS (SELECT 1 FROM people_policy WHERE (owner, owner_workspace) = (a.signed_as, a.signed_workspace)) OR people_owners(a.signed_as, a.signed_workspace))
+    AND (EXISTS (SELECT 1 FROM people_policy WHERE (owner, owner_workspace) = (a.signed_as, a.signed_workspace)) OR (EXISTS (SELECT 1 FROM identities i WHERE i.id = a.signed_link) AND people_owners(a.signed_as, a.signed_workspace)))
     AND (a.session_hash IS NULL OR web_session_sure(a.session_hash) IS NOT NULL)
 $f$;
 
@@ -137,7 +141,8 @@ BEGIN
       OR (NOT held AND p_workspace IS NOT NULL AND people_owners(p_surface || ':' || p_actor, p_workspace))) THEN
     RETURN QUERY SELECT 'not_owner', NULL::uuid; RETURN;
   END IF;
-  UPDATE people_proposals SET proof_hash = p_proof, session_hash = NULL, about = people_same(person), signed_as = p_surface || ':' || p_actor, signed_workspace = p_workspace WHERE id = asked;
+  UPDATE people_proposals SET proof_hash = p_proof, session_hash = NULL, about = people_same(person), signed_as = p_surface || ':' || p_actor, signed_workspace = p_workspace,
+    signed_link = (SELECT i.id FROM identities i WHERE (i.surface, i.workspace_id, i.external_user_id) = (p_surface, p_workspace, p_actor)) WHERE id = asked;
   RETURN QUERY SELECT 'signed', asked;
 END
 $f$;
