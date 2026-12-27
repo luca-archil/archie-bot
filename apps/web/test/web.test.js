@@ -11,13 +11,13 @@ import { once } from 'node:events';
 import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { WebSocket } from 'ws';
 import { botNamesLock, connect, isDefaultPicture, migrateUp, startPeople } from '@archie/db';
 import { createPgStore, createProvisioner, MachineLimitError } from '@archie/provision';
 import { claudeKeyFrom, createConnectLink, createOAuth, createOnboarding, createOwnerSignIn, createPeopleChange, createWeb, openVault, TEMPLATES } from '../src/index.js';
 import { Refused } from '../src/onboarding.js';
-import { drawnAvatar } from '../src/drawn.js';
+import { drawnAvatar, drawnSums } from '../src/drawn.js';
 import { avatars, backgrounds } from '../public/figures.js';
 import { VaultWriteUncertain } from '../src/vault.js';
 import { accountPlace, addAccount, closeKept, closeSession, dropOffer, findSession, offerAccount, offeredAccount, openSession, redeemLink } from '../src/access.js';
@@ -1656,8 +1656,18 @@ test('bots: which drawing one has is found from its picture, for those from befo
   const before = await bots();
   assert.deepEqual(before.map(([, drawing]) => drawing), [undefined, undefined, undefined]);
   const o = createOnboarding({ db, provisioner: w.provisioner, vault: w.vault, log: () => {} });
+  const { rows: [{ avatar_png: good }] } = await db.query("SELECT avatar_png FROM bots WHERE name = 'a'");
+  await db.query("UPDATE bots SET avatar_png = 'not a picture' WHERE name = 'a'");
+  await o.nameDrawings();
+  assert.deepEqual((await bots()).map(([, drawing]) => drawing), [undefined, { figure: 'toast', background: 'pink' }, undefined], 'one that can’t be read doesn’t stop the others');
+  await db.query("UPDATE bots SET avatar_png = $1 WHERE name = 'a'", [good]);
   await o.nameDrawings();
   assert.deepEqual(await bots(), [[before[0][0], { figure: 'page', background: 'lilac' }], [before[1][0], { figure: 'toast', background: 'pink' }], before[2]], 'the same pictures, now known');
+});
+
+test('the list of archie’s own pictures is of the pictures it makes', () => {
+  const made = Object.keys(avatars).flatMap((figure) => Object.keys(backgrounds).map((background) => ({ figure, background, sum: createHash('sha256').update(drawnAvatar(figure, background)).digest('hex') })));
+  assert.deepEqual(drawnSums, made);
 });
 
 test('bots: each comes with a drawing of its own; older ones without a picture get one, and a chosen one is never replaced', async (t) => {

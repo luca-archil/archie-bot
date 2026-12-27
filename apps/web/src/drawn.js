@@ -9,15 +9,12 @@ export const defaultDrawing = (place) => {
   return { figure: figures[place % figures.length], background: colours[place % colours.length] };
 };
 
-/** Which drawing a kept picture is, for those from before that was written down. @returns {{figure: string, background: string}|null} null: not one of ours */
-export function drawingOf(picture) {
-  const { width, height, data } = PNG.sync.read(picture);
-  if (width !== 512 || height !== 512) return null;
-  const corner = `#${data.subarray(0, 3).toString('hex')}`; // nothing is drawn in the corner
-  const background = Object.keys(backgrounds).find((name) => backgrounds[name][1] === corner);
-  const figure = background && Object.keys(avatars).find((name) => PNG.sync.read(drawnAvatar(name, background)).data.equals(data));
-  return figure ? { figure, background } : null;
-}
+/**
+ * The SHA-256 of every picture drawnAvatar makes, by drawing and colour. With these the database itself finds which drawing a kept
+ * picture is, and no picture is opened for it. A test holds them to the drawings.
+ */
+export const drawnSums = Object.entries(JSON.parse(readFileSync(new URL('./avatars/sums.json', import.meta.url))))
+  .flatMap(([figure, sums]) => Object.entries(sums).map(([background, sum]) => ({ figure, background, sum })));
 
 /** @returns {Buffer|null}  a 512x512 PNG, or null if there is no such drawing or colour */
 export function drawnAvatar(figure, background) {

@@ -11,7 +11,7 @@ import { VaultWriteUncertain } from './vault.js';
 import { randomBytes } from 'node:crypto';
 import { personaProblem, personaValue, renderAgents, PERSONA_FIELDS } from '@archie/core';
 import { processAvatar, ImageRefused } from './avatar.js';
-import { defaultDrawing, drawingOf, drawnAvatar } from './drawn.js';
+import { defaultDrawing, drawnAvatar, drawnSums } from './drawn.js';
 
 const UUID = /^[\da-f]{8}(-[\da-f]{4}){3}-[\da-f]{12}$/;
 
@@ -522,15 +522,12 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, relay
       }
     },
 
-    /** Write down which drawing a bot has, for those that got theirs before that was kept: their picture shows it. One that isn't ours stays as it is. */
+    /** Write down which drawing a bot has, for those that got theirs before that was kept. A picture that isn't exactly one of ours stays as it is. */
     async nameDrawings() {
-      const { rows } = await db.query('SELECT avatar_id FROM bots WHERE avatar_id IS NOT NULL AND avatar_background IS NULL AND deleted_at IS NULL');
-      for (const { avatar_id: id } of rows) {
-        const { rows: [bot] } = await db.query('SELECT avatar_png FROM bots WHERE avatar_id = $1', [id]);
-        const drawing = bot && drawingOf(bot.avatar_png);
-        // By the picture's own id: one changed meanwhile is left alone.
-        if (drawing) await db.query('UPDATE bots SET avatar_figure = $2, avatar_background = $3 WHERE avatar_id = $1', [id, drawing.figure, drawing.background]);
-      }
+      await db.query(`UPDATE bots SET avatar_figure = d.figure, avatar_background = d.background
+        FROM unnest($1::text[], $2::text[], $3::text[]) AS d(sum, figure, background)
+        WHERE bots.avatar_id IS NOT NULL AND bots.avatar_background IS NULL AND bots.deleted_at IS NULL AND encode(sha256(bots.avatar_png), 'hex') = d.sum`,
+      ['sum', 'figure', 'background'].map((key) => drawnSums.map((d) => d[key])));
     },
 
     /**
