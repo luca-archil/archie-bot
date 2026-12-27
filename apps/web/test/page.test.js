@@ -980,6 +980,9 @@ test('the chat accounts can be reached before there is a machine or a bot', asyn
   assert.match(textOf(page.$('chat-accounts')), /Sam[^]*Add Discord/);
   page.$('accounts-back').onclick();
   assert.equal(page.$('step-machine').hidden, false);
+  await page.$('logout').onclick();
+  await settle();
+  assert.deepEqual([page.$('welcome').hidden, page.$('to-chats').hidden], [false, true]);
 });
 
 test('under Connections are the person\'s chat accounts: added by signing in, disconnected after a second press', async () => {

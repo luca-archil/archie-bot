@@ -421,7 +421,7 @@ function greet(text, title) {
   $('welcome-text').textContent = text;
   $('crew').classList.toggle('one', !!title);
   draw('crew', title ? figures.oops : figures.bots.map((b) => b.figure).join(''));
-  for (const id of ['welcome-more', 'people-list', 'logout', 'logout-all', 'to-delete', 'nav', 'rail-open', 'progress', 'sign-in', 'connect', 'connect-note', 'retry']) show(id, false);
+  for (const id of ['welcome-more', 'people-list', 'logout', 'logout-all', 'to-chats', 'to-delete', 'nav', 'rail-open', 'progress', 'sign-in', 'connect', 'connect-note', 'retry']) show(id, false);
   go('welcome', 'coral');
 }
 /** The welcome screen for someone who isn't signed in, with the owner's way in without a link where that is switched on. */

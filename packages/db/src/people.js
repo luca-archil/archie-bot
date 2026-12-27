@@ -221,7 +221,8 @@ const showing = (from) => `SELECT a.action, a.person, a.tools, p.held, p.owner, 
 export const accountsSql = () => `-- What the service calls this account, from its last sign-in, so that people see a name and not an ID. NULL: not signed in since this was kept.
 ALTER TABLE identities ADD COLUMN name text;
 -- Whose sessions a removal ended. Kept here, because a session that is in use at that moment can't be deleted by it.
-ALTER TABLE people_changes ADD COLUMN user_id uuid;
+-- Its time is when it is written, not when its transaction began: a sign-in may have come in between, while it waited for the lock.
+ALTER TABLE people_changes ADD COLUMN user_id uuid, ALTER COLUMN at SET DEFAULT clock_timestamp();
 -- What the owner's yes is for: the chat accounts the person had when the owner signed in, with which account they did, and the session of archie's
 -- page that vouched, if one did.
 ALTER TABLE people_proposals ADD COLUMN about text[], ADD COLUMN signed_as text, ADD COLUMN signed_workspace text, ADD COLUMN signed_link uuid,
@@ -440,7 +441,7 @@ DROP FUNCTION people_same(text);
 DROP FUNCTION people_owners(text, text);
 ALTER TABLE people_proposals DROP COLUMN about, DROP COLUMN signed_as, DROP COLUMN signed_workspace, DROP COLUMN signed_link, DROP COLUMN session_hash;
 ALTER TABLE web_sessions DROP COLUMN without_link;
-ALTER TABLE people_changes DROP COLUMN user_id;
+ALTER TABLE people_changes DROP COLUMN user_id, ALTER COLUMN at SET DEFAULT now();
 ALTER TABLE identities DROP COLUMN name;
 `;
 

@@ -2174,6 +2174,9 @@ test('adding another chat account takes a sign-in of the last two hours', async 
   await age(-3);
   meanwhile = (on) => on.query("UPDATE web_sessions SET created_at = created_at - interval '3 hours' WHERE opened_by = $1", [`slack:${w.u.UOWN}`]);
   assert.deepEqual([await add(), await linked()], [{ error: 'sign_in_again' }, 0], 'two hours passed in that wait');
+  // Or the person was taken off the list and let in again: the list says yes, but this sign-in is over.
+  meanwhile = (on) => on.query("INSERT INTO people_changes (revision, action, person, by_owner, user_id) SELECT 9000, 'remove', $1, $1, user_id FROM identities WHERE external_user_id = $2 ON CONFLICT DO NOTHING", [`slack:${w.u.UOWN}`, w.u.UOWN]);
+  assert.deepEqual([await add(), await linked()], [{ error: 'signed_out' }, 0]);
   meanwhile = null;
   assert.deepEqual([await add(), await linked()], [{ ok: true }, 1]);
 });
