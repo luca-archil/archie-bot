@@ -69,3 +69,13 @@ test('slack: an own app does it only while its owner has channels on, and not on
   const late = start({ channels: async () => true, fence: async () => { if (late.fake.calls.length >= 4) throw new Error('fenced'); } });
   await assert.rejects(late.slack.channels(dm), /fenced/);
 });
+
+test('slack: whether somebody is still in a channel; an app that may not see that can\'t tell', async () => {
+  const { fake, slack } = start();
+  const there = (channelId) => slack.ownerThere({ channelId, externalUserId: 'U7' });
+  assert.deepEqual([await there('C1'), await there('G5'), await there('C3')], [true, true, false]);
+  fake.members.G5 = ['UBOT'];
+  assert.equal(await there('G5'), false);
+  fake.scopes = [];
+  assert.equal(await there('G5'), true);
+});

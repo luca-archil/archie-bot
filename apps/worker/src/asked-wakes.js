@@ -193,8 +193,9 @@ export function createAskedWakes({ rows, provisioner, log, clock = Date.now }) {
     const moved = zone !== owner.zone;
     if (!zone && adds.some(byClock)) return SAY.zone;
     let news;
-    // It arrives where it was asked for. From a direct message only one that is in a channel already can go on there.
-    const placed = (d) => { const place = alone ? before[d.place_of - 1]?.spec.to : d.dm === true ? null : placeFrom(to); return { ...(says(d) && { say: true }), ...(place && { to: place }) }; };
+    // It arrives where it was asked for. From a direct message only what takes the place of one in a channel, that very one being cancelled, goes on there.
+    const placeOf = (n) => (plan.do.some((d) => d.cancel === n) && adds.filter((d) => d.place_of === n).length === 1 ? before[n - 1]?.spec.to : null);
+    const placed = (d) => { const place = d.dm === true ? null : alone ? placeOf(d.place_of) : placeFrom(to); return { ...(says(d) && { say: true }), ...(place && { to: place }) }; };
     try { news = adds.map((d, i) => { const w = wakeDetails(d.add, inputOf(d, zone, now), zone, now + i); return { kind: d.add, at: now + i, next: w.next, spec: { ...w.spec, ...placed(d) } }; }); } catch (err) { // + i: they keep their order
       if (!(err instanceof TriggerError)) throw err;
       return `I couldn't set that: ${err.message} Nothing has changed.`;
@@ -218,8 +219,8 @@ export function createAskedWakes({ rows, provisioner, log, clock = Date.now }) {
       // Whole: what they allow is what they read.
       const says = [
         ...(moved ? [cardLine('Time zone', `${zone}, for all your bots`)] : []),
-        ...news.map((w) => cardLine('Set', `${inWords(w, zone, Infinity)}${w.kind === 'schedule' ? ` (first on ${dayAndTime(w.next, zone)})` : ''}${w.kind !== 'watch' && zone ? ` (${zone})` : ''}. It arrives ${w.spec.to ? alone ? `${whereOf(w.spec)}, as before, where others can read it` : 'in the channel where you asked, where others can read it' : 'in your direct messages'}.`)),
-        ...gone.map((w) => cardLine('Cancel', inWords(w, zone, Infinity))),
+        ...news.map((w) => cardLine('Set', `${inWords(w, zone, Infinity)}${w.kind === 'schedule' ? ` (first on ${dayAndTime(w.next, zone)})` : ''}${w.kind !== 'watch' && zone ? ` (${zone})` : ''}. It arrives ${w.spec.to ? alone ? 'in the same channel as the one it replaces, where others can read it' : 'in the channel where you asked, where others can read it' : 'in your direct messages'}.`)),
+        ...gone.map((w) => cardLine('Cancel', `${inWords(w, zone, Infinity)}${w.spec.to ? `, ${whereOf(w.spec)}` : ''}`)),
         ...settingLines(switched, settings, owner.bot),
       ].join('\n');
       if (!askedCard({ id: run.id, bot: owner.bot, says })) return SAY.long;

@@ -428,6 +428,11 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
     const shown = [...mine.found.values()].filter((c) => theirs.found.has(c.id) && (!here || c.id === channelId || (open && c.is_private === false)));
     return { channels: shown.map((c) => ({ id: c.id, name: nameOf(c.name), private: c.is_private !== false })), more: mine.more || theirs.more, lacks: [...new Set([...mine.lacks, ...theirs.lacks])] };
   }
+  /** Is that person still in that channel? false: Slack says no. true as well when this app lacks the scopes to see it, or there are too many to list. */
+  async function ownerThere({ channelId, externalUserId }, o) {
+    const { found, lacks, more } = await channelsOf(externalUserId, o);
+    return found.has(channelId) || lacks.length > 0 || more;
+  }
   async function stillReads(to, ids, o) {
     const { channels: all, lacks } = await channels(to, o);
     if (ids.every((id) => all.some((c) => c.id === id))) return;
@@ -747,6 +752,7 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
     },
     /** May it write in channels at all? An own app's owner can switch that off. */
     ...(own?.channels && { inChannels: own.channels }),
+    ownerThere,
     async post({ channelId, as }, text, o) {
       const { ts } = await send(channelId, null, text, o, null, as);
       return { channelId, messageId: ts };

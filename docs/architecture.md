@@ -160,7 +160,7 @@ once, or nothing (`asked_changes_press`, which only the gateway may call). The c
 What is set in a channel arrives there: the trigger's `spec.to` is that place, taken by archie from the run and never from the second call's
 answer, and the card says so. Such a run still counts as one nobody asked for (no `reply_to`, so the daily limits hold), but it is posted in the
 channel and so works like any answer there: without notes, files, logs and profile. When the bot can't write there any more (its app replaced or
-gone, channels switched off, taken out of the channel) it goes to the bot's home, its owner's direct messages; what is meant for those never goes
+gone, channels switched off, taken out of the channel), or its owner isn't in it any more, it goes to the bot's home, its owner's direct messages; what is meant for those never goes
 to a channel. A plain reminder (`spec.say`) is only its words: the worker posts them without starting Claude or a machine.
 That call also knows the owner's time zone, so what it asks back is only passed on in a direct message; in a channel archie says something fixed.
 

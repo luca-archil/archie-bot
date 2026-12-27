@@ -88,3 +88,13 @@ test('discord: a channel is read only if both can, with Message Content on, and 
   delete fake.guilds.get('400').members[1];
   await assert.rejects(d.stillReads(dm, ['300']), { refused: true });
 });
+
+test('discord: whether somebody is still in a channel, or in a thread of one', async () => {
+  const { fake, d } = start();
+  fake.channels.set('351', { id: '351', guild_id: '400', type: 11, parent_id: '300' });
+  fake.channels.set('352', { id: '352', guild_id: '400', type: 12, parent_id: '300', people: ['1'] });
+  fake.channels.set('353', { id: '353', guild_id: '400', type: 11, parent_id: '302' });
+  const there = (channelId, externalUserId = '1') => d.ownerThere({ channelId, externalUserId });
+  assert.deepEqual([await there('300'), await there('351'), await there('352')], [true, true, true]);
+  assert.deepEqual([await there('352', '2'), await there('302'), await there('353'), await there('999'), await there('300', '7')], [false, false, false, false, false]);
+});

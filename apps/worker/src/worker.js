@@ -190,8 +190,15 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
   async function whereTo(run) {
     const there = run.reply_to ? null : run.wake?.to;
     if (!there || (!run.wake.say && provisioner.closesNotes !== true)) return run.to;
-    const surface = await surfaceOf(there);
-    return surface && await surface.inChannels?.() !== false ? there : run.to;
+    return await staysThere(there) ? there : run.to;
+  }
+  /** May it still go to that channel: the bot's app is there, answers in channels, and whoever asked is still in it. What can't be asked is a no: it goes to them alone.
+   * Only a Slack app without the scopes to see who is where can't tell, and then the channel they chose counts (ownerThere). */
+  async function staysThere(there) {
+    try {
+      const surface = await surfaceOf(there);
+      return !!surface && await surface.inChannels?.() !== false && await surface.ownerThere?.(there) !== false;
+    } catch (err) { log('channel not checked', dbError(err)); return false; }
   }
   const post = async (to, text, claim) => (await surfaceOf(to))[to.threadId ? 'reply' : to.channelId ? 'post' : 'dm'](to, text, claim);
 
@@ -341,6 +348,17 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       // The claim is looked at before everything that is sent: waiting for Slack can take longer than it lasts.
       // Without a clear answer the part may be there already, so it isn't sent again, and the rest is still worth posting.
       const put = async (part, how = o) => {
+        if (wokenThere) {
+          const notThere = () => Object.assign(new Error('not in that channel any more'), { refused: true });
+          if (!await staysThere(run.to)) throw notThere();
+          const { last } = how;
+          // Before every request too, a second try as well.
+          how = { ...how, last: async (x) => {
+            await last?.(x);
+            if (!await hears(run)) throw new NotInvited();
+            if (await surface.inChannels?.() === false) throw notThere();
+          } };
+        }
         await claim.check();
         await post(to, part, how).catch((err) => {
           if (over(err) || err.refused) throw err;

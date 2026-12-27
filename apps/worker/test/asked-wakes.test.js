@@ -335,7 +335,18 @@ test('it arrives where it was asked for: the card says so, and what is saved is 
   const { answer } = await triggerCommand('schedule').run({ user: { id: w.userId }, args: 'list', bots: [], db });
   assert.deepEqual(answer.split('\n').map((l) => l.split(' · ').slice(1, 3).join(' ')).filter((l) => l.includes('channel')), ['daily 09:00 in a channel']);
   const nine = await number('daily 09:00');
-  assert.match(await w.allow('make that 8', { ...none, do: [{ ...stretch, when: 'daily 08:00', place_of: nine }, { cancel: nine }] }), /It arrives in a Slack channel, as before, where others can read it\.\nCancel: every day at 09:00/);
+  // Something new from a direct message never goes to a channel, whatever that Claude writes: only the one that replaces it does.
+  for (const doing of [[{ ...stretch, when: 'daily 12:00', place_of: nine }], [{ ...stretch, when: 'daily 12:00', place_of: nine, dm: true }, { cancel: nine }],
+    [{ ...stretch, when: 'daily 12:00', place_of: nine }, { ...stretch, when: 'daily 13:00', place_of: nine }, { cancel: nine }]]) {
+    const cards = w.cards.length;
+    await w.say('and this', { ...none, do: doing });
+    await w.tick();
+    assert.equal(w.cards.length, cards + 1);
+    assert.match(w.cards.at(-1).text, /It arrives in your direct messages/);
+    assert.doesNotMatch(w.cards.at(-1).text, /in the same channel/);
+    await w.press(false);
+  }
+  assert.match(await w.allow('make that 8', { ...none, do: [{ ...stretch, when: 'daily 08:00', place_of: nine }, { cancel: nine }] }), /It arrives in the same channel as the one it replaces, where others can read it\.\nCancel: every day at 09:00, remind you: “stretch”, in a Slack channel\n/);
   assert.deepEqual((await at('daily 08:00')).to, place);
   assert.match(await w.allow('send me that one here', { ...none, do: [{ ...stretch, when: 'daily 07:00' }, { cancel: await number('daily 08:00') }] }), /It arrives in your direct messages\.\nCancel: every day at 08:00/);
   assert.deepEqual([(await at('daily 07:00')).to, await at('daily 08:00')], [undefined, undefined]);

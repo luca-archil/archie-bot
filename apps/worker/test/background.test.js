@@ -31,7 +31,7 @@ async function start(t, { leaseMs = 2000, steps = [], allowed = () => true, resu
   // and while that fetch is out it picks nothing else: on CI, the resumed one-shot then waited past `until`.
   await db.query('UPDATE triggers SET enabled = false WHERE enabled');
   const posted = [];
-  const put = (how) => async (to, text, o) => { await sending?.(text, to); posted.push({ how, to: to.channelId ?? to.externalUserId, text, ...(o?.mention && { mention: o.mention }) }); return { channelId: to.channelId, messageId: String(posted.length) }; };
+  const put = (how) => async (to, text, o) => { await o?.last?.(); await sending?.(text, to); posted.push({ how, to: to.channelId ?? to.externalUserId, text, ...(o?.mention && { mention: o.mention }) }); return { channelId: to.channelId, messageId: String(posted.length) }; };
   const discord = { name: 'discord', parts: (x) => x.match(/[\s\S]{1,20}/g) ?? [''], reply: put('reply'), post: put('post'), dm: put('dm'), edit: put('edit') };
   const ran = [];
   const did = []; // making and deleting bots
@@ -176,9 +176,14 @@ test('a channel the bot can\'t post in any more: its owner gets it in private an
     ['taken out of it', { sending: refusing('c9') }, {}],
     ['its app is gone', {}, { via: 'discord:1', botId: randomUUID(), userId: randomUUID(), gen: 1 }],
     ['switched off there', { off: true }, {}],
+    ['switched off while it worked', { offLater: true }, {}],
+    ['its owner is not in it any more', { left: async () => false }, {}],
+    ['nobody can say whether its owner is', { left: async () => { throw new Error('no answer'); } }, {}],
   ]) {
     const w = await start(t, o);
     if (o.off) w.surface.inChannels = async () => false;
+    if (o.offLater) w.surface.inChannels = async () => !w.ran.length;
+    if (o.left) w.surface.ownerThere = o.left;
     const id = await woken(w, { to: { surface: 'discord', workspaceId: '', channelId: 'c9', externalUserId: w.who, ...to } }, 'tea');
     await w.worker.start();
     await w.over(id);
@@ -188,6 +193,16 @@ test('a channel the bot can\'t post in any more: its owner gets it in private an
     assert.ok((await placesOf(w)).every((k) => !k.place.includes('c9')), name);
     await w.worker.stop({ graceMs: 500 });
   }
+  // Switched off right before the request itself, after every other look: the adapter asks once more.
+  const late = await start(t);
+  let looks = 0;
+  late.surface.inChannels = async () => (looks += 1) < 3;
+  const last = await woken(late, { say: true, to: { surface: 'discord', workspaceId: '', channelId: 'c9', externalUserId: late.who } }, 'tea');
+  await late.worker.start();
+  await late.over(last);
+  assert.equal(looks, 3);
+  assert.ok(late.posted.length && late.posted.every((p) => p.how === 'dm'));
+  await late.worker.stop({ graceMs: 500 });
   // It may be there already: then it isn't said again elsewhere.
   const w = await start(t, { sending: async (_text, to) => { if (to.channelId) throw new Error('no answer'); } });
   const id = await woken(w, { to: { surface: 'discord', workspaceId: '', channelId: 'c9', externalUserId: w.who } }, 'tea');
