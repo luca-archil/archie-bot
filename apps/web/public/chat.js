@@ -109,19 +109,23 @@ export function createChat({ $, call, wait, over, touch, storage, document, setT
 
   const seen = () => { try { return JSON.parse(storage().getItem(READ)) ?? {}; } catch { return {}; } };
   const saw = (id) => { const all = seen(); if (all[bot.id] === id) return; try { storage().setItem(READ, JSON.stringify({ ...all, [bot.id]: id })); } catch { /* then there is no line */ } };
+  const atEnd = () => !(log.scrollHeight - log.scrollTop - log.clientHeight >= 80);
+  /** The newest message was on the screen, not only below what the person is reading. */
+  const read = () => { if (bot && shown.size && !document.hidden && atEnd()) saw([...shown.keys()].reduce((a, b) => (later(a, b) ? a : b))); };
+  log.onscroll = read;
   const busy = (on) => { $('chat-waiting').textContent = on ? 'On it…' : 'Here when you need me'; $('chat-top').classList.toggle('works', on); };
 
   const status = () => { $('chat-problem').textContent = trouble || (lost ? 'Can’t reach archie just now. Trying again…' : ''); };
   const grow = () => { field.style.height = 'auto'; if (field.scrollHeight) field.style.height = `${field.scrollHeight}px`; };
 
-  /** Takes the messages off the page. What was typed stays, for when the same person is back. */
-  function hide() {
+  /** Takes the messages off the page. What was typed stays, for when the same person is back. cut: because the server can't be reached. */
+  function hide(cut = false) {
     turn++;
     clearTimeout(timer);
     bot = null;
     since = undefined;
     trouble = '';
-    lost = false;
+    lost = cut;
     toEnd = true;
     shown.clear();
     pressed.clear();
@@ -135,6 +139,8 @@ export function createChat({ $, call, wait, over, touch, storage, document, setT
   /** Somebody else may be here now: what was typed goes too. */
   function drop() {
     person++;
+    sending = false; // what is on its way is the last person's
+    wait([$('chat-send')], false);
     hide();
     drafts.clear();
     typedFor = null;
@@ -177,14 +183,14 @@ export function createChat({ $, call, wait, over, touch, storage, document, setT
   }
 
   function draw({ messages, whole, waiting }) {
-    const low = toEnd || log.scrollHeight - log.scrollTop - log.clientHeight < 80;
+    const low = toEnd || atEnd();
     log.ariaLive = shown.size ? 'polite' : 'off'; // a chat that opens isn't read out from the start
     if (whole) {
       const now = new Set(messages.map((m) => m.id));
       for (const [id, { el }] of shown) if (!now.has(id)) { el.remove(); shown.delete(id); pressed.delete(id); }
     }
     if (line && ![...shown.values()].some(({ el }) => el === line.over)) { line.el.remove(); line = null; }
-    const read = since === undefined ? seen()[bot.id] : null;
+    const last = since === undefined ? seen()[bot.id] : null;
     let changed = false;
     for (const m of messages) {
       const key = JSON.stringify([m.text, m.buttons]);
@@ -203,9 +209,7 @@ export function createChat({ $, call, wait, over, touch, storage, document, setT
       if (after) log.insertBefore(el, after[1].el); else log.append(el);
       shown.set(m.id, { el, key, at, when });
     }
-    const ids = [...shown.keys()].sort((a, b) => (later(a, b) ? 1 : -1));
-    if (ids.length) saw(ids.at(-1));
-    const first = typeof read === 'string' && messages.filter((m) => !m.mine && later(m.id, read)).map((m) => m.id).sort((a, b) => (later(a, b) ? 1 : -1))[0];
+    const first = typeof last === 'string' && messages.filter((m) => !m.mine && later(m.id, last)).map((m) => m.id).sort((a, b) => (later(a, b) ? 1 : -1))[0];
     if (first) {
       line = { el: make('p', 'new-line', 'New'), over: shown.get(first).el };
       log.insertBefore(line.el, line.over);
@@ -214,7 +218,9 @@ export function createChat({ $, call, wait, over, touch, storage, document, setT
     busy(waiting);
     $('chat-empty').hidden = shown.size > 0;
     if (low && (changed || waiting)) log.scrollTop = log.scrollHeight;
+    if (first && log.scrollTop > line.el.offsetTop) log.scrollTop = line.el.offsetTop; // more is new than fits: from its start
     toEnd = false;
+    read();
   }
 
   function fill(el, m, when) {
@@ -249,7 +255,7 @@ export function createChat({ $, call, wait, over, touch, storage, document, setT
     trouble = '';
     status();
     let code = null;
-    try { await call('/api/chat/press', { message, action }); } catch (err) { code = err.code ?? 'failed'; }
+    try { await call('/api/chat/press', { message, action }, AbortSignal.timeout(ANSWER_MS)); } catch (err) { code = err.code ?? 'failed'; }
     if (who !== person || !bot || bot.id !== from.id) return;
     if (code) {
       wait(buttons, false);
@@ -270,10 +276,10 @@ export function createChat({ $, call, wait, over, touch, storage, document, setT
     trouble = '';
     status();
     let code = null;
-    try { await call('/api/chat/send', { bot: to, text }); } catch (err) { code = err.code ?? 'failed'; }
+    try { await call('/api/chat/send', { bot: to, text }, AbortSignal.timeout(ANSWER_MS)); } catch (err) { code = err.code ?? 'failed'; }
+    if (who !== person) return;
     sending = false;
     wait([$('chat-send')], false);
-    if (who !== person) return;
     if (!code) {
       if (drafts.get(to)?.trim() === text) drafts.delete(to);
       if (typedFor === to && field.value.trim() === text) { field.value = ''; grow(); }

@@ -2221,6 +2221,14 @@ test('a line marks what came since the chat was last open on this device', async
   page.clock();
   await settle();
   assert.deepEqual(log(), ['one', 'two'], 'what comes while it is open was seen');
+  Object.assign(page.$('chat-log'), { scrollHeight: 2000, scrollTop: 100, clientHeight: 500 });
+  chat.said = { messages: [message('11', 'below')], whole: false, since: 's2', waiting: false };
+  page.clock();
+  await settle();
+  assert.equal(kept.get('archie.read'), '{"b1":"10"}', 'further down than the person is reading: not seen yet');
+  page.$('chat-log').scrollTop = 1500;
+  page.$('chat-log').onscroll();
+  assert.equal(kept.get('archie.read'), '{"b1":"11"}');
   page.$('to-home').onclick();
   chat.said = { messages: [message('9', 'one'), message('10', 'two'), message('11', 'mine', { mine: true }), message('12', 'three'), message('13', 'four')], whole: true, since: 's3', waiting: false };
   await chatWith(page);
@@ -2348,6 +2356,76 @@ test('a chat leaves the page with the person: out of sight, signed out, or someb
   assert.doesNotMatch(textOf(again.$('chat-log')), /PRIVATE/);
   assert.equal(again.$('chat-text').value, '');
   assert.ok(!again.due().includes(5000));
+});
+
+test('while it is not known whose session it is, the chat stays empty, and it is back with the next good answer', async () => {
+  const chat = chatty();
+  chat.said.messages = [message('1', 'PRIVATE')];
+  const page = await open(chat.answers);
+  const log = () => textOf(page.$('chat-log'));
+  await chatWith(page);
+  assert.match(log(), /PRIVATE/);
+  const { state } = chat.answers;
+  chat.answers.state = () => ({ status: 500, body: { error: 'failed' } });
+  await refresh(page);
+  assert.doesNotMatch(log(), /PRIVATE/);
+  assert.match(page.$('chat-problem').textContent, /reach archie/);
+  const before = chat.asked.length;
+  page.show(false);
+  page.show(true);
+  await settle();
+  assert.doesNotMatch(log(), /PRIVATE/);
+  assert.equal(chat.asked.length, before, 'the chat isn’t even asked for');
+  chat.answers.state = state;
+  await refresh(page);
+  assert.match(log(), /PRIVATE/);
+  assert.equal(page.$('chat-problem').textContent, '');
+});
+
+test('a message or a press that gets no answer is given up, and never holds up the next person', async () => {
+  const held = [];
+  const hold = () => new Promise((done) => { held.push(done); });
+  const chat = chatty({ '/api/chat/send': hold, '/api/chat/press': hold });
+  chat.said.messages = [message('5', 'Allow this?', { buttons: [{ action: 'yes:1', label: 'Allow', style: 'primary' }] })];
+  const page = await open(chat.answers);
+  const send = page.$('chat-send');
+  await chatWith(page);
+  type(page, 'first');
+  await sendIt(page);
+  assert.equal(send.disabled, true);
+  page.giveUp();
+  await settle();
+  assert.equal(send.disabled, false);
+  assert.match(page.$('chat-problem').textContent, /couldn’t tell if that was sent/);
+  assert.equal(page.$('chat-text').value, 'first');
+
+  const allow = () => within(page.$('chat-log')).find((el) => el.textContent === 'Allow');
+  allow().onclick();
+  await settle();
+  assert.equal(allow().disabled, true);
+  page.giveUp();
+  await settle();
+  assert.equal(allow().disabled, false);
+  assert.match(page.$('chat-problem').textContent, /couldn’t tell if that arrived/);
+
+  await sendIt(page);
+  const { state } = chat.answers;
+  chat.answers.state = () => signedOut;
+  chat.answers.logout = () => ({});
+  await page.$('logout').onclick();
+  chat.answers.state = state;
+  await refresh(page);
+  await chatWith(page);
+  assert.equal(send.disabled, false, 'the one before left nothing waiting');
+  type(page, 'of the next person');
+  await sendIt(page);
+  assert.equal(send.disabled, true);
+  held[2]({ body: { id: '7' } });
+  await settle();
+  assert.deepEqual([send.disabled, page.$('chat-text').value], [true, 'of the next person'], 'a late answer changes nothing');
+  held[3]({ body: { id: '8' } });
+  await settle();
+  assert.deepEqual([send.disabled, page.$('chat-text').value], [false, '']);
 });
 
 test('what a bot wrote: Markdown as elements, never as HTML, and a link shows where it leads', () => {

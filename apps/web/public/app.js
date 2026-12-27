@@ -188,6 +188,7 @@ let looking = false; // the account's state is being fetched: true, or 'quietly'
 let held = null; // what another tab last said about deleting the account, while this one waits to hear how it went
 let unsure = false; // an account deletion was asked for and no answer came back
 let offline = false; // the last look at the server failed
+let known = null; // whose session this is. null: being asked. false: no answer came
 const unfolded = new Set();
 /** The bots are drawn afresh the next time, on their cards and on the settings page. */
 const stale = () => { for (const id of ['bots', 'rail-bots', 'bot-parts', 'bot-apps']) delete $(id).dataset.drawn; };
@@ -251,6 +252,7 @@ async function refresh(quiet = false) {
     held = null;
     if (state && !samePerson(state.chats, now.chats)) dropTyped();
     state = now;
+    known = true;
     unsure = false;
     if (offline) notice();
     offline = false;
@@ -279,6 +281,7 @@ async function refresh(quiet = false) {
       return;
     }
     hideNotes(); // not known whose session this is
+    known = false;
     state.memory = null;
     if (!quiet) { offline = true; problem(err.code); }
   }
@@ -340,6 +343,7 @@ async function lookAtWakes(mine) {
 function hideNotes() { chat.hide(); for (const close of closeNotes) close(); }
 function hideMemory() {
   hideNotes();
+  known = null;
   if (state) state.memory = null;
   renderMemory(null);
 }
@@ -1790,7 +1794,7 @@ function renderChat() {
   $('chat-settings').onclick = () => openSettings(b);
   $('chat-text').placeholder = `Message ${name}`;
   $('chat-empty').textContent = `Write to ${name} here like in Slack or Discord. It has the same memory and tools. You can’t send it files here yet.`;
-  chat.show({ id: b.id, name });
+  if (known) chat.show({ id: b.id, name }); else chat.hide(known === false); // what is in it may be somebody else's by now
   return look(index).colour;
 }
 
