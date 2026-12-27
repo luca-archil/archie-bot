@@ -354,10 +354,12 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
           const { last } = how;
           // Right before every request, a second try as well. Asking the chat service takes a moment, so what archie itself knows is looked at after that.
           how = { ...how, last: async (x) => {
-            await last?.(x);
             if (!await staysThere(run.to)) throw notThere();
             if (!await hears(run)) throw new NotInvited();
             if (await surface.inChannels?.() === false) throw notThere();
+            await last?.(x);
+            await claim.check();
+            await surface.fence?.(); // unlinked, or another app, while the chat service answered
           } };
         }
         await claim.check();

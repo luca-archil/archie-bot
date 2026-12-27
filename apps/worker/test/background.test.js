@@ -215,6 +215,27 @@ test('a channel the bot can\'t post in any more: its owner gets it in private an
   assert.equal(tries, 1);
   assert.ok(left.posted.length && left.posted.every((p) => p.how === 'dm'));
   await left.worker.stop({ graceMs: 500 });
+  // Its app is unlinked, or the run is somebody else's, while the chat service says who is in the channel: nothing goes to the channel.
+  for (const gone of ['app', 'claim']) {
+    const w = await start(t);
+    let asks = 0; // the second one is right before the request
+    let unlinked = false;
+    w.surface.fence = async () => { if (unlinked) throw Object.assign(new Error('unlinked'), { fenced: true, refused: true }); };
+    let id;
+    w.surface.ownerThere = async () => {
+      if ((asks += 1) === 2 && gone === 'app') unlinked = true;
+      else if (asks === 2) await db.query('UPDATE runs SET claim_id = gen_random_uuid() WHERE id = $1', [id]);
+      return true;
+    };
+    id = await woken(w, { say: true, to: { surface: 'discord', workspaceId: '', channelId: 'c9', externalUserId: w.who } }, 'tea');
+    await w.worker.start();
+    if (gone === 'app') await w.over(id);
+    else for (let i = 0; asks < 2 && i < 500; i++) await new Promise((r) => { setTimeout(r, 20); });
+    await w.worker.stop({ graceMs: 500 });
+    assert.equal(asks, 2, gone);
+    assert.deepEqual(w.posted.filter((p) => p.how !== 'dm'), [], gone);
+    assert.equal(w.posted.length > 0, gone === 'app', gone);
+  }
   // It may be there already: then it isn't said again elsewhere.
   const w = await start(t, { sending: async (_text, to) => { if (to.channelId) throw new Error('no answer'); } });
   const id = await woken(w, { to: { surface: 'discord', workspaceId: '', channelId: 'c9', externalUserId: w.who } }, 'tea');
