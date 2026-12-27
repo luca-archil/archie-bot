@@ -91,6 +91,8 @@ export function inWords({ kind, spec }, zone, max = SHORT) {
 const SERVICES = { slack: 'Slack', discord: 'Discord' };
 /** Where a wake arrives: the channel it was asked for in (spec.to), or else the owner's direct messages. */
 const whereOf = (spec) => (spec.to ? `in a ${SERVICES[spec.to.surface] ?? spec.to.surface} channel` : 'in your direct messages');
+/** Which one, for the card: its line under the reminders shows the name, but only in the same chat app. */
+const idOf = (to) => `${SERVICES[to.surface] ?? to.surface} ${to.channelId}`;
 /** That place, from a message: the channel or the thread itself (react says which), and no single message in it. */
 const placeFrom = ({ surface, workspaceId, channelId, react, externalUserId, via, botId, gen, userId }) => ({ surface, workspaceId, channelId: react?.channelId ?? channelId, externalUserId, ...(via && { via, botId, gen, userId }) });
 
@@ -222,13 +224,13 @@ export function createAskedWakes({ rows, provisioner, log, clock = Date.now }) {
         // What makes these answers for everybody, once this is allowed (examples.js).
         ...(switched.some((c) => c.shares) && { examples: switched.flatMap((c) => c.shares ?? []) }),
       };
-      const arrives = ({ spec, unsure: not }) => (spec.to ? `${alone ? 'in the same channel as the one it replaces' : 'in the channel where you asked'} (${spec.to.channelId}), where others can read it`
+      const arrives = ({ spec, unsure: not }) => (spec.to ? `${alone ? 'in the same channel as the one it replaces' : 'in the channel where you asked'} (${idOf(spec.to)}), where others can read it`
         : `in your direct messages${not ? `, as I can't make sure that you are in that channel${alone || to.surface !== 'slack' ? '' : ' (my Slack app needs channels:read for that, or groups:read if it is private)'}` : ''}`);
       // Whole: what they allow is what they read.
       const says = [
         ...(moved ? [cardLine('Time zone', `${zone}, for all your bots`)] : []),
         ...news.map((w) => cardLine('Set', `${inWords(w, zone, Infinity)}${w.kind === 'schedule' ? ` (first on ${dayAndTime(w.next, zone)})` : ''}${w.kind !== 'watch' && zone ? ` (${zone})` : ''}. It arrives ${arrives(w)}.`)),
-        ...gone.map((w) => cardLine('Cancel', `${inWords(w, zone, Infinity)}${w.spec.to ? `, ${whereOf(w.spec)} (${w.spec.to.channelId})` : ''}`)),
+        ...gone.map((w) => cardLine('Cancel', `${inWords(w, zone, Infinity)}${w.spec.to ? `, ${whereOf(w.spec)} (${idOf(w.spec.to)})` : ''}`)),
         ...settingLines(switched, settings, owner.bot),
       ].join('\n');
       if (!askedCard({ id: run.id, bot: owner.bot, says, places: [...news, ...gone].map((w) => w.spec.to) })) return SAY.long;

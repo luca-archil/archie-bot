@@ -40,7 +40,7 @@ async function world({ zone = LA, home = true, dm = true } = {}) {
   const say = async (text, plan, o) => { reply = plan; const run = await message(text, o); const said = await asked.handle(run, { id: run.claim_id, signal: undefined, check: async () => {} }, undefined, { learn: o?.learn, stays: o?.stays }); await finish(run); return said; };
   // The card as it is sent and closed, and the press as the gateway passes it on.
   const cards = [];
-  const surface = { appId: 'A0', async card(to, text, buttons, { check }) { await check(); cards.push({ to, text, buttons, shown: text }); return { channelId: to.channelId, messageId: `m${cards.length}` }; },
+  const surface = { appId: 'A0', async card(to, text, buttons, { check, channels }) { await check(); cards.push({ to, text, buttons, channels, shown: text }); return { channelId: to.channelId, messageId: `m${cards.length}` }; },
     async edit(ref, text) { cards[Number(ref.messageId.slice(1)) - 1].shown = text; } };
   /** The card step, until it is through: its last statement has run, or it says that it failed. */
   const tick = () => new Promise((resolve, reject) => {
@@ -320,7 +320,7 @@ test('it arrives where it was asked for: the card says so, and what is saved is 
   const there = { surface: 'slack', workspaceId: 'T1', channelId: 'C1', threadId: '5', externalUserId: w.actor, react: { channelId: 'C1', messageId: '5' } };
   const place = { surface: 'slack', workspaceId: 'T1', channelId: 'C1', externalUserId: w.actor };
   const stretch = { add: 'schedule', when: 'daily 09:00', say: 'stretch', to: { surface: 'slack', channelId: 'C666' } };
-  assert.match(await w.allow('remind me here', { ...none, do: [stretch] }, { to: there }), /\nSet: every day at 09:00, remind you: “stretch” .*\. It arrives in the channel where you asked \(C1\), where others can read it\.\n/);
+  assert.match(await w.allow('remind me here', { ...none, do: [stretch] }, { to: there }), /\nSet: every day at 09:00, remind you: “stretch” .*\. It arrives in the channel where you asked \(Slack C1\), where others can read it\.\n/);
   assert.match(await w.allow('remind me in private', { ...none, do: [{ ...stretch, when: 'daily 10:00', dm: true }] }, { to: there }), /It arrives in your direct messages\.\n/);
   assert.match(await w.allow('remind me', { ...none, do: [{ ...stretch, when: 'daily 11:00' }] }), /It arrives in your direct messages\.\n/);
   // The test's clock stands still, so they have no order: found by their time.
@@ -348,7 +348,7 @@ test('it arrives where it was asked for: the card says so, and what is saved is 
     assert.doesNotMatch(w.cards.at(-1).text, /in the same channel/);
     await w.press(false);
   }
-  assert.match(await w.allow('make that 8', { ...none, do: [{ ...stretch, when: 'daily 08:00', place_of: nine }, { cancel: nine }] }), /It arrives in the same channel as the one it replaces \(C1\), where others can read it\.\nCancel: every day at 09:00, remind you: “stretch”, in a Slack channel \(C1\)\n/);
+  assert.match(await w.allow('make that 8', { ...none, do: [{ ...stretch, when: 'daily 08:00', place_of: nine }, { cancel: nine }] }), /It arrives in the same channel as the one it replaces \(Slack C1\), where others can read it\.\nCancel: every day at 09:00, remind you: “stretch”, in a Slack channel \(Slack C1\)\n/);
   assert.match(w.cards.at(-1).text, /\nC1 is <#C1>\n/);
   assert.deepEqual((await at('daily 08:00')).to, place);
   assert.match(await w.allow('send me that one here', { ...none, do: [{ ...stretch, when: 'daily 07:00' }, { cancel: await number('daily 08:00') }] }), /It arrives in your direct messages\.\nCancel: every day at 08:00/);
@@ -365,9 +365,19 @@ test('two in different channels, both moved to another time: the card says which
   await w.add('schedule', spec('daily 10:00', place('C2')), new Date(NOW + 2e6));
   const add = (when, place_of) => ({ add: 'schedule', when, say: 'stretch', place_of });
   const said = await w.allow('both an hour later', { ...none, time_zone: 'America/Los_Angeles', do: [add('daily 11:00', 2), add('daily 12:00', 1), { cancel: 1 }, { cancel: 2 }] });
-  assert.match(said, /Set: every day at 11:00.*\(C2\), where.*\nSet: every day at 12:00.*\(C1\), where.*\nCancel: every day at 09:00.*\(C1\)\nCancel: every day at 10:00.*\(C2\)/);
+  assert.match(said, /Set: every day at 11:00.*\(Slack C2\), where.*\nSet: every day at 12:00.*\(Slack C1\), where.*\nCancel: every day at 09:00.*\(Slack C1\)\nCancel: every day at 10:00.*\(Slack C2\)/);
+  assert.deepEqual(w.cards.at(-1).channels, ['C2', 'C1']);
   assert.match(w.cards.at(-1).text, /\nC2 is <#C2>\nC1 is <#C1>\nNothing is saved/);
   assert.deepEqual(Object.fromEntries((await w.set()).map((t) => [t.spec.when, t.spec.to.channelId])), { 'daily 11:00': 'C2', 'daily 12:00': 'C1' });
+});
+
+test('one in a Discord channel moved from Slack: the card in Slack names it with its app, and has no link that can\'t work there', async () => {
+  const w = await world();
+  await w.add('schedule', { when: 'daily 09:00', prompt: 'stretch', say: true, to: { surface: 'discord', workspaceId: '', channelId: '123', externalUserId: '5' } }, new Date(NOW + 1e6));
+  await w.say('an hour later', { ...none, time_zone: 'America/Los_Angeles', do: [{ add: 'schedule', when: 'daily 10:00', say: 'stretch', place_of: 1 }, { cancel: 1 }] });
+  await w.tick();
+  assert.match(w.cards.at(-1).text, /It arrives in the same channel as the one it replaces \(Discord 123\), .*\nCancel: .*, in a Discord channel \(Discord 123\)\n/);
+  assert.doesNotMatch(w.cards.at(-1).text, /<#/);
 });
 
 test('asked for in a channel it can\'t be sure of: it goes to the direct messages, and the card says why', async () => {
