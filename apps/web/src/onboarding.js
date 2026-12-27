@@ -11,7 +11,7 @@ import { VaultWriteUncertain } from './vault.js';
 import { randomBytes } from 'node:crypto';
 import { personaProblem, personaValue, renderAgents, PERSONA_FIELDS } from '@archie/core';
 import { processAvatar, ImageRefused } from './avatar.js';
-import { defaultAvatar, drawnAvatar } from './drawn.js';
+import { defaultDrawing, drawnAvatar, drawnSums } from './drawn.js';
 
 const UUID = /^[\da-f]{8}(-[\da-f]{4}){3}-[\da-f]{12}$/;
 
@@ -167,8 +167,8 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, relay
     async state(userId) {
       const doing = busy.get(userId) ?? null; // before the rows: work that ends while they are read still counts, so the page looks again
       const u = await userRow(userId);
-      const { rows: botRows } = await db.query(`SELECT id, name, job, job AS instructions, display_name AS "displayName", icon, personality, greeting, avatar_id IS NOT NULL AS avatar, avatar_id AS "avatarId", (SELECT json_build_object('id', a.bot_id, 'version', a.version, 'name', a.app_name, 'status', a.status, 'public', a.is_public, 'note', a.sync_note, 'sync', a.sync_profile, 'permissions', json_build_object('guests', a.guests, 'joins', a.joins), 'levels', json_build_object('guests', a.guests_level, 'joins', a.joins_level)) FROM bot_discord_apps a WHERE a.bot_id = bots.id AND a.status <> 'disabled') AS "discordApp", (SELECT json_build_object('id', s.bot_id, 'version', s.version, 'name', s.app_name, 'status', s.status, 'permissions', json_build_object('channels', s.channels, 'guests', s.guests, 'joins', s.joins), 'levels', json_build_object('guests', s.guests_level, 'joins', s.joins_level)) FROM bot_slack_apps s WHERE s.bot_id = bots.id AND s.status <> 'disabled') AS "slackApp", guest_tools AS "guestTools", read_channels AS "readChannels", guest_reminders AS "guestReminders", (SELECT json_build_object('on', c.enabled, 'perDay', c.per_day, 'from', c.quiet_from, 'to', c.quiet_to, 'zone', coalesce((SELECT time_zone FROM users WHERE id = $1), c.time_zone)) FROM bot_check_ins c WHERE c.bot_id = bots.id) AS "checkIns", ${CONNECTED('$2')} AS "guestTools_can", ready_at IS NOT NULL AS ready FROM bots WHERE user_id = $1 AND deleted_at IS NULL ORDER BY created_at, id`, [userId, relay ? JSON.stringify(GUEST_TOOL_HOSTS) : '{}']);
-      const rows = botRows.map(({ discordApp, slackApp, guestTools_can: can, avatarId, checkIns, ...b }) => ({ ...b, ...(checkIns && { checkIns }), ...(avatarId && { avatarId }), ...(can.length && { guestToolsConnected: can }), ...(discordApp && { discordApp }), ...(slackApp && { slackApp }) })); // only a bot with its own app has the key
+      const { rows: botRows } = await db.query(`SELECT id, name, job, job AS instructions, display_name AS "displayName", icon, personality, greeting, avatar_id IS NOT NULL AS avatar, avatar_id AS "avatarId", CASE WHEN avatar_background IS NOT NULL AND avatar_drawn_id = avatar_id THEN json_strip_nulls(json_build_object('figure', avatar_figure, 'background', avatar_background)) END AS drawing, (SELECT json_build_object('id', a.bot_id, 'version', a.version, 'name', a.app_name, 'status', a.status, 'public', a.is_public, 'note', a.sync_note, 'sync', a.sync_profile, 'permissions', json_build_object('guests', a.guests, 'joins', a.joins), 'levels', json_build_object('guests', a.guests_level, 'joins', a.joins_level)) FROM bot_discord_apps a WHERE a.bot_id = bots.id AND a.status <> 'disabled') AS "discordApp", (SELECT json_build_object('id', s.bot_id, 'version', s.version, 'name', s.app_name, 'status', s.status, 'permissions', json_build_object('channels', s.channels, 'guests', s.guests, 'joins', s.joins), 'levels', json_build_object('guests', s.guests_level, 'joins', s.joins_level)) FROM bot_slack_apps s WHERE s.bot_id = bots.id AND s.status <> 'disabled') AS "slackApp", guest_tools AS "guestTools", read_channels AS "readChannels", guest_reminders AS "guestReminders", (SELECT json_build_object('on', c.enabled, 'perDay', c.per_day, 'from', c.quiet_from, 'to', c.quiet_to, 'zone', coalesce((SELECT time_zone FROM users WHERE id = $1), c.time_zone)) FROM bot_check_ins c WHERE c.bot_id = bots.id) AS "checkIns", ${CONNECTED('$2')} AS "guestTools_can", ready_at IS NOT NULL AS ready FROM bots WHERE user_id = $1 AND deleted_at IS NULL ORDER BY created_at, id`, [userId, relay ? JSON.stringify(GUEST_TOOL_HOSTS) : '{}']);
+      const rows = botRows.map(({ discordApp, slackApp, guestTools_can: can, avatarId, drawing, checkIns, ...b }) => ({ ...b, ...(drawing && { drawing }), ...(checkIns && { checkIns }), ...(avatarId && { avatarId }), ...(can.length && { guestToolsConnected: can }), ...(discordApp && { discordApp }), ...(slackApp && { slackApp }) })); // only a bot with its own app has the key
       const { rows: chats } = await db.query(`SELECT surface, workspace_id AS "workspaceId", external_user_id AS "id", name FROM identities WHERE user_id = $1 AND surface <> 'web' ORDER BY created_at, identities.id`, [userId]);
       return {
         name: u.display_name,
@@ -517,8 +517,18 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, relay
       const { rows } = await db.query(`SELECT id, place FROM (SELECT b.id, b.avatar_id, (row_number() OVER (PARTITION BY b.user_id ORDER BY b.created_at, b.id) - 1)::int AS place
         FROM bots b JOIN users u ON u.id = b.user_id WHERE b.deleted_at IS NULL AND u.deleting_at IS NULL) AS live WHERE avatar_id IS NULL`);
       for (const { id, place } of rows) {
-        await db.query('UPDATE bots SET avatar_png = $2, avatar_id = $3 WHERE id = $1 AND avatar_id IS NULL AND deleted_at IS NULL', [id, defaultAvatar(place), defaultPictureId()]);
+        const { figure, background } = defaultDrawing(place);
+        await db.query('UPDATE bots SET avatar_png = $2, avatar_id = $3, avatar_figure = $4, avatar_background = $5, avatar_drawn_id = $3 WHERE id = $1 AND avatar_id IS NULL AND deleted_at IS NULL',
+          [id, drawnAvatar(figure, background), defaultPictureId(), figure, background]);
       }
+    },
+
+    /** Write down which drawing a bot has, for those that got theirs before that was kept, or from an earlier version since. A picture that isn't exactly one of ours stays as it is. */
+    async nameDrawings() {
+      await db.query(`UPDATE bots SET avatar_figure = d.figure, avatar_background = d.background, avatar_drawn_id = bots.avatar_id
+        FROM unnest($1::text[], $2::text[], $3::text[]) AS d(sum, figure, background)
+        WHERE bots.avatar_id IS NOT NULL AND bots.avatar_drawn_id IS DISTINCT FROM bots.avatar_id AND bots.deleted_at IS NULL AND encode(sha256(bots.avatar_png), 'hex') = d.sum`,
+      ['sum', 'figure', 'background'].map((key) => drawnSums.map((d) => d[key])));
     },
 
     /**
@@ -534,6 +544,7 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, relay
       if (recent.length >= UPLOADS_PER_WINDOW) throw new Refused('too_many_uploads');
       uploads.set(userId, [...recent, now]);
       let png;
+      const drawing = Buffer.isBuffer(picture) ? null : picture;
       if (!Buffer.isBuffer(picture)) {
         png = drawnAvatar(picture.figure, picture.background);
         if (!png) throw new Refused('bad_image');
@@ -542,7 +553,9 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, relay
         throw error;
       }
       await claim?.();
-      await db.query('UPDATE bots SET avatar_png = $3, avatar_id = $4 WHERE id = $1 AND user_id = $2', [bot.id, userId, png, randomBytes(16).toString('hex')]);
+      // With a picture of their own it keeps the colour it had.
+      await db.query('UPDATE bots SET avatar_png = $3, avatar_id = $4, avatar_figure = $5, avatar_background = coalesce($6, CASE WHEN avatar_drawn_id = avatar_id THEN avatar_background END), avatar_drawn_id = $4 WHERE id = $1 AND user_id = $2',
+        [bot.id, userId, png, randomBytes(16).toString('hex'), drawing?.figure ?? null, drawing?.background ?? null]);
     }),
 
     /** Make a bot from a template or a described job. Calling it again with the name finishes one that broke off; without a personality that one keeps its own. */
@@ -561,10 +574,11 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, relay
       if (bot) await db.query('UPDATE bots SET job = $2, personality = $3 WHERE id = $1', [bot.id, text, voice]);
       else {
         const { n: place } = await one('SELECT count(*)::int AS n FROM bots WHERE user_id = $1 AND deleted_at IS NULL', [userId]);
-        bot = await one(`INSERT INTO bots (user_id, name, job, personality, avatar_png, avatar_id, home_channel) SELECT $1, $2, $3, $8, $6, $7, coalesce($5::jsonb, (
+        const { figure, background } = defaultDrawing(place);
+        bot = await one(`INSERT INTO bots (user_id, name, job, personality, avatar_png, avatar_id, avatar_figure, avatar_background, avatar_drawn_id, home_channel) SELECT $1, $2, $3, $8, $6, $7, $9, $10, $7, coalesce($5::jsonb, (
             SELECT jsonb_build_object('surface', surface, 'workspaceId', workspace_id, 'externalUserId', external_user_id)
             FROM identities WHERE user_id = $1 AND surface <> 'web' ORDER BY created_at, id LIMIT 1))
-          WHERE (SELECT count(*) FROM bots WHERE user_id = $1 AND deleted_at IS NULL) < $4 RETURNING id`, [userId, name, text, MAX_BOTS, home && JSON.stringify(home), defaultAvatar(place), defaultPictureId(), voice]);
+          WHERE (SELECT count(*) FROM bots WHERE user_id = $1 AND deleted_at IS NULL) < $4 RETURNING id`, [userId, name, text, MAX_BOTS, home && JSON.stringify(home), drawnAvatar(figure, background), defaultPictureId(), voice, figure, background]);
         if (!bot) throw new Refused('too_many_bots');
       }
       await provisioner.addBot(userId, bot.id, { agents: renderAgents({ name, personality: voice, job: text }), claim });

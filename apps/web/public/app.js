@@ -136,6 +136,8 @@ const face = (b, index) => (/^[a-f0-9]{32}$/.test(b?.avatarId ?? '') ? `<img cla
 /** The same, small, to go next to its name. */
 /** A bot's own colour: the one behind its picture, or by its place for one that has none saved. */
 const colourOf = (b, index) => (Object.hasOwn(figures.backgrounds, b.drawing?.background ?? '') ? b.drawing.background : look(index).colour);
+/** The bot itself, without its square: it stands on its own colour. A picture that isn't one of ours stays a picture. */
+const character = (b, index) => (Object.hasOwn(figures.avatars, b.drawing?.figure ?? '') ? figures.avatars[b.drawing.figure][1] : face(b, index));
 const smallFace = (b, index) => Object.assign(document.createElement('span'), { className: 'small-face', innerHTML: face(b, index) });
 
 /**
@@ -167,6 +169,7 @@ let state = null;
 let session = 0; // goes up when the person's session ends
 let asked = 0; // which look at the server is the newest
 let wakes = null; // what is set to wake the bots; null: not known
+let comingShown = false; // what they are to do then was typed in a chat, so it is on the page only as long as the facts are
 let tools = null; // { open, list }: may they connect tools, and the ones they have. { failed }: no answer. null: not known yet
 let listed = 0; // which look at the tools is the newest
 let timer = 0;
@@ -193,9 +196,8 @@ let looking = false; // the account's state is being fetched: true, or 'quietly'
 let held = null; // what another tab last said about deleting the account, while this one waits to hear how it went
 let unsure = false; // an account deletion was asked for and no answer came back
 let offline = false; // the last look at the server failed
-const unfolded = new Set();
 /** The bots are drawn afresh the next time, on their cards and on the settings page. */
-const stale = () => { for (const id of ['bots', 'rail-bots', 'bot-parts', 'bot-apps']) delete $(id).dataset.drawn; };
+const stale = () => { for (const id of ['bots', 'rail-bots', 'coming-list', 'bot-parts', 'bot-apps']) delete $(id).dataset.drawn; };
 /** Buttons that wait for an answer. A look at the server in between leaves them waiting (render). */
 const wait = (buttons, on) => { for (const b of buttons) { b.disabled = on; if (on) b.dataset.waits = 'yes'; else delete b.dataset.waits; } };
 const closeNotes = new Set(); // takes away the notes of a bot that are on the page, or on their way to it
@@ -283,6 +285,7 @@ async function refresh(quiet = false) {
       return;
     }
     hideNotes(); // not known whose session this is
+    hideComing();
     state.memory = null;
     if (!quiet) { offline = true; problem(err.code); }
   }
@@ -337,6 +340,7 @@ async function lookAtWakes(mine) {
   const found = await call('/api/triggers/list', {}).then((r) => r.triggers ?? null, () => null);
   if (mine !== asked) return;
   wakes = found;
+  comingShown = !!state.memory; // not while the page is out of sight, or when it is not known whose session this is
   render();
 }
 
@@ -345,12 +349,14 @@ async function lookAtWakes(mine) {
 function hideNotes() { for (const close of closeNotes) close(); }
 function hideMemory() {
   hideNotes();
+  hideComing();
   if (state) state.memory = null;
   renderMemory(null);
 }
 /** What was typed, made or asked may be an earlier person's: it doesn't stay for the next one. */
 function dropTyped() {
   hideNotes();
+  hideComing();
   unasked ||= !!offer; // if it is still the same person, the question is asked again
   dropped = unasked;
   for (const id of ['adding-yes', 'adding-no']) $(id).disabled = true; // until it is
@@ -394,15 +400,15 @@ function forget() {
   if (terminalOpen) $('login-cancel').onclick();
   terminalOpen = null;
   unasked ||= !!offer; // should the session turn out to live on, it is asked again
+  hideComing();
   state = wakes = tools = goal = want = offer = failure = made = finishing = placed = null;
   working = offline = looking = unsure = false;
   held = newPicture = newVoice = null;
-  unfolded.clear();
   openFolds.clear();
   closeNotes.clear();
   for (const id of ['key', 'bot-name', 'bot-job', 'tool-name', 'tool-url', 'tool-key', 'delete-words']) $(id).value = '';
   railOpen(false);
-  for (const id of ['bot-templates', 'bot-voice', 'bots', 'rail-bots', 'part-list', 'bot-parts', 'bot-apps', 'terminal', 'delete-chats', 'delete-again', 'chat-accounts', 'people-list']) $(id).replaceChildren();
+  for (const id of ['bot-templates', 'bot-voice', 'bots', 'rail-bots', 'coming-list', 'part-list', 'bot-parts', 'bot-apps', 'terminal', 'delete-chats', 'delete-again', 'chat-accounts', 'people-list']) $(id).replaceChildren();
   for (const id of ['chat-accounts', 'delete-again']) delete $(id).dataset.drawn;
   for (const id of ['doing', 'settings-title', 'settings-wakes', 'adding-text', 'claude-text', 'bot-title', 'bot-unfinished', 'bot-tag', 'ready-title', 'ready-text', 'ready-say', 'delete-bots', 'delete-posts', 'delete-claude', 'delete-tools']) $(id).textContent = '';
   $('ready-open').removeAttribute('href');
@@ -505,6 +511,7 @@ function screen() {
   if (want === 'claude') return 'step-claude';
   if (want === 'bot' && machine === 'ready' && (finishing || bots.length < state.maxBots)) return 'step-bot';
   if (want === 'settings' && bots.some((b) => b.ready && b.name === setting)) return 'settings';
+  if (want === 'know' && bots.length) return 'know';
   if (bots.length) return 'home';
   return claude.signedIn && signInOpen ? 'step-bot' : 'step-claude';
 }
@@ -525,15 +532,15 @@ function render() {
     li.className = i < step && (i !== 1 || state.claude.signedIn) ? 'done' : i === step ? 'now' : '';
     if (i === step) li.setAttribute('aria-current', 'step'); else li.removeAttribute('aria-current');
   });
-  for (const [id, on] of [['to-home', now === 'home'], ['to-make', now === 'step-bot' && !finishing], ['to-connections', now === 'connections'], ['to-chats', now === 'connections'], ['to-delete', now === 'delete']]) {
+  for (const [id, on] of [['to-home', now === 'home'], ['to-make', now === 'step-bot' && !finishing], ['to-connections', now === 'connections'], ['to-chats', now === 'connections'], ['to-know', now === 'know'], ['to-delete', now === 'delete']]) {
     if (on) $(id).setAttribute('aria-current', 'page'); else $(id).removeAttribute('aria-current');
   }
   renderRail(inside, now);
   for (const c of document.querySelectorAll('.count')) c.hidden = bots.length > 0;
-  const colour = { adding: renderAdding, 'step-machine': renderMachine, 'step-claude': renderClaude, 'step-bot': renderBot, 'step-ready': renderReady, connections: renderConnections, delete: renderDelete, settings: renderSettings, home: renderHome }[now]();
+  const colour = { adding: renderAdding, 'step-machine': renderMachine, 'step-claude': renderClaude, 'step-bot': renderBot, 'step-ready': renderReady, connections: renderConnections, delete: renderDelete, settings: renderSettings, know: () => 'paper', home: renderHome }[now]();
   renderMemory(state.memory);
   for (const b of document.querySelectorAll('main button')) b.disabled = working || state.machine === 'starting' || !!b.dataset.waits;
-  for (const b of document.querySelectorAll('#nav button, #memory button, #settings-back, #part-back, #part-list button, #connection-list button')) b.disabled = working; // these don't need the machine
+  for (const b of document.querySelectorAll('#nav button, #memory button, #known button, #settings-back, #part-back, #part-list button, #connection-list button')) b.disabled = working; // these don't need the machine
   if (state.waiting) for (const b of document.querySelectorAll('#tool-list [data-off]')) b.disabled = working; // that can take long, and a tool can be taken away meanwhile
   for (const i of document.querySelectorAll('#tool-list input')) i.disabled = working || (state.machine === 'starting' && !(state.waiting && i.checked)) || (!tools?.open && !i.checked);
   $('login-cancel').disabled = false;
@@ -563,7 +570,7 @@ function renderRail(inside, now) {
   }
   bots.forEach((b, i) => {
     const button = $('rail-bots').children[i];
-    button.children[1].children[1].textContent = b.ready ? wakeText(b.name) : 'Not finished yet';
+    button.children[1].children[1].textContent = b.ready ? wakeText(b.id) : 'Not finished yet';
     if ((now === 'settings' && setting === b.name) || (now === 'step-bot' && finishing === b.name)) button.setAttribute('aria-current', 'page'); else button.removeAttribute('aria-current');
   });
 }
@@ -575,7 +582,7 @@ function railOpen(on) {
   $('rail').classList.toggle('open', on);
   for (const id of ['pages', 'foot', 'rail-open']) $(id).inert = on; // all that is behind it
   $('rail-open').setAttribute('aria-expanded', String(on));
-  if (on) $('to-home').focus();
+  if (on) $($('to-home').disabled ? 'rail' : 'to-home').focus(); // its buttons wait while something is being done
 }
 function railBack() { // closed without choosing anything
   railOpen(false);
@@ -1727,7 +1734,16 @@ function renderDelete() {
 const signOutOfClaude = ({ auth }) => (auth === 'api_key' ? 'If you made the API key just for archie, delete it in the Claude Console too. ' : '')
   + 'If you signed in with your Claude plan, sign archie out in Claude’s settings too: deleting your account here may not end that sign-in.';
 
-const openBot = (b) => { want = 'settings'; setting = b.name; part = 'look'; failure = finishing = null; delete $('settings-body').dataset.open; notice(); render(); };
+const openBot = (b, at = null) => {
+  want = 'settings';
+  setting = b.name;
+  part = at ?? 'look';
+  failure = finishing = null;
+  if (at) $('settings-body').dataset.open = 'yes'; else delete $('settings-body').dataset.open;
+  notice();
+  render();
+};
+const openKnow = () => { want = 'know'; failure = finishing = null; notice(); render(); };
 function renderHome() {
   const { machine, claude, bots, signInOpen } = state;
   const [text, button, run] = machine === 'starting' ? [atWork()]
@@ -1741,50 +1757,36 @@ function renderHome() {
   $('home-alert-do').textContent = button ?? '';
   $('home-alert-do').onclick = run ?? null;
 
+  const chats = [...new Set(state.chats.map((x) => CHATS[x.surface]?.title).filter(Boolean))];
+  $('home-lead').textContent = `Press one to see and change everything about it.${chats.length ? ` You write to them in ${chats.join(' and ')}.` : ''}`;
+  renderComing();
   const now = JSON.stringify([bots, machine]);
-  const wakesShown = () => { [...$('bots').querySelectorAll('.wakes')].forEach((p, i) => { p.textContent = bots[i].ready ? wakeText(bots[i].name) : 'Not finished yet'; }); return 'paper'; };
+  const wakesShown = () => { [...$('bots').querySelectorAll('.wakes')].forEach((p, i) => { p.textContent = bots[i].ready ? wakeText(bots[i].id) : 'Not finished yet'; }); return 'paper'; };
   if ($('bots').dataset.drawn === now) return wakesShown(); // keeps the place of someone who is reading or tabbing
   $('bots').dataset.drawn = now;
-  hideNotes(); // the cards they are on go
   const add = (to, tag, className, textContent) => to.appendChild(Object.assign(document.createElement(tag), { className, textContent }));
   $('bots').replaceChildren(...bots.map((b, i) => {
-    const colour = colourOf(b, i);
-    const card = Object.assign(document.createElement('article'), { className: `bot ${colour}` });
-    add(card, 'h2', '', b.displayName || b.name);
+    const card = Object.assign(document.createElement('article'), { className: `bot ${colourOf(b, i)}` });
+    const title = add(card, 'h2', '', '');
+    const run = b.ready ? () => openBot(b) : machine === 'ready' ? () => makeBot(b) : null;
+    if (run) {
+      const open = add(title, 'button', 'open', b.displayName || b.name); // all of the card is its button
+      if (!b.ready) open.ariaLabel = `Finish ${b.name}`;
+      open.onclick = run;
+    } else title.textContent = b.displayName || b.name;
     add(card, 'p', 'wakes', '');
-    const job = add(card, 'p', 'job', b.job);
-    if (b.job.length > 320) {
-      const more = add(card, 'button', 'quiet small', '');
-      const cut = () => {
-        const open = unfolded.has(b.name);
-        job.classList.toggle('long', !open);
-        more.textContent = open ? 'Show less' : 'Show all';
-        more.setAttribute('aria-expanded', String(open));
-      };
-      more.onclick = () => { if (!unfolded.delete(b.name)) unfolded.add(b.name); cut(); };
-      cut();
+    if (b.job) add(card, 'p', 'job', b.job);
+    for (const [where, app] of b.ready ? [['Discord', b.discordApp], ['Slack', b.slackApp]] : []) {
+      if (app && (app.status !== 'ok' || app.public)) add(card, 'p', 'trouble', `${where}: ${appStatus(app)}`);
     }
-    if (!b.ready && machine === 'ready') add(card, 'button', 'small', `Finish ${b.name}`).onclick = () => makeBot(b);
-    if (b.ready) {
-      const facts = add(card, 'dl', 'facts', '');
-      for (const [where, how] of [['Discord', appStatus(b.discordApp)], ['Slack', appStatus(b.slackApp, !!b.slackApp?.permissions?.channels)]]) {
-        const fact = add(facts, 'div', '', '');
-        add(fact, 'dt', '', where);
-        add(fact, 'dd', '', how);
-      }
-      const open = add(card, 'button', 'small', 'Settings');
-      open.ariaLabel = `Settings of ${b.displayName || b.name}`;
-      open.onclick = () => openBot(b);
-    }
-    add(card, 'div', 'who', '').innerHTML = b.ready ? face(b, i) : figures.asleep;
+    add(card, 'div', 'who', '').innerHTML = b.ready ? character(b, i) : figures.asleep;
     return card;
   }));
   if (bots.length < state.maxBots && machine === 'ready') {
-    const card = Object.assign(document.createElement('article'), { className: 'bot paper' });
-    add(card, 'h2', '', 'Room for one more');
-    if (state.maxBots - bots.length > 1) card.firstChild.textContent = `Room for ${state.maxBots - bots.length} more`;
-    add(card, 'p', 'job', 'Each bot has its own name and its own job.');
-    add(card, 'button', 'small', 'Make another bot').onclick = () => makeBot();
+    const card = Object.assign(document.createElement('article'), { className: 'bot new' });
+    add(card, 'h2', '', state.maxBots - bots.length > 1 ? `Room for ${state.maxBots - bots.length} more` : 'Room for one more');
+    add(card, 'p', '', 'Pick a face, a name and a way of talking.');
+    add(card, 'button', 'open small quiet', 'Make another bot').onclick = () => makeBot();
     $('bots').append(card);
   }
   return wakesShown();
@@ -1848,6 +1850,40 @@ const disconnect = ({ surface, workspaceId, id }, service) => act(async () => {
   signedOut(`${service} is disconnected, and you signed in here with it. To sign in with your other account, write /archie sign-in there.`, 'You’re signed out.');
   tabs.postMessage('ended');
 });
+/** One line of a list on home: all of it is a button. */
+function line(title, text, run, first = null) {
+  const make = (tag, className, textContent) => Object.assign(document.createElement(tag), { className, textContent });
+  const button = Object.assign(document.createElement('button'), { onclick: run });
+  const words = make('span', 'words', '');
+  words.append(make('span', 'name', title), make('span', 'status', text));
+  button.append(...first ? [first] : [], words);
+  const li = document.createElement('li');
+  li.append(button);
+  return li;
+}
+/** What the bots do by themselves next. The words were typed in a chat, so they are only ever set as text. */
+function renderComing() {
+  const { bots } = state;
+  const all = (comingShown && wakes || []).filter((t) => t.enabled && t.nextRunAt && bots.some((b) => b.ready && b.id === t.botId));
+  const next = [...all.filter((t) => t.kind !== 'watch').sort((a, b) => new Date(a.nextRunAt) - new Date(b.nextRunAt)), ...all.filter((t) => t.kind === 'watch')].slice(0, 4);
+  show('coming', next.length > 0);
+  const lines = next.map((t) => {
+    const i = bots.findIndex((b) => b.id === t.botId);
+    const name = bots[i].displayName || bots[i].name;
+    const watch = t.kind === 'watch' && `Watches ${new URL(t.spec.url).hostname}`;
+    return { i, title: t.spec.prompt || watch || 'Something you asked for', text: `${name}, ${watch ? `every ${t.spec.intervalMinutes} minutes` : whenText(t.nextRunAt)}` };
+  });
+  const now = JSON.stringify([lines, bots]);
+  if ($('coming-list').dataset.drawn === now) return; // keeps the place of someone who is tabbing
+  $('coming-list').dataset.drawn = now;
+  $('coming-list').replaceChildren(...lines.map(({ i, title, text }) => line(title, text, () => openBot(bots[i], 'activity'), smallFace(bots[i], i))));
+}
+function hideComing() {
+  comingShown = false;
+  show('coming', false);
+  $('coming-list').replaceChildren();
+  delete $('coming-list').dataset.drawn;
+}
 
 /** Everything archie is connected to: the Claude account, each bot's own apps, and the tools. */
 function renderConnections() {
@@ -1869,7 +1905,7 @@ function renderConnections() {
     tools: !tools ? '' : tools.failed ? 'Couldn’t look them up' : tools.list.some((t) => t.state === 'sign_in_again') ? 'One needs you to sign in again' : connected ? `${connected} connected` : 'None yet',
     accounts: all(state.chats.map((c) => CHATS[c.surface]?.title ?? c.surface)),
   };
-  if (!tools?.failed) show('to-tools', now === 'tools' || !!tools?.open || connected > 0);
+  show('to-tools', now === 'tools' || !!tools?.open || !!tools?.failed || connected > 0);
   for (const key of ['claude', 'apps', 'tools', 'accounts']) {
     $(`${key}-status`).textContent = status[key];
     $(`connection-${key}`).hidden = key !== now;
@@ -1897,7 +1933,7 @@ function renderSettings() {
   const colour = colourOf(b, i);
   $('settings-top').className = colour;
   $('settings-title').textContent = b.displayName || b.name;
-  $('settings-wakes').textContent = wakeText(b.name);
+  $('settings-wakes').textContent = wakeText(b.id);
   draw('settings-figure', face(b, i));
   const now = JSON.stringify([b, state.machine]);
   tellTools();
@@ -1984,6 +2020,12 @@ function renderMemory(memory) {
   const { facts, suggestions } = memory ?? { facts: [], suggestions: [] };
   const some = facts.length + suggestions.length > 0;
   show('memory', !!memory);
+  show('known', !!memory);
+  show('know-waits', suggestions.length > 0);
+  $('known-list').replaceChildren(...memory ? [
+    ...suggestions.length ? [line(suggestions.length > 1 ? `Your bots suggest ${suggestions.length} things to remember` : `${suggestions[0].bot ?? 'A bot'} suggests something to remember`, suggestions[0].text, openKnow)] : [],
+    ...facts.length || !suggestions.length ? [line(facts.length === 1 ? 'One thing about you' : facts.length ? `${facts.length} things about you` : 'Nothing yet', facts.length ? facts.slice(0, 2).map((f) => f.text).join(' · ') : 'When a bot suggests something, you decide.', openKnow)] : [],
+  ] : []);
   $('memory-text').textContent = suggestions.length ? 'Your bots suggest sharing these with all of them. Nothing is shared unless you save it.'
     : facts.length ? 'All your bots can use these.' : 'Nothing yet. When a bot suggests something, you decide here or in chat.';
   $('memory-used').textContent = some ? 'Your bots can use what you saved anywhere you call them, including channels where others read their answers.' : '';
@@ -2246,18 +2288,21 @@ async function connectTool(tool) {
 }
 
 /** When a bot wakes by itself next, from what is really set up for it. */
-function wakeText(name) {
+function wakeText(id) {
   if (!wakes) return '';
-  const on = wakes.filter((t) => t.botName === name && t.enabled && t.nextRunAt);
+  const on = wakes.filter((t) => t.botId === id && t.enabled && t.nextRunAt);
   const next = on.filter((t) => t.kind !== 'watch').map((t) => new Date(t.nextRunAt)).sort((a, b) => a - b)[0];
   const watch = on.find((t) => t.kind === 'watch');
-  if (next) {
-    const days = Math.round((new Date(next).setHours(0, 0, 0, 0) - new Date().setHours(0, 0, 0, 0)) / 86_400_000);
-    const day = days <= 0 ? 'today' : days === 1 ? 'tomorrow' : days < 7 ? next.toLocaleDateString([], { weekday: 'long' }) : next.toLocaleDateString([], { month: 'long', day: 'numeric' });
-    return `Wakes ${day} at ${next.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`;
-  }
+  if (next) return `Wakes ${whenText(next)}`;
   if (watch) return `Watches ${new URL(watch.spec.url).hostname}`;
   return 'Wakes when you message it';
+}
+/** Today at 9:00, in the person's own words for days and times. */
+function whenText(time) {
+  const next = new Date(time);
+  const days = Math.round((new Date(next).setHours(0, 0, 0, 0) - new Date().setHours(0, 0, 0, 0)) / 86_400_000);
+  const day = days <= 0 ? 'today' : days === 1 ? 'tomorrow' : days < 7 ? next.toLocaleDateString([], { weekday: 'long' }) : next.toLocaleDateString([], { month: 'long', day: 'numeric' });
+  return `${day} at ${next.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }).replace(' ', '\u00a0')}`;
 }
 
 async function check() {
@@ -2376,6 +2421,7 @@ $('to-home').onclick = () => fromRail(home);
 $('to-connections').onclick = () => fromRail(toConnection('claude'));
 $('to-chats').onclick = toConnection('accounts');
 $('accounts-back').onclick = home;
+$('to-know').onclick = () => fromRail(openKnow);
 $('to-make').onclick = () => fromRail(() => makeBot());
 $('rail-open').onclick = () => railOpen(true);
 $('rail-over').onclick = railBack;

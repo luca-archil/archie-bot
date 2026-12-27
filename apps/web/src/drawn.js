@@ -4,10 +4,17 @@ import { PNG } from 'pngjs';
 import { avatars, backgrounds } from '../public/figures.js';
 
 /** The one a bot gets by itself: by its place among its owner's bots, so that they differ. */
-export const defaultAvatar = (place) => {
+export const defaultDrawing = (place) => {
   const [figures, colours] = [Object.keys(avatars), Object.keys(backgrounds)];
-  return drawnAvatar(figures[place % figures.length], colours[place % colours.length]);
+  return { figure: figures[place % figures.length], background: colours[place % colours.length] };
 };
+
+/**
+ * The SHA-256 of every picture drawnAvatar makes, by drawing and colour. With these the database itself finds which drawing a kept
+ * picture is, and no picture is opened for it. A test holds them to the drawings.
+ */
+export const drawnSums = Object.entries(JSON.parse(readFileSync(new URL('./avatars/sums.json', import.meta.url))))
+  .flatMap(([figure, sums]) => Object.entries(sums).map(([background, sum]) => ({ figure, background, sum })));
 
 /** @returns {Buffer|null}  a 512x512 PNG, or null if there is no such drawing or colour */
 export function drawnAvatar(figure, background) {

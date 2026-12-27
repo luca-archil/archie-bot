@@ -11,14 +11,14 @@ import { once } from 'node:events';
 import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { WebSocket } from 'ws';
 import { botNamesLock, connect, isDefaultPicture, createPeople, migrateUp, startPeople } from '@archie/db';
 import { createPgStore, createProvisioner, MachineLimitError } from '@archie/provision';
 import { claudeKeyFrom, createConnectLink, createOAuth, createOnboarding, createOwnerSignIn, createPeopleChange, createWeb, openVault, TEMPLATES } from '../src/index.js';
 import { Refused } from '../src/onboarding.js';
 import { createPageChat } from '../src/page-chat.js';
-import { drawnAvatar } from '../src/drawn.js';
+import { drawnAvatar, drawnSums } from '../src/drawn.js';
 import { avatars, backgrounds } from '../public/figures.js';
 import { VaultWriteUncertain } from '../src/vault.js';
 import { accountPlace, addAccount, closeSession, closeWithoutLink, dropOffer, findSession, offerAccount, offeredAccount, openSession, redeemLink } from '../src/access.js';
@@ -228,7 +228,7 @@ test('a person connects, signs in to Claude and makes a bot; nothing they typed,
 
   assert.equal((await w.post('/api/bots', { name: 'notes', template: 'notes' }, me)).status, 200);
   s = await w.state(me);
-  assert.deepEqual(s.bots, [{ id: s.bots[0].id, name: 'notes', job: TEMPLATES.notes.job, displayName: null, icon: null, personality: null, greeting: null, avatar: true, avatarId: s.bots[0].avatarId, instructions: TEMPLATES.notes.job, guestTools: [], readChannels: false, guestReminders: false, ready: true }]);
+  assert.deepEqual(s.bots, [{ id: s.bots[0].id, name: 'notes', job: TEMPLATES.notes.job, displayName: null, icon: null, personality: null, greeting: null, avatar: true, avatarId: s.bots[0].avatarId, drawing: { figure: 'page', background: 'lilac' }, instructions: TEMPLATES.notes.job, guestTools: [], readChannels: false, guestReminders: false, ready: true }]);
   assert.deepEqual(s.chats, [{ surface: 'slack', workspaceId: 'T1', id: 'U1', name: 'Sam' }]);
   // Two chat accounts from the same moment: the page opens the one a new bot's messages go to.
   const { rows: [twin] } = await db.query(`INSERT INTO identities (id, user_id, surface, external_user_id, created_at)
@@ -1124,7 +1124,7 @@ test('bots: at most three, names are checked, and one that broke off is finished
   w.archil.putFile = async () => { throw new Error('storage is down'); };
   assert.equal(await make({ name: 'a', job: 'first' }), 'failed');
   const [half, ...none] = (await w.state(me)).bots;
-  assert.deepEqual([half, ...none], [{ id: half.id, name: 'a', job: 'first', displayName: null, icon: null, personality: null, greeting: null, avatar: true, avatarId: half.avatarId, instructions: 'first', guestTools: [], readChannels: false, guestReminders: false, ready: false }]);
+  assert.deepEqual([half, ...none], [{ id: half.id, name: 'a', job: 'first', displayName: null, icon: null, personality: null, greeting: null, avatar: true, avatarId: half.avatarId, drawing: { figure: 'page', background: 'lilac' }, instructions: 'first', guestTools: [], readChannels: false, guestReminders: false, ready: false }]);
   w.archil.putFile = putFile;
   assert.equal(await make({ name: 'a', job: 'second' }), 'ok');
   assert.equal(await make({ name: 'a', job: 'third' }), 'name_taken');
@@ -1457,7 +1457,7 @@ test('bots: the page changes a persona, checks every field, and rewrites AGENTS.
   assert.equal(await edit({ displayName: 'Fox', personality: 'Dry.', greeting: 'Hi!', instructions: 'Keep my lists.' }), 'ok');
   assert.match(agents(), /^# Fox\n\n## Personality\n\n.*\n\n> Dry\.\n\n## Greeting\n\n.*\n\n> Hi!\n\n## Instructions\n\nKeep my lists\.\n$/);
   const saved = (await w.state(me)).bots.find((x) => x.name === 'a');
-  assert.deepEqual(saved, { id: saved.id, name: 'a', job: 'Keep my lists.', instructions: 'Keep my lists.', displayName: 'Fox', icon: null, personality: 'Dry.', greeting: 'Hi!', avatar: true, avatarId: saved.avatarId, guestTools: [], readChannels: false, guestReminders: false, ready: true });
+  assert.deepEqual(saved, { id: saved.id, name: 'a', job: 'Keep my lists.', instructions: 'Keep my lists.', displayName: 'Fox', icon: null, personality: 'Dry.', greeting: 'Hi!', avatar: true, avatarId: saved.avatarId, drawing: { figure: 'page', background: 'lilac' }, guestTools: [], readChannels: false, guestReminders: false, ready: true });
   // A write that fails leaves what was saved, and saying it again ends the same.
   const { putFile } = w.archil;
   w.archil.putFile = async () => { throw new Error('storage is down'); };
@@ -1636,6 +1636,56 @@ test('bots: a picture picked from archie’s own drawings is made here, and is k
   const got = PNG.sync.read(Buffer.from(await (await fetch(`${w.origin}/avatar/${avatarId}.png`)).arrayBuffer()));
   assert.deepEqual([got.width, got.height, ...got.data.subarray(0, 4)], [512, 512, ...Buffer.from(backgrounds.sky[1].slice(1), 'hex'), 255], 'its corner is the colour behind it');
   assert.equal(await pick('cat', 'sky', await w.signIn()), 'no_such_bot');
+  // The page is told which one it is. A picture of its person's own isn't a drawing, and the bot keeps its colour.
+  const drawing = async () => (await w.state(me)).bots[0].drawing;
+  assert.deepEqual(await drawing(), { figure: 'cat', background: 'sky' });
+  const own = PNG.sync.write(new PNG({ width: 20, height: 20 })).toString('base64');
+  assert.equal((await w.post('/api/bots/avatar', { bot: 'a', image: own }, me)).status, 200);
+  assert.deepEqual(await drawing(), { background: 'sky' });
+  assert.equal(await pick('mug', 'pink'), 'ok');
+  assert.deepEqual(await drawing(), { figure: 'mug', background: 'pink' });
+});
+
+test('bots: which drawing one has is found from its picture, for those from before that was kept', async (t) => {
+  const w = await start(t);
+  const me = await w.signIn();
+  await w.machine(me);
+  for (const name of ['a', 'b', 'c']) assert.equal((await w.post('/api/bots', { name, job: 'Keep lists.' }, me)).status, 200);
+  assert.equal((await w.post('/api/bots/avatar', { bot: 'b', figure: 'toast', background: 'pink' }, me)).status, 200);
+  const own = new PNG({ width: 20, height: 20 });
+  own.data.fill(Buffer.from(`${backgrounds.sky[1].slice(1)}ff`, 'hex')); // the colour of one of ours, and nothing drawn on it
+  assert.equal((await w.post('/api/bots/avatar', { bot: 'c', image: PNG.sync.write(own).toString('base64') }, me)).status, 200);
+  const [a, , c] = (await w.state(me)).bots.map((bot) => bot.id);
+  await db.query('UPDATE bots SET avatar_figure = NULL, avatar_background = NULL, avatar_drawn_id = NULL WHERE user_id = (SELECT user_id FROM bots WHERE id = $1)', [a]);
+  const bots = async () => (await w.state(me)).bots.map((b) => [b.avatarId, b.drawing]);
+  const before = await bots();
+  assert.deepEqual(before.map(([, drawing]) => drawing), [undefined, undefined, undefined]);
+  const o = createOnboarding({ db, provisioner: w.provisioner, vault: w.vault, log: () => {} });
+  const { rows: [{ avatar_png: good }] } = await db.query('SELECT avatar_png FROM bots WHERE id = $1', [a]);
+  await db.query("UPDATE bots SET avatar_png = 'not a picture' WHERE id = $1", [a]);
+  await o.nameDrawings();
+  assert.deepEqual((await bots()).map(([, drawing]) => drawing), [undefined, { figure: 'toast', background: 'pink' }, undefined], 'one that can’t be read doesn’t stop the others');
+  await db.query('UPDATE bots SET avatar_png = $2 WHERE id = $1', [a, good]);
+  await o.nameDrawings();
+  assert.deepEqual(await bots(), [[before[0][0], { figure: 'page', background: 'lilac' }], [before[1][0], { figure: 'toast', background: 'pink' }], before[2]], 'the same pictures, now known');
+
+  // An earlier version of archie, back for a while, changes a picture and doesn't know of the rest.
+  const older = (id, png) => db.query('UPDATE bots SET avatar_png = $2, avatar_id = $3 WHERE id = $1', [id, png, randomBytes(16).toString('hex')]);
+  await older(a, drawnAvatar('cat', 'sky'));
+  assert.equal((await bots())[0][1], undefined, 'what was written down is not said of another picture');
+  await o.nameDrawings();
+  assert.deepEqual((await bots())[0][1], { figure: 'cat', background: 'sky' });
+  const { rows: [{ avatar_png: sent }] } = await db.query('SELECT avatar_png FROM bots WHERE id = $1', [c]);
+  await older(a, sent);
+  await o.nameDrawings();
+  assert.equal((await bots())[0][1], undefined);
+  assert.equal((await w.post('/api/bots/avatar', { bot: 'a', image: PNG.sync.write(own).toString('base64') }, me)).status, 200);
+  assert.equal((await bots())[0][1], undefined, 'nor is the colour of a picture it no longer had');
+});
+
+test('the list of archie’s own pictures is of the pictures it makes', () => {
+  const made = Object.keys(avatars).flatMap((figure) => Object.keys(backgrounds).map((background) => ({ figure, background, sum: createHash('sha256').update(drawnAvatar(figure, background)).digest('hex') })));
+  assert.deepEqual(drawnSums, made);
 });
 
 test('bots: each comes with a drawing of its own; older ones without a picture get one, and a chosen one is never replaced', async (t) => {

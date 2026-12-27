@@ -81,6 +81,8 @@ test('the migrations leave exactly the routines and the layout that runtime.js b
     assert.deepEqual(changed, ACCOUNTS_ROUTINES.map((name) => name.replaceAll(', ', ',')).sort(), 'undoing 0057 changes only its own routines');
     const file29now = await rights(db);
     assert.deepEqual(rights57.filter((r) => !file29now.some((x) => JSON.stringify(x) === JSON.stringify(r))), [], 'and takes no right on a table');
+    await migrateDown(db, { steps: 1 }); // 0056 is three columns of bots: no routine and no right of its own
+    assert.deepEqual(await routines(db), all);
     await migrateDown(db, { steps: 1 });
     const { 'page_inbox_take()': take, 'page_messages_sweep()': sweep, ...at54 } = all;
     assert.ok(take && sweep);
@@ -102,6 +104,8 @@ test('the migrations leave exactly the routines and the layout that runtime.js b
     await migrateDown(db, { steps: 1 });
     assert.deepEqual(await routines(db), all);
     const latestRights = await rights(db);
+    await migrateDown(db, { steps: 1 });
+    assert.deepEqual([await routines(db), await rights(db)], [all, latestRights], 'undoing 0056 leaves both');
     await migrateDown(db, { steps: 1 });
     const rights54 = latestRights.filter((r) => !/^page_(messages|inbox)\b|^page_(messages|inbox)_id_seq\b/.test(r.name));
     assert.ok(latestRights.length > rights54.length);
@@ -206,7 +210,7 @@ test('the migrations leave exactly the routines and the layout that runtime.js b
     assert.ok(!Object.keys(at29).some((name) => name.includes('guest')) && !rights29.some((r) => r.name.includes('guest')), 'nothing of 0030 is left');
     await db.exec(file29.slice(file29.indexOf('DO $layout$')));
     assert.deepEqual([await routines(db), await rights(db)], [at29, rights29], 'undoing 0030 leaves the rights of 0029');
-    await migrateDown(db, { steps: later - 28 });
+    await migrateDown(db, { steps: later - 29 });
     const [at27, rights27] = [await routines(db), await rights(db)];
     assert.ok(rights27.some((r) => r.rolname === RUNTIME_ROLES.gateway && r.name === 'relay_grants' && r.may === 'SELECT'), 'the image before gets back the reads it had');
     await db.exec(file27.slice(file27.indexOf('DO $layout$')));
