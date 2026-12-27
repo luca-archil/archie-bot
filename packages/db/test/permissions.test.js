@@ -18,7 +18,7 @@ const SWITCHES = {
 };
 /** What else is kept there: what it is, how it looks and what archie noted. None of it lets anybody do anything; the levels say how often something may happen that is on. */
 const REST = {
-  bots: 'avatar_id avatar_png created_at deleted_at disk_id display_name forgot_at greeting guest_tools_rev had_tools home_channel icon id job name personality ready_at sandbox_id user_id',
+  bots: 'avatar_background avatar_drawn_id avatar_figure avatar_id avatar_png created_at deleted_at disk_id display_name forgot_at greeting guest_tools_rev had_tools home_channel icon id job name personality ready_at sandbox_id user_id',
   bot_discord_apps: 'app_id app_name bot_id bot_user_id guests_level guests_rev is_public joins_level joins_rev status sync_note sync_profile synced_avatar synced_name told updated_at user_id version',
   bot_slack_apps: 'app_id app_name bot_id bot_user_id guests_level guests_rev joins_level joins_rev status team_id updated_at user_id version',
 };
