@@ -264,7 +264,8 @@ interval (e.g. 15 min free, 1 min paid).
 - **Chatting on that page** (`ARCHIE_PAGE_CHAT`, `apps/web/src/page-chat.js`, `apps/web/src/api/chat.js`, migration 0055). Off by default, for the owner
   only, and only once the list of people is in the database. The page writes what the owner says to `page_messages` and tells the gateway through
   `page_inbox`; the gateway takes it in through the `web` surface like a message from Slack or Discord, and the worker answers into `page_messages`,
-  which the page reads. So a bot has one memory, the same tools and the same approvals everywhere. Only web can put something in the inbox, so
+  which the page reads (`apps/web/public/chat.js`: every 1.5 seconds while something is to be answered, otherwise every 5, and only while it is in sight).
+  So a bot has one memory, the same tools and the same approvals everywhere. Only web can put something in the inbox, so
   web is what vouches that the owner said or pressed it: it asks for their signed-in session and that they are still the owner each time. The gateway
   reads what was said only through `page_inbox_take()`, one waiting message of the owner's at a time, and never an answer or a card. A card for something
   asked on the page goes to the page and nowhere else, and if the page can't be written to, nobody is asked and nothing is sent; any other card goes to

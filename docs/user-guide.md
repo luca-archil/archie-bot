@@ -94,6 +94,25 @@ Other bot commands:
 Each bot runs one message at a time, oldest first. Up to 20 messages can wait per person. If a bot is interrupted,
 archie tells you it may have done only part of the work and does not repeat it. Send it again if you still need it.
 
+### Chat on archie's own page
+
+If you run this archie yourself, you can also talk to your bots on its web page, without Slack or Discord open. It is off until your operator settings
+switch it on (`ARCHIE_PAGE_CHAT`), and nobody else can chat there, also not people you invited.
+
+1. Open the page and press a bot, on its card or in the list at the side. On a phone the list is behind the button at the top left. Where this guide says to press the bot to change something, press **Settings** at the top of the chat too.
+2. Write and press the arrow. On a computer Enter sends too, and Shift+Enter starts a new line.
+
+It is the same bot as in Slack and Discord, with the same memory and tools. You don't start with its name here, and commands like `/archie list` work too.
+Each bot has one conversation here that goes on, and the page keeps its newest 300 messages.
+
+- **Approvals.** When the bot wants to use a tool that asks first, the question comes up in the chat with its buttons. What you ask for on the page is
+  approved only on the page, and what you ask for in Slack or Discord only there.
+- **Your sign-in counts for more.** Whoever has a device that is signed in to the page can read these chats, write as you and press those buttons, for up
+  to 30 days. So sign in only on your own devices, keep them locked, and if you lose one, sign in on another and press **Sign out everywhere**.
+- **What it doesn't do yet.** You can't send pictures or files here, and your phone isn't told when there is an answer: it waits on the page.
+
+To have this as an app on your phone, put the page on your home screen (section 1).
+
 ## 3. Persona: name, personality, greeting, instructions
 
 ```
@@ -500,4 +519,5 @@ The app needs permission for it, and the bot says so if one is missing:
 
 - archie never asks for a key in a chat message. If something asks, don't send it.
 - A connect link works once. Don't forward it.
+- With chatting on the web page switched on, a device that is signed in there can also approve what your bots ask. Keep it locked.
 - Bot text is escaped, so it can't ping people or hide a link.

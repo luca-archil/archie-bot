@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <title>archie</title>
 <meta name="theme-color" content="#1d1430">
 <link rel="manifest" href="/manifest.webmanifest">
@@ -10,6 +10,7 @@
 <link rel="apple-touch-icon" href="/icon.png">
 <link rel="stylesheet" href="/xterm.css">
 <link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/chat.css">
 <script type="module" src="/app.js"></script>
 </head>
 <body class="coral">
@@ -186,6 +187,24 @@
       <p id="memory-used"></p>
       <p id="memory-tools"></p>
     </div>
+  </section>
+
+  <section id="chat" hidden>
+    <h1 id="chat-title" class="unseen" tabindex="-1"></h1>
+    <div id="chat-top">
+      <div id="chat-figure" aria-hidden="true"></div>
+      <p id="chat-tag"><span id="chat-name" aria-hidden="true"></span> <span id="chat-waiting" role="status"></span></p>
+      <button id="chat-settings" class="small">Settings</button>
+    </div>
+    <p id="chat-empty" hidden></p>
+    <div id="chat-log" role="log" aria-label="Messages" tabindex="0"></div>
+    <form id="chat-form">
+      <p id="chat-problem" role="alert"></p>
+      <div>
+        <textarea id="chat-text" rows="1" aria-label="Your message" enterkeyhint="enter"></textarea>
+        <button id="chat-send" aria-label="Send"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg></button>
+      </div>
+    </form>
   </section>
 
   <section id="settings" hidden>

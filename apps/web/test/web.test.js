@@ -2106,6 +2106,22 @@ test('the chat on the page is for the owner alone, and only while it is on', asy
   assert.ok(u.UOWN);
 });
 
+test('the chat on the page ends with the sign-in: when they sign out, and when the account they signed in with is disconnected', async (t) => {
+  const { owner, post, enter, discord } = await chatting(t);
+  await db.query("INSERT INTO identities (user_id, surface, external_user_id) VALUES ($1, 'discord', $2)", [owner.id, discord]);
+  const { session } = await enter('discord', `code..${discord}`);
+  const phone = { cookie: session };
+  assert.equal((await post('/api/chat', { bot: owner.bot }, phone)).status, 200);
+  const { messageId } = await createPageChat({ db: asService(db, 'worker') }).card({ channelId: owner.id }, 'Do it?', [{ action: 'x', label: 'Yes' }]);
+  const all = (who) => Promise.all([['', { bot: owner.bot }], ['/send', { bot: owner.bot, text: 'hi' }], ['/press', { message: messageId, action: 'x' }]].map(async ([path, body]) => (await post(`/api/chat${path}`, body, who)).status));
+  assert.equal((await post('/api/accounts/disconnect', { surface: 'discord', workspaceId: '', id: discord }, owner.me)).status, 200);
+  assert.deepEqual(await all(phone), [401, 401, 401]);
+  assert.equal((await owner.open()).status, 200, 'the other browser goes on');
+  assert.equal((await post('/api/logout', {}, owner.me)).status, 200);
+  assert.deepEqual(await all(owner.me), [401, 401, 401]);
+  assert.deepEqual(await inbox(), [], 'nothing of it reaches a bot');
+});
+
 test('the owner signs in without a link and stays signed in for 30 days; nobody else gets in that way', async (t) => {
   const w = await owned(t);
   assert.deepEqual(await (await fetch(`${w.origin}/api/sign-in`)).json(), { with: ['slack', 'discord'] });
