@@ -13,19 +13,20 @@ const SERVICES = Object.keys(RUNTIME_ROLES);
 const GRANTS = {
   gateway: {
     surface_events: 'ID', runs: 'IU', chores: 'I', threads: 'IU', connect_links: 'ID', live_sessions: 'IUD', owner_dms: 'IU', triggers: 'IUD',
-    wake_command_results: 'IU', profile_facts: 'IUD', profiles: 'IU',
+    wake_command_results: 'IU', profile_facts: 'IUD', profiles: 'IU', page_messages: 'I', page_inbox: 'D',
   },
   web: {
     bots: 'IU', bot_connections: 'IUD', connections: 'IUD', connection_secrets: 'IUD', connect_links: 'IUD',
     gateway_copy_ack: 'IUD', identities: 'IU', oauth_states: 'IUD', users: 'IU', web_sessions: 'IUD',
     triggers: 'IUD', background_run_days: 'IU', runs: 'IU', chores: 'IU', wake_command_results: 'IU', profiles: 'IU', profile_facts: 'IUD',
     owner_dms: 'ID', relay_grants: 'IUD', tool_approvals: 'IU', machine_slots: 'IUD', run_launches: 'IUD', user_locks: 'IU', guest_reminders: 'D', bot_check_ins: 'IU',
+    page_messages: 'ID', page_inbox: 'I',
   },
   worker: {
     usage_events: 'I', bots: 'IU', runs: 'IU', threads: 'U', surface_events: 'D', connect_links: 'ID',
     relay_grants: 'IUD', connection_secrets: 'UD', machine_slots: 'IUD', run_launches: 'ID',
     user_locks: 'IU', triggers: 'U', background_run_days: 'IU', profile_facts: 'IUD', profiles: 'IU', tool_approvals: 'IUD',
-    owner_dms: 'ID', connections: 'UD', guest_messages: 'UD', join_looks: 'UD', talk: 'ID', asked_changes: 'UD', guest_reminders: 'UD', guest_days: 'IUD',
+    owner_dms: 'ID', connections: 'UD', guest_messages: 'UD', join_looks: 'UD', talk: 'ID', asked_changes: 'UD', guest_reminders: 'UD', guest_days: 'IUD', page_messages: 'ID',
   },
 };
 // What the gateway, the program that listens to the outside, can read: these tables, and of most only the columns its own statements name.
@@ -51,26 +52,30 @@ const READS = {
     wake_command_results: ['user_id', 'request_id', 'result'],
     profile_facts: ['id', 'user_id', 'bot_id', 'status', 'text', 'fingerprint', 'created_at', 'decided_at'],
     profiles: ['user_id', 'rev', 'removed_rev', 'saved_facts', 'saved_bytes'],
+    page_messages: ['id', 'user_id', 'bot_id', 'mine', 'text'],
+    page_inbox: ['id', 'message_id', 'action', 'created_at', 'taken_at'],
   },
 };
 // The other two read everything but these: tables whose rows they have no business seeing. (Secrets tables only hold vault names, never tokens.)
 const NO_READ = {
   web: ['guest_messages', 'join_looks', 'talk', 'people', 'people_changes', 'people_policy', 'people_proposals'],
-  worker: ['web_sessions', 'oauth_states', 'people', 'people_changes', 'people_policy', 'people_proposals'],
+  worker: ['web_sessions', 'oauth_states', 'page_inbox', 'people', 'people_changes', 'people_policy', 'people_proposals'],
 };
 // UPDATE on named columns only. The gateway locks the owner row (FOR NO KEY UPDATE, FOR SHARE) to serialise admissions and keep the
 // account-deletion fence, and PostgreSQL needs UPDATE on one column for either lock; created_at is the one column that means nothing.
 // The worker takes and finishes chores and keeps the machine and Claude sign-in state of an account. It can neither say that an account is
 // to be deleted (users.deleting_at) nor turn a chore into a deletion or give it to someone else (chores.kind, chores.user_id). The columns
 // it has on chores do not reach a deletion: chores_guard (accountDeletionGuardSql) refuses that row to every program.
+const PAGE_EDITS = ['text', 'buttons', 'changed_at']; // what a message on the page says, never whose it is or who wrote it
 const COLUMN_UPDATES = {
-  gateway: { users: ['created_at'] },
+  gateway: { users: ['created_at'], page_messages: PAGE_EDITS, page_inbox: ['taken_at'] },
   web: {},
   worker: {
     users: ['home_disk_id', 'profile_disk_id', 'sandbox_id', 'sandbox_image_id', 'claude_signed_in', 'login_expired_at', 'login_noticed_at', 'login_notice_retry_at',
       'limited_until', 'limit_noticed_at', 'limit_notice_pending', 'limit_reset_known', 'background_resume_after', 'tools_revocation_attempted_at'],
     chores: ['status', 'attempts', 'waits', 'not_before', 'claim_id', 'lease_until'],
     bot_check_ins: ['status', 'claim_id', 'lease_until', 'next_at', 'looked_on', 'looks', 'wrote_on', 'writes', 'said_at', 'unanswered'], // never what the owner chose
+    page_messages: PAGE_EDITS,
   },
 };
 
