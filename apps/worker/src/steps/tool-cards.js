@@ -35,7 +35,7 @@ export default function createToolCardsStep({ db, surfaces, surfaceOf = async ()
     await approvals.expire();
     for (const c of await approvals.toClose()) {
       try {
-        await surfaces[c.surface]?.edit(c.ref, closedText(c));
+        await surfaces[c.surface]?.edit(c.ref, closedText(c)).catch((err) => { if (!err.gone) throw err; });
         await approvals.closed(c.id);
       } catch (err) { log('tool card not closed', { approval: c.id, error: err.name }); }
     }

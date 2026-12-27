@@ -18,6 +18,7 @@
  * @property {string} [channelId]         messages, and commands where the service says it: where it was written
  * @property {string} [threadId]          messages only, as is the next one: the thread it is in, or starts
  * @property {boolean} [private]          nobody else can read that channel
+ * @property {string} [bot]               messages only: the id of the bot the person picked where they wrote it (archie's own page). Then no name is looked for in the text
  * @property {boolean} [inReply]          messages only: true when the person wrote it as a reply to some message (a Discord
  *   reply, a Slack thread reply). Leave it out for a fresh message. The router lets a fresh channel message that names no
  *   bot go to the bot used there in the last ten minutes, and never does that for a reply, so an adapter that cannot tell

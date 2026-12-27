@@ -107,17 +107,18 @@ export function createRouter({ db, surfaces, origin, botsOn, allowed = () => fal
         }
       } };
     }
-    if (!ready.length || (m.botId && !ready.some((b) => b.id === m.botId))) return say('Your bot isn\'t ready yet. Give it a minute, or finish making it with /archie new.');
+    const chosen = m.botId ?? m.bot; // its own app, or picked where they wrote: no name needed, and the text is theirs as it is
+    if (!ready.length || (chosen && !ready.some((b) => b.id === chosen))) return say('Your bot isn\'t ready yet. Give it a minute, or finish making it with /archie new.');
 
-    const [, word = '', rest = ''] = m.botId ? [] : /^(\S+)\s*([\s\S]*)$/.exec(m.text) ?? [];
-    const named = m.botId ? null : ready.find((b) => b.name === word.replace(/^@/, '').replace(/[:,]$/, '').toLowerCase());
+    const [, word = '', rest = ''] = chosen ? [] : /^(\S+)\s*([\s\S]*)$/.exec(m.text) ?? [];
+    const named = chosen ? null : ready.find((b) => b.name === word.replace(/^@/, '').replace(/[:,]$/, '').toLowerCase());
     // Naming a bot that is still being set up is not "no name": it must not go to a different bot.
-    const unfinished = !m.botId && !named && m.private !== true ? all.find((b) => !b.ready && b.name === word.replace(/^@/, '').replace(/[:,]$/, '').toLowerCase()) : null;
+    const unfinished = !chosen && !named && m.private !== true ? all.find((b) => !b.ready && b.name === word.replace(/^@/, '').replace(/[:,]$/, '').toLowerCase()) : null;
     if (unfinished) return say(`${unfinished.name} isn't ready yet. Give it a minute, or finish making it with /archie new.`);
     if (m.follows) m = { ...m, threadId: await conversationOf(m, user) };
     let bot = named;
-    if (m.botId) bot = ready.find((b) => b.id === m.botId); // its own app: no name needed
-    if (!bot && !m.botId) {
+    if (chosen) bot = ready.find((b) => b.id === chosen);
+    if (!bot && !chosen) {
       const [t] = await rows('SELECT bot_id FROM threads WHERE surface = $1 AND workspace_id = $2 AND channel_id = $3 AND thread_id = $4 AND user_id = $5',
         [m.surface, here(m), m.channelId, m.threadId, user.id]);
       bot = ready.find((b) => b.id === t?.bot_id);

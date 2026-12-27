@@ -5,6 +5,7 @@
 //    statement does that, and one statement consumes an approval, so each is used once, whatever the timing.
 //  - Anything that can't be shown whole and safely is not asked: the call is refused instead.
 import { createHash } from 'node:crypto';
+import { dmFits, DM_ORDER } from '@archie/db';
 import { GOING, listedSql, listParams } from './grants.js';
 
 /** The same things the relay's own grant check needs, so a card is only sent while the approval could still be used. */
@@ -109,7 +110,7 @@ export function createApprovals({ db, eligible = async () => true, lists = [], s
       connection = { ...connection, url };
       if (cardText({ tool, args: JSON.parse(argsJson), bot: 'Your bot', connection, where: guestId ? LONGEST : null }) === null) return { refused: "That call is too long, too complicated or too sensitive to show the person in full, so it was not asked. Nothing was sent." };
       // Never to a conversation that was not the person's own: only to a direct message they started with archie (owner_dms).
-      if (!(await rows('SELECT 1 FROM owner_dms WHERE user_id = $1 LIMIT 1', [userId])).length) return { refused: 'There is nowhere safe to ask the person yet. Ask them to send archie a direct message once (any message), then try again. Nothing was sent.' };
+      if (!(await rows(`SELECT 1 FROM owner_dms d, (SELECT $2::uuid AS run_id) a WHERE d.user_id = $1 AND ${dmFits('a')} LIMIT 1`, [userId, runId])).length) return { refused: 'There is nowhere safe to ask the person yet. Ask them to send archie a direct message once (any message), then try again. Nothing was sent.' };
       const [row] = await rows('SELECT ask_tool_approval($1, $2, $3, $4, $5, $6, $7, $9, $8, $10, $11, $12) AS id',
         [userId, botId, runId, connectionId, grantId, tool, argsJson, guestId ? guestWaitMs : waitMs, hashOf(tool, argsJson), JSON.stringify({ name: String(connection?.name ?? '?'), host: String(connection?.host ?? '?'), url }), MAX_PENDING, MAX_PENDING_BOT]);
       return row?.id ? { id: row.id } : { refused: 'Too many calls are waiting for your answer already, or this run already has one waiting. Answer or decline it first.' };
@@ -191,8 +192,8 @@ export function createApprovals({ db, eligible = async () => true, lists = [], s
           ORDER BY p.created_at LIMIT 1 FOR UPDATE OF p SKIP LOCKED)
         RETURNING a.id, a.card_tries AS try, a.tool, a.args_json, a.shown AS connection, a.guest_id IS NOT NULL AS guest, (SELECT m.reply_to || jsonb_build_object('botId', m.bot_id, 'userId', m.user_id, 'gen', m.gen) FROM guest_messages m WHERE m.id = a.guest_id) AS place,
           (SELECT name FROM bots WHERE id = a.bot_id) AS bot,
-          (SELECT jsonb_agg(jsonb_build_object('surface', d.surface, 'workspaceId', d.workspace_id, 'externalUserId', d.external_user_id, 'channelId', d.channel_id, 'app', d.app, 'verif', d.verif) ORDER BY d.verified_at DESC)
-             FROM owner_dms d WHERE d.user_id = a.user_id) AS "to"`);
+          (SELECT jsonb_agg(jsonb_build_object('surface', d.surface, 'workspaceId', d.workspace_id, 'externalUserId', d.external_user_id, 'channelId', d.channel_id, 'app', d.app, 'verif', d.verif) ORDER BY ${DM_ORDER})
+             FROM owner_dms d WHERE d.user_id = a.user_id AND ${dmFits('a')}) AS "to"`);
       if (!r) return null;
       const where = r.place && await linkTo(r.place).catch(() => null);
       const known = !r.guest || (typeof where === 'string' && where.length <= LONGEST.length && LINK.test(where));

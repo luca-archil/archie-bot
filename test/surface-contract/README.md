@@ -2,10 +2,10 @@
 
 Every chat platform plugs in behind `Surface` (`packages/core/src/interfaces.js`). `contract.js` is one suite that any
 implementation must pass. It knows nothing of Slack or Discord: an **adapter** tells it how to send a signed event into
-the surface and how to look at what the surface posted. It runs on the surface's own fake, with no keys, no network
-and no database (`npm test` includes it). No call leaves the machine: Discord's fake listens on loopback.
+the surface and how to look at what the surface posted. It runs on the surface's own fake, with no keys and no network
+(`npm test` includes it). archie's own page has two tables for a service, so its adapter runs on the test database. No call leaves the machine: Discord's fake listens on loopback.
 
-Today: `slack.test.js` and `discord.test.js`.
+Today: `slack.test.js`, `discord.test.js` and `web.test.js` (archie's own page).
 
 ## What it checks
 

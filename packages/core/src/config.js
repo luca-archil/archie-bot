@@ -46,6 +46,8 @@ export function loadConfig(env = process.env) {
     profileWrites: onOff('ARCHIE_PROFILE_WRITES', str('ARCHIE_PROFILE_WRITES')),
     // Whether the owner can sign in on the web page with Slack or Discord without a link, and stays signed in. Everyone else needs a link either way.
     ownerSignIn: onOff('ARCHIE_SIGN_IN', str('ARCHIE_SIGN_IN')),
+    // Whether the owner can chat with their bots on the web page. Needs the list of people in the database, which says who that is.
+    pageChat: onOff('ARCHIE_PAGE_CHAT', str('ARCHIE_PAGE_CHAT')),
     runtime: { model: str('ARCHIE_MODEL') ?? 'claude-opus-5-5', effort: effort(str('ARCHIE_EFFORT')) },
   };
   const { archil } = config;
@@ -117,7 +119,8 @@ export function allowList(list = []) {
 export function accessChecks(config, people = null) {
   const watch = config.watchPeople && allowList(config.watchPeople);
   if (!people) return { allowed: allowList(config.allowed), toolsAllowed: allowList(config.toolsPeople), watchAllowed: watch ?? allowList(config.allowed) };
-  const { allowed, toolsAllowed } = people;
+  // Off: nobody may use the page as a chat, also an owner who once did.
+  const [allowed, toolsAllowed] = [people.allowed, people.toolsAllowed].map((may) => (config.pageChat ? may : async (who, tx) => who?.surface !== 'web' && may(who, tx)));
   return { allowed, toolsAllowed, watchAllowed: watch ? async (who, tx) => watch(who) && await allowed(who, tx) : allowed };
 }
 

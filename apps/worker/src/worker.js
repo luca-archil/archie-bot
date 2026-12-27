@@ -740,7 +740,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     let status = 'done';
     try {
       if (c.kind === 'new_bot') {
-        await onboarding.createBot(c.user_id, c.args, { claim: claim.check, home: { surface: c.tell.surface, workspaceId: c.tell.workspaceId, externalUserId: c.tell.externalUserId } });
+        await onboarding.createBot(c.user_id, c.args, { claim: claim.check, home: c.tell.surface === 'web' ? undefined : { surface: c.tell.surface, workspaceId: c.tell.workspaceId, externalUserId: c.tell.externalUserId } }); // asked on the page: as for one made there
         text = `${name} is ready. Write "${name}" and then what you need.`;
       } else if (c.kind === 'edit_bot') {
         // saved: the id of a bot whose text is saved already (asked_changes_press), so only its file is left to write.
@@ -758,6 +758,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
         for (const run of dropped) await each('afterRun', run, { status: 'cancelled', reason: 'bot deleted' });
         for (const apps of [discordApps, slackApps]) await apps?.disable(c.user_id, c.args.botId); // unlinked now; the web process deletes the tokens
         await provisioner.removeBot(c.user_id, c.args.botId, { claim: claim.check });
+        await rows('DELETE FROM page_messages WHERE bot_id = $1 AND user_id = $2', [c.args.botId, c.user_id]); // what was said with it on archie's page
         text = `${name} is gone, with its memory and files.`;
       }
     } catch (err) {

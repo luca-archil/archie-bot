@@ -50,6 +50,7 @@ export function liveSettingsProblem(settings) {
   if (env.ARCHIE_MACHINE_MB !== '' && !validMachineSize(env.ARCHIE_MACHINE_MB)) return 'ARCHIE_MACHINE_MB';
   if (relayProblem(env)) return 'ARCHIE_RELAY';
   if (!['on', 'off'].includes(env.ARCHIE_SIGN_IN)) return 'ARCHIE_SIGN_IN';
+  if (!['on', 'off'].includes(env.ARCHIE_PAGE_CHAT)) return 'ARCHIE_PAGE_CHAT';
   // Empty: weather, Wikipedia and films aren't offered.
   if (env.ARCHIE_CONTACT !== '' && !validContact(env.ARCHIE_CONTACT)) return 'ARCHIE_CONTACT';
   return null;

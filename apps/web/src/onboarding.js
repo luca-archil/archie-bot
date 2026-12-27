@@ -169,7 +169,7 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, relay
       const u = await userRow(userId);
       const { rows: botRows } = await db.query(`SELECT id, name, job, job AS instructions, display_name AS "displayName", icon, personality, greeting, avatar_id IS NOT NULL AS avatar, avatar_id AS "avatarId", (SELECT json_build_object('id', a.bot_id, 'version', a.version, 'name', a.app_name, 'status', a.status, 'public', a.is_public, 'note', a.sync_note, 'sync', a.sync_profile, 'permissions', json_build_object('guests', a.guests, 'joins', a.joins), 'levels', json_build_object('guests', a.guests_level, 'joins', a.joins_level)) FROM bot_discord_apps a WHERE a.bot_id = bots.id AND a.status <> 'disabled') AS "discordApp", (SELECT json_build_object('id', s.bot_id, 'version', s.version, 'name', s.app_name, 'status', s.status, 'permissions', json_build_object('channels', s.channels, 'guests', s.guests, 'joins', s.joins), 'levels', json_build_object('guests', s.guests_level, 'joins', s.joins_level)) FROM bot_slack_apps s WHERE s.bot_id = bots.id AND s.status <> 'disabled') AS "slackApp", guest_tools AS "guestTools", read_channels AS "readChannels", guest_reminders AS "guestReminders", (SELECT json_build_object('on', c.enabled, 'perDay', c.per_day, 'from', c.quiet_from, 'to', c.quiet_to, 'zone', coalesce((SELECT time_zone FROM users WHERE id = $1), c.time_zone)) FROM bot_check_ins c WHERE c.bot_id = bots.id) AS "checkIns", ${CONNECTED('$2')} AS "guestTools_can", ready_at IS NOT NULL AS ready FROM bots WHERE user_id = $1 AND deleted_at IS NULL ORDER BY created_at, id`, [userId, relay ? JSON.stringify(GUEST_TOOL_HOSTS) : '{}']);
       const rows = botRows.map(({ discordApp, slackApp, guestTools_can: can, avatarId, checkIns, ...b }) => ({ ...b, ...(checkIns && { checkIns }), ...(avatarId && { avatarId }), ...(can.length && { guestToolsConnected: can }), ...(discordApp && { discordApp }), ...(slackApp && { slackApp }) })); // only a bot with its own app has the key
-      const { rows: chats } = await db.query('SELECT surface, workspace_id AS "workspaceId", external_user_id AS "id" FROM identities WHERE user_id = $1 ORDER BY created_at, identities.id', [userId]);
+      const { rows: chats } = await db.query(`SELECT surface, workspace_id AS "workspaceId", external_user_id AS "id" FROM identities WHERE user_id = $1 AND surface <> 'web' ORDER BY created_at, identities.id`, [userId]);
       return {
         name: u.display_name,
         busy: doing,
@@ -479,6 +479,7 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, relay
       await needMachine(userId);
       const now = await provisioner.botMemory(userId, bot.id, forget, { claim });
       if (asked?.all === true) await rows('SELECT bot_talk_remove($1, $2, NULL, NULL)', [userId, bot.id]); // and what was said lately (packages/db/src/talk.js)
+      if (asked?.all === true) await rows('DELETE FROM page_messages WHERE user_id = $1 AND bot_id = $2', [userId, bot.id]); // and their chat on this page
       await claim?.(); // that can take a minute: nothing is shown to a session that ended meanwhile. What it had begun to forget stays forgotten.
       return now;
     }),
@@ -562,7 +563,7 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, relay
         const { n: place } = await one('SELECT count(*)::int AS n FROM bots WHERE user_id = $1 AND deleted_at IS NULL', [userId]);
         bot = await one(`INSERT INTO bots (user_id, name, job, personality, avatar_png, avatar_id, home_channel) SELECT $1, $2, $3, $8, $6, $7, coalesce($5::jsonb, (
             SELECT jsonb_build_object('surface', surface, 'workspaceId', workspace_id, 'externalUserId', external_user_id)
-            FROM identities WHERE user_id = $1 ORDER BY created_at, id LIMIT 1))
+            FROM identities WHERE user_id = $1 AND surface <> 'web' ORDER BY created_at, id LIMIT 1))
           WHERE (SELECT count(*) FROM bots WHERE user_id = $1 AND deleted_at IS NULL) < $4 RETURNING id`, [userId, name, text, MAX_BOTS, home && JSON.stringify(home), defaultAvatar(place), defaultPictureId(), voice]);
         if (!bot) throw new Refused('too_many_bots');
       }

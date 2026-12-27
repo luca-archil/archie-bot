@@ -19,7 +19,7 @@ const all = ['story.test.js', 'delete-account.test.js', 'reactions.test.js', 'gu
   .concat(missing(['P']).length ? [] : ['persona.test.js'])
   .concat(missing(['DA']).length ? [] : ['discord-app.test.js', 'own-apps-off.test.js'])
   .concat(missing(['SA']).length ? [] : ['slack-app.test.js'])
-  .concat(missing(['R2']).length ? [] : ['relay.test.js'])
+  .concat(missing(['R2']).length ? [] : ['relay.test.js', 'page-chat.test.js'])
   .map((f) => `test/e2e/${f}`);
 const files = filesFor(all, shard)
   .filter((f) => !process.env.E2E_ONLY || f === `test/e2e/${process.env.E2E_ONLY}`).map((f) => fileURLToPath(new URL(`../../${f}`, import.meta.url)));
