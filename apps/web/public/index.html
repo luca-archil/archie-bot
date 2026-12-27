@@ -14,20 +14,26 @@
 </head>
 <body class="coral">
 <header>
+  <button id="rail-open" aria-label="Your bots and settings" aria-expanded="false" aria-controls="rail" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h16M4 16h11"/></svg></button>
   <strong>archie</strong>
   <ol id="progress" aria-label="Setup" hidden>
     <li>Machine</li>
     <li>Claude</li>
     <li>First bot</li>
   </ol>
-  <nav id="nav" hidden>
-    <button id="to-home">Bots</button>
-    <button id="to-connections">Connections</button>
-  </nav>
-  <button id="to-delete" class="link" hidden>Delete account</button>
-  <button id="logout" class="link" hidden>Sign out</button>
+  <div id="rail">
+    <nav id="nav" aria-label="Your archie" hidden>
+      <button id="to-home">Your bots</button>
+      <div id="rail-bots"></div>
+      <button id="to-make" hidden>Make a bot</button>
+      <button id="to-connections">Connections</button>
+    </nav>
+    <button id="to-delete" class="link" hidden>Delete account</button>
+    <button id="logout" class="link" hidden>Sign out</button>
+  </div>
 </header>
-<main>
+<div id="rail-over" hidden></div>
+<main id="pages">
   <section id="welcome" hidden>
     <h1 id="welcome-title" tabindex="-1">Meet your bots.</h1>
     <p id="welcome-text"></p>

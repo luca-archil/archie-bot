@@ -14,13 +14,13 @@ const PROBLEMS = {
   wrong_account: "You're signed in to a different account than the one this link was sent to. Switch accounts, then open the link again.",
   not_invited: 'archie is only for people who were invited, for now. Whoever runs it can add you. After that, ask archie for a new link in a direct message.',
   offer_over: 'That question is no longer open. If your bots don’t answer you in that account and you want them to, open the link from archie again, or ask it for a new one.',
-  separate_account: 'That account already has its own archie, so it can’t be added to the one you’re signed in to here. To open its own, use Sign out at the top of this page, then open the link again.',
+  separate_account: 'That account already has its own archie, so it can’t be added to the one you’re signed in to here. To open its own, use Sign out on this page, then open the link again.',
   signed_out: 'Your session has ended. Ask archie for a new link in a direct message.',
   sign_in_over: 'That sign-in was started in another browser or took too long. Try again below.',
   sign_in_cancelled: 'You cancelled the sign-in. Try again below.',
   sign_in_failed: 'We couldn’t confirm your account just now. Try again below in a minute.',
   owner_only: 'Without a link, only the person who runs this archie can sign in, once they have used a link before. Send archie a direct message to get one.',
-  sign_in_again: 'Nothing was changed. For this, sign in again first: use Sign out at the top of this page, then sign in.',
+  sign_in_again: 'Nothing was changed. For this, sign in again first: use Sign out on this page, then sign in.',
   not_configured: "This part of archie isn't set up yet.",
   gate_closed: "Signing in to Claude isn't open yet. We're still finishing the safety checks on the machines.",
   no_machine: 'Create your machine first.',
@@ -128,6 +128,8 @@ const look = (index) => figures.bots[index % figures.bots.length];
 /** What a bot looks like: the picture it was given, or else the figure of its place in the list. */
 const face = (b, index) => (/^[a-f0-9]{32}$/.test(b?.avatarId ?? '') ? `<img class="portrait" src="/avatar/${b.avatarId}.png" alt="">` : look(index).figure);
 /** The same, small, to go next to its name. */
+/** A bot's own colour: the one behind its picture, or by its place for one that has none saved. */
+const colourOf = (b, index) => (Object.hasOwn(figures.backgrounds, b.drawing?.background ?? '') ? b.drawing.background : look(index).colour);
 const smallFace = (b, index) => Object.assign(document.createElement('span'), { className: 'small-face', innerHTML: face(b, index) });
 
 /**
@@ -187,7 +189,7 @@ let unsure = false; // an account deletion was asked for and no answer came back
 let offline = false; // the last look at the server failed
 const unfolded = new Set();
 /** The bots are drawn afresh the next time, on their cards and on the settings page. */
-const stale = () => { for (const id of ['bots', 'bot-parts', 'bot-apps']) delete $(id).dataset.drawn; };
+const stale = () => { for (const id of ['bots', 'rail-bots', 'bot-parts', 'bot-apps']) delete $(id).dataset.drawn; };
 /** Buttons that wait for an answer. A look at the server in between leaves them waiting (render). */
 const wait = (buttons, on) => { for (const b of buttons) { b.disabled = on; if (on) b.dataset.waits = 'yes'; else delete b.dataset.waits; } };
 const closeNotes = new Set(); // takes away the notes of a bot that are on the page, or on their way to it
@@ -392,7 +394,8 @@ function forget() {
   openFolds.clear();
   closeNotes.clear();
   for (const id of ['key', 'bot-name', 'bot-job', 'tool-name', 'tool-url', 'tool-key', 'delete-words']) $(id).value = '';
-  for (const id of ['bot-templates', 'bot-voice', 'bots', 'part-list', 'bot-parts', 'bot-apps', 'terminal', 'delete-chats']) $(id).replaceChildren();
+  railOpen(false);
+  for (const id of ['bot-templates', 'bot-voice', 'bots', 'rail-bots', 'part-list', 'bot-parts', 'bot-apps', 'terminal', 'delete-chats']) $(id).replaceChildren();
   for (const id of ['doing', 'settings-title', 'settings-wakes', 'adding-text', 'claude-text', 'bot-title', 'bot-unfinished', 'bot-tag', 'ready-title', 'ready-text', 'ready-say', 'delete-bots', 'delete-posts', 'delete-claude', 'delete-tools']) $(id).textContent = '';
   $('ready-open').removeAttribute('href');
   stale();
@@ -410,7 +413,7 @@ function greet(text, title) {
   $('welcome-text').textContent = text;
   $('crew').classList.toggle('one', !!title);
   draw('crew', title ? figures.oops : figures.bots.map((b) => b.figure).join(''));
-  for (const id of ['welcome-more', 'logout', 'logout-all', 'to-delete', 'nav', 'progress', 'sign-in', 'connect', 'connect-note', 'retry']) show(id, false);
+  for (const id of ['welcome-more', 'logout', 'logout-all', 'to-delete', 'nav', 'rail-open', 'progress', 'sign-in', 'connect', 'connect-note', 'retry']) show(id, false);
   go('welcome', 'coral');
 }
 /** The welcome screen for someone who isn't signed in, with the owner's way in without a link where that is switched on. */
@@ -451,7 +454,7 @@ async function changePeople() {
 /** Show one screen. A new one takes the focus to its heading, so it is read out and Tab starts there. */
 function go(id, colour, inside = false) {
   for (const s of document.querySelectorAll('main > section')) s.hidden = s.id !== id;
-  document.body.className = inside ? `${colour} inside` : colour;
+  document.body.className = inside ? `${colour} inside framed` : colour;
   const room = id === 'connections' ? null : $(id).querySelector('.do'); // its parts have one each, and only one part shows
   if (room) {
     if ($('notice').parentElement !== room) room.prepend($('notice'));
@@ -496,9 +499,10 @@ function render() {
     li.className = i < step && (i !== 1 || state.claude.signedIn) ? 'done' : i === step ? 'now' : '';
     if (i === step) li.setAttribute('aria-current', 'step'); else li.removeAttribute('aria-current');
   });
-  for (const [id, on] of [['to-home', now === 'home' || now === 'settings'], ['to-connections', now === 'connections'], ['to-delete', now === 'delete']]) {
+  for (const [id, on] of [['to-home', now === 'home'], ['to-make', now === 'step-bot' && !finishing], ['to-connections', now === 'connections'], ['to-delete', now === 'delete']]) {
     if (on) $(id).setAttribute('aria-current', 'page'); else $(id).removeAttribute('aria-current');
   }
+  renderRail(inside, now);
   for (const c of document.querySelectorAll('.count')) c.hidden = bots.length > 0;
   const colour = { adding: renderAdding, 'step-machine': renderMachine, 'step-claude': renderClaude, 'step-bot': renderBot, 'step-ready': renderReady, connections: renderConnections, delete: renderDelete, settings: renderSettings, home: renderHome }[now]();
   renderMemory(state.memory);
@@ -510,6 +514,42 @@ function render() {
   for (const b of document.querySelectorAll('#delete button')) b.disabled = working; // doesn't wait for the machine
   go(now, colour, inside);
   if (inside) place(now);
+}
+
+/** The person's bots at the side of every page, one press away. On a phone they are behind the button at the top. */
+function renderRail(inside, now) {
+  const { bots, machine, maxBots } = state;
+  show('rail-open', inside);
+  if (!inside) railOpen(false);
+  show('to-make', bots.length < maxBots && machine === 'ready');
+  const drawn = JSON.stringify(bots.map((b) => [b.id, b.name, b.displayName, b.avatarId, b.ready]));
+  if ($('rail-bots').dataset.drawn !== drawn) { // keeps the place of someone who is tabbing
+    $('rail-bots').dataset.drawn = drawn;
+    $('rail-bots').replaceChildren(...bots.map((b, i) => {
+      const button = document.createElement('button');
+      const words = Object.assign(document.createElement('span'), { className: 'words' });
+      words.append(...['name', 'status'].map((className) => Object.assign(document.createElement('span'), { className })));
+      words.children[0].textContent = b.displayName || b.name;
+      button.append(b.ready ? smallFace(b, i) : Object.assign(document.createElement('span'), { className: 'small-face', innerHTML: figures.asleep }), words);
+      button.onclick = () => { railOpen(false); if (b.ready) openBot(b); else makeBot(b); };
+      return button;
+    }));
+  }
+  bots.forEach((b, i) => {
+    const button = $('rail-bots').children[i];
+    button.children[1].children[1].textContent = b.ready ? wakeText(b.name) : 'Not finished yet';
+    if ((now === 'settings' && setting === b.name) || (now === 'step-bot' && finishing === b.name)) button.setAttribute('aria-current', 'page'); else button.removeAttribute('aria-current');
+  });
+}
+
+/** The side list on a phone. While it is open the page behind it can't be reached. */
+function railOpen(on) {
+  if ($('rail-over').hidden === !on) return;
+  show('rail-over', on);
+  $('rail').classList.toggle('open', on);
+  $('pages').inert = on;
+  $('rail-open').setAttribute('aria-expanded', String(on));
+  if (on) $('to-home').focus();
 }
 
 /**
@@ -1649,6 +1689,7 @@ function renderDelete() {
 const signOutOfClaude = ({ auth }) => (auth === 'api_key' ? 'If you made the API key just for archie, delete it in the Claude Console too. ' : '')
   + 'If you signed in with your Claude plan, sign archie out in Claude’s settings too: deleting your account here may not end that sign-in.';
 
+const openBot = (b) => { want = 'settings'; setting = b.name; part = 'look'; failure = finishing = null; delete $('settings-body').dataset.open; notice(); render(); };
 function renderHome() {
   const { machine, claude, bots, signInOpen } = state;
   const [text, button, run] = machine === 'starting' ? [atWork()]
@@ -1669,7 +1710,7 @@ function renderHome() {
   hideNotes(); // the cards they are on go
   const add = (to, tag, className, textContent) => to.appendChild(Object.assign(document.createElement(tag), { className, textContent }));
   $('bots').replaceChildren(...bots.map((b, i) => {
-    const { colour } = look(i);
+    const colour = colourOf(b, i);
     const card = Object.assign(document.createElement('article'), { className: `bot ${colour}` });
     add(card, 'h2', '', b.displayName || b.name);
     add(card, 'p', 'wakes', '');
@@ -1695,7 +1736,7 @@ function renderHome() {
       }
       const open = add(card, 'button', 'small', 'Settings');
       open.ariaLabel = `Settings of ${b.displayName || b.name}`;
-      open.onclick = () => { want = 'settings'; setting = b.name; part = 'look'; delete $('settings-body').dataset.open; notice(); render(); };
+      open.onclick = () => openBot(b);
     }
     add(card, 'div', 'who', '').innerHTML = b.ready ? face(b, i) : figures.asleep;
     return card;
@@ -1720,7 +1761,7 @@ function renderConnections() {
   renderTools();
   const ready = bots.filter((b) => b.ready);
   const own = ready.flatMap((b) => [b.discordApp, b.slackApp]).filter(Boolean);
-  const connected = tools?.list.length ?? 0;
+  const connected = tools?.list?.length ?? 0;
   const status = {
     claude: !claude.signedIn ? 'Not signed in' : claude.auth === 'api_key' ? 'Your API key' : 'Your Claude plan',
     apps: own.some((a) => a.status !== 'ok') ? 'One needs a new token' : own.length ? `${own.length} ${own.length === 1 ? 'app' : 'apps'} of their own` : 'All on the shared archie',
@@ -1751,7 +1792,7 @@ function renderSettings() {
   const { bots } = state;
   const i = bots.findIndex((b) => b.name === setting);
   const b = bots[i];
-  const { colour } = look(i);
+  const colour = colourOf(b, i);
   $('settings-top').className = colour;
   $('settings-title').textContent = b.displayName || b.name;
   $('settings-wakes').textContent = wakeText(b.name);
@@ -2229,8 +2270,13 @@ $('bot-form').onsubmit = (e) => {
 };
 $('ready-more').onclick = () => makeBot();
 $('ready-home').onclick = home;
-$('to-home').onclick = home;
-$('to-connections').onclick = toConnection('claude');
+$('to-home').onclick = () => { railOpen(false); home(); };
+$('to-connections').onclick = () => { railOpen(false); toConnection('claude')(); };
+$('to-make').onclick = () => { railOpen(false); makeBot(); };
+$('rail-open').onclick = () => railOpen($('rail-over').hidden);
+$('rail-over').onclick = () => railOpen(false);
+document.addEventListener('keydown', ({ key }) => { if (key === 'Escape' && !$('rail-over').hidden) { railOpen(false); $('rail-open').focus(); } });
+window.addEventListener('resize', () => { if (window.innerWidth > 900) railOpen(false); }); // there it is always in sight
 for (const which of ['claude', 'apps', 'tools']) $(`to-${which}`).onclick = toConnection(which);
 $('tools-retry').onclick = () => act(loadTools);
 for (const id of ['tool-name', 'tool-url']) $(id).oninput = () => show('tool-key-where', false); // typed: no longer the pick
@@ -2242,7 +2288,7 @@ $('tool-form').onsubmit = (e) => {
   connectTool(tool);
 };
 const toDelete = () => { want = 'delete'; failure = null; finishing = null; $('delete-words').value = ''; notice(); render(); };
-$('to-delete').onclick = toDelete;
+$('to-delete').onclick = () => { railOpen(false); toDelete(); };
 $('delete-cancel').onclick = home;
 $('delete-words').oninput = () => $('delete-words').setCustomValidity('');
 $('delete-form').onsubmit = (e) => {
@@ -2323,7 +2369,7 @@ const answer = (add) => () => act(async () => {
   }
   answered();
   notice(add ? `Added. Your bots ${state.bots.length ? 'now' : 'will'} answer you in ${CHATS[surface]?.title ?? 'that chat'} too.`
-    : 'Not added. To give that account its own archie, use Sign out at the top of this page, then open the link again.', true);
+    : 'Not added. To give that account its own archie, use Sign out on this page, then open the link again.', true);
 });
 $('adding-yes').onclick = answer(true);
 $('adding-no').onclick = answer(false);

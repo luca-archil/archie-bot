@@ -1,12 +1,12 @@
 @font-face { font-family: Bricolage; src: url(/font.woff2) format("woff2"); font-weight: 200 800; font-display: swap; }
-:root { color-scheme: light dark; --ink: #1d1430; --on-ink: #fff; --bar: #1d1430; --mark: #ffc83a; --paper: #fff; --field: #ffffffc4; --coral: #ff7a59; --sun: #ffc83a; --lilac: #b7a2ff; --mint: #5fd0a5; }
+:root { color-scheme: light dark; --ink: #1d1430; --on-ink: #fff; --bar: #1d1430; --mark: #ffc83a; --paper: #fff; --field: #ffffffc4; --coral: #ff7a59; --sun: #ffc83a; --lilac: #b7a2ff; --mint: #5fd0a5; --sky: #8fd0ff; --pink: #ffa8cf; }
 @media (prefers-color-scheme: dark) {
-  :root { --ink: #fff6e6; --on-ink: #1d1430; --bar: #0f0a1a; --paper: #1b142b; --field: #0000003d; --coral: #6f2614; --sun: #6b4400; --lilac: #3d2d80; --mint: #0f5240; }
+  :root { --ink: #fff6e6; --on-ink: #1d1430; --bar: #0f0a1a; --paper: #1b142b; --field: #0000003d; --coral: #6f2614; --sun: #6b4400; --lilac: #3d2d80; --mint: #0f5240; --sky: #14466e; --pink: #702a52; }
 }
 * { box-sizing: border-box; margin: 0; min-width: 0; }
 [hidden] { display: none !important; }
 body { display: flex; flex-direction: column; min-height: 100vh; min-height: 100dvh; font: 18px/1.45 Bricolage, system-ui, sans-serif; color: var(--ink); background: var(--back); }
-.coral { --back: var(--coral); } .sun { --back: var(--sun); } .lilac { --back: var(--lilac); } .mint { --back: var(--mint); } .paper { --back: var(--paper); }
+.coral { --back: var(--coral); } .sun { --back: var(--sun); } .lilac { --back: var(--lilac); } .mint { --back: var(--mint); } .sky { --back: var(--sky); } .pink { --back: var(--pink); } .paper { --back: var(--paper); }
 h1, h2 { font-weight: 800; letter-spacing: -.04em; line-height: .97; text-wrap: balance; overflow-wrap: anywhere; }
 h1:focus { outline: none; }
 p, li { text-wrap: pretty; }
@@ -34,6 +34,28 @@ header strong { font-size: 26px; font-weight: 800; letter-spacing: -.05em; margi
 #nav [aria-current], #to-delete[aria-current] { box-shadow: 0 3px var(--mark); }
 .inside header { background: var(--bar); color: #fff; padding: 12px 40px; }
 .inside header :focus-visible { outline-color: var(--mark); }
+
+/* The side list: with bots, the header becomes a column at the side; on a phone it slides in. Without bots its buttons stand in the header. */
+#rail { display: contents; }
+#rail-open { display: none; }
+#rail-bots:empty { display: none; }
+.framed { display: grid; grid-template: 1fr auto / 264px minmax(0, 1fr); }
+.framed header { grid-row: 1 / 3; position: sticky; top: 0; height: 100vh; height: 100dvh; flex-direction: column; align-items: stretch; gap: 22px; padding: 24px 14px 16px; overflow-y: auto; }
+.framed header strong { margin: 0; padding: 0 12px; }
+.framed #rail { flex: 1; display: flex; flex-direction: column; gap: 2px; }
+.framed #nav { flex: 1; display: flex; flex-direction: column; gap: 4px; }
+.framed #nav button, .framed #rail > .link { justify-content: flex-start; width: 100%; flex: none; padding: 8px 12px; border-radius: 14px; text-align: left; }
+.framed #nav button:hover { background: #ffffff14; }
+.framed #nav [aria-current], .framed #to-delete[aria-current] { background: #ffffff2b; box-shadow: none; }
+.framed #to-connections { margin-top: auto; }
+.framed #rail > .link { font-size: 16px; }
+#rail-bots { display: grid; gap: 4px; }
+#rail-bots button { min-height: 58px; }
+#rail-bots .small-face { width: 38px; margin-right: 11px; }
+#rail-bots .portrait { border: 0; }
+#rail-bots .words span { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#rail-bots .status { font-size: 14px; font-weight: 500; opacity: .85; }
+#rail-over { display: none; }
 
 footer .link { margin: 10px 36px 18px; }
 main { flex: 1; display: flex; flex-direction: column; }
@@ -92,7 +114,7 @@ form .row, #key-form button { margin-top: 24px; }
 #home { display: flex; flex-direction: column; }
 #home-alert { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 24px; background: var(--sun); padding: 14px 40px; font-weight: 600; }
 #home-alert button, .small { min-height: 44px; padding: 8px 18px; font-size: 16px; border-radius: 11px; }
-#bots { flex: 1; display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; }
+#bots { flex: 1; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr)); }
 .bot { background: var(--back); display: flex; flex-direction: column; align-items: flex-start; padding: 36px 36px 0; }
 .bot h2 { font-size: clamp(34px, 3.2vw, 46px); line-height: 1.02; }
 .bot .wakes { font-size: 20px; font-weight: 700; margin: 12px 0 14px; min-height: 1lh; }
@@ -201,9 +223,18 @@ form .row, #key-form button { margin-top: 24px; }
   header { flex-wrap: wrap; padding: 16px 22px 0; }
   .inside header { padding: 10px 22px; gap: 2px 20px; }
   footer .link { margin-inline: 18px; }
+  .inside:not(.framed) #nav { order: 3; width: 100%; }
+  .framed { display: flex; }
+  .framed header { z-index: 5; flex-direction: row; align-items: center; height: auto; min-height: 62px; gap: 8px; padding: 6px 14px; overflow: visible; }
+  .framed header strong { padding: 0; }
+  .framed #rail-open { display: grid; place-items: center; width: 48px; min-height: 48px; padding: 0; border: 0; background: none; color: inherit; }
+  #rail-open svg { width: 28px; fill: none; stroke: currentColor; stroke-width: 2.6; stroke-linecap: round; }
+  .framed #rail { position: fixed; z-index: 7; inset: 0 auto 0 0; width: min(310px, 86vw); padding: 22px 14px 16px; background: var(--bar); overflow-y: auto; transform: translateX(-100%); visibility: hidden; transition: transform .2s, visibility .2s; }
+  .framed #rail.open { transform: none; visibility: visible; }
+  #rail-over { display: block; position: fixed; z-index: 4; inset: 0; background: #0f0a1a99; }
+  .framed > main > #notice { top: 74px; }
   #progress { order: 3; width: 100%; gap: 14px; font-size: 15px; }
   #progress .now { padding: 5px 12px; }
-  #nav { order: 3; width: 100%; }
   #welcome { padding: 34px 22px 230px; }
   #welcome h1 { font-size: clamp(52px, 17.4vw, 92px); }
   #welcome-text { font-size: 19px; margin: 20px 0; }
@@ -315,3 +346,4 @@ main .avatars input { position: absolute; inset: 0; width: 100%; height: 100%; m
 #how-to .state.off { background: var(--sun); }
 #how-to .state + p { margin-top: 0; }
 @media (max-width: 900px) { .how-to { padding: 18px 22px; } #how-to { padding: 28px 22px 50px; } #how-to h2 { font-size: 29px; } }
+@media (prefers-reduced-motion: reduce) { .framed #rail { transition: none; } }

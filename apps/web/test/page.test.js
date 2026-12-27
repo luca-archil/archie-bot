@@ -2095,3 +2095,41 @@ test('where it is switched on, the signed-out screen has the owner\'s sign-in, a
   assert.match(page.$('welcome-title').textContent, /everywhere/);
   assert.equal(page.$('sign-in').hidden, false);
 });
+
+test('the side list has every bot one press away and is empty for the next person', async () => {
+  const bots = [{ id: 'b-owl', name: 'owl', displayName: 'Owl', job: 'x', ready: true }, { id: 'b-fox', name: 'fox', job: 'x', ready: false }];
+  let gone = false;
+  const page = await open({ state: async () => (gone ? signedOut : { body: { ...stateOf('Ann').body, bots, templates: [{ id: 'notes', title: 'Notes', job: 'Keep notes.' }] } }) });
+  const rail = () => page.$('rail-bots').children;
+  assert.deepEqual(rail().map((b) => textOf(b)).map((t) => [t.includes('Owl'), t.includes('fox'), t.includes('Not finished yet')]), [[true, false, false], [false, true, true]]);
+  assert.equal(page.$('to-make').hidden, false);
+
+  page.document.querySelectorAll = (q) => (q === 'main > section' ? ['home', 'connections', 'settings', 'delete', 'step-bot'].map((id) => { const el = page.$(id); el.id = id; return el; }) : []);
+  page.$('rail-over').hidden = true; // as in index.html
+  page.$('rail-open').onclick();
+  assert.deepEqual([page.$('rail-over').hidden, page.$('pages').inert], [false, true], 'open over the page, which can’t be reached meanwhile');
+  rail()[0].onclick();
+  assert.deepEqual([page.$('rail-over').hidden, page.$('pages').inert, page.$('settings').hidden], [true, false, false]);
+  rail()[1].onclick();
+  assert.deepEqual([page.$('step-bot').hidden, page.$('settings').hidden], [false, true], 'one that was never finished goes to its form');
+  page.$('to-home').onclick();
+  assert.equal(page.$('home').hidden, false);
+
+  page.$('rail-open').onclick();
+  gone = true;
+  await page.$('logout').onclick();
+  await settle();
+  assert.deepEqual([rail().length, page.$('rail-over').hidden, page.$('pages').inert, page.$('rail-open').hidden], [0, true, false, true]);
+});
+
+test('with as many bots as one may have, the side list offers no new one', async () => {
+  const page = await open({ state: async () => ({ body: { ...stateOf('Ann').body, maxBots: 1 } }) });
+  assert.equal(page.$('to-make').hidden, true);
+});
+
+test('Connections opens also when the tools could not be looked up', async () => {
+  const page = await open({ state: async () => stateOf('Ann'), tools: async () => ({ status: 500, body: { error: 'failed' } }) });
+  await settle();
+  page.$('to-connections').onclick();
+  assert.equal(page.$('connections').hidden, false);
+});
