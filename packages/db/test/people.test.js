@@ -362,8 +362,7 @@ test('the owner\'s yes is for the chat accounts that were shown: one linked or d
 test('a sign-out comes before the yes its session vouched for, or after all of it', { skip: !process.env.TEST_DATABASE_URL && 'needs two connections (TEST_DATABASE_URL)' }, async () => {
   const { db, may, propose } = await setup();
   try {
-    const { rows: [{ id: owner }] } = await db.query("INSERT INTO users DEFAULT VALUES RETURNING id");
-    await db.query("INSERT INTO identities (user_id, surface, workspace_id, external_user_id, created_at) VALUES ($1, 'slack', 'T1', 'UOWNER', now() - interval '1 minute')", [owner]);
+    const { rows: [{ user_id: owner }] } = await db.query("SELECT user_id FROM identities WHERE external_user_id = 'UOWNER'");
     const ready = async () => {
       const { proposal } = await propose('remove', 'slack:UANN');
       const session = await signedIn(db, owner);
