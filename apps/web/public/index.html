@@ -21,12 +21,13 @@
     <li>Claude</li>
     <li>First bot</li>
   </ol>
-  <div id="rail">
+  <div id="rail" tabindex="-1">
     <nav id="nav" aria-label="Your archie" hidden>
-      <button id="to-home">Your bots</button>
+      <button id="to-home"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11l8-7 8 7v9h-5v-6H9v6H4z"/></svg>Everyone</button>
       <div id="rail-bots"></div>
-      <button id="to-make" hidden>Make a bot</button>
-      <button id="to-connections">Connections</button>
+      <button id="to-make" hidden><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Make a bot</button>
+      <button id="to-connections"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3v6M15 3v6M6 9h12v3a6 6 0 0 1-12 0zM12 18v3"/></svg>Connections</button>
+      <button id="to-know"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4h12v16l-6-4-6 4z"/></svg>What they all know<span id="know-waits" hidden><span class="unseen">, something to decide</span></span></button>
     </nav>
     <button id="to-delete" class="link" hidden>Delete account</button>
     <button id="logout" class="link" hidden>Sign out</button>
@@ -156,23 +157,33 @@
   </section>
 
   <section id="home" hidden>
-    <h1 id="home-title" class="unseen" tabindex="-1">Your bots</h1>
     <div id="home-alert" hidden><p id="home-alert-text"></p><button id="home-alert-do"></button></div>
+    <h1 id="home-title" tabindex="-1">Who do you need?</h1>
+    <p id="home-lead"></p>
     <div id="bots"></div>
+    <div id="home-more">
+      <section id="coming" hidden>
+        <h2>Coming up</h2>
+        <ul id="coming-list" class="lines"></ul>
+      </section>
+      <section id="known" hidden>
+        <h2>What they all know</h2>
+        <ul id="known-list" class="lines"></ul>
+      </section>
+    </div>
     <p class="how-to">New here, or looking for something? <a href="/how-to">How to use archie</a></p>
-    <section id="memory" hidden>
-      <div>
-        <h2 id="memory-title" tabindex="-1">What all your bots know about you</h2>
-        <p id="memory-text"></p>
-        <p id="memory-used"></p>
-        <p id="memory-tools"></p>
-      </div>
-      <div>
-        <ul id="memory-suggestions"></ul>
-        <h3 id="memory-saved">Saved</h3>
-        <ul id="memory-facts"></ul>
-      </div>
-    </section>
+  </section>
+
+  <section id="know" hidden>
+    <h1 id="memory-title" tabindex="-1">What they all know</h1>
+    <div id="memory" hidden>
+      <p id="memory-text"></p>
+      <ul id="memory-suggestions"></ul>
+      <h2 id="memory-saved">Saved</h2>
+      <ul id="memory-facts"></ul>
+      <p id="memory-used"></p>
+      <p id="memory-tools"></p>
+    </div>
   </section>
 
   <section id="settings" hidden>
