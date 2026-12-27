@@ -339,7 +339,9 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     };
     const over = (err) => err instanceof ClaimLost || err instanceof ChannelsOver;
     /** o: what is asked before each request (guarded below). */
+    let begun = false; // some of the answer is there, or may be
     const answer = async (text, o = claim) => {
+      begun = false;
       await stopWorking();
       wanted = null;
       await editing;
@@ -364,6 +366,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
           if (over(err) || err.refused) throw err;
           failure ??= err;
         });
+        begun = true;
       };
       if (!shown) await put(head, wokenThere && run.to.externalUserId ? { ...o, mention: run.to.externalUserId } : o);
       else {
@@ -383,9 +386,9 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       try { await answer(text, o); return null; } catch (err) {
         if (over(err)) throw err;
         log('reply not delivered', { run: run.id, ...dbError(err) });
-        if (!wokenThere || !err.refused || !await surfaceOf(home)) return 'reply not delivered';
+        if (!wokenThere || begun || !err.refused || !await surfaceOf(home)) return 'reply not delivered';
       }
-      // The bot was taken out of that channel, say. Surely not there, so its owner gets it at the bot's home.
+      // The bot was taken out of that channel, say. Surely nothing of it is there, so its owner gets it at the bot's home.
       try {
         elsewhere = true;
         const other = await surfaceOf(home);

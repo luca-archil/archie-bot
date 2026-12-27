@@ -223,7 +223,7 @@ export function createAskedWakes({ rows, provisioner, log, clock = Date.now }) {
         ...gone.map((w) => cardLine('Cancel', `${inWords(w, zone, Infinity)}${w.spec.to ? `, ${whereOf(w.spec)}` : ''}`)),
         ...settingLines(switched, settings, owner.bot),
       ].join('\n');
-      if (!askedCard({ id: run.id, bot: owner.bot, says })) return SAY.long;
+      if (!askedCard({ id: run.id, bot: owner.bot, says, places: news.map((w) => w.spec.to) })) return SAY.long;
       await held();
       const [{ came }] = await rows('SELECT asked_changes_propose($1, $2, $3, $4, $5) AS came', [run.id, claim.id, JSON.stringify(changes), says, WAIT_MS]);
       if (!['asked', 'no_dm', 'many'].includes(came)) throw new Error('changes refused');

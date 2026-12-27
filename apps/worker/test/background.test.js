@@ -209,6 +209,22 @@ test('a channel the bot can\'t post in any more: its owner gets it in private an
   await w.worker.start();
   await w.over(id);
   assert.deepEqual([w.posted, (await w.status(id)).error], [[], 'reply not delivered']);
+  await w.worker.stop({ graceMs: 500 });
+  // Nor when its first part is there, or may be, and only the next one is refused.
+  for (const first of ['there', 'no answer']) {
+    let n = 0;
+    const two = await start(t, { sending: async (_text, to) => {
+      if (!to.channelId) return;
+      if ((n += 1) === 2) throw Object.assign(new Error('no'), { refused: true });
+      if (first === 'no answer') throw new Error('no answer');
+    } });
+    two.surface.parts = (x) => [x.slice(0, 3), x.slice(3)];
+    const cut = await woken(two, { to: { surface: 'discord', workspaceId: '', channelId: 'c9', externalUserId: two.who } }, 'tea');
+    await two.worker.start();
+    await two.over(cut);
+    assert.deepEqual([n, two.posted.map((p) => p.how), (await two.status(cut)).error], [2, first === 'there' ? ['post'] : [], 'reply not delivered'], first);
+    await two.worker.stop({ graceMs: 500 });
+  }
 });
 
 test('a plain reminder is only its words, where it was asked for: no Claude, and nothing that holds Claude back holds it', async (t) => {

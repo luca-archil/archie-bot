@@ -334,6 +334,7 @@ test('it arrives where it was asked for: the card says so, and what is saved is 
   assert.deepEqual(w.given.at(-1)[2].plan.input.set.map((s) => s.where).sort(), ['in a Slack channel', 'in your direct messages', 'in your direct messages']);
   const { answer } = await triggerCommand('schedule').run({ user: { id: w.userId }, args: 'list', bots: [], db });
   assert.deepEqual(answer.split('\n').map((l) => l.split(' · ').slice(1, 3).join(' ')).filter((l) => l.includes('channel')), ['daily 09:00 in a channel']);
+  assert.match(w.cards[0].text, /\nThe channel it arrives in: <#C1>\nNothing is saved/);
   const nine = await number('daily 09:00');
   // Something new from a direct message never goes to a channel, whatever that Claude writes: only the one that replaces it does.
   for (const doing of [[{ ...stretch, when: 'daily 12:00', place_of: nine }], [{ ...stretch, when: 'daily 12:00', place_of: nine, dm: true }, { cancel: nine }],
@@ -343,10 +344,11 @@ test('it arrives where it was asked for: the card says so, and what is saved is 
     await w.tick();
     assert.equal(w.cards.length, cards + 1);
     assert.match(w.cards.at(-1).text, /It arrives in your direct messages/);
-    assert.doesNotMatch(w.cards.at(-1).text, /in the same channel/);
+    assert.doesNotMatch(w.cards.at(-1).text, /in the same channel|<#/);
     await w.press(false);
   }
   assert.match(await w.allow('make that 8', { ...none, do: [{ ...stretch, when: 'daily 08:00', place_of: nine }, { cancel: nine }] }), /It arrives in the same channel as the one it replaces, where others can read it\.\nCancel: every day at 09:00, remind you: “stretch”, in a Slack channel\n/);
+  assert.match(w.cards.at(-1).text, /\nThe channel it arrives in: <#C1>\n/);
   assert.deepEqual((await at('daily 08:00')).to, place);
   assert.match(await w.allow('send me that one here', { ...none, do: [{ ...stretch, when: 'daily 07:00' }, { cancel: await number('daily 08:00') }] }), /It arrives in your direct messages\.\nCancel: every day at 08:00/);
   assert.deepEqual([(await at('daily 07:00')).to, await at('daily 08:00')], [undefined, undefined]);
