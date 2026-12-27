@@ -252,7 +252,12 @@ interval (e.g. 15 min free, 1 min paid).
   in to Claude again later.
 - **archie's own page as a place to chat** (`SURFACES` in `packages/core/src/types.js`, migration 0054). `identities` and `threads` also take
   `web`, archie's own page. It is not a service to sign in with (`SIGN_IN_SURFACES`), so archie names its page there instead of sending a link, and
-  nobody can be put on the list of people for it: `people_may` says yes only for the archie account of the owner on record. Nothing chats there yet.
+  nobody can be put on the list of people for it: `people_may` says yes only for the archie account of the owner on record.
+- **Chatting on that page** (`ARCHIE_PAGE_CHAT`, `apps/web/src/page-chat.js`, `apps/web/src/api/chat.js`, migration 0055). Off by default, for the owner
+  only, and only once the list of people is in the database. The page writes what the owner says to `page_messages` and tells the gateway through
+  `page_inbox`; the gateway takes it in through the `web` surface like a message from Slack or Discord, and the worker answers into `page_messages`,
+  which the page reads. So a bot has one memory, the same tools and the same approvals everywhere. Only web can put something in the inbox. A card
+  for something asked on the page goes to the page, any other one to where the owner wrote last. The newest 300 messages of each bot are kept.
 - **The owner's sign-in without a link** (`ARCHIE_SIGN_IN`, `apps/web/src/owner.js`, migration 0050). Off by default. The signed-out page then has
   a button for Slack and one for Discord. Only the owner in `people_policy` gets in, with that chat account or another one of the same archie, and
   only to an account that exists: nothing is created. `people_owner(text)` tells web whose archie this is, and web can read no more of the policy. The
