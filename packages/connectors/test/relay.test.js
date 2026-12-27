@@ -279,6 +279,25 @@ async function asked(t, o = {}) {
   w.deliver = async () => { const c = await w.approvals.takeCard(); await w.approvals.cardSent(c.id, c.try, { surface: 'slack', workspaceId: 'T1', actor: 'USAM', app: 'A1', verif: c.to[0].verif }, msg); return c; };
   return w;
 }
+const onPage = (w) => w.db.query("UPDATE runs SET reply_to = '{\"surface\":\"web\"}' WHERE id = $1", [w.runId]);
+
+test('a call for something said on the page is asked only there: not in Slack, and not at all without a place on the page', async (t) => {
+  const w = await asked(t);
+  await onPage(w);
+  assert.match(JSON.stringify(await callOf(w)), /nowhere safe to ask/);
+  assert.deepEqual([(await w.pending()).length, sent(w).length], [0, 0]);
+  await w.db.query("INSERT INTO identities (user_id, surface, workspace_id, external_user_id) VALUES ($1::uuid, 'web', '', $1::uuid::text)", [w.sam.id]);
+  await w.db.query("INSERT INTO owner_dms (user_id, surface, workspace_id, external_user_id, channel_id, app) VALUES ($1::uuid, 'web', '', $1::uuid::text, $1::uuid::text, 'page')", [w.sam.id]);
+  const done = callOf(w);
+  const row = await w.waitFor();
+  assert.deepEqual((await w.approvals.takeCard()).to.map((d) => d.surface), ['web']);
+  await w.db.query("DELETE FROM owner_dms WHERE surface = 'web'");
+  await w.db.query('UPDATE tool_approvals SET card_after = now() WHERE id = $1', [row.id]);
+  assert.deepEqual((await w.approvals.takeCard()).to, [], 'the page is gone meanwhile: nobody else is asked');
+  await w.approvals.cancel(row.id);
+  await done;
+  assert.equal(sent(w).length, 0);
+});
 const callOf = (w, args = { title: 'Fix it', n: 1e21 }) => w.say(w.token, rpc('tools/call', { name: 'write_note', arguments: args }, 7));
 const sent = (w) => w.server.calls.filter((c) => c.m.method === 'tools/call');
 

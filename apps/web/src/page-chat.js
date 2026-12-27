@@ -29,16 +29,14 @@ export function createPageChat({ db, log = () => {}, pollMs = 1000 }) {
   }
   const say = (to, text, o) => write(to, text, [], o);
 
-  /** The oldest that nobody has begun, or whose gateway was gone before it was done. */
-  const take = async () => (await rows(`UPDATE page_inbox i SET taken_at = now() FROM page_messages m WHERE m.id = i.message_id AND i.id = (
-      SELECT id FROM page_inbox WHERE taken_at IS NULL OR taken_at < now() - interval '1 minute' ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED)
-    RETURNING i.id::text, i.action, i.created_at < now() - interval '10 minutes' AS late, m.id::text AS message, m.user_id AS "user", m.bot_id AS bot, m.text`))[0];
+  const take = async () => (await rows('SELECT * FROM page_inbox_take()'))[0];
   /** @returns {import('@archie/core').Incoming | null} */
   const incomingOf = ({ id, action, message, user, bot, text }) => {
     const who = { dedupeKey: `web:${id}`, surface: 'web', workspaceId: '', externalUserId: user };
     const at = { channelId: user, messageId: message };
     if (action === '' || action?.length > ACTION_MAX) return null;
     if (action !== null) return { kind: 'press', ...who, action, message: at };
+    if (text === null) return null; // not something the owner wrote
     const place = { channelId: user, threadId: bot ?? message, private: true };
     const command = COMMAND.exec(text);
     if (command) return { kind: 'command', ...who, ...place, text: (command[1] ?? '').trim() };
@@ -66,7 +64,7 @@ export function createPageChat({ db, log = () => {}, pollMs = 1000 }) {
       await o?.check?.();
       const [done] = await rows(`UPDATE page_messages SET text = $3, buttons = '[]', changed_at = now()
         WHERE id = $1 AND user_id::text = $2 AND NOT mine RETURNING id`, [messageId, String(channelId), text.replaceAll('\0', '')]);
-      if (!done) throw refused('no such message');
+      if (!done) throw Object.assign(refused('no such message'), { gone: true }); // for who would try again: there is nothing left to change
     },
 
     listen(onIncoming) {

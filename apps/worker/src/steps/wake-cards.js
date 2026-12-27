@@ -1,4 +1,4 @@
-import { dbError, dmOrder } from '@archie/db';
+import { dbError, dmFits, DM_ORDER, endPageCards } from '@archie/db';
 import { firstAllowed } from '@archie/core';
 // The cards that ask a bot's owner before a schedule, task or watch they asked for in chat is saved, and the closing of them. The press itself does
 // the change, in the database (asked_changes_press in packages/db). See ../asked-wakes.js.
@@ -6,6 +6,7 @@ import { askedCard, askedCardOver } from '@archie/triggers';
 import { clearAsked } from '../examples.js';
 
 const EVERY_MS = 2000;
+const PAGE_MS = 10 * 60_000;
 /** The recorded direct message d is the one that $n… name. */
 const SAME_DM = 'd.surface = $3 AND d.workspace_id = $4 AND d.external_user_id = $5 AND d.channel_id = $6 AND d.app = $7 AND d.verif = $8';
 const OPEN = "a.card_tries = $2 AND a.card_ref IS NULL AND a.status = 'pending' AND a.expires_at > now()";
@@ -16,13 +17,14 @@ export default function createWakeCardsStep({ db, surfaces, log, allowed }) {
   const rows = async (sql, params = []) => (await db.query(sql, params)).rows;
   let busy = null;
   let at = 0;
+  let pageAt = 0;
 
   const next = async () => (await rows(`UPDATE asked_changes a SET card_after = now() + interval '1 minute', card_tries = card_tries + 1
     WHERE a.id = (SELECT p.id FROM asked_changes p JOIN users u ON u.id = p.user_id AND u.deleting_at IS NULL JOIN bots b ON b.id = p.bot_id AND b.deleted_at IS NULL
       WHERE p.status = 'pending' AND p.card_ref IS NULL AND p.card_after <= now() AND p.card_tries < 5 AND p.expires_at > now() ORDER BY p.created_at LIMIT 1 FOR UPDATE OF p SKIP LOCKED)
     RETURNING a.id, a.card_tries AS try, a.says, (SELECT name FROM bots WHERE id = a.bot_id) AS bot,
-      (SELECT jsonb_agg(jsonb_build_object('surface', d.surface, 'workspaceId', d.workspace_id, 'externalUserId', d.external_user_id, 'channelId', d.channel_id, 'app', d.app, 'verif', d.verif) ORDER BY ${dmOrder('a')})
-         FROM owner_dms d WHERE d.user_id = a.user_id) AS "to"`))[0];
+      (SELECT jsonb_agg(jsonb_build_object('surface', d.surface, 'workspaceId', d.workspace_id, 'externalUserId', d.external_user_id, 'channelId', d.channel_id, 'app', d.app, 'verif', d.verif) ORDER BY ${DM_ORDER})
+         FROM owner_dms d WHERE d.user_id = a.user_id AND ${dmFits('a')}) AS "to"`))[0];
 
   async function deliver() {
     for (let c; (c = await next());) {
@@ -46,11 +48,17 @@ export default function createWakeCardsStep({ db, surfaces, log, allowed }) {
   }
 
   async function close() {
+    if (Date.now() >= pageAt) {
+      // Every card on archie's page, also the tool cards: without the chat nobody else can end what they still show. Not only once, for a worker that was slower to stop.
+      if (!surfaces.web) await endPageCards(db);
+      await rows('SELECT page_messages_sweep()');
+      pageAt = Date.now() + PAGE_MS;
+    }
     await rows("UPDATE asked_changes SET status = 'expired' WHERE status = 'pending' AND expires_at <= now()");
     for (const c of await rows(`SELECT a.id, a.status, a.says, a.card_surface AS surface, a.card_ref AS ref, b.name AS bot FROM asked_changes a JOIN bots b ON b.id = a.bot_id
       WHERE a.status <> 'pending' AND a.card_ref IS NOT NULL AND a.card_closed_at IS NULL ORDER BY a.created_at LIMIT 20`)) {
       try {
-        await surfaces[c.surface]?.edit(c.ref, askedCardOver(c));
+        await surfaces[c.surface]?.edit(c.ref, askedCardOver(c)).catch((err) => { if (!err.gone) throw err; });
         await rows('UPDATE asked_changes SET card_closed_at = now() WHERE id = $1', [c.id]);
       } catch (err) { log('wake card not closed', { asked: c.id, error: err.name }); }
     }

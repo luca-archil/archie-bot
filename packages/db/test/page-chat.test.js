@@ -34,10 +34,39 @@ test('the page says something and never changes it, the other two answer and cha
   await assert.rejects(web.query("UPDATE page_messages SET text = 'x'"), denied);
   for (const sql of ['DELETE FROM page_inbox', 'UPDATE page_inbox SET taken_at = now()']) await assert.rejects(web.query(sql), denied, sql);
   await assert.rejects(worker.query('SELECT 1 FROM page_inbox'), denied);
-  await assert.rejects(gateway.query("UPDATE page_inbox SET action = 'b'"), denied);
-  await assert.rejects(gateway.query('SELECT buttons FROM page_messages'), denied);
-  assert.equal((await gateway.query('SELECT m.text, i.action FROM page_inbox i JOIN page_messages m ON m.id = i.message_id FOR UPDATE OF i')).rows.length, 1);
-  await gateway.query('UPDATE page_inbox SET taken_at = now()');
+  for (const sql of ["UPDATE page_inbox SET action = 'b'", 'UPDATE page_inbox SET taken_at = NULL', 'SELECT action FROM page_inbox', 'SELECT message_id FROM page_inbox']) await assert.rejects(gateway.query(sql), denied, sql);
+
+  // The gateway takes in what waits, and that is all it can read: no answer, no card and nothing said before.
+  for (const sql of ['SELECT text FROM page_messages', 'SELECT buttons FROM page_messages', 'SELECT bot_id FROM page_messages', 'SELECT * FROM page_messages', "SELECT id FROM page_messages WHERE text LIKE 'h%'",
+    "UPDATE page_messages SET text = 'y' RETURNING text", "INSERT INTO page_messages (user_id, text) SELECT user_id, text FROM page_messages"]) await assert.rejects(gateway.query(sql), denied, sql);
+  await db.query('DELETE FROM page_inbox');
+  const take = async (who = gateway) => (await who.query('SELECT * FROM page_inbox_take()')).rows;
+  const wait = async (message, action = null) => (await web.query('INSERT INTO page_inbox (message_id, action) VALUES ($1, $2) RETURNING id::text', [message, action])).rows[0].id;
+  assert.deepEqual(await take(), []);
+  const card = await add(worker, { text: 'Send "secret plans"?' });
+  const [asked, pressed, odd] = [await wait(said), await wait(card, 'tool:ok:1'), await wait(card)];
+  const item = (id, message, o) => [{ id, message: String(message), action: null, late: false, user, bot, text: null, ...o }];
+  assert.deepEqual(await take(), item(asked, said, { text: 'hi' }));
+  assert.deepEqual(await take(), item(pressed, card, { action: 'tool:ok:1' }), 'a press comes without what the card says');
+  assert.deepEqual(await take(), item(odd, card), 'and nothing but the owner\'s own words has its text');
+  assert.deepEqual(await take(), [], 'each is being taken in');
+  await db.query("UPDATE page_inbox SET taken_at = now() - interval '2 minutes', created_at = now() - interval '11 minutes' WHERE id = $1", [asked]);
+  assert.deepEqual(await take(), item(asked, said, { text: 'hi', late: true }), 'again, after a gateway that was gone');
+  await gateway.query('DELETE FROM page_inbox WHERE id = $1', [asked]);
+  for (const other of [web, worker]) await assert.rejects(take(other), denied);
+
+  await web.query('DELETE FROM page_messages WHERE id = $1', [card]);
+  const old = [await add(worker, { text: 'waits' }), await add(worker, { text: 'open' }), await add(worker, { text: 'open too long' }), await add(worker, { text: 'old' }), await add(worker, { text: 'old, of archie', bot: null })];
+  await wait(old[0], 'x');
+  await assert.rejects(wait(old[0], 'y'), /page_inbox_press_idx/, 'pressed once at a time');
+  await db.query(`UPDATE page_messages SET buttons = '[{}]', created_at = now() - CASE WHEN id = $2 THEN interval '31 days' ELSE interval '1 day' END WHERE id = ANY ($1)`, [[old[1], old[2]], old[2]]);
+  await db.query('INSERT INTO page_messages (user_id, bot_id, text) SELECT $1, b, n::text FROM generate_series(1, $3::int) n, (VALUES ($2::uuid), (NULL)) v(b)', [user, bot, PAGE_CHAT.keep]);
+  for (const who of [web, gateway]) await assert.rejects(who.query('SELECT page_messages_sweep()'), denied);
+  await worker.query('SELECT page_messages_sweep()');
+  assert.deepEqual((await db.query('SELECT text FROM page_messages WHERE id = ANY ($1) ORDER BY id', [old])).rows.map((r) => r.text), ['waits', 'open']);
+  assert.deepEqual((await db.query('SELECT count(*)::int AS n FROM page_messages GROUP BY bot_id ORDER BY 1')).rows.map((r) => r.n), [PAGE_CHAT.keep, PAGE_CHAT.keep + 2]);
+  await db.query('DELETE FROM page_messages');
+  await wait(await add(web, { mine: true }));
 
   const other = await person();
   await assert.rejects(add(db, { bot: other.bot }), /violates foreign key/, 'a bot of somebody else');

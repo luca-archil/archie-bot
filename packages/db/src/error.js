@@ -63,7 +63,7 @@ const schema = new Map(Object.entries({
   machine_slots: 'pkey slot_check user_id_fkey user_id_key',
   oauth_states: 'pkey link_hash_fkey',
   owner_dms: 'pkey surface_check user_id_fkey user_id_surface_workspace_id_external_user_id_fkey',
-  page_inbox: 'pkey message_id_fkey',
+  page_inbox: 'pkey message_id_fkey press_idx',
   page_messages: 'pkey bot_id_user_id_fkey buttons_check text_check user_id_fkey',
   profile_facts: 'pkey bot_id_fkey check once_idx status_check text_check user_id_fkey',
   profiles: 'pkey user_id_fkey',

@@ -2,7 +2,7 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { connect, dmOrder, migrateUp } from '@archie/db';
+import { connect, dmFits, DM_ORDER, migrateUp } from '@archie/db';
 import { EXAMPLES } from '../src/examples.js';
 import { sharedExamples } from '../../../packages/provision/src/examples.js';
 import { createAskedWakes, inWords, previewWithoutWakes, readPlan, takeWakes, wakesNote } from '../src/asked-wakes.js';
@@ -42,10 +42,10 @@ async function world({ zone = LA, home = true, dm = true } = {}) {
   const surface = { appId: 'A0', async card(to, text, buttons, { check }) { await check(); cards.push({ to, text, buttons, shown: text }); return { channelId: to.channelId, messageId: `m${cards.length}` }; },
     async edit(ref, text) { cards[Number(ref.messageId.slice(1)) - 1].shown = text; } };
   /** The card step, until it is through: its last statement has run, or it says that it failed. */
-  const tick = () => new Promise((resolve, reject) => {
+  const tick = (surfaces = { slack: surface }) => new Promise((resolve, reject) => {
     const late = setTimeout(() => reject(new Error('the card step is not through after 20 s')), 20_000);
     const through = () => { clearTimeout(late); resolve(); };
-    createWakeCards({ surfaces: { slack: surface }, allowed: async (who) => who.externalUserId === actor,
+    createWakeCards({ surfaces, allowed: async (who) => [actor, userId].includes(who.externalUserId),
       log: (...a) => { logged.push(a); if (a[0] === 'wake cards failed') through(); },
       db: { async query(sql, params) { const r = await worker.query(sql, params); if (sql.startsWith('DELETE FROM asked_changes')) through(); return r; } } }).tick();
   });
@@ -56,7 +56,7 @@ async function world({ zone = LA, home = true, dm = true } = {}) {
   const waiting = async () => (await db.query('SELECT * FROM asked_changes WHERE user_id = $1 ORDER BY created_at', [userId])).rows;
   const set = async (id = botId) => (await db.query('SELECT kind, spec, next_run_at AS next, enabled FROM triggers WHERE bot_id = $1 ORDER BY created_at, id', [id])).rows;
   const add = async (kind, spec, next, id = botId) => (await db.query('INSERT INTO triggers (bot_id, kind, spec, next_run_at, created_at) VALUES ($1, $2, $3, $4, $5) RETURNING id', [id, kind, spec, next, new Date(NOW - 1e6 + (n += 1))])).rows[0].id;
-  return { actor, cards, tick, press, allow, waiting, userId, botId, bot, asked, given, logged, message, finish, say, set, add, worker, plan: (p) => { reply = p; } };
+  return { surface, actor, cards, tick, press, allow, waiting, userId, botId, bot, asked, given, logged, message, finish, say, set, add, worker, plan: (p) => { reply = p; } };
 }
 const none = { do: [], list: false, time_zone: null, ask: null };
 
@@ -735,15 +735,59 @@ test('a text that is too long, empty or not a text is refused, and one too long 
   assert.deepEqual(await w.waiting(), []);
 });
 
-test('the card goes to the page first for what was asked there, and to the chat service for the rest', async () => {
-  for (const [to, first] of [[{ surface: 'web', workspaceId: '', channelId: 'x', threadId: 'y', private: true }, 'web'], [DM, 'slack']]) {
+const PAGE = { surface: 'web', workspaceId: '', channelId: 'x', threadId: 'y', private: true };
+/** They also have a direct message on archie's own page, written to last. */
+const onPage = async (w) => {
+  await db.query("INSERT INTO identities (user_id, surface, workspace_id, external_user_id) VALUES ($1::uuid, 'web', '', $1::uuid::text)", [w.userId]);
+  await db.query("INSERT INTO owner_dms (user_id, surface, workspace_id, external_user_id, channel_id, app, verified_at) VALUES ($1::uuid, 'web', '', $1::uuid::text, $1::uuid::text, 'page', now() + interval '1 hour')", [w.userId]);
+};
+
+test('what was asked on the page is asked back only there, the rest in the chat service first', async () => {
+  for (const [to, places] of [[PAGE, ['web']], [DM, ['slack', 'web']]]) {
     const w = await world();
-    await db.query("INSERT INTO identities (user_id, surface, workspace_id, external_user_id) VALUES ($1::uuid, 'web', '', $1::uuid::text)", [w.userId]);
-    // The other one was written to last.
-    await db.query(`INSERT INTO owner_dms (user_id, surface, workspace_id, external_user_id, channel_id, app, verified_at) VALUES ($1::uuid, 'web', '', $1::uuid::text, $1::uuid::text, 'page', now() ${first === 'web' ? '-' : '+'} interval '1 hour')`, [w.userId]);
+    await onPage(w);
     const run = await w.message('remind me', { to });
-    const { rows } = await w.worker.query(`SELECT d.surface FROM owner_dms d, (SELECT $2::uuid AS run_id) a WHERE d.user_id = $1 ORDER BY ${dmOrder('a')}`, [w.userId, run.id]);
-    assert.equal(rows[0].surface, first);
-    assert.equal(rows.length, 2);
+    const { rows } = await w.worker.query(`SELECT d.surface FROM owner_dms d, (SELECT $2::uuid AS run_id) a WHERE d.user_id = $1 AND ${dmFits('a')} ORDER BY ${DM_ORDER}`, [w.userId, run.id]);
+    assert.deepEqual(rows.map((r) => r.surface), places);
   }
+});
+
+test('a card for something asked on the page never goes to a chat service, also when the page is off, refused or unknown', async () => {
+  const plan = { ...none, do: [{ add: 'schedule', when: 'daily 09:00', prompt: 'x' }] };
+  const again = (w) => db.query('UPDATE asked_changes SET card_after = now() WHERE user_id = $1', [w.userId]);
+  const w = await world();
+  await w.say('daily at 9', plan, { to: PAGE });
+  await w.tick();
+  assert.equal(w.cards.length, 0, 'no direct message on the page');
+  await onPage(w);
+  await again(w);
+  await w.tick();
+  assert.equal(w.cards.length, 0, 'the chat on the page is off');
+  await again(w);
+  await w.tick({ slack: w.surface, web: { ...w.surface, appId: 'page', card: async () => { throw new Error('refused'); } } });
+  assert.equal(w.cards.length, 0, 'the page would not have it');
+  await again(w);
+  await w.tick({ slack: w.surface, web: { ...w.surface, appId: 'page' } });
+  assert.deepEqual(w.cards.map((c) => c.to.channelId), [w.userId]);
+  // The card is over, and gone from the page: that is not tried for ever.
+  await db.query("UPDATE asked_changes SET status = 'declined' WHERE user_id = $1", [w.userId]);
+  const closed = async (err) => {
+    await w.tick({ web: { ...w.surface, appId: 'page', edit: async () => { throw err; } } });
+    return (await w.waiting())[0].card_closed_at !== null;
+  };
+  assert.equal(await closed(new Error('not now')), false);
+  assert.equal(await closed(Object.assign(new Error('no such message'), { gone: true })), true);
+});
+
+test('with the chat on the page off, its cards lose their buttons and what they asked, and nothing else changes', async () => {
+  const w = await world();
+  const add = async (text, buttons) => (await db.query('INSERT INTO page_messages (user_id, bot_id, text, buttons) VALUES ($1, $2, $3, $4) RETURNING id', [w.userId, w.botId, text, JSON.stringify(buttons)])).rows[0].id;
+  const card = await add('Send "secret plans"?', [{ action: 'tool:ok:1', label: 'Allow once' }]);
+  const answer = await add('Hello.', []);
+  const now = async (id) => (await db.query('SELECT text, buttons FROM page_messages WHERE id = $1', [id])).rows[0];
+  await w.tick({ slack: w.surface, web: { ...w.surface, appId: 'page' } });
+  assert.equal((await now(card)).buttons.length, 1, 'while it is on, a card ends by itself');
+  await w.tick();
+  assert.deepEqual(await now(card), { text: 'This ended when the chat on this page was turned off.', buttons: [] });
+  assert.deepEqual(await now(answer), { text: 'Hello.', buttons: [] });
 });

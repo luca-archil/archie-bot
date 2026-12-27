@@ -21,6 +21,8 @@ CREATE TABLE page_inbox (
   taken_at   timestamptz
 );
 CREATE INDEX page_inbox_message_idx ON page_inbox (message_id);
+-- A card is pressed once at a time.
+CREATE UNIQUE INDEX page_inbox_press_idx ON page_inbox (message_id) WHERE action IS NOT NULL;
 
 -- The rights runtime.js gives: only the page says something for the owner to be taken in, and only the other two change what a message says.
 DO $rights$
@@ -29,9 +31,39 @@ BEGIN
   EXECUTE format('GRANT SELECT, INSERT, DELETE ON %I.page_messages TO archie_web', s);
   EXECUTE format('GRANT SELECT, INSERT ON %I.page_inbox TO archie_web', s);
   EXECUTE format('GRANT SELECT, INSERT, DELETE, UPDATE (text, buttons, changed_at) ON %I.page_messages TO archie_worker', s);
-  EXECUTE format('GRANT SELECT (id, user_id, bot_id, mine, text), INSERT, UPDATE (text, buttons, changed_at) ON %I.page_messages TO archie_gateway', s);
-  EXECUTE format('GRANT SELECT (id, message_id, action, created_at, taken_at), UPDATE (taken_at), DELETE ON %I.page_inbox TO archie_gateway', s);
+  EXECUTE format('GRANT SELECT (id, user_id, mine), INSERT, UPDATE (text, buttons, changed_at) ON %I.page_messages TO archie_gateway', s);
+  EXECUTE format('GRANT SELECT (id), DELETE ON %I.page_inbox TO archie_gateway', s);
   EXECUTE format('GRANT USAGE ON SEQUENCE %I.page_messages_id_seq TO archie_web, archie_worker, archie_gateway', s);
   EXECUTE format('GRANT USAGE ON SEQUENCE %I.page_inbox_id_seq TO archie_web', s);
 END
 $rights$;
+
+-- What the gateway takes in next: the oldest that nobody has begun, or whose gateway was gone before it was done. This is all it can read of what was
+-- said: the text only of the owner's own message while it is being taken in, never an answer or a card, also not when a button on it was pressed.
+CREATE FUNCTION page_inbox_take() RETURNS TABLE (id text, action text, late boolean, message text, "user" uuid, bot uuid, text text)
+LANGUAGE sql SECURITY DEFINER AS $f$
+  UPDATE page_inbox i SET taken_at = now() FROM page_messages m WHERE m.id = i.message_id AND i.id = (
+      SELECT n.id FROM page_inbox n WHERE n.taken_at IS NULL OR n.taken_at < now() - interval '1 minute' ORDER BY n.id LIMIT 1 FOR UPDATE SKIP LOCKED)
+    RETURNING i.id::text, i.action, i.created_at < now() - interval '10 minutes', m.id::text, m.user_id, m.bot_id, CASE WHEN m.mine AND i.action IS NULL THEN m.text END;
+$f$;
+
+-- For the worker, now and then: only the newest messages with each bot are kept, and of what archie itself said. What the gateway has yet to take in
+-- stays, and so does a card that can still be pressed (for 30 days: none is good for longer).
+CREATE FUNCTION page_messages_sweep() RETURNS void LANGUAGE sql SECURITY DEFINER AS $f$
+  DELETE FROM page_messages m USING (SELECT o.id, row_number() OVER (PARTITION BY o.user_id, o.bot_id ORDER BY o.id DESC) AS n FROM page_messages o) k
+    WHERE k.id = m.id AND k.n > 300 AND (m.buttons = '[]' OR m.created_at < now() - interval '30 days')
+      AND NOT EXISTS (SELECT 1 FROM page_inbox i WHERE i.message_id = m.id);
+$f$;
+
+DO $grants$
+DECLARE
+  s text := current_schema();
+BEGIN
+  EXECUTE format('ALTER FUNCTION %I.page_inbox_take() SET search_path = pg_catalog, %I, pg_temp', s, s);
+  EXECUTE format('REVOKE ALL ON FUNCTION %I.page_inbox_take() FROM PUBLIC, %I, %I, %I', s, 'archie_gateway', 'archie_web', 'archie_worker');
+  EXECUTE format('GRANT EXECUTE ON FUNCTION %I.page_inbox_take() TO %I', s, 'archie_gateway');
+  EXECUTE format('ALTER FUNCTION %I.page_messages_sweep() SET search_path = pg_catalog, %I, pg_temp', s, s);
+  EXECUTE format('REVOKE ALL ON FUNCTION %I.page_messages_sweep() FROM PUBLIC, %I, %I, %I', s, 'archie_gateway', 'archie_web', 'archie_worker');
+  EXECUTE format('GRANT EXECUTE ON FUNCTION %I.page_messages_sweep() TO %I', s, 'archie_worker');
+END
+$grants$;

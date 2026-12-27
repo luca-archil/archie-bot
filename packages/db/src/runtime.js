@@ -52,8 +52,8 @@ const READS = {
     wake_command_results: ['user_id', 'request_id', 'result'],
     profile_facts: ['id', 'user_id', 'bot_id', 'status', 'text', 'fingerprint', 'created_at', 'decided_at'],
     profiles: ['user_id', 'rev', 'removed_rev', 'saved_facts', 'saved_bytes'],
-    page_messages: ['id', 'user_id', 'bot_id', 'mine', 'text'],
-    page_inbox: ['id', 'message_id', 'action', 'created_at', 'taken_at'],
+    page_messages: ['id', 'user_id', 'mine'], // what was said only through page_inbox_take
+    page_inbox: ['id'],
   },
 };
 // The other two read everything but these: tables whose rows they have no business seeing. (Secrets tables only hold vault names, never tokens.)
@@ -68,7 +68,7 @@ const NO_READ = {
 // it has on chores do not reach a deletion: chores_guard (accountDeletionGuardSql) refuses that row to every program.
 const PAGE_EDITS = ['text', 'buttons', 'changed_at']; // what a message on the page says, never whose it is or who wrote it
 const COLUMN_UPDATES = {
-  gateway: { users: ['created_at'], page_messages: PAGE_EDITS, page_inbox: ['taken_at'] },
+  gateway: { users: ['created_at'], page_messages: PAGE_EDITS },
   web: {},
   worker: {
     users: ['home_disk_id', 'profile_disk_id', 'sandbox_id', 'sandbox_image_id', 'claude_signed_in', 'login_expired_at', 'login_noticed_at', 'login_notice_retry_at',
@@ -135,6 +135,8 @@ export const RUNTIME_ROUTINES = Object.freeze({
   'bot_switches(uuid, uuid)': ['gateway'], // migration 0051: the form with a bot's switches, for its owner in chat
   'bot_switches_set(uuid, uuid, jsonb)': ['gateway'],
   'bot_tools(uuid, uuid)': ['gateway'], 'bot_tools_set(uuid, uuid, boolean, jsonb)': ['gateway'], // migration 0052: the form with a bot's tools, for its owner in chat
+  'page_inbox_take()': ['gateway'], // migration 0055: its one way to what the owner says on the page
+  'page_messages_sweep()': ['worker'],
   'guest_reminder_set(uuid, uuid, timestamp with time zone, text)': ['worker'], // migration 0045: the one way to a reminder for somebody else
   'discord_app_mark_broken(uuid, integer)': ['gateway'],
   'discord_app_mark_told(uuid, integer)': ['gateway'],

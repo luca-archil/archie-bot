@@ -1,9 +1,10 @@
 // The owner's chat with their bots on archie's own page. The page writes what they say, the gateway takes it in like a message from Slack or Discord,
 // and the gateway and the worker write the answers. apps/web/src/page-chat.js is the surface.
+import { routineGrantsSql } from './runtime.js';
 
 /**
  * said: the longest message the owner can send. part: where a long answer is cut. text: the longest message there can be (an approval card is never cut).
- * keep: how many messages with one bot are kept, the newest ones.
+ * keep: how many messages with one bot are kept, the newest ones (page_messages_sweep).
  */
 export const PAGE_CHAT = Object.freeze({ said: 4000, part: 4000, text: 40_000, keep: 300 });
 
@@ -32,6 +33,8 @@ CREATE TABLE page_inbox (
   taken_at   timestamptz
 );
 CREATE INDEX page_inbox_message_idx ON page_inbox (message_id);
+-- A card is pressed once at a time.
+CREATE UNIQUE INDEX page_inbox_press_idx ON page_inbox (message_id) WHERE action IS NOT NULL;
 
 -- The rights runtime.js gives: only the page says something for the owner to be taken in, and only the other two change what a message says.
 DO $rights$
@@ -40,17 +43,41 @@ BEGIN
   EXECUTE format('GRANT SELECT, INSERT, DELETE ON %I.page_messages TO archie_web', s);
   EXECUTE format('GRANT SELECT, INSERT ON %I.page_inbox TO archie_web', s);
   EXECUTE format('GRANT SELECT, INSERT, DELETE, UPDATE (text, buttons, changed_at) ON %I.page_messages TO archie_worker', s);
-  EXECUTE format('GRANT SELECT (id, user_id, bot_id, mine, text), INSERT, UPDATE (text, buttons, changed_at) ON %I.page_messages TO archie_gateway', s);
-  EXECUTE format('GRANT SELECT (id, message_id, action, created_at, taken_at), UPDATE (taken_at), DELETE ON %I.page_inbox TO archie_gateway', s);
+  EXECUTE format('GRANT SELECT (id, user_id, mine), INSERT, UPDATE (text, buttons, changed_at) ON %I.page_messages TO archie_gateway', s);
+  EXECUTE format('GRANT SELECT (id), DELETE ON %I.page_inbox TO archie_gateway', s);
   EXECUTE format('GRANT USAGE ON SEQUENCE %I.page_messages_id_seq TO archie_web, archie_worker, archie_gateway', s);
   EXECUTE format('GRANT USAGE ON SEQUENCE %I.page_inbox_id_seq TO archie_web', s);
 END
 $rights$;
-`;
+
+-- What the gateway takes in next: the oldest that nobody has begun, or whose gateway was gone before it was done. This is all it can read of what was
+-- said: the text only of the owner's own message while it is being taken in, never an answer or a card, also not when a button on it was pressed.
+CREATE FUNCTION page_inbox_take() RETURNS TABLE (id text, action text, late boolean, message text, "user" uuid, bot uuid, text text)
+LANGUAGE sql SECURITY DEFINER AS $f$
+  UPDATE page_inbox i SET taken_at = now() FROM page_messages m WHERE m.id = i.message_id AND i.id = (
+      SELECT n.id FROM page_inbox n WHERE n.taken_at IS NULL OR n.taken_at < now() - interval '1 minute' ORDER BY n.id LIMIT 1 FOR UPDATE SKIP LOCKED)
+    RETURNING i.id::text, i.action, i.created_at < now() - interval '10 minutes', m.id::text, m.user_id, m.bot_id, CASE WHEN m.mine AND i.action IS NULL THEN m.text END;
+$f$;
+
+-- For the worker, now and then: only the newest messages with each bot are kept, and of what archie itself said. What the gateway has yet to take in
+-- stays, and so does a card that can still be pressed (for 30 days: none is good for longer).
+CREATE FUNCTION page_messages_sweep() RETURNS void LANGUAGE sql SECURITY DEFINER AS $f$
+  DELETE FROM page_messages m USING (SELECT o.id, row_number() OVER (PARTITION BY o.user_id, o.bot_id ORDER BY o.id DESC) AS n FROM page_messages o) k
+    WHERE k.id = m.id AND k.n > ${PAGE_CHAT.keep} AND (m.buttons = '[]' OR m.created_at < now() - interval '30 days')
+      AND NOT EXISTS (SELECT 1 FROM page_inbox i WHERE i.message_id = m.id);
+$f$;
+
+${routineGrantsSql(['page_inbox_take()', 'page_messages_sweep()'])}`;
 }
 
 /**
- * Where a card for the owner goes first, for an ORDER BY over owner_dms d: a bot they asked something on the page asks back there, every other one in the
- * chat they wrote to last. asked: the row the card is about, with its run_id.
+ * Where a card for the owner may go, for a WHERE over owner_dms d: what a bot asks about something said on the page is asked there and nowhere else, also when
+ * the page can't be written to now. asked: the row the card is about, with its run_id.
  */
-export const dmOrder = (asked) => `(d.surface = 'web') = coalesce((SELECT r.reply_to->>'surface' = 'web' FROM runs r WHERE r.id = ${asked}.run_id), false) DESC, d.verified_at DESC`;
+export const dmFits = (asked) => `(d.surface = 'web' OR NOT EXISTS (SELECT 1 FROM runs r WHERE r.id = ${asked}.run_id AND r.reply_to->>'surface' = 'web'))`;
+/** And of those the first: the chat they wrote to last, the page only without one. */
+export const DM_ORDER = "d.surface = 'web', d.verified_at DESC";
+
+const OVER = 'This ended when the chat on this page was turned off.';
+/** For the worker while the chat is off: no card on the page keeps its buttons or what it asked, whatever its request came to. */
+export const endPageCards = (db) => db.query("UPDATE page_messages SET text = $1, buttons = '[]', changed_at = now() WHERE buttons <> '[]'", [OVER]);

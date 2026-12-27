@@ -1965,7 +1965,7 @@ test('the owner chats with a bot on the page; what they write waits for the gate
   assert.equal((await state(owner.me)).chat, true);
   assert.equal((await owner.say('too early')).error, 'owner_only', 'the page is a place to chat once it was opened');
   const first = await owner.open();
-  assert.deepEqual([first.status, first.messages, first.waiting], [200, [], false]);
+  assert.deepEqual([first.status, first.messages, first.whole, first.waiting], [200, [], true, false]);
   await owner.open();
   assert.equal((await db.query("SELECT 1 FROM identities WHERE surface = 'web'")).rows.length, 1);
   assert.deepEqual((await state(owner.me)).chats.map((c) => c.surface), ['slack'], 'it is no account they signed in with');
@@ -1974,6 +1974,7 @@ test('the owner chats with a bot on the page; what they write waits for the gate
   assert.equal(sent.status, 200);
   assert.deepEqual(await inbox(), [{ action: null, text: 'hello there', user: owner.id, bot: owner.bot }]);
   const second = await owner.open(first.since);
+  assert.equal(second.whole, false);
   assert.deepEqual([second.waiting, second.messages.map((m) => [m.id, m.mine, m.text, m.bot])], [true, [[sent.id, true, 'hello there', owner.bot]]]);
 
   // The gateway takes it in, and the surface (as the worker) answers.
@@ -1991,9 +1992,18 @@ test('the owner chats with a bot on the page; what they write waits for the gate
 
   assert.equal((await owner.press(card.messageId, 'tool:ok:2')).error, 'no_such_button');
   assert.equal((await owner.press(sent.id, 'tool:ok:1')).error, 'no_such_button', 'their own message has none');
-  for (let i = 0; i < 2; i++) assert.equal((await owner.press(card.messageId, 'tool:ok:1')).status, 200);
+  for (const r of await Promise.all([1, 2, 3].map(() => owner.press(card.messageId, 'tool:ok:1')))) assert.equal(r.status, 200);
   assert.deepEqual((await inbox()).map((r) => r.action), ['tool:ok:1'], 'pressed twice before it was taken in is once');
   await db.query('DELETE FROM page_inbox');
+
+  // An older card ends, and more is new than fits in one answer: the page is told that it gets everything anew.
+  await db.query("UPDATE page_messages SET changed_at = now() - interval '1 minute'");
+  const fourth = await owner.open();
+  await createPageChat({ db: asService(db, 'worker') }).edit(card, 'Sent.');
+  assert.deepEqual((({ whole, messages }) => [whole, messages.map((x) => [x.text, x.buttons])])(await owner.open(fourth.since)), [false, [['Sent.', []]]]);
+  await db.query("INSERT INTO page_messages (user_id, bot_id, text) SELECT $1, $2, 'n' || n FROM generate_series(1, 100) n", [owner.id, owner.bot]);
+  const fifth = await owner.open(fourth.since);
+  assert.deepEqual([fifth.whole, fifth.messages.length, fifth.messages.at(-1).text], [true, 100, 'n100']);
 });
 
 test('the chat on the page is for the owner alone, and only while it is on', async (t) => {
@@ -2013,8 +2023,8 @@ test('the chat on the page is for the owner alone, and only while it is on', asy
   assert.equal((await owner.say('')).error, 'bad_field');
   assert.equal((await owner.say('x'.repeat(4001))).error, 'too_long');
   assert.equal((await owner.say('語'.repeat(4000))).status, 200, 'the longest one fits, whatever its letters');
-  for (let i = 0; i < 9; i++) assert.equal((await owner.say(`n${i}`)).status, 200);
-  assert.equal((await owner.say('one more')).error, 'too_many_waiting');
+  const many = await Promise.all(Array.from({ length: 12 }, (_, i) => owner.say(`n${i}`)));
+  assert.deepEqual([many.filter((r) => r.status === 200).length, many.filter((r) => r.error === 'too_many_waiting').length], [9, 3], 'also when they come at once');
   await db.query('DELETE FROM page_inbox');
 
   const off = await chatting(t, { pageChat: false });
