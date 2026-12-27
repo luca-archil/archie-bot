@@ -121,6 +121,26 @@ test('/archie connect gives a private link to the page, where the key is typed',
   assert.equal(await count('surface_events', "dedupe_key = $1 AND answer LIKE '%#connect=%'", [`d:${who}:1`]), 0, 'the link is not kept');
 });
 
+test('a bot the person picked where they wrote gets the message as it is: no name is looked for in it', async () => {
+  const user = await person('discord', id());
+  await db.query("INSERT INTO identities (user_id, surface, external_user_id) VALUES ($1, 'web', $1::uuid::text)", [user]);
+  const { rows: [other] } = await db.query("INSERT INTO bots (user_id, name, job, ready_at) VALUES ($1, 'chef', 'cook', now()) RETURNING id", [user]);
+  const { rows: [unready] } = await db.query("INSERT INTO bots (user_id, name, job) VALUES ($1, 'late', 'be late') RETURNING id", [user]);
+  const told = [];
+  const web = { ...fakeDiscord(), name: 'web', reply: async (to, text) => { told.push(text); } };
+  const route = createRouter({ db: asService(db, 'gateway'), surfaces: { web }, origin: 'https://archie.example.com', botsOn: true, allowed: () => true, toolsAllowed: () => true });
+  const say = async (n, bot, text) => { const r = await route({ kind: 'message', dedupeKey: `web:${user}:${n}`, surface: 'web', workspaceId: '', externalUserId: user, channelId: user, threadId: bot, private: true, bot, text }); await r?.later?.({}); };
+  await say(1, other.id, 'notes: what did we eat?');
+  assert.deepEqual((await db.query('SELECT bot_id, event FROM runs WHERE user_id = $1', [user])).rows, [{ bot_id: other.id, event: { kind: 'message', text: 'notes: what did we eat?' } }]);
+  await say(2, unready.id, 'notes: hello');
+  const stranger = await person('discord', id());
+  const { rows: [theirs] } = await db.query('SELECT id FROM bots WHERE user_id = $1', [stranger]);
+  await say(3, theirs.id, 'hello');
+  assert.equal(await count('runs', 'user_id = ANY($1)', [[user, stranger]]), 1, 'neither one that is not ready nor somebody else\'s');
+  assert.equal(told.length, 2);
+  for (const text of told) assert.match(text, /isn't ready yet/);
+});
+
 test('on its own page archie says where to do it instead of making a link', async () => {
   const links = await count('connect_links');
   const user = await person('discord', id());

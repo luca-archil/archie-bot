@@ -75,7 +75,7 @@ const RELAY_AT_ONCE = 32;
 const RELAY_BODY_MS = 10_000;
 const RELAY_STREAM = { afterMs: 10_000, everyMs: 15_000 };
 
-export function createWeb({ db, origin, oauth, onboarding, connections = null, discordApps = null, slackApps = null, relay = null, people = null, owner = null, allowed = () => false, api = API, log = () => {}, recheckMs = RECHECK_MS, relayStream = RELAY_STREAM }) {
+export function createWeb({ db, origin, oauth, onboarding, connections = null, discordApps = null, slackApps = null, relay = null, people = null, owner = null, pageChat = false, allowed = () => false, api = API, log = () => {}, recheckMs = RECHECK_MS, relayStream = RELAY_STREAM }) {
   let relaying = 0; // relay requests being read or answered
   const terminals = new Set(); // every terminal connection, from its upgrade on: { session, end }
   const headers = {
@@ -104,6 +104,8 @@ export function createWeb({ db, origin, oauth, onboarding, connections = null, d
    * tx: in the transaction that makes something count. A sign-out or a change of the list then comes before it, or after all of it.
    */
   const still = async (id, tx) => { const session = await live(id, tx); if (!session) throw new Refused('signed_out'); return session; };
+  /** Whose archie this is: only they can chat on the page (api/chat.js). */
+  const ownsArchie = async (user) => (await db.query("SELECT 1 FROM people_owner('') WHERE id = $1", [user])).rows.length > 0;
   const userOf = async (req) => (await sessionOf(req))?.user ?? null;
 
   async function json(req, max = BODY_MAX, tooBig = 'bad_request') {
@@ -230,7 +232,7 @@ export function createWeb({ db, origin, oauth, onboarding, connections = null, d
       const session = await sessionOf(req);
       if (!session) return send(res, 401, { error: 'signed_out' });
       // In one answer, so that the page can't show one person's facts with another's account.
-      return send(res, 200, { ...await onboarding.state(session.user), memory: await createMemoryStore(db).list(session.user), stays: session.kept });
+      return send(res, 200, { ...await onboarding.state(session.user), memory: await createMemoryStore(db).list(session.user), stays: session.kept, chat: pageChat && await ownsArchie(session.user) });
     }
     if (at === 'GET /api/sign-in') return send(res, 200, { with: owner ? SIGN_IN_SURFACES.filter(oauth.configured) : [] });
     if (at === 'GET /api/adding') {
@@ -358,7 +360,7 @@ export function createWeb({ db, origin, oauth, onboarding, connections = null, d
     const body = at === 'POST /api/bots/avatar' ? await json(req, AVATAR_BODY_MAX, 'image_too_big') : await json(req, ['POST /api/bots', 'POST /api/bots/persona'].includes(at) ? TEXTS_BODY_MAX : BODY_MAX);
     const claim = (tx) => still(id, tx);
     await claim(); // the body can take its time
-    return send(res, 200, await run({ id: user }, body, { db, onboarding, connections, discordApps, slackApps, origin, claim }));
+    return send(res, 200, await run({ id: user }, body, { db, onboarding, connections, discordApps, slackApps, origin, claim, pageChat, allowed }));
   }
 
   const server = http.createServer((req, res) => {

@@ -130,3 +130,18 @@ test('with the list of people in the database the lists of the settings let nobo
   await accessChecks(loadConfig({ ...env, ARCHIE_WATCH_PEOPLE: 'slack:UBOB' }), people).watchAllowed(bob, 'the transaction');
   assert.equal(asked.at(-1), 'the transaction');
 });
+
+test('the page is a place to chat only while the owner has turned it on, whatever the list of people says', async () => {
+  assert.equal(loadConfig({}).pageChat, false);
+  assert.equal(loadConfig({ ARCHIE_PAGE_CHAT: 'on' }).pageChat, true);
+  assert.throws(() => loadConfig({ ARCHIE_PAGE_CHAT: 'yes' }), /ARCHIE_PAGE_CHAT/);
+  const people = { allowed: async () => true, toolsAllowed: async () => true };
+  const env = { ARCHIE_PEOPLE_LIST: 'database', ARCHIE_WATCH_PEOPLE: 'all' };
+  const answers = async (config, surface) => Promise.all(['allowed', 'toolsAllowed', 'watchAllowed'].map((name) => accessChecks(config, people)[name]({ surface, externalUserId: 'x' })));
+  assert.deepEqual(await answers(loadConfig(env), 'web'), [false, false, false]);
+  assert.deepEqual(await answers(loadConfig(env), 'slack'), [true, true, true]);
+  assert.deepEqual(await answers(loadConfig({ ...env, ARCHIE_PAGE_CHAT: 'on' }), 'web'), [true, true, true]);
+  // Without the list in the database nobody on the page is on a list.
+  const listed = accessChecks(loadConfig({ ARCHIE_PAGE_CHAT: 'on', ARCHIE_ALLOWED_PEOPLE: 'slack:UANN' }));
+  assert.equal(await listed.allowed({ surface: 'web', externalUserId: 'x' }), false);
+});

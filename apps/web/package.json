@@ -6,6 +6,7 @@
   "exports": {
     ".": "./src/index.js",
     "./access": "./src/access.js",
+    "./page-chat": "./src/page-chat.js",
     "./personalities": "./public/personalities.js",
     "./projection": "./src/projection.js",
     "./tools-here": "./src/tools-here.js"

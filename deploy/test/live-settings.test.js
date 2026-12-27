@@ -14,7 +14,7 @@ const doc = (env, revision = 1) => ({ version: 1, revision, env });
 const file = (env) => JSON.stringify(doc(env));
 const read = (env) => () => file(env);
 const good = { SLACK_APP_ID: 'A01ABCDEFGH', SLACK_TEAM_ID: 'T01ABCDEFGH',
-  SLACK_CLIENT_ID: '1234567890.1234567890', DISCORD_APP_ID: '', DISCORD_PUBLIC_KEY: '', ARCHIE_SANDBOX_IMAGE_ID: IMAGE, ARCHIE_GATE_PASSED_IMAGE_ID: IMAGE, ARCHIE_DB_POOL_MAX: '10', ARCHIE_SEPARATE_USERS: 'off', ARCHIE_OWN_APPS: 'off', ARCHIE_MACHINE_MB: '', ARCHIE_RELAY: 'off', ARCHIE_SIGN_IN: 'off', ARCHIE_CONTACT: '' };
+  SLACK_CLIENT_ID: '1234567890.1234567890', DISCORD_APP_ID: '', DISCORD_PUBLIC_KEY: '', ARCHIE_SANDBOX_IMAGE_ID: IMAGE, ARCHIE_GATE_PASSED_IMAGE_ID: IMAGE, ARCHIE_DB_POOL_MAX: '10', ARCHIE_SEPARATE_USERS: 'off', ARCHIE_OWN_APPS: 'off', ARCHIE_MACHINE_MB: '', ARCHIE_RELAY: 'off', ARCHIE_SIGN_IN: 'off', ARCHIE_PAGE_CHAT: 'off', ARCHIE_CONTACT: '' };
 
 test('the example release settings file is complete and valid; main ships no live file of its own', () => {
   const settings = JSON.parse(readFileSync(new URL('../live-settings.example.json', import.meta.url), 'utf8'));
@@ -236,6 +236,17 @@ test('release settings: the tool relay is said in every file, off, clean or on, 
     const word = (env) => forApp('gateway', { ARCHIE_TOOLS_HERE: 'from-outside', ...env }, [], separate).ARCHIE_TOOLS_HERE;
     assert.deepEqual([{}, { ARCHIE_RELAY: 'off' }, { ARCHIE_RELAY: 'clean' }, { ARCHIE_RELAY: 'on' }, { ARCHIE_RELAY: 'on', ARCHIE_CONTACT: 'ops@archie.example' }].map(word), [undefined, undefined, 'clean', 'on', 'everyday']);
   }
+});
+
+test('release settings: the chat on the page is said in every file, on or off, and all three programs turn on with it', () => {
+  const without = { ...good };
+  delete without.ARCHIE_PAGE_CHAT;
+  assert.equal(liveSettingsProblem(doc(without)), 'ARCHIE_PAGE_CHAT', 'a file must say');
+  for (const value of ['', 'yes', 'ON', ' on']) assert.equal(liveSettingsProblem(doc({ ...good, ARCHIE_PAGE_CHAT: value })), 'ARCHIE_PAGE_CHAT', value);
+  assert.equal(liveSettingsProblem(doc({ ...good, ARCHIE_PAGE_CHAT: 'on' })), null);
+  assert.equal(withLiveSettings({ ARCHIE_PAGE_CHAT: 'on' }, { read: read(good) }).ARCHIE_PAGE_CHAT, 'off', 'the environment\'s old copy counts for nothing');
+  assert.throws(() => withReleaseSettings(cfgOf({ ARCHIE_PAGE_CHAT: 'on' }), file(good)), { reason: 'RELEASE_SETTINGS_MISMATCH' });
+  for (const separate of [true, false]) for (const name of ['web', 'gateway', 'worker']) assert.equal(forApp(name, { ARCHIE_PAGE_CHAT: 'on' }, [], separate).ARCHIE_PAGE_CHAT, 'on', name);
 });
 
 test('release settings: the owner\'s sign-in is said in every file, on or off, and only the web program turns on with it', () => {

@@ -13,7 +13,9 @@ export const accountRoutes = {
     const result = await db.transaction(async (tx) => {
       await tx.query('SELECT 1 FROM users WHERE id = $1 FOR UPDATE', [userId]); // first, as the routine does: two at once then wait for each other
       if (claim && !(await claim(tx)).fresh) return 'sign_in_again';
-      return (await tx.query('SELECT confirm_account_deletion($1, $2::jsonb) AS result', [userId, JSON.stringify(body.chats)])).rows[0].result;
+      // This page isn't on that list: nobody signed in with it. The routine wants to be shown every one.
+      const { rows: page } = await tx.query("SELECT surface, workspace_id AS \"workspaceId\", external_user_id AS id FROM identities WHERE user_id = $1 AND surface = 'web'", [userId]);
+      return (await tx.query('SELECT confirm_account_deletion($1, $2::jsonb) AS result', [userId, JSON.stringify([...body.chats, ...page])])).rows[0].result;
     });
     return result === 'deleting' ? { deleting: true } : { error: result };
   },
