@@ -2119,6 +2119,17 @@ test('web does not start with the switch off until every long sign-in is gone', 
   assert.deepEqual(await left(), [false, true]);
 });
 
+test('How to use opens without a sign-in, and the home and tools pages lead there', async (t) => {
+  const w = await start(t);
+  const res = await fetch(`${w.origin}/how-to`);
+  assert.deepEqual([res.status, res.headers.get('content-type'), res.headers.get('set-cookie')], [200, 'text/html; charset=utf-8', null]);
+  assert.match(await res.text(), /<h1>How to use archie<\/h1>/);
+  const page = await (await fetch(w.origin)).text();
+  const part = (id) => page.slice(page.indexOf(`<section id="${id}"`));
+  assert.match(part('home').split('<section id="settings"')[0], /href="\/how-to"/);
+  assert.match(part('connection-tools'), /href="\/how-to#tools"/);
+});
+
 test('a phone can put the page on its home screen: name, icon and where it opens, without a sign-in', async (t) => {
   const w = await start(t);
   const page = await fetch(w.origin);

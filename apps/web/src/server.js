@@ -38,6 +38,7 @@ const JS = 'text/javascript; charset=utf-8';
 const CSS = 'text/css; charset=utf-8';
 const FILES = new Map(Object.entries({
   '/': [own('index.html'), 'text/html; charset=utf-8'],
+  '/how-to': [own('how-to.html'), 'text/html; charset=utf-8'], // the same for everybody, so without a sign-in, like the page itself
   '/app.js': [own('app.js'), JS],
   '/figures.js': [own('figures.js'), JS],
   '/personalities.js': [own('personalities.js'), JS],
