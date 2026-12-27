@@ -2030,6 +2030,23 @@ test('where a key can end up is in sight above Connect, not folded away', async 
   for (const text of [/may get your key or sign-in/, /added to everything any of your bots sends to that exact site/, /could send it back to them/, /can try to steer them/]) assert.match(inSight, text);
 });
 
+test('How to use names only buttons and commands that are there, and leaves no command out', async () => {
+  const read = (f) => readFile(new URL(`../public/${f}`, import.meta.url), 'utf8');
+  const [guide, app, index] = await Promise.all(['how-to.html', 'app.js', 'index.html'].map(read));
+  const there = `${app}\n${index}`.replaceAll("\\'", '’').replaceAll("'", '’');
+  const pressed = [...guide.replace(/<!--[^]*?-->/g, '').matchAll(/<b>([^<]+)<\/b>/g)].map((m) => m[1]);
+  assert.ok(pressed.length > 20);
+  for (const name of pressed) assert.ok(there.includes(name), `the page has no “${name}”`);
+
+  const { COMMANDS } = await import('../../gateway/src/commands/index.js');
+  const typed = new Set([...guide.matchAll(/<code>\/archie ([a-z-]+)/g)].map((m) => m[1]));
+  assert.deepEqual([...typed].sort(), COMMANDS.map((c) => c.name).sort());
+
+  const ids = [...guide.matchAll(/<section id="([^"]+)"/g)].map((m) => m[1]);
+  assert.deepEqual([...guide.matchAll(/href="#([^"]+)"/g)].map((m) => m[1]), ids, 'the list at the top is the sections, in their order');
+  for (const [, to] of index.matchAll(/href="\/how-to#([^"]+)"/g)) assert.ok(ids.includes(to), to);
+});
+
 test('the delete page calls a bot what the rest of the page calls it', async () => {
   const page = await open({ state: () => { const s = stateOf('Sam'); s.body.bots = [{ id: 'b1', name: 'notes', displayName: 'Nora', job: 'x', ready: true }, { id: 'b2', name: 'news', job: 'x', ready: true }]; return s; } });
   await settle();

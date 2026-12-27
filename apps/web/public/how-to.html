@@ -1,0 +1,270 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How to use archie</title>
+<meta name="theme-color" content="#1d1430">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon.png">
+<link rel="apple-touch-icon" href="/icon.png">
+<link rel="stylesheet" href="/style.css">
+</head>
+<!-- <b> is only for what somebody presses or picks on archie's own page: a test checks that each of those is really there. -->
+<body class="paper inside">
+<header>
+  <strong>archie</strong>
+  <nav id="nav"><a href="/">Your bots</a></nav>
+</header>
+<main id="how-to">
+  <h1>How to use archie</h1>
+  <p class="lead">Your bots live in Slack and Discord. You write to them like you write to a person, and they do the work. This page goes through everything they can do.</p>
+  <p>Words like <code>this</code> are what you type. Commands start with <code>/archie</code> and are the same in Slack and Discord. In Discord, pick <code>/archie</code> first and type the rest in its text field. <code>/archie</code> alone lists them all.</p>
+  <p>The examples use a bot called shopper: write your own bot’s name there. <em>Settings</em> below means the button with that name on the bot’s card on your page.</p>
+
+  <nav aria-label="On this page">
+    <ul>
+      <li><a href="#new">Make a bot</a></li>
+      <li><a href="#talk">Talk to it</a></li>
+      <li><a href="#files">Send pictures and files</a></li>
+      <li><a href="#persona">Name, personality and picture</a></li>
+      <li><a href="#teach">Teach and correct it</a></li>
+      <li><a href="#later">Reminders and schedules</a></li>
+      <li><a href="#check-in">Let it write to you first</a></li>
+      <li><a href="#memory">What it remembers</a></li>
+      <li><a href="#tools">Tools</a></li>
+      <li><a href="#own-app">Its own app</a></li>
+      <li><a href="#others">Let others talk to it</a></li>
+      <li><a href="#others-can">What others can use</a></li>
+      <li><a href="#joins">Let it join in</a></li>
+      <li><a href="#channels">Let it read other channels</a></li>
+      <li><a href="#activity">See what it does</a></li>
+      <li><a href="#phone">On your phone</a></li>
+      <li><a href="#account">Your account</a></li>
+    </ul>
+  </nav>
+
+  <section id="new">
+    <h2>Make a bot</h2>
+    <p>Each bot has a name and a job. You can have several, and each one keeps its own notes and files.</p>
+    <h3>Type</h3>
+    <ul class="type">
+      <li><code>/archie new shopper "Keep my shopping list."</code></li>
+      <li><code>/archie new shopper Playful "Keep my shopping list."</code> with a ready-made personality</li>
+      <li><code>/archie list</code> to see your bots</li>
+      <li><code>/archie delete shopper</code> to delete one. It asks first.</li>
+    </ul>
+    <p>archie writes to you when the bot is ready.</p>
+  </section>
+
+  <section id="talk">
+    <h2>Talk to it</h2>
+    <p class="state">On from the start</p>
+    <p>Send archie a direct message that starts with the bot’s name. With only one bot you can leave the name out. In a channel, mention archie each time.</p>
+    <h3>Type</h3>
+    <ul class="type">
+      <li><code>shopper add milk</code> in a direct message</li>
+      <li><code>@archie shopper what’s on the list?</code> in a channel</li>
+    </ul>
+    <p>Everyone in a channel can read the answer. There the bot works without its notes and files, so ask private things in a direct message. Sometimes it also reacts to your message with an emoji.</p>
+  </section>
+
+  <section id="files">
+    <h2>Send pictures and files</h2>
+    <p class="state">On from the start</p>
+    <p>Attach them to your message. The bot opens pictures, PDFs, text and tables: up to 8 at a time, 10 MB each and 15 MB together. archie doesn’t keep them, so send a file again to use it later.</p>
+    <h3>Type</h3>
+    <ul class="type">
+      <li><code>shopper what do I need for this recipe?</code> with a photo</li>
+    </ul>
+  </section>
+
+  <section id="persona">
+    <h2>Name, personality and picture</h2>
+    <p>Change what a bot is called, how it talks, how it greets people and what its job is.</p>
+    <h3>Type</h3>
+    <ul class="type">
+      <li><code>/archie settings shopper</code> opens a form with all of it</li>
+      <li><code>/archie edit shopper personality "Dry and short."</code> changes one thing: name, personality, greeting or instructions</li>
+      <li><code>call yourself Captain</code> or <code>talk drier from now on</code>, to the bot in a direct message</li>
+    </ul>
+    <p>When you ask the bot itself, you get a card with the exact words. Nothing is saved until you press Allow.</p>
+    <h3>On your page</h3>
+    <p>Settings, then <b>Look and personality</b>. The picture is there too, under <b>Change its picture</b>.</p>
+  </section>
+
+  <section id="teach">
+    <h2>Teach and correct it</h2>
+    <p class="state">On from the start, and it asks you each time</p>
+    <p>Give it an answer to use, or tell it what was wrong. If that could hold for next time, you get a card with one short rule. Press Allow to keep it or Decline to drop it.</p>
+    <h3>Type, in a direct message</h3>
+    <ul class="type">
+      <li><code>when someone asks when we ship, answer: every Friday</code></li>
+      <li><code>that was way too long</code></li>
+    </ul>
+    <p>Only you can change how a bot behaves. What you teach it also counts in channels and with other people, so teach it nothing private.</p>
+  </section>
+
+  <section id="later">
+    <h2>Reminders and schedules</h2>
+    <p class="state">On from the start, and it asks you each time</p>
+    <p>A bot can remind you, do something at a set time, or watch a web page for changes. You get a card first, and it counts once you press Allow.</p>
+    <h3>Type</h3>
+    <ul class="type">
+      <li><code>remind me every weekday at 9 to stretch</code></li>
+      <li><code>tell me when this page changes: https://example.com</code></li>
+      <li><code>what do you have set?</code> in a direct message</li>
+      <li><code>cancel the stretching one</code> in a direct message</li>
+    </ul>
+    <h3>Or with commands</h3>
+    <ul class="type">
+      <li><code>/archie schedule add shopper daily 09:00 | What do I need today?</code></li>
+      <li><code>/archie task add shopper 2027-01-15T09:00-08:00 | Remind me to order the cake</code></li>
+      <li><code>/archie watch add shopper https://example.com | Tell me what changed</code></li>
+      <li><code>/archie schedule list</code>, and the same with <code>task</code> and <code>watch</code></li>
+    </ul>
+  </section>
+
+  <section id="check-in">
+    <h2>Let it write to you first</h2>
+    <p class="state off">Off until you turn it on</p>
+    <p>The bot messages you when it thinks it has something for you, like a question that was left open or a date that is close. Most of the time it keeps quiet. It only writes in your direct messages, and it uses some of your Claude plan.</p>
+    <h3>Turn it on</h3>
+    <p>Settings, <b>Activity</b>, <b>Let it check in with me</b>. There you also choose how often, and your quiet hours.</p>
+    <p>There is nothing to type: just answer when it writes.</p>
+  </section>
+
+  <section id="memory">
+    <h2>What it remembers</h2>
+    <p class="state">On from the start</p>
+    <p>All your bots share what you saved about yourself. Each bot also has its own notes, and remembers your latest conversations for up to 30 days.</p>
+    <h3>Type, in a direct message</h3>
+    <ul class="type">
+      <li><code>what do you remember about me?</code></li>
+      <li><code>forget that I have a cat</code></li>
+      <li><code>/archie memory</code> shows what all your bots know</li>
+      <li><code>/archie forget I have a cat</code> removes one of those</li>
+    </ul>
+    <h3>On your page</h3>
+    <p>What all your bots know is under your bots. For one bot: Settings, <b>Memory</b>, then <b>See what it remembers</b> or <b>See your latest conversations</b>.</p>
+  </section>
+
+  <section id="tools">
+    <h2>Tools</h2>
+    <p class="state off">Each tool is off for a bot until you turn it on</p>
+    <p>A tool lets a bot use another service for you: Linear, Notion, GitHub, your to-dos, flights and more. Some only look things up, like weather, Wikipedia, books and TV shows, and need no key.</p>
+    <h3>Turn it on</h3>
+    <ul class="type">
+      <li><code>/archie tools shopper</code> opens a form. Pick what the bot may use. To add one that needs a key or a sign-in, pick it under “Connect another tool” and press the button that comes next.</li>
+      <li><code>/archie connect</code> sends you a private link to your page. The tools are there under <b>Connections</b>, <b>Tools</b>.</li>
+    </ul>
+    <p>Never put a key or password in a chat. They only go on your page.</p>
+    <h3>Then type</h3>
+    <ul class="type">
+      <li><code>shopper do I need an umbrella in Lisbon tomorrow?</code></li>
+      <li><code>shopper what’s on my TickTick list for today?</code></li>
+    </ul>
+    <p>Before a bot uses a tool you connected, you get a card in your direct messages that shows what it will send. It goes out only if you press Allow once within 10 minutes. The look-ups don’t ask. With GitHub and Notion a bot can only read.</p>
+  </section>
+
+  <section id="own-app">
+    <h2>Its own app</h2>
+    <p class="state off">Off until you set it up</p>
+    <p>A bot can have its own name and picture in Slack or Discord, so you message it directly instead of through archie. It needs this before other people can talk to it, or before it can join in.</p>
+    <h3>Turn it on</h3>
+    <p>On your page: <b>Connections</b>, <b>Bots on Discord and Slack</b>, then choose the app under the bot’s name.</p>
+    <ul>
+      <li><strong>Slack:</strong> choose <b>Give it its own Slack app</b>, then <b>Make the app in Slack</b>. Slack opens with everything filled in. Install it there, then paste its two tokens on your page.</li>
+      <li><strong>Discord:</strong> make an application on discord.com/developers and copy its bot token. Then choose <b>Give it its own Discord app</b> and paste the token there. Add the bot to your server with the scope <code>bot</code>.</li>
+    </ul>
+    <p>In Slack it first answers only in direct messages. For channels: Settings, <b>Slack</b>, <b>Let it answer you in channels</b>. Your page says what the app still needs in Slack.</p>
+    <h3>Then type</h3>
+    <ul class="type">
+      <li><code>add milk</code> in a direct message to the bot</li>
+      <li><code>/invite @shopper</code> in a Slack channel, once</li>
+      <li><code>@shopper what’s on the list?</code> in a channel</li>
+    </ul>
+  </section>
+
+  <section id="others">
+    <h2>Let others talk to it</h2>
+    <p class="state off">Off until you turn it on</p>
+    <p>Other people can mention the bot in a channel and get a reply. They can’t use your tools, files or notes, and they can’t change the bot. The replies use your Claude plan, and there is a limit on how many it gives.</p>
+    <h3>Turn it on</h3>
+    <ul class="type">
+      <li><code>/archie behaviour shopper</code> opens a form with this and the switches below</li>
+    </ul>
+    <p>Or on your page: Settings, <b>Discord</b> or <b>Slack</b>, <b>Let others talk to it</b>. The bot needs its own app first, and in Slack it has to answer in channels.</p>
+    <h3>Others then type</h3>
+    <ul class="type">
+      <li><code>@shopper when do you open?</code></li>
+    </ul>
+    <p>People may get its instructions out of it, so keep private things out of those.</p>
+  </section>
+
+  <section id="others-can">
+    <h2>What others can use</h2>
+    <p class="state off">Each one is off until you turn it on</p>
+    <p>Once others can talk to a bot, you can let them use more. All of these are in Settings, <b>What others can use</b>.</p>
+    <ul>
+      <li><b>Let it search the web for others</b>: it looks something up when their question needs it. <code>@shopper is the market open on Sunday?</code></li>
+      <li><b>Let others ask for reminders</b>: it mentions them in the same channel when it’s time. <code>@shopper remind me tomorrow at 3 to send the report</code></li>
+      <li><b>Let it use Linear for others</b>: only while Linear is connected to that bot. You get a card for each request, and nothing is asked in Linear unless you allow it. <code>@shopper what’s the status of the login bug?</code></li>
+    </ul>
+  </section>
+
+  <section id="joins">
+    <h2>Let it join in</h2>
+    <p class="state off">Off until you turn it on</p>
+    <p>The bot reads along in the channels it is in and says something when it can help, without being asked. It uses no tools, files or notes for that. Each look uses some of your Claude plan. Only use it where people are fine with a bot reading along.</p>
+    <h3>Turn it on</h3>
+    <ul class="type">
+      <li><code>/archie behaviour shopper</code>, then “Joins in on its own”. You can pick quiet, normal or chatty.</li>
+    </ul>
+    <p>Or on your page: Settings, <b>Discord</b> or <b>Slack</b>, <b>Let it join in on its own</b>. It needs its own app, and that app needs a few more permissions in Slack or Discord: your page says which.</p>
+    <p>There is nothing to type. To keep it out of a channel, remove it from that channel.</p>
+  </section>
+
+  <section id="channels">
+    <h2>Let it read other channels</h2>
+    <p class="state off">Off until you turn it on</p>
+    <p>Ask in one place what was said in another. The bot only reads channels that the person asking can see too, and never direct messages.</p>
+    <h3>Turn it on</h3>
+    <p><code>/archie behaviour shopper</code>, then “Reads other channels when asked”. Or on your page: Settings, <b>Other channels</b>, <b>Let it read other channels</b>. If the app needs another permission for it, the bot says so.</p>
+    <h3>Then type</h3>
+    <ul class="type">
+      <li><code>shopper what did #launch decide this week?</code></li>
+    </ul>
+    <p>Ask about private channels in a direct message.</p>
+  </section>
+
+  <section id="activity">
+    <h2>See what it does</h2>
+    <p class="state">On from the start</p>
+    <p>All of this is on your page, in Settings:</p>
+    <ul>
+      <li><b>Everything in one list</b>: what the bot may do, each with on or off.</li>
+      <li><b>Activity</b>, <b>See what it does on its own</b>: its schedules, tasks and watches, and you can cancel them there.</li>
+      <li><b>Activity</b>, <b>See how much it’s used</b>: how many messages it answered, and whose.</li>
+      <li><b>Activity</b>, <b>Why has it been quiet?</b>: what holds it back right now.</li>
+    </ul>
+  </section>
+
+  <section id="phone">
+    <h2>On your phone</h2>
+    <p>Put your page on your home screen. On an iPhone, open it in Safari, choose Share, then Add to Home Screen. On Android, open it in Chrome and choose Add to home screen in the menu.</p>
+  </section>
+
+  <section id="account">
+    <h2>Your account</h2>
+    <h3>Type</h3>
+    <ul class="type">
+      <li><code>/archie sign-in</code> if a bot says that Claude needs you to sign in again</li>
+      <li><code>/archie delete-account</code> sends you a link to delete everything. Nothing is deleted until you confirm it there.</li>
+    </ul>
+    <p>The links archie sends are only for you. Never pass one on.</p>
+    <p>If archie says that something isn’t open yet, or you can’t find it, ask the person who runs your archie.</p>
+  </section>
+</main>
+</body>
+</html>

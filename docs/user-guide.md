@@ -10,6 +10,8 @@ This guide covers what you do as a person using archie. If you run the service, 
 > release your operator has made. If a command below says archie isn't open yet, or a feature is missing, ask your
 > operator which release is running.
 
+The short version of this guide is on archie's own web page, under **How to use archie** (`/how-to`).
+
 ## 1. Get started in Slack
 
 archie is invite only. Your operator adds your Slack account to the allowed list first.
