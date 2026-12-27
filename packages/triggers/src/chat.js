@@ -22,7 +22,7 @@ function summary(trigger) {
     : trigger.kind === 'task' ? trigger.spec.due : `every ${trigger.spec.intervalMinutes} min`;
   const state = trigger.enabled ? `next ${new Date(trigger.nextRunAt).toISOString()}`
     : trigger.kind === 'task' && !trigger.nextRunAt ? 'done' : 'paused';
-  return `${trigger.botName} · ${description} · ${state} · ${trigger.id}`;
+  return `${trigger.botName} · ${description}${trigger.spec.to ? ' · in a channel' : ''} · ${state} · ${trigger.id}`;
 }
 
 export function triggerCommand(kind) {

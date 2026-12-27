@@ -51,6 +51,7 @@ const SAY = {
   no_answer: "I couldn't finish looking through the channels for this. Ask me again, maybe about one channel.",
   channels_over: "I can't read one of the channels I looked at any more, so I left out my answer. Ask me again.",
   no_channels: "I can't answer you in channels right now. Send me a direct message instead.",
+  not_there: "I can't post this where you asked for it, so here it is:",
   no_room: "I'm busy, I'll start as soon as there's room.",
   key_pending: "Your API key is still being changed on your machine. Open this to finish that:",
 };
@@ -179,10 +180,19 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     return true;
   }
 
-  /** What is needed of a run. `to`: where its answer goes. A run nobody asked for has no reply_to, so to the bot's home. */
+  /** What is needed of a run. `to`: where its answer goes. A run nobody asked for has no reply_to, so to the bot's home, or to the channel its wake was asked for in (wake.to): whereTo.
+   * wake.say: its words are only to be said, without Claude. */
   const RUN = `id, user_id, bot_id, trigger_kind, trigger_id, event, reply_to, attempts, waits, claim_id, wake_unstarted,
     coalesce(reply_to, (SELECT home_channel FROM bots WHERE bots.id = runs.bot_id)) AS "to",
+    (SELECT jsonb_build_object('to', t.spec->'to', 'say', t.spec->'say') FROM triggers t WHERE t.id = runs.trigger_id) AS wake,
     (SELECT jsonb_build_object('name', name, 'displayName', display_name, 'icon', icon, 'avatarId', avatar_id) FROM bots WHERE bots.id = runs.bot_id) AS bot`;
+  /** The channel a wake was asked for in, while the bot may write there and can keep its notes out of it. Otherwise it is for its owner alone, at the bot's home; never the other way round. */
+  async function whereTo(run) {
+    const there = run.reply_to ? null : run.wake?.to;
+    if (!there || (!run.wake.say && provisioner.closesNotes !== true)) return run.to;
+    const surface = await surfaceOf(there);
+    return surface && await surface.inChannels?.() !== false ? there : run.to;
+  }
   const post = async (to, text, claim) => (await surfaceOf(to))[to.threadId ? 'reply' : to.channelId ? 'post' : 'dm'](to, text, claim);
 
   async function takeRun() {
@@ -253,15 +263,21 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
   async function runOnce(run, claim, working) {
     // Everything posted for a bot's run, its notices too, shows "archie · <bot name>" and the bot's icon where the
     // surface can (Slack, once the install has chat:write.customize); the prefix keeps it plainly archie's.
-    const to = run.bot ? { ...run.to, as: botIdentity(run.bot, origin) } : run.to;
+    const home = run.to;
+    run.to = await whereTo(run);
+    const shownAs = (place) => (run.bot ? { ...place, as: botIdentity(run.bot, origin) } : place);
+    const to = shownAs(run.to);
     const asked = !!run.reply_to;
+    const wokenThere = run.to !== home; // a wake, in the channel it was asked for in: its owner is told by name
+    let elsewhere = !!(!asked && run.wake?.to && !wokenThere); // it comes to the bot's home instead
     const surface = await surfaceOf(to);
     if (!surface || !await hears(run)) {
       await end(run, claim, { status: 'cancelled', reason: surface ? 'not invited' : 'no such surface' });
       return;
     }
     await claim.check();
-    const decision = await each('beforeRun', run);
+    const reminder = !asked && run.wake?.say === true && typeof run.event?.text === 'string';
+    const decision = reminder ? null : await each('beforeRun', run); // those are about starting Claude, and a reminder doesn't
     if (decision?.notBefore) {
       // Not a try. Never at once again, so that a date that has passed can't keep the worker busy.
       const at = new Date(Math.max(new Date(decision.notBefore).getTime() || 0, Date.now() + pollMs));
@@ -320,18 +336,18 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       await stopWorking();
       wanted = null;
       await editing;
-      const [head, ...more] = surface.parts(text);
+      const [head, ...more] = surface.parts(elsewhere ? `${SAY.not_there}\n${text}` : text);
       let failure = null;
       // The claim is looked at before everything that is sent: waiting for Slack can take longer than it lasts.
       // Without a clear answer the part may be there already, so it isn't sent again, and the rest is still worth posting.
-      const put = async (part) => {
+      const put = async (part, how = o) => {
         await claim.check();
-        await post(to, part, o).catch((err) => {
+        await post(to, part, how).catch((err) => {
           if (over(err) || err.refused) throw err;
           failure ??= err;
         });
       };
-      if (!shown) await put(head);
+      if (!shown) await put(head, wokenThere && run.to.externalUserId ? { ...o, mention: run.to.externalUserId } : o);
       else {
         await finalEdit(head, o).catch((err) => {
           if (over(err)) throw err;
@@ -345,7 +361,24 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     };
     /** Before the answer: Discord would show typing under it until the next repeat. */
     const stopWorking = async () => { const stop = working.stop; working.stop = null; await stop?.(); };
-    const tell = async (text, o) => { try { await answer(text, o); return null; } catch (err) { if (over(err)) throw err; log('reply not delivered', { run: run.id, ...dbError(err) }); return 'reply not delivered'; } };
+    const tell = async (text, o) => {
+      try { await answer(text, o); return null; } catch (err) {
+        if (over(err)) throw err;
+        log('reply not delivered', { run: run.id, ...dbError(err) });
+        if (!wokenThere || !err.refused || !await surfaceOf(home)) return 'reply not delivered';
+      }
+      // The bot was taken out of that channel, say. Surely not there, so its owner gets it at the bot's home.
+      try {
+        elsewhere = true;
+        const other = await surfaceOf(home);
+        for (const part of other.parts(`${SAY.not_there}\n${text}`)) {
+          await claim.check();
+          if (home.externalUserId && !await allowed(home)) throw new NotInvited();
+          await post(shownAs(home), part, claim);
+        }
+        return null;
+      } catch (err) { if (over(err)) throw err; log('reply not delivered', { run: run.id, ...dbError(err) }); return 'reply not delivered'; }
+    };
 
     /** Something on the way to the answer: it may fail, but isn't sent for a run that is someone else's by now. */
     const aside = async (send) => {
@@ -358,6 +391,24 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     };
     if (typeof decision?.reply === 'string') { await onlySay(decision.reply); return; }
     const place = placeOf(to);
+    /** From here on a wake that is cancelled isn't stopped, and one that breaks off isn't started again. */
+    const dispatch = async () => {
+      await claim.check();
+      const dispatched = await rows(`UPDATE runs SET wake_state = 'dispatched'
+        WHERE id = $1 AND claim_id = $2 AND status = 'running' AND lease_until > now() AND wake_state IS NULL
+        RETURNING id`, [run.id, claim.id]);
+      if (!dispatched.length) throw new ClaimLost();
+    };
+    const saidAt = () => (elsewhere ? placeOf(home) : place); // for what is kept of the conversation there
+    if (reminder) {
+      await dispatch();
+      const text = `You asked me to remind you: ${run.event.text}`;
+      const delivery = await tell(text);
+      // Kept like all it says there, so that it knows what an answer to it is about.
+      if (!delivery) await rows(`WITH since AS (${botSince('$2', '$5')}) INSERT INTO talk (user_id, bot_id, place, answer, tools) SELECT $1, since.id, $3, $4, since.tooled FROM since`, [run.user_id, run.bot_id, saidAt(), forTalk(text), era]).catch((err) => log('reminder not kept', { run: run.id, ...dbError(err) }));
+      await end(run, claim, { status: delivery ? 'failed' : 'succeeded', reason: delivery });
+      return;
+    }
     // Where others can read the answer the bot works without its notes, files, logs and profile. A sandbox image that can't keep them from it
     // (after a rollback) isn't started for that at all: the logs hold what was said in direct messages.
     const inChannel = place !== PRIVATE;
@@ -366,13 +417,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     // They know already if it had to wait for room.
     if (asked && surface.working) working.stop = await aside(() => surface.working(to, claim));
     if (asked && !run.waits && !working.stop) shown = await aside(() => surface.reply(to, WORKING, claim));
-    if (run.trigger_id) {
-      await claim.check();
-      const dispatched = await rows(`UPDATE runs SET wake_state = 'dispatched'
-        WHERE id = $1 AND claim_id = $2 AND status = 'running' AND lease_until > now() AND wake_state IS NULL
-        RETURNING id`, [run.id, claim.id]);
-      if (!dispatched.length) throw new ClaimLost();
-    }
+    if (run.trigger_id) await dispatch();
     // Asked before each request of a start, and Archil's library sends one again after a no. What it sends was packed before, so a no holds for that whole start.
     let refused = null;
     const refuse = () => { refused = new ContextOver(); return refused; };
@@ -381,7 +426,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       for (const step of steps) if (step.ready && !await step.ready(run).catch(() => false)) throw new NotReady(step);
       if (!await upToDate(run.bot_id)) throw new Resaved(); // before the checks below: nothing may come between those and the start
       // Waking the machine takes a while. A bot's own app that was unlinked or changed meanwhile: Claude isn't started for it at all.
-      if (asked) await surface.fence?.();
+      if (asked || wokenThere) await surface.fence?.();
       if (files.some((f) => f.bytes) && await dropGone({ surface, to, files: attached, got: files, claim, over: (err) => err instanceof ClaimLost })) throw refuse();
       // One that may not read there any more: Claude gets nothing of what it read.
       if (readThere && still) await still().catch((err) => { throw err instanceof ClaimLost ? err : refuse(); });
@@ -583,7 +628,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       SELECT save_claude_outcome(user_id, started_at, $13, $11, $14, $15, $16) FROM mine`,
     [...key, keep, ok ? 'succeeded' : 'failed', ok ? undelivered : result?.reason ?? 'no result', run.id, claim.id,
       signedOut, tokens, now, quota?.until ?? null, quota?.known ?? false, ok,
-      ok && !undelivered && !reader?.looked && !recalled?.forgot ? place : null, asked ? threadOf(to) : null, asked && run.event?.kind === 'message' ? forTalk(saidWith(run.event)) : null, forTalk(recalled ? spoken : words), era]);
+      ok && !undelivered && !reader?.looked && !recalled?.forgot ? saidAt() : null, asked ? threadOf(to) : null, asked && run.event?.kind === 'message' ? forTalk(saidWith(run.event)) : null, forTalk(recalled ? spoken : words), era]);
     if (!saved.length) throw new ClaimLost();
     await each('afterRun', run, result ?? { status: 'failed', reason: 'no result' });
   }
@@ -608,6 +653,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     }
     const closed = await rows("UPDATE runs SET status = 'failed', error = 'interrupted', finished_at = now(), lease_until = NULL WHERE id = $1 AND claim_id = $2 AND status = 'running' AND lease_until > now() RETURNING 1", [run.id, claim.id]);
     if (!closed.length) return;
+    run.to = await whereTo(run);
     if (await surfaceOf(run.to ?? {})) await sayTo(run, (o) => post(run.to, SAY.interrupted, o)).catch((err) => log('could not tell', { run: run.id, ...dbError(err) }));
     await each('afterRun', run, { status: 'failed', reason: 'interrupted' });
   }

@@ -745,6 +745,8 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
         : send(channelId, threadId, text, o, null, as));
       return { channelId, messageId: ts };
     },
+    /** May it write in channels at all? An own app's owner can switch that off. */
+    ...(own?.channels && { inChannels: own.channels }),
     async post({ channelId, as }, text, o) {
       const { ts } = await send(channelId, null, text, o, null, as);
       return { channelId, messageId: ts };

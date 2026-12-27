@@ -53,7 +53,7 @@ test('own app: hears its owner in direct messages only unless channels are switc
 test('own app: with channels switched on it hears its owner where it is mentioned, and nobody else; switched off, nothing more', async (t) => {
   let on = true;
   let asked = 0;
-  const { slack, socket, heard } = await start(t, { own: { channels: async () => { asked += 1; return on; } } });
+  const { slack, socket, heard, surface } = await start(t, { own: { channels: async () => { asked += 1; return on; } } });
   socket.deliver(slack.mention('U8', 'a stranger'));
   socket.deliver(slack.event({ type: 'app_mention', channel: 'C1', user: 'U7', text: 'other team', team: 'T2' }));
   socket.deliver(slack.event({ type: 'message', channel_type: 'channel', channel: 'C1', user: 'U7', text: 'not to the bot' }));
@@ -67,6 +67,7 @@ test('own app: with channels switched on it hears its owner where it is mentione
   socket.deliver(slack.dmFrom('U7', 'hello'));
   await until(() => heard.length === 2 && socket.pending.size === 0, 'the direct message');
   assert.equal(heard[1].text, 'hello');
+  assert.equal(await surface.inChannels(), false, 'the switch, for who posts in one unasked');
 });
 
 test('own app: somebody else it lets in is heard only where they mention it in a channel, and marked', async (t) => {

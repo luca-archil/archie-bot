@@ -567,7 +567,15 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
       const [whole, less] = [fit(words), fit(words.slice(0, TEXT_OUT / 2 - 1))];
       return sendInThread(to, body((whole.length + under.length <= TEXT_OUT ? whole : less) + under), o);
     },
-    post: (to, text, o) => send(to.channelId, body(plain(own ? text : named(to, text))), o),
+    /** o.mention: as for reply. */
+    async post(to, text, o) {
+      const [who, told] = o?.mention ? mentioning(o.mention) : ['', {}];
+      const words = plain(own ? text : named(to, text));
+      if (!who || who.length + words.length <= TEXT_OUT) return send(to.channelId, body(who + words, told), o);
+      await send(to.channelId, body(who.trim(), told), o); // no room for the name with it
+      await o?.check?.();
+      return send(to.channelId, body(words), o);
+    },
     /** Put an emoji on a message (name: one of REACTIONS). No new setting is needed, but the bot must be allowed to add reactions where it is. */
     async react({ channelId, messageId }, name, o) {
       if (!Object.hasOwn(REACTIONS, name)) throw Object.assign(new TypeError('not an allowed reaction'), { refused: true });
