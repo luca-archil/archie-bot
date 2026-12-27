@@ -11,13 +11,13 @@ export const cardLine = (what, words) => `${what}: ${clear(words)}`;
 export const cardText = (what, text) => `${what}:\n${text.split('\n').map((line) => `| ${clear(line)}`).join('\n')}`;
 const block = (says) => `\`\`\`\n${says}\n\`\`\``;
 
-/** The channels or threads something new would arrive in, as links the chat app shows by name: the bot itself may not be allowed to look the name up. */
-const linksTo = (places) => [...new Set((places ?? []).map((p) => p?.channelId).filter((c) => /^\w+$/.test(c ?? '')))].map((c) => `<#${c}>`).join(', ');
+/** The channels or threads its lines name by id, each with a link that the chat app shows by name: the bot itself may not be allowed to look the name up. */
+const linksTo = (places) => [...new Set((places ?? []).map((p) => p?.channelId).filter((c) => /^\w+$/.test(c ?? '')))].map((c) => `${c} is <#${c}>\n`).join('');
 
 /** @param {{ id: string, bot?: string, says: string, places?: object[] }} o   places: in the chat app the card goes to @returns {{ text: string, buttons: object[] }|null}   null: too long to show whole */
 export function askedCard({ id, bot, says, places }) {
   const where = linksTo(places);
-  const text = `${clear(bot ?? 'One of your bots')} understood that you want this:\n${block(says)}\n${where && `The channel it arrives in: ${where}\n`}Nothing is saved unless you press Allow.`;
+  const text = `${clear(bot ?? 'One of your bots')} understood that you want this:\n${block(says)}\n${where}Nothing is saved unless you press Allow.`;
   return text.length > CARD_MAX ? null : { text, buttons: [{ action: `wake:ok:${id}`, label: 'Allow', style: 'primary' }, { action: `wake:no:${id}`, label: 'Decline' }] };
 }
 

@@ -428,10 +428,9 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
     const shown = [...mine.found.values()].filter((c) => theirs.found.has(c.id) && (!here || c.id === channelId || (open && c.is_private === false)));
     return { channels: shown.map((c) => ({ id: c.id, name: nameOf(c.name), private: c.is_private !== false })), more: mine.more || theirs.more, lacks: [...new Set([...mine.lacks, ...theirs.lacks])] };
   }
-  /** Is that person still in that channel? false: Slack says no. true as well when this app lacks the scopes to see it, or there are too many to list. */
+  /** Is that person in that channel? Only when Slack lists it for them: without the scope to see that kind (channels:read, groups:read) it can't be told, and that is a no. */
   async function ownerThere({ channelId, externalUserId }, o) {
-    const { found, lacks, more } = await channelsOf(externalUserId, o);
-    return found.has(channelId) || lacks.length > 0 || more;
+    return (await channelsOf(externalUserId, o)).found.has(channelId);
   }
   async function stillReads(to, ids, o) {
     const { channels: all, lacks } = await channels(to, o);

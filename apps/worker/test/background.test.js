@@ -203,6 +203,18 @@ test('a channel the bot can\'t post in any more: its owner gets it in private an
   assert.equal(looks, 3);
   assert.ok(late.posted.length && late.posted.every((p) => p.how === 'dm'));
   await late.worker.stop({ graceMs: 500 });
+  // Its owner leaves while the chat service makes it wait: asked again before the second try.
+  const left = await start(t);
+  let tries = 0;
+  left.surface.ownerThere = async () => tries < 1;
+  const send = left.surface.post;
+  left.surface.post = async (to, text, o) => { await o.last(); tries += 1; return send(to, text, o); };
+  const again = await woken(left, { say: true, to: { surface: 'discord', workspaceId: '', channelId: 'c9', externalUserId: left.who } }, 'tea');
+  await left.worker.start();
+  await left.over(again);
+  assert.equal(tries, 1);
+  assert.ok(left.posted.length && left.posted.every((p) => p.how === 'dm'));
+  await left.worker.stop({ graceMs: 500 });
   // It may be there already: then it isn't said again elsewhere.
   const w = await start(t, { sending: async (_text, to) => { if (to.channelId) throw new Error('no answer'); } });
   const id = await woken(w, { to: { surface: 'discord', workspaceId: '', channelId: 'c9', externalUserId: w.who } }, 'tea');

@@ -192,8 +192,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     if (!there || (!run.wake.say && provisioner.closesNotes !== true)) return run.to;
     return await staysThere(there) ? there : run.to;
   }
-  /** May it still go to that channel: the bot's app is there, answers in channels, and whoever asked is still in it. What can't be asked is a no: it goes to them alone.
-   * Only a Slack app without the scopes to see who is where can't tell, and then the channel they chose counts (ownerThere). */
+  /** May it still go to that channel: the bot's app is there, answers in channels, and whoever asked is still in it. What can't be asked is a no: it goes to them alone. */
   async function staysThere(there) {
     try {
       const surface = await surfaceOf(there);
@@ -352,11 +351,11 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       const put = async (part, how = o) => {
         if (wokenThere) {
           const notThere = () => Object.assign(new Error('not in that channel any more'), { refused: true });
-          if (!await staysThere(run.to)) throw notThere();
           const { last } = how;
-          // Before every request too, a second try as well.
+          // Right before every request, a second try as well. Asking the chat service takes a moment, so what archie itself knows is looked at after that.
           how = { ...how, last: async (x) => {
             await last?.(x);
+            if (!await staysThere(run.to)) throw notThere();
             if (!await hears(run)) throw new NotInvited();
             if (await surface.inChannels?.() === false) throw notThere();
           } };
@@ -604,7 +603,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       for (const name of taken.names) await aside(() => surface.react(to.react, name, guarded).catch((err) => { log('reaction not added', { run: run.id, ...dbError(err) }); throw err; }));
     }
     // What was set or cancelled is archie's to say, under the bot's words.
-    const changed = mayAsk && wakes.asked && result?.status === 'succeeded' ? await askedWakes.handle(run, claim, async () => surface.fence?.(), { learn: wakes.learn }) : '';
+    const changed = mayAsk && wakes.asked && result?.status === 'succeeded' ? await askedWakes.handle(run, claim, async () => surface.fence?.(), { learn: wakes.learn, stays: staysThere }) : '';
     // What is remembered and what was forgotten too. That is only ever in this answer: neither is kept as something that was said.
     const recalled = mayAsk && memory.asked && result?.status === 'succeeded' ? await askedMemory.handle(run, claim, async () => surface.fence?.()) : null;
     const spoken = [taken.text, changed].filter(Boolean).join('\n\n') || (mayAsk && wakes.learn && ok ? SAY.heard : '');

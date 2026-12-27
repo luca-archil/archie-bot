@@ -148,7 +148,7 @@ export function createAskedWakes({ rows, provisioner, log, clock = Date.now }) {
     ? `What I have set${zone ? ` (times in ${zone})` : ''}:\n${wakes.map((w) => `• ${inWords(w, zone)}${w.spec.to ? `, ${whereOf(w.spec)}` : ''}${w.enabled ? '' : ' (paused)'}`).join('\n')}`
     : 'I have nothing set.');
 
-  async function carryOut(run, claim, fence, learn) {
+  async function carryOut(run, claim, fence, learn, stays) {
     const held = async () => { await claim.check(); await fence(); };
     const [owner] = await rows('SELECT u.time_zone AS zone, b.name AS bot, b.home_channel IS NOT NULL AS home FROM users u JOIN bots b ON b.user_id = u.id WHERE u.id = $1 AND b.id = $2', [run.user_id, run.bot_id]);
     const to = run.reply_to;
@@ -194,13 +194,19 @@ export function createAskedWakes({ rows, provisioner, log, clock = Date.now }) {
     if (!zone && adds.some(byClock)) return SAY.zone;
     let news;
     // It arrives where it was asked for. From a direct message only what takes the place of one in a channel, that very one being cancelled, goes on there.
-    const placeOf = (n) => (plan.do.some((d) => d.cancel === n) && adds.filter((d) => d.place_of === n).length === 1 ? before[n - 1]?.spec.to : null);
-    const placed = (d) => { const place = d.dm === true ? null : alone ? placeOf(d.place_of) : placeFrom(to); return { ...(says(d) && { say: true }), ...(place && { to: place }) }; };
-    try { news = adds.map((d, i) => { const w = wakeDetails(d.add, inputOf(d, zone, now), zone, now + i); return { kind: d.add, at: now + i, next: w.next, spec: { ...w.spec, ...placed(d) } }; }); } catch (err) { // + i: they keep their order
+    const gone = [...new Set(plan.do.filter((d) => d.add === undefined && d.setting === undefined).map((d) => before[d.cancel - 1]))];
+    const placeOf = (n) => (Number.isInteger(n) && gone.includes(before[n - 1]) && adds.filter((d) => d.place_of === n).length === 1 ? before[n - 1]?.spec.to : null);
+    const unsure = new Set(); // asked for in a channel that it couldn't be sent to now: those go to the direct messages, and the card says why
+    const places = new Map();
+    for (const d of adds) {
+      const place = d.dm === true ? null : alone ? placeOf(d.place_of) : placeFrom(to);
+      if (place && !await stays(place)) unsure.add(d); else if (place) places.set(d, place);
+    }
+    const placed = (d) => ({ ...(says(d) && { say: true }), ...(places.has(d) && { to: places.get(d) }) });
+    try { news = adds.map((d, i) => { const w = wakeDetails(d.add, inputOf(d, zone, now), zone, now + i); return { kind: d.add, unsure: unsure.has(d), at: now + i, next: w.next, spec: { ...w.spec, ...placed(d) } }; }); } catch (err) { // + i: they keep their order
       if (!(err instanceof TriggerError)) throw err;
       return `I couldn't set that: ${err.message} Nothing has changed.`;
     }
-    const gone = [...new Set(plan.do.filter((d) => d.add === undefined && d.setting === undefined).map((d) => before[d.cancel - 1]))];
     if (gone.includes(undefined)) return [plan.ask ?? "I don't know which one you want to cancel. Nothing has changed.", listed(before, owner.zone)].join('\n');
     const said = [];
     if (moved || news.length || gone.length || switched.length) {
@@ -216,14 +222,16 @@ export function createAskedWakes({ rows, provisioner, log, clock = Date.now }) {
         // What makes these answers for everybody, once this is allowed (examples.js).
         ...(switched.some((c) => c.shares) && { examples: switched.flatMap((c) => c.shares ?? []) }),
       };
+      const arrives = ({ spec, unsure: not }) => (spec.to ? `${alone ? 'in the same channel as the one it replaces' : 'in the channel where you asked'} (${spec.to.channelId}), where others can read it`
+        : `in your direct messages${not ? `, as I can't make sure that you are in that channel${alone || to.surface !== 'slack' ? '' : ' (my Slack app needs channels:read for that, or groups:read if it is private)'}` : ''}`);
       // Whole: what they allow is what they read.
       const says = [
         ...(moved ? [cardLine('Time zone', `${zone}, for all your bots`)] : []),
-        ...news.map((w) => cardLine('Set', `${inWords(w, zone, Infinity)}${w.kind === 'schedule' ? ` (first on ${dayAndTime(w.next, zone)})` : ''}${w.kind !== 'watch' && zone ? ` (${zone})` : ''}. It arrives ${w.spec.to ? alone ? 'in the same channel as the one it replaces, where others can read it' : 'in the channel where you asked, where others can read it' : 'in your direct messages'}.`)),
-        ...gone.map((w) => cardLine('Cancel', `${inWords(w, zone, Infinity)}${w.spec.to ? `, ${whereOf(w.spec)}` : ''}`)),
+        ...news.map((w) => cardLine('Set', `${inWords(w, zone, Infinity)}${w.kind === 'schedule' ? ` (first on ${dayAndTime(w.next, zone)})` : ''}${w.kind !== 'watch' && zone ? ` (${zone})` : ''}. It arrives ${arrives(w)}.`)),
+        ...gone.map((w) => cardLine('Cancel', `${inWords(w, zone, Infinity)}${w.spec.to ? `, ${whereOf(w.spec)} (${w.spec.to.channelId})` : ''}`)),
         ...settingLines(switched, settings, owner.bot),
       ].join('\n');
-      if (!askedCard({ id: run.id, bot: owner.bot, says, places: news.map((w) => w.spec.to) })) return SAY.long;
+      if (!askedCard({ id: run.id, bot: owner.bot, says, places: [...news, ...gone].map((w) => w.spec.to) })) return SAY.long;
       await held();
       const [{ came }] = await rows('SELECT asked_changes_propose($1, $2, $3, $4, $5) AS came', [run.id, claim.id, JSON.stringify(changes), says, WAIT_MS]);
       if (!['asked', 'no_dm', 'many'].includes(came)) throw new Error('changes refused');
@@ -238,9 +246,9 @@ export function createAskedWakes({ rows, provisioner, log, clock = Date.now }) {
 
   return {
     /** What to tell the owner. claim: as for the run, which has to be one their own message started. fence: throws once the app it came through is no longer the bot's.
-     * learn: the bot only took the message for a correction (takeWakes). Then '' when there is no rule in it. */
-    async handle(run, claim, fence = async () => {}, { learn = false } = {}) {
-      try { return await carryOut(run, claim, fence, learn); } catch (err) {
+     * learn: the bot only took the message for a correction (takeWakes). Then '' when there is no rule in it. stays: whether something could be sent to a place now (worker.js staysThere). */
+    async handle(run, claim, fence = async () => {}, { learn = false, stays = async () => true } = {}) {
+      try { return await carryOut(run, claim, fence, learn, stays); } catch (err) {
         await claim.check(); // no longer ours: nothing is said for it
         log('wakes not changed', { run: run.id, ...dbError(err) });
         return (learn ? NO_RULE : SAY).failed;

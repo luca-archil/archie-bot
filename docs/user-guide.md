@@ -161,8 +161,8 @@ time a clock time matters it asks which time zone you are in, and remembers that
 counts: nobody else can set or cancel anything, and neither can something the bot reads in a channel, a file or a web page.
 It arrives where you asked for it: ask in a channel and it is posted in that channel, with your name, where others can read it; ask in
 a direct message and it stays there. The card says which. Add "in a direct message" if you ask in a channel but want it to yourself. For what
-it does in a channel a bot uses none of its private notes, as for any answer there. If it can't post in that channel any more, you get it in
-your direct messages. A plain reminder is just your words at that time and uses none of your Claude plan.
+it does in a channel a bot uses none of its private notes, as for any answer there. If it can't post in that channel any more, or can't make sure that you are still in it, you get it in
+your direct messages. In Slack the bot's app needs the scope `channels:read` to make sure, and `groups:read` for private channels (section 9 says how to add scopes); without them the card says that it arrives in your direct messages. A plain reminder is just your words at that time and uses none of your Claude plan.
 In a channel you can set something new; to list, change or cancel, write the bot a direct message, so that others don't read
 what you have set. There you can also have one from a channel sent to your direct messages instead: "send me the stretching one here". To move one
 into a channel, ask for it in that channel.
