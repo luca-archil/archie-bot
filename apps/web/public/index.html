@@ -40,6 +40,11 @@
 </header>
 <div id="rail-over" hidden></div>
 <main id="pages">
+  <nav id="bot-tabs" aria-label="This bot" hidden>
+    <button id="tab-chat"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H11l-5 4v-4H4z"/></svg>Chat</button>
+    <button id="tab-plans"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 6h14v14H5zM5 10h14M9 3v4M15 3v4"/></svg>Plans</button>
+    <button id="tab-about"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4a4 4 0 1 1 0 8 4 4 0 0 1 0-8M4 21a8 8 0 0 1 16 0"/></svg>About</button>
+  </nav>
   <section id="welcome" hidden>
     <h1 id="welcome-title" tabindex="-1">Meet your bots.</h1>
     <p id="welcome-text"></p>
@@ -194,10 +199,9 @@
 
   <section id="chat" hidden>
     <h1 id="chat-title" class="unseen" tabindex="-1"></h1>
-    <div id="chat-top">
-      <div id="chat-figure" aria-hidden="true"></div>
-      <p id="chat-tag"><span id="chat-name" aria-hidden="true"></span> <span id="chat-waiting" role="status"></span></p>
-      <button id="chat-settings" class="small">Settings</button>
+    <div id="chat-top" class="bot-top">
+      <div id="chat-figure" class="bot-figure" aria-hidden="true"></div>
+      <p class="bot-tag"><span id="chat-name" aria-hidden="true"></span> <span id="chat-waiting" role="status"></span></p>
     </div>
     <p id="chat-empty" hidden></p>
     <div id="chat-log" role="log" aria-label="Messages" tabindex="0"></div>
@@ -211,14 +215,21 @@
     </form>
   </section>
 
+  <section id="plans" hidden>
+    <div class="bot-top">
+      <div id="plans-figure" class="bot-figure" aria-hidden="true"></div>
+      <div class="bot-tag"><p id="plans-name"></p><p id="plans-wakes"></p></div>
+    </div>
+    <div id="plans-body">
+      <h1 id="plans-title" tabindex="-1"></h1>
+      <div id="plans-list"></div>
+    </div>
+  </section>
+
   <section id="settings" hidden>
-    <div id="settings-top">
-      <div>
-        <button id="settings-back" class="link">All bots</button>
-        <h1 id="settings-title" tabindex="-1"></h1>
-        <p id="settings-wakes"></p>
-      </div>
-      <div id="settings-figure"></div>
+    <div class="bot-top">
+      <div id="settings-figure" class="bot-figure" aria-hidden="true"></div>
+      <div class="bot-tag"><h1 id="settings-title" tabindex="-1"></h1><p id="settings-wakes"></p></div>
     </div>
     <div id="settings-body">
       <div id="part-list"></div>

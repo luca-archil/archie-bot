@@ -100,7 +100,7 @@ archie tells you it may have done only part of the work and does not repeat it. 
 If you run this archie yourself, you can also talk to your bots on its web page, without Slack or Discord open. It is off until your operator settings
 switch it on (`ARCHIE_PAGE_CHAT`), and nobody else can chat there, also not people you invited.
 
-1. Open the page and press a bot, on its card or in the list at the side. On a phone the list is behind the button at the top left. Where this guide says to press the bot to change something, press **Settings** at the top of the chat too.
+1. Open the page and press a bot, on its card or in the list at the side. On a phone the list is behind the button at the top left. Where this guide says to press the bot to change something, press **About** on its page too: **Chat**, **Plans** and **About** are at the top, or at the bottom on a phone.
 2. Write and press the arrow. On a computer Enter sends too, and Shift+Enter starts a new line.
 
 It is the same bot as in Slack and Discord, with the same memory and tools. You don't start with its name here, and commands like `/archie list` work too.
@@ -170,7 +170,7 @@ the bot's **Discord**, in **App settings**. Apps connected before this was the d
 If the app already has a picture, only one you choose here replaces it. A bot's own Slack app shows the picture next to every message too. Only the
 app's own icon, on its profile and in the sidebar, is yours to set, in Slack.
 
-**Everything a bot may do, in one list.** In a bot's **Settings**, **Everything in one list** shows what it may do for you and what other people can do with it, each with **On** or **Off**.
+**Everything a bot may do, in one list.** In a bot's **About**, **Everything in one list** shows what it may do for you and what other people can do with it, each with **On** or **Off**.
 **Change** opens the place where you switch it. Everything for other people starts off. A switch that waits for another one that is off counts as off in this list. **Not now** means you allowed it, but it can't work at the moment, for example because the bot's own app needs a new token; the line says why.
 
 ## 4. Reactions
@@ -207,8 +207,8 @@ The same with chat commands; what these set arrives in your direct messages. Eac
 
 A schedule repeats, a task runs once at a set time, and a watch wakes the bot when the page you named changes.
 
-On the web page, press the bot, open **Activity** and press **See what it does on its own** to see everything set up for that bot, when each
-schedule runs next, and **Cancel this** next to one to delete it. Work the bot has already started on goes on.
+On the web page, press the bot and open **Plans** to see everything set up for that bot and when each schedule runs next. **Cancel** next to one
+deletes it. Work the bot has already started on goes on.
 
 ### Let it check in with you
 
@@ -252,7 +252,7 @@ write it down again.
   Whoever talks to the bot in that channel, also somebody who joined later, can hear about it. It doesn't go to other channels.
 
 archie keeps the last 50 exchanges of each for at most 30 days, and gives the bot the latest of them. Each bot has its own.
-On the web page, **Settings**, **What it remembers**, **See your latest conversations** shows yours, and lets you forget one exchange, a whole
+On the web page, the bot's **About**, **What it remembers**, **See your latest conversations** shows yours, and lets you forget one exchange, a whole
 channel or all your direct messages. Of what other people said in a channel you see only how many messages there are, though an answer the bot gave you there
 can quote them; forgetting the channel deletes those too. **Forget everything** under its own notes deletes all of these as well. An answer the bot is working on right then can still contain them,
 and the messages in Slack and Discord stay where they are.
@@ -394,7 +394,7 @@ it asks which city they are in, unless they said so in that channel lately. When
 nobody but you can make a bot do something later. Each reminder goes out once. Up to 5 can wait for each person and 20 for the bot, at most a year ahead and 500 characters long.
 
 Everybody in the channel can read those answers, so people only see and cancel their own reminders, and only the ones they asked for in that channel. They never see yours. You see all of
-theirs in the bot's settings: under **What others can use**, press **See what's waiting**. **Cancel this** takes one away; the person isn't told. Asking uses your Claude plan, sending a reminder doesn't.
+theirs in the bot's **About**: under **What others can use**, press **See what's waiting**. **Cancel this** takes one away; the person isn't told. Asking uses your Claude plan, sending a reminder doesn't.
 **Stop reminding others** deletes everything that is waiting, after asking you once more, and so does no longer letting others talk to the bot or giving its app a new token.
 
 The **Privileged Gateway Intents** on the Bot tab (Presence, Server Members, Message Content) can all stay off.
@@ -406,19 +406,19 @@ it stays in the bot's own conversation with Claude. The bot is told it is backgr
 be swayed by what it reads, and it works with your tools, so leave this off for a bot in a server with people you don't trust.
 Without your mention it reads nothing, unless you let it join in (below). Switch the intent off again and it stops at once.
 
-**How much is it used, and by whom?** Under **Activity** in a bot's settings, **See how much it's used** counts what it did in the last 7 and 30 days: your
+**How much is it used, and by whom?** Under **Activity** in a bot's **About**, **See how much it's used** counts what it did in the last 7 and 30 days: your
 messages it answered, the times it worked on its own (schedules, tasks and watches), and the messages of other people it answered, for each person. It
 shows numbers only, never what anybody wrote or where. The totals count everybody, and the list shows the 50 who used it most. People are listed by their
 Discord or Slack user id, because archie keeps no names. Joining in on its own and answers that failed or couldn't be delivered aren't counted. The numbers
 for other people are kept for 30 days. For the time before archie began to keep them, they only cover what the bot still remembered then, so they can be
 too low. Having the bot forget its conversations leaves the numbers as they are.
 
-**Why has it been quiet?** The button with that name, under **Activity** in a bot's settings, shows what holds it back right now: your Claude sign-in or
+**Why has it been quiet?** The button with that name, under **Activity** in a bot's **About**, shows what holds it back right now: your Claude sign-in or
 plan, a limit it reached and until when, or that joining in is off. Below that are the last ten times in the past day that it
 looked at a conversation or somebody else wrote to it, and what came of each: it spoke, chose to say nothing, or something went
 wrong. It shows times and reasons only, never what anybody wrote, where or who. Your own messages to it aren't in the list.
 
-**Letting it join in on its own (off unless you turn it on).** In the bot's settings, open **Discord**, choose **Let it join in on its own**, and
+**Letting it join in on its own (off unless you turn it on).** In the bot's **About**, open **Discord**, choose **Let it join in on its own**, and
 switch on Message Content Intent as above. When people talk in a server channel the bot can see, it takes a look about 20
 seconds later: Claude reads the channel's last 20 messages and either adds one message or stays quiet. It answers
 open questions it can help with, in its own voice, and stays quiet otherwise. It is told to stay out of private matters, arguments
@@ -490,7 +490,7 @@ reinstall the app; paste both tokens again if Slack gives you a new bot token. T
 the channel's last messages, whoever wrote them, and hands them to Claude with your message. They become part of that conversation
 with the bot. This counts for every channel the bot is in, so then
 invite it only where you trust the people: what they write can influence the bot. Remove the scopes to
-turn it off; it also stops at once when you turn channels off in the bot's settings.
+turn it off; it also stops at once when you turn channels off in the bot's **About**.
 
 A free Slack workspace allows 10 apps. If the bot stops answering, look at its card: it says so when Slack no
 longer accepts the tokens. Choose **New tokens** under the bot's **Slack** and paste new ones. **Back to the shared archie**, under **App settings** there, undoes it and deletes the stored tokens. The app itself stays in Slack until
@@ -498,7 +498,7 @@ you delete it there.
 
 ## 10. Letting a bot read other channels (off)
 
-In a bot's **Settings**, under **Read other channels**, **Let it read other channels** lets it look beyond the conversation it is asked in: "what did #launch decide
+In a bot's **About**, under **Read other channels**, **Let it read other channels** lets it look beyond the conversation it is asked in: "what did #launch decide
 this week?" It can list the channels that whoever asks and the app are both in, and read the latest 50 messages of the ones it needs (in Slack
 without the replies in threads). It works with the shared archie and with a bot's own app, in Slack and in Discord, each for its own channels.
 

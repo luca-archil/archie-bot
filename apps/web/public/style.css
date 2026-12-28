@@ -151,14 +151,6 @@ form .row, #key-form button { margin-top: 24px; }
 .lines .words { flex: 1; }
 .lines .words span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
 .lines .status { margin-top: 3px; font-size: 16px; font-weight: 500; }
-#settings-top { display: flex; justify-content: space-between; align-items: flex-end; gap: 24px; padding: 20px 40px 0; background: var(--back); }
-#settings { width: 100%; max-width: 840px; margin: 0 auto; }
-#settings-top > div:first-child { padding-bottom: 26px; }
-#settings-top h1 { font-size: clamp(38px, 4.4vw, 62px); }
-#settings-wakes { font-weight: 700; margin-top: 10px; }
-#settings-back { margin-bottom: 6px; }
-#settings-back::before { content: ""; width: 10px; height: 10px; margin-right: 10px; border: solid currentColor; border-width: 0 0 3px 3px; transform: rotate(45deg); }
-#settings-figure { flex: none; width: 130px; }
 .small-face { flex: none; display: inline-block; width: 30px; margin-right: 10px; vertical-align: middle; }
 .small-face svg { display: block; }
 .panel-head .small-face { width: 56px; margin: 0; }
@@ -295,8 +287,6 @@ form .row, #key-form button { margin-top: 24px; }
   #bot-name { font-size: 26px; }
   #home, #know, .lists { padding: 26px 16px 40px; }
   #home-lead { font-size: 18px; margin-bottom: 20px; }
-  #settings-top { padding: 12px 22px 0; }
-  #settings-figure { width: 92px; }
   #settings-body { padding: 0 22px 44px; }
   #sheet { inset: calc(44px + env(safe-area-inset-top)) env(safe-area-inset-right) 0 env(safe-area-inset-left); width: auto; border-width: 2.5px 0 0; border-radius: 28px 28px 0 0; animation-name: up; }
   #sheet-top { padding-left: 20px; }
