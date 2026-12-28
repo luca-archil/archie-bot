@@ -1945,7 +1945,8 @@ test('what a bot does on its own is shown on its page called Plans and cancelled
   ];
   let gone = { body: { ok: true } };
   let answersWakes = null;
-  const page = await open({ state: () => stateOf('Sam'), other: async (path, body) => {
+  let broken = false;
+  const page = await open({ state: () => (broken ? { status: 500, body: { error: 'failed' } } : stateOf('Sam')), other: async (path, body) => {
     if (path === '/api/triggers/list') return answersWakes?.() ?? { body: { triggers: list } };
     if (path === '/api/triggers/delete') { asked.push([path, body]); return gone; }
     return {};
@@ -2001,6 +2002,26 @@ test('what a bot does on its own is shown on its page called Plans and cancelled
   await button('Try again').onclick();
   await settle();
   assert.match(shown(), /Back again/);
+
+  // The address of a watch is hidden everywhere it is shown, also when it can't be told whose session it is.
+  list = [row('w2', 'watch', { url: 'https://secret.example/x', intervalMinutes: 15, prompt: '' })];
+  await refresh(page);
+  await settle();
+  const everywhere = () => [page.$('plans-list'), page.$('plans-wakes'), page.$('rail-bots')].map(textOf);
+  for (const text of everywhere()) assert.match(text, /secret\.example/);
+  page.$('tab-about').onclick();
+  assert.match(page.$('settings-wakes').textContent, /secret\.example/);
+  page.$('tab-plans').onclick();
+  page.show(false);
+  for (const text of [...everywhere(), page.$('settings-wakes').textContent]) assert.doesNotMatch(text, /secret\.example/);
+  broken = true;
+  page.show(true);
+  await settle();
+  for (const text of [...everywhere(), page.$('settings-wakes').textContent]) assert.doesNotMatch(text, /secret\.example/, 'and stays so when the look at the account fails');
+  broken = false;
+  await refresh(page);
+  await settle();
+  for (const text of everywhere()) assert.match(text, /secret\.example/);
 });
 
 test('what a bot remembers is asked for by its owner, forgotten piece by piece or all after a second press, and gone when the tab is hidden', async () => {

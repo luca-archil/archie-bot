@@ -433,9 +433,9 @@ function forget() {
   chat.drop();
   for (const id of ['key', 'bot-name', 'bot-job', 'tool-name', 'tool-url', 'tool-key', 'tool-find', 'delete-words']) $(id).value = '';
   railOpen(false);
-  for (const id of ['bot-templates', 'bot-voice', 'bots', 'rail-bots', 'coming-list', 'part-list', 'bot-parts', 'account-bots', 'chat-figure', 'terminal', 'delete-chats', 'delete-again', 'chat-accounts', 'people-list']) $(id).replaceChildren();
+  for (const id of ['bot-templates', 'bot-voice', 'bots', 'rail-bots', 'coming-list', 'part-list', 'bot-parts', 'account-bots', 'chat-figure', 'plans-figure', 'settings-figure', 'terminal', 'delete-chats', 'delete-again', 'chat-accounts', 'people-list']) $(id).replaceChildren();
   for (const id of ['chat-accounts', 'delete-again']) delete $(id).dataset.drawn;
-  for (const id of ['doing', 'sheet-title', 'settings-title', 'settings-wakes', 'chat-title', 'chat-name', 'chat-empty', 'adding-text', 'claude-text', 'bot-title', 'bot-unfinished', 'bot-tag', 'ready-title', 'ready-text', 'ready-say', 'delete-bots', 'delete-posts', 'delete-claude', 'delete-tools']) $(id).textContent = '';
+  for (const id of ['doing', 'sheet-title', 'settings-title', 'settings-wakes', 'plans-name', 'plans-title', 'plans-wakes', 'chat-title', 'chat-name', 'chat-empty', 'adding-text', 'claude-text', 'bot-title', 'bot-unfinished', 'bot-tag', 'ready-title', 'ready-text', 'ready-say', 'delete-bots', 'delete-posts', 'delete-claude', 'delete-tools']) $(id).textContent = '';
   $('ready-open').removeAttribute('href');
   stale();
   drawTools();
@@ -1980,6 +1980,7 @@ function hideComing() {
   delete $('coming-list').dataset.drawn;
   $('plans-list').replaceChildren();
   delete $('plans-list').dataset.drawn;
+  for (const p of [$('plans-wakes'), $('settings-wakes'), ...$('bots').querySelectorAll('.wakes'), ...[...$('rail-bots').children].map((button) => button.children[1].children[1])]) p.textContent = '';
 }
 
 /** What a bot is set to do without being asked: its schedules, tasks and watches, each with a way to cancel it. The words in them were typed in a chat, so they are only ever set as text. */
@@ -2489,7 +2490,7 @@ async function connectTool(tool) {
 
 /** When a bot wakes by itself next, from what is really set up for it. */
 function wakeText(id) {
-  if (!wakes) return '';
+  if (!wakes || !comingShown) return ''; // a watched address was typed in a chat too
   const on = wakes.filter((t) => t.botId === id && t.enabled && t.nextRunAt);
   const next = on.filter((t) => t.kind !== 'watch').map((t) => new Date(t.nextRunAt)).sort((a, b) => a - b)[0];
   const watch = on.find((t) => t.kind === 'watch');
