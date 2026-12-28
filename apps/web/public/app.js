@@ -2081,7 +2081,8 @@ function renderPlans() {
 /** One that is gone already, cancelled in a chat say, is as good as cancelled. What goes wrong is said next to it. */
 const cancelPlan = async (t) => {
   await act(() => cancelling(t));
-  if (plan.sure === t.id && plan.failed) [...$('plans-list').querySelectorAll('[data-key]')].find((el) => el.dataset.key === `yes ${t.id}`)?.focus({ preventScroll: true }); // it was drawn afresh
+  const lost = [document.body, $('plans-title')].includes(document.activeElement); // where `act` leaves it, unless the person went elsewhere
+  if (lost && plan.sure === t.id && plan.failed) [...$('plans-list').querySelectorAll('[data-key]')].find((el) => el.dataset.key === `yes ${t.id}`)?.focus({ preventScroll: true }); // it was drawn afresh
 };
 const cancelling = async (t) => {
   const mine = session;

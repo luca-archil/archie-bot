@@ -1976,12 +1976,19 @@ test('what a bot does on its own is shown on its page called Plans and cancelled
   button('Cancel this: Say <b>hi</b>, Repeats: daily 09:00').onclick();
   for (const bad of [{ status: 500, body: { error: 'failed' } }, { body: { error: 'bad_trigger' } }]) {
     gone = bad;
-    let focused = null;
+    let focused;
     page.$('plans-list').querySelectorAll = () => all(page.$('plans-list')).filter((el) => el.dataset?.key).map((el) => Object.assign(el, { focus() { focused = el; } }));
-    await button('Yes, cancel it').onclick();
-    await settle();
-    assert.match(shown(), /daily 09:00[^]*Something went wrong/, 'a failure leaves it there and says so');
-    assert.equal(focused, button('Yes, cancel it'), 'and the focus is on the button to try again');
+    for (const [now, left] of [['the body', page.document.body], ['the heading', page.$('plans-title')], ['elsewhere', page.$('tab-about')]]) {
+      focused = null;
+      const pressed = button('Yes, cancel it').onclick();
+      page.document.activeElement = left; // while the answer is on its way
+      await pressed;
+      await settle();
+      assert.match(shown(), /daily 09:00[^]*Something went wrong/, 'a failure leaves it there and says so');
+      if (now === 'elsewhere') assert.equal(focused, null, 'somebody who went on is not pulled back to a button that cancels');
+      else assert.equal(focused, button('Yes, cancel it'), `from ${now} the focus goes to the button to try again`);
+    }
+    page.document.activeElement = page.document.body;
   }
   page.$('plans-list').querySelectorAll = () => [];
   gone = { body: { ok: true } };
