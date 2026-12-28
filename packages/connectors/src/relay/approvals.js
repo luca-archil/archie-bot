@@ -74,7 +74,7 @@ function walked(args) {
 }
 /**
  * For a card in parts, where every value has its own place: without the quotes, but only what can't be mistaken for anything else. A number or a yes
- * or no that is text keeps them, and so does what has an escape in it, begins with a sign or a space, ends with a space or reads like kind().
+ * or no that is text keeps them (so a name like "1." is never taken for a place in a list), and so does what has an escape in it, begins with a sign or a space, ends with a space or reads like kind().
  */
 const bare = (s) => (quote(s) === `"${s}"` && /^[\p{L}\p{N}](?:.*\S)?$/u.test(s) && Number.isNaN(Number(s)) && !/^(?:true|false|null|(?:object|list of \d+):)$/.test(s) ? s : quote(s));
 
@@ -92,7 +92,7 @@ export function cardLook({ tool, args, connection, where = null }) {
   return {
     title: `Use ${bare(tool)} on ${plain(connection.name)}?`,
     ...(where && { before: `Somebody else asked this bot something in a channel: ${where}` }),
-    box: walked(args).map(({ deep, key, at, value, inside }) => ({ name: key === undefined ? `[${at}]` : bare(key), value: inside ?? (typeof value === 'string' ? bare(value) : String(value)), ...(deep && { deep }) })),
+    box: walked(args).map(({ deep, key, at, value, inside }) => ({ name: key === undefined ? `${at + 1}.` : bare(key), value: inside ?? (typeof value === 'string' ? bare(value) : String(value)), ...(deep && { deep }) })),
     after: [`It goes to ${plain(connection.url ?? connection.host)}.`, ...(where ? ['If you press Allow, it can tell everybody in that channel what comes back.'] : []),
       `This is not sent unless you press Allow, and then only once, in the next ${(where ? GUEST_WAIT_MS : WAIT_MS) / 60_000} minutes.`],
   };

@@ -254,6 +254,8 @@ export function createChat({ $, call, wait, over, touch, storage, document, setT
     waits = waiting;
     $('chat-empty').hidden = shown.size > 0;
     if (low && (changed || waiting)) log.scrollTop = log.scrollHeight;
+    const newest = [...shown.values()].at(-1);
+    if (low && changed && newest?.m.buttons.length && log.scrollTop > newest.el.offsetTop) log.scrollTop = newest.el.offsetTop; // a question that is taller than the screen: from its start, not from its buttons
     if (first && log.scrollTop > line.el.offsetTop) log.scrollTop = line.el.offsetTop; // more is new than fits: from its start
     toEnd = false;
     read();

@@ -531,8 +531,8 @@ test('the card in parts says all that its text says, and two different values ne
   const look = (args, more = {}) => cardLook({ tool: 'create_issue', args, connection, ...more });
   assert.deepEqual(look({ title: 'Finish the slides', due: '2026-12-31', labels: ['a', 2], more: { deep: [true] } }), {
     title: 'Use create_issue on Linear?',
-    box: [{ name: 'title', value: 'Finish the slides' }, { name: 'due', value: '2026-12-31' }, { name: 'labels', value: 'list of 2:' }, { name: '[0]', value: 'a', deep: 1 }, { name: '[1]', value: '2', deep: 1 },
-      { name: 'more', value: 'object:' }, { name: 'deep', value: 'list of 1:', deep: 1 }, { name: '[0]', value: 'true', deep: 2 }],
+    box: [{ name: 'title', value: 'Finish the slides' }, { name: 'due', value: '2026-12-31' }, { name: 'labels', value: 'list of 2:' }, { name: '1.', value: 'a', deep: 1 }, { name: '2.', value: '2', deep: 1 },
+      { name: 'more', value: 'object:' }, { name: 'deep', value: 'list of 1:', deep: 1 }, { name: '1.', value: 'true', deep: 2 }],
     after: ['It goes to https://h.test/mcp.', 'This is not sent unless you press Allow, and then only once, in the next 10 minutes.'],
   });
   assert.deepEqual(look({}).box, []);
@@ -540,7 +540,7 @@ test('the card in parts says all that its text says, and two different values ne
   const shown = values.map((x) => look({ x }).box[0].value);
   assert.equal(new Set(shown).size, values.length, JSON.stringify(shown));
   assert.ok(shown.every((s) => !/[\p{Cc}\p{Cf}]/u.test(s)));
-  assert.notEqual(look({ '[0]': 'a' }).box[0].name, look(['a']).box[0].name);
+  assert.notEqual(look({ '1.': 'a' }).box[0].name, look(['a']).box[0].name);
   assert.equal(cardLook({ tool: 'a\u202eb', args: {}, connection }).title, 'Use "a\\u202eb" on Linear?');
   const others = look({}, { where: 'https://acme.slack.com/archives/C1/p1' });
   assert.match(others.before, /Somebody else asked .*C1\/p1$/);
