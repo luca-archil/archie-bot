@@ -80,6 +80,7 @@ body:has(> main > #chat:not([hidden])) > footer { display: none; }
 main:has(> #bot-tabs:not([hidden])) { position: relative; }
 @media (max-width: 1180px) { #bot-tabs { position: static; align-self: center; margin-top: 14px; } }
 @media (max-width: 900px) {
+  html:has(#bot-tabs:not([hidden])) { scroll-padding-bottom: calc(90px + env(safe-area-inset-bottom)); } /* nothing is left behind the bar */
   #bot-tabs { position: sticky; order: 1; align-self: stretch; top: auto; bottom: calc(12px + env(safe-area-inset-bottom)); margin: 0 14px calc(12px + env(safe-area-inset-bottom)); box-shadow: 0 4px 18px #1d143030; }
   #bot-tabs svg { display: block; }
   #chat-form { padding-bottom: 10px; }

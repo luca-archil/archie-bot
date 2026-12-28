@@ -2028,18 +2028,19 @@ function renderPlans() {
         return made;
       };
       if (plan.sure !== t.id) {
-        button(li, 'quiet small', 'Cancel', `cancel ${t.id}`, () => { plan = { sure: t.id }; render(); find(`ask ${t.id}`)?.focus({ preventScroll: true }); }).ariaLabel = `Cancel this: ${t.prompt ? `${t.prompt}, ` : ''}${t.what}`;
+        button(li, 'quiet small', 'Cancel', `cancel ${t.id}`, () => { plan = { sure: t.id }; render(); find(`keep ${t.id}`)?.scrollIntoView({ block: 'nearest' }); find(`ask ${t.id}`)?.focus({ preventScroll: true }); }).ariaLabel = `Cancel this: ${t.prompt ? `${t.prompt}, ` : ''}${t.what}`;
         continue;
       }
       const sure = add(li, 'div', 'sure', '');
       add(sure, 'p', '', 'Cancel it for good?', { tabIndex: -1 }).dataset.key = `ask ${t.id}`; // takes the focus, not its button: a key held down would answer it
       button(sure, 'small', 'Yes, cancel it', `yes ${t.id}`, () => cancelPlan(t));
       button(sure, 'quiet small', 'Keep it', `keep ${t.id}`, () => { plan = {}; render(); find(`cancel ${t.id}`)?.focus({ preventScroll: true }); });
-      if (plan.failed) add(sure, 'p', '', plan.failed, { role: 'alert' });
+      if (plan.failed) add(sure, 'p', '', plan.failed, { role: 'alert' }).dataset.key = 'failed';
     }
     add(box, 'p', 'after', 'If it is already working on one of these, cancelling doesn’t stop that.');
   }
   function find(key) { return [...box.querySelectorAll('[data-key]')].find((el) => el.dataset.key === key); }
+  if (plan.failed) find('failed')?.scrollIntoView({ block: 'nearest' });
   if (held) (find(held) ?? $('plans-title')).focus({ preventScroll: true });
   return colour;
 }
