@@ -208,7 +208,7 @@ form .row, #key-form button { margin-top: 24px; }
 #tool-none { margin-top: 26px; font-weight: 700; }
 .offered { display: flex; align-items: center; gap: 16px; padding: 12px 18px; }
 .offered .name { font-weight: 700; }
-.lines .offered .status { -webkit-line-clamp: 4; }
+.lines .offered .status { display: block; } /* never cut off: it says where what you ask goes */
 .offered button { flex: none; }
 @keyframes aside { from { transform: translateX(40px); opacity: 0; } }
 @keyframes up { from { transform: translateY(60px); opacity: 0; } }
