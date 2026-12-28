@@ -1,6 +1,8 @@
 // The owner's chat with their bots on this page: what they write here is taken in by the gateway like a message from Slack or Discord (page-chat.js).
 // Only for whoever this archie belongs to, and only while ARCHIE_PAGE_CHAT is on.
-import { PAGE_CHAT } from '@archie/db';
+import { closedText } from '@archie/connectors';
+import { askedBy, PAGE_CHAT } from '@archie/db';
+import { askedCardOver } from '@archie/triggers';
 import { Refused } from '../onboarding.js';
 
 /** How many messages the page gets when it opens a chat, and how many of the owner's may wait to be taken in. */
@@ -21,6 +23,24 @@ async function botOf(tx, user, id) {
   const { rows: [bot] } = typeof id === 'string' ? await tx.query('SELECT id FROM bots WHERE user_id = $1 AND id::text = $2 AND deleted_at IS NULL', [user.id, id]) : { rows: [] };
   if (!bot) throw new Refused('no_such_bot');
   return bot.id;
+}
+
+/** The page gets what a card asks only as long as it can be answered: after that how it ended, also while the worker has yet to write that on it. */
+async function onlyOpen(tx, user, messages) {
+  const ids = { tool: [], wake: [] };
+  for (const m of messages) { const by = askedBy(m.buttons); if (by) ids[by.kind].push(by.id); }
+  const now = (a) => `CASE WHEN ${a}.status = 'pending' AND ${a}.expires_at <= now() THEN 'expired' ELSE ${a}.status END AS status`;
+  const found = async (list, sql) => new Map(list.length ? (await tx.query(sql, [user.id, list])).rows.map((r) => [r.id, r]) : []);
+  const asked = {
+    tool: await found(ids.tool, `SELECT a.id, ${now('a')}, a.outcome FROM tool_approvals a WHERE a.user_id = $1 AND a.id = ANY ($2::uuid[])`),
+    wake: await found(ids.wake, `SELECT a.id, ${now('a')}, a.says, b.name AS bot FROM asked_changes a JOIN bots b ON b.id = a.bot_id WHERE a.user_id = $1 AND a.id = ANY ($2::uuid[])`),
+  };
+  return messages.map((m) => {
+    const by = askedBy(m.buttons);
+    const is = by && asked[by.kind].get(by.id);
+    if (!by || is?.status === 'pending') return m;
+    return { ...m, text: (by.kind === 'tool' ? closedText : askedCardOver)(is ?? {}), buttons: [], look: null };
+  });
 }
 
 /** @type {Record<string, import('@archie/core').ApiHandler>} */
@@ -44,7 +64,7 @@ export const chat = {
         ORDER BY id DESC LIMIT ${limit}) m ORDER BY m.id`, [user.id, id, from])).rows;
     const changed = since === undefined ? null : await read(since, FIRST + 1);
     const whole = !changed || changed.length > FIRST;
-    const messages = whole ? await read(null, FIRST) : changed;
+    const messages = await onlyOpen(tx, user, whole ? await read(null, FIRST) : changed);
     const { rows: [now] } = await tx.query(`SELECT now() AS since,
         EXISTS (SELECT 1 FROM page_inbox i JOIN page_messages m ON m.id = i.message_id WHERE m.user_id = $1 AND m.bot_id = $2)
         OR EXISTS (SELECT 1 FROM runs WHERE user_id = $1 AND bot_id = $2 AND status IN ('queued', 'running') AND reply_to->>'surface' = 'web') AS waiting,

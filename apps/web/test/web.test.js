@@ -2489,6 +2489,23 @@ test('the page is told what a bot is doing: of a run of this chat that is runnin
   assert.equal(await asked('1 hour', '{}', 'pending'), 'asks');
   assert.equal(await asked('-1 minute', '{}', 'pending'), 'reads', 'too late to answer');
   assert.equal(await asked('1 hour', '{}', 'approved'), 'reads', 'answered');
+
+  // What a card asks is given to the page only while it can be answered, also when nobody has closed it.
+  const { rows: [{ id: approval }] } = await db.query('SELECT id FROM tool_approvals');
+  const { rows: [{ id: change }] } = await db.query("INSERT INTO asked_changes (user_id, bot_id, run_id, changes, says, expires_at) VALUES ($1, $2, $3, '{}', 'secret', now() + interval '1 hour') RETURNING id", [owner.id, owner.bot, id]);
+  for (const action of [`tool:ok:${approval}`, `wake:ok:${change}`]) await db.query(`INSERT INTO page_messages (user_id, text, buttons, look) VALUES ($1, 'secret', $2, '{"title":"secret"}')`, [owner.id, JSON.stringify([{ action, label: 'Allow' }])]);
+  const cards = async (tool, change_, hours = 1) => {
+    await db.query("UPDATE tool_approvals SET status = $1, outcome = $2, expires_at = now() + $3 * interval '1 hour'", [...tool, hours]);
+    await db.query("UPDATE asked_changes SET status = $1, expires_at = now() + $2 * interval '1 hour'", [change_, hours]);
+    return (await owner.open()).messages.filter((m) => m.bot === null).map((m) => [m.text, m.buttons.length, m.look]);
+  };
+  assert.deepEqual(await cards(['pending', null], 'pending'), [['secret', 1, { title: 'secret' }], ['secret', 1, { title: 'secret' }]]);
+  assert.deepEqual(await cards(['pending', null], 'pending', -1), [['It ran out of time. Nothing was sent.', 0, null], ['It ran out of time. Nothing has changed. Ask again if you still want it.', 0, null]]);
+  assert.deepEqual(await cards(['declined', null], 'declined'), [['Declined. Nothing was sent.', 0, null], ['Declined. Nothing has changed.', 0, null]]);
+  assert.deepEqual((await cards(['approved', null], 'pending'))[0], ["Allowed. It's being sent, once.", 0, null]);
+  assert.deepEqual((await cards(['consumed', 'sent'], 'pending'))[0], ['Allowed. It was sent once.', 0, null]);
+  await db.query('DELETE FROM tool_approvals');
+  assert.deepEqual((await owner.open()).messages.find((m) => m.bot === null).text, 'That request is over. Nothing was sent.');
   for (const step of STEPS) await db.query('UPDATE runs SET doing = $1', [step]);
   for (const other of ['my notes.txt', 'secret', '']) await assert.rejects(db.query('UPDATE runs SET doing = $1', [other]), { code: '23514' }, other);
 });

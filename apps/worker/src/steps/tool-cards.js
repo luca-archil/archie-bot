@@ -1,4 +1,4 @@
-import { dbError } from '@archie/db';
+import { dbError, endLeftCards } from '@archie/db';
 import { firstAllowed, SURFACES } from '@archie/core';
 // The cards that ask a person before a bot's tool call goes out, and the closing of them when the request is over.
 // The call itself waits in the web service (the relay); this only delivers and tidies the card. See packages/connectors/src/relay/approvals.js.
@@ -39,6 +39,7 @@ export default function createToolCardsStep({ db, surfaces, surfaceOf = async ()
         await approvals.closed(c.id);
       } catch (err) { log('tool card not closed', { approval: c.id, error: err.name }); }
     }
+    await endLeftCards(db, 'tool');
   }
 
   return {

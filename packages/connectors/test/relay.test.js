@@ -533,7 +533,7 @@ test('the card in parts says all that its text says, and two different values ne
     title: 'Can scout use create_issue on Linear?',
     box: [{ name: 'title', value: 'Finish the slides' }, { name: 'due', value: '2026-12-31' }, { name: 'labels', value: 'list of 2:' }, { name: '1.', value: 'a', deep: 1 }, { name: '2.', value: '2', deep: 1 },
       { name: 'more', value: 'object:' }, { name: 'deep', value: 'list of 1:', deep: 1 }, { name: '1.', value: 'true', deep: 2 }],
-    after: ['It goes to https://h.test/mcp.', 'This is not sent unless you press Allow, and then only once, in the next 10 minutes.'],
+    after: ['It goes to https://h.test/mcp', 'This is not sent unless you press Allow, and then only once, in the next 10 minutes.'],
   });
   assert.deepEqual(look({}).box, []);
   const values = [5, '5', '5 ', ' 5', '1e3', 1000, true, 'true', null, 'null', '', [], '[] (an empty list)', {}, '{} (an empty object)', ['x'], 'list of 1:', { x: 1 }, 'object:', '"5"', '\\u0040x', '@x', 'a\u202eb', 'ab', 'a\nb', 'a\\nb', 'a b', 'a\u00a0b'];
@@ -541,6 +541,13 @@ test('the card in parts says all that its text says, and two different values ne
   assert.equal(new Set(shown).size, values.length, JSON.stringify(shown));
   assert.ok(shown.every((s) => !/(?! )[\p{Cc}\p{Cf}\p{Zs}]/u.test(s)));
   for (const [hidden, seen] of [['\u00a0', '\\u00a0'], ['\u3000', '\\u3000'], ['\u3164', '\\u3164'], ['\u2800', '\\u2800'], ['\ufe0f', '\\ufe0f'], ['\u{e0100}', '\\u{e0100}']]) assert.equal(look({ x: `a${hidden}b` }).box[0].value, `"a${seen}b"`, 'what looks like a space or like nothing is written out');
+  // Two spellings of the same letters: the one that isn't the usual says so, in a value and in a name.
+  for (const [usual, other, seen] of [['caf\u00e9', 'cafe\u0301', 'cafe\\u0301'], ['\u00c5', '\u212b', '\\u212b'], ['\uac00', '\u1100\u1161', '\\u1100\\u1161'], ['a\u0323\u0302b', 'a\u0302\u0323b', 'a\\u0302\\u0323b'], ['\u4e0d', '\uf967', '\\uf967']]) {
+    assert.deepEqual(look({ x: other, [other]: 1 }).box.flatMap((b) => [b.name, b.value]), ['x', `"${seen}"`, `"${seen}"`, '1']);
+    assert.equal(look({ x: usual.normalize('NFC') }).box[0].value, usual.normalize('NFC'), 'and the usual one is as it is');
+  }
+  const odd = { ...connection, url: 'https://h.test/a&b/@c/mcp' };
+  assert.equal(cardLook({ tool: 't', args: {}, connection: odd }).after[0], `It goes to ${odd.url}`, 'the address to the letter');
   assert.notEqual(look({ '1.': 'a' }).box[0].name, look(['a']).box[0].name);
   assert.equal(cardLook({ tool: 'a\u202eb', args: {}, connection }).title, 'Can one of your bots use "a\\u202eb" on Linear?');
   const others = look({}, { where: 'https://acme.slack.com/archives/C1/p1' });

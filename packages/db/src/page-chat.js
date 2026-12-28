@@ -83,6 +83,22 @@ export const dmFits = (asked) => `(d.surface = 'web' OR NOT EXISTS (SELECT 1 FRO
 /** And of those the first: the chat they wrote to last, the page only without one. */
 export const DM_ORDER = "d.surface = 'web', d.verified_at DESC";
 
+const UUID = '[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}';
+/** What the cards on the page ask about, by how the id of their first button begins. */
+const ASKED = { tool: 'tool_approvals', wake: 'asked_changes' };
+/** Which question a card on the page asks: { kind, id }. Null for another message, and for buttons that ask something else. */
+export function askedBy(buttons) {
+  const [, kind, id] = new RegExp(`^(tool|wake):ok:(${UUID})$`).exec(buttons?.[0]?.action ?? '') ?? [];
+  return kind ? { kind, id } : null;
+}
+/**
+ * For the worker, after it has closed the cards it knows of: no card on the page keeps what it asked once that is over. Also one that was written but never
+ * noted down (the worker stopped in between, or another try took its place), and one whose closing failed. Whoever can close it still says how it ended.
+ */
+export const endLeftCards = (db, kind) => db.query(`UPDATE page_messages m SET text = 'That request is over.', buttons = '[]', changed_at = now()
+  WHERE m.buttons <> '[]' AND m.buttons->0->>'action' ~ '^${kind}:ok:${UUID}$' AND NOT EXISTS (SELECT 1 FROM ${ASKED[kind]} a WHERE a.id::text = right(m.buttons->0->>'action', 36) AND a.expires_at > now()
+    AND (a.status = 'pending' AND a.card_ref IS NULL OR a.card_ref->>'messageId' = m.id::text AND (a.status = 'pending'${kind === 'tool' ? " OR a.status IN ('approved', 'consumed') AND a.outcome IS NULL" : ''})))`);
+
 const OVER = 'This ended when the chat on this page was turned off.';
 /**
  * For the worker while the chat is off: what was asked on the page is over, also what was allowed there but not used yet, and no card keeps its buttons or
