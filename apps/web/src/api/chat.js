@@ -1,7 +1,7 @@
 // The owner's chat with their bots on this page: what they write here is taken in by the gateway like a message from Slack or Discord (page-chat.js).
 // Only for whoever this archie belongs to, and only while ARCHIE_PAGE_CHAT is on.
 import { closedText } from '@archie/connectors';
-import { askedBy, PAGE_CHAT } from '@archie/db';
+import { askedBy, ASKED_AGAIN, PAGE_CHAT } from '@archie/db';
 import { askedCardOver } from '@archie/triggers';
 import { Refused } from '../onboarding.js';
 
@@ -30,16 +30,18 @@ async function onlyOpen(tx, user, messages) {
   const ids = { tool: [], wake: [] };
   for (const m of messages) { const by = askedBy(m.buttons); if (by) ids[by.kind].push(by.id); }
   const now = (a) => `CASE WHEN ${a}.status = 'pending' AND ${a}.expires_at <= now() THEN 'expired' ELSE ${a}.status END AS status`;
+  const card = "CASE WHEN a.card_ref IS NOT NULL THEN concat(a.card_surface, ':', a.card_ref->>'messageId') END"; // where it can be answered, as the press checks it
   const found = async (list, sql) => new Map(list.length ? (await tx.query(sql, [user.id, list])).rows.map((r) => [r.id, r]) : []);
   const asked = {
-    tool: await found(ids.tool, `SELECT a.id, ${now('a')}, a.outcome FROM tool_approvals a WHERE a.user_id = $1 AND a.id = ANY ($2::uuid[])`),
-    wake: await found(ids.wake, `SELECT a.id, ${now('a')}, a.says, b.name AS bot FROM asked_changes a JOIN bots b ON b.id = a.bot_id WHERE a.user_id = $1 AND a.id = ANY ($2::uuid[])`),
+    tool: await found(ids.tool, `SELECT a.id, ${now('a')}, ${card} AS card, a.outcome FROM tool_approvals a WHERE a.user_id = $1 AND a.id = ANY ($2::uuid[])`),
+    wake: await found(ids.wake, `SELECT a.id, ${now('a')}, ${card} AS card, a.says, b.name AS bot FROM asked_changes a JOIN bots b ON b.id = a.bot_id WHERE a.user_id = $1 AND a.id = ANY ($2::uuid[])`),
   };
   return messages.map((m) => {
     const by = askedBy(m.buttons);
     const is = by && asked[by.kind].get(by.id);
-    if (!by || is?.status === 'pending') return m;
-    return { ...m, text: (by.kind === 'tool' ? closedText : askedCardOver)(is ?? {}), buttons: [], look: null };
+    const open = is?.status === 'pending';
+    if (!by || open && (is.card === null || is.card === `web:${m.id}`)) return m; // null: it may be noted down in a moment
+    return { ...m, text: open ? ASKED_AGAIN : (by.kind === 'tool' ? closedText : askedCardOver)(is ?? {}), buttons: [], look: null };
   });
 }
 

@@ -2495,7 +2495,7 @@ test('the page is told what a bot is doing: of a run of this chat that is runnin
   const { rows: [{ id: change }] } = await db.query("INSERT INTO asked_changes (user_id, bot_id, run_id, changes, says, expires_at) VALUES ($1, $2, $3, '{}', 'secret', now() + interval '1 hour') RETURNING id", [owner.id, owner.bot, id]);
   for (const action of [`tool:ok:${approval}`, `wake:ok:${change}`]) await db.query(`INSERT INTO page_messages (user_id, text, buttons, look) VALUES ($1, 'secret', $2, '{"title":"secret"}')`, [owner.id, JSON.stringify([{ action, label: 'Allow' }])]);
   const cards = async (tool, change_, hours = 1) => {
-    await db.query("UPDATE tool_approvals SET status = $1, outcome = $2, expires_at = now() + $3 * interval '1 hour'", [...tool, hours]);
+    await db.query("UPDATE tool_approvals SET card_ref = NULL, status = $1, outcome = $2, expires_at = now() + $3 * interval '1 hour'", [...tool, hours]);
     await db.query("UPDATE asked_changes SET status = $1, expires_at = now() + $2 * interval '1 hour'", [change_, hours]);
     return (await owner.open()).messages.filter((m) => m.bot === null).map((m) => [m.text, m.buttons.length, m.look]);
   };
@@ -2512,6 +2512,16 @@ test('the page is told what a bot is doing: of a run of this chat that is runnin
   assert.deepEqual(await news(), ['secret', 'secret']);
   await db.query("UPDATE tool_approvals SET status = 'approved'");
   assert.deepEqual(await news(), ["Allowed. It's being sent, once.", 'secret']);
+  // Another card has taken its place while the question is still open: only that one can be answered.
+  await cards(['pending', null], 'pending');
+  const { rows: refs } = await db.query("SELECT id::text FROM page_messages WHERE text = 'secret' ORDER BY id");
+  const noted = async (tool, wake, surface = 'web') => {
+    await db.query("UPDATE tool_approvals SET card_ref = jsonb_build_object('messageId', $1::text), card_surface = $2", [tool, surface]);
+    await db.query("UPDATE asked_changes SET card_ref = jsonb_build_object('messageId', $1::text), card_surface = $2", [wake, surface]);
+    return (await owner.open(since)).messages.map((m) => [m.text, m.buttons.length, m.look]);
+  };
+  assert.deepEqual(await noted(refs[0].id, refs[1].id), [['secret', 1, { title: 'secret' }], ['secret', 1, { title: 'secret' }]], 'the ones noted down');
+  for (const elsewhere of [['999999', '999999'], [refs[0].id, refs[1].id, 'slack']]) assert.deepEqual(await noted(...elsewhere), [['This was asked again on another card.', 0, null], ['This was asked again on another card.', 0, null]]);
   await db.query('DELETE FROM tool_approvals');
   assert.deepEqual((await owner.open()).messages.find((m) => m.bot === null).text, 'That request is over. Nothing was sent.');
   for (const step of STEPS) await db.query('UPDATE runs SET doing = $1', [step]);

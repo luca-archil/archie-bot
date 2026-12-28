@@ -874,7 +874,7 @@ test('no card on the page keeps what it asked once that is over, also one that n
     /** The state of the question, and what is left of two cards that ask it; ref: whether the first of them was noted down. */
     const left = async (status, { ref = false, hours = 1, outcome } = {}) => {
       const { rows: cards } = await db.query(`INSERT INTO page_messages (user_id, text, buttons, look) SELECT $1, 'secret', $2, '{"title":"secret"}' FROM generate_series(1, 2) RETURNING id::text`, [w.userId, JSON.stringify([{ action: `${kind}:ok:${id}`, label: 'Allow' }])]);
-      await db.query(`UPDATE ${tables[kind]} SET status = $1, expires_at = now() + $2 * interval '1 hour', card_ref = $3 WHERE id = $4`, [status, hours, ref ? JSON.stringify({ messageId: cards[0].id }) : null, id]);
+      await db.query(`UPDATE ${tables[kind]} SET status = $1, expires_at = now() + $2 * interval '1 hour', card_ref = $3, card_surface = 'web' WHERE id = $4`, [status, hours, ref ? JSON.stringify({ messageId: cards[0].id }) : null, id]);
       if (outcome) await db.query('UPDATE tool_approvals SET outcome = $1 WHERE id = $2', [outcome, id]);
       await endLeftCards(worker, kind);
       const { rows } = await db.query('SELECT text, buttons, look, page_messages::text AS whole FROM page_messages WHERE id = ANY ($1) ORDER BY id', [cards.map((m) => m.id)]);
@@ -884,7 +884,7 @@ test('no card on the page keeps what it asked once that is over, also one that n
     };
     const over = 'That request is over.';
     assert.deepEqual(await left('pending'), ['secret', 'secret'], 'one of them may be noted down in a moment');
-    assert.deepEqual(await left('pending', { ref: true }), ['secret', over], 'another try was the one');
+    assert.deepEqual(await left('pending', { ref: true }), ['secret', 'This was asked again on another card.'], 'another try was the one');
     assert.deepEqual(await left('pending', { ref: true, hours: -1 }), [over, over]);
     for (const status of ['declined', 'expired']) for (const ref of [false, true]) assert.deepEqual(await left(status, { ref }), [over, over], status);
     if (kind === 'tool') {
