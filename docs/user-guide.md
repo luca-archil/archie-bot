@@ -109,7 +109,8 @@ your OK. When it has answered, there are a few quick answers above the box, like
 
 Each bot has one conversation here that goes on, and the page keeps its newest 300 messages.
 
-- **Approvals.** When the bot wants to use a tool that asks first, the question comes up in the chat with its buttons. What you ask for on the page is
+- **Approvals.** When the bot wants to use a tool that asks first, the question comes up in the chat with its buttons. It names the
+  bot, and what it would send is in the coloured box, every value as it is. Once you have answered, only what came of it stays. What you ask for on the page is
   approved only on the page, and what you ask for in Slack or Discord only there.
 - **Your sign-in counts for more.** Whoever has a device that is signed in to the page can read these chats, write as you and press those buttons, for up
   to 30 days. So sign in only on your own devices, keep them locked, and if you lose one, sign in on another and press **Sign out everywhere** under **Settings**.

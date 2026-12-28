@@ -1,4 +1,4 @@
-import { dbError } from '@archie/db';
+import { dbError, endLeftCards } from '@archie/db';
 import { firstAllowed, SURFACES } from '@archie/core';
 // The cards that ask a person before a bot's tool call goes out, and the closing of them when the request is over.
 // The call itself waits in the web service (the relay); this only delivers and tidies the card. See packages/connectors/src/relay/approvals.js.
@@ -25,7 +25,7 @@ export default function createToolCardsStep({ db, surfaces, surfaceOf = async ()
       const check = async () => { if (!await approvals.stillToSend(f, to) || !await allowed(to)) throw Object.assign(new Error('nothing to ask any more'), { name: 'NotOpen' }); };
       try {
         // Only into the direct message the person started (owner_dms), never one we open and never a channel of the run.
-        const ref = await surfaces[to.surface].card({ workspaceId: to.workspaceId, channelId: to.channelId, externalUserId: to.externalUserId }, f.text, f.buttons, { check, single: true });
+        const ref = await surfaces[to.surface].card({ workspaceId: to.workspaceId, channelId: to.channelId, externalUserId: to.externalUserId }, f.text, f.buttons, { check, single: true, look: f.look });
         if (ref?.channelId !== to.channelId || !await approvals.cardSent(f.id, f.try, { surface: to.surface, workspaceId: to.workspaceId, actor: to.externalUserId, app: to.app, verif: to.verif }, ref)) await surfaces[to.surface].edit(ref, ENDED.over).catch(() => {});
       } catch (err) { log('tool card not delivered', { approval: f.id, error: err.name }); }
     }
@@ -39,6 +39,7 @@ export default function createToolCardsStep({ db, surfaces, surfaceOf = async ()
         await approvals.closed(c.id);
       } catch (err) { log('tool card not closed', { approval: c.id, error: err.name }); }
     }
+    await endLeftCards(db, 'tool');
   }
 
   return {

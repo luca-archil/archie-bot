@@ -16,14 +16,14 @@ const LATE = "archie wasn't listening for a while, so I didn't do anything with 
 export function createPageChat({ db, log = () => {}, pollMs = 1000 }) {
   const rows = async (sql, params) => (await db.query(sql, params)).rows;
   /** Without check(), or once it has said yes. A text that is too long is never cut here: that is for parts(). */
-  async function write(to, text, buttons, o) {
+  async function write(to, text, buttons, o, look = null) {
     if (text.length > PAGE_CHAT.text) throw refused('too long for one message');
     await o?.check?.();
     const channelId = String(to.channelId ?? to.externalUserId);
-    const [made] = await rows(`INSERT INTO page_messages (user_id, bot_id, text, buttons)
-      SELECT i.user_id, (SELECT b.id FROM bots b WHERE b.id::text = $2 AND b.user_id = i.user_id AND b.deleted_at IS NULL), $3, $4::jsonb
+    const [made] = await rows(`INSERT INTO page_messages (user_id, bot_id, text, buttons, look)
+      SELECT i.user_id, (SELECT b.id FROM bots b WHERE b.id::text = $2 AND b.user_id = i.user_id AND b.deleted_at IS NULL), $3, $4::jsonb, $5::jsonb
       FROM identities i WHERE i.surface = 'web' AND i.workspace_id = '' AND i.external_user_id = $1 RETURNING id::text`,
-    [channelId, to.threadId ?? null, text.replaceAll('\0', ''), JSON.stringify(buttons)]);
+    [channelId, to.threadId ?? null, text.replaceAll('\0', ''), JSON.stringify(buttons), look && JSON.stringify(look)]);
     if (!made) throw refused('nobody chats there');
     return { channelId, messageId: made.id };
   }
@@ -57,7 +57,7 @@ export function createPageChat({ db, log = () => {}, pollMs = 1000 }) {
     dm: (to, text, o) => say({ ...to, channelId: undefined }, text, o),
     async card(to, text, buttons, o) {
       if (!buttons.length || buttons.some((b) => !b.action || b.action.length > ACTION_MAX)) throw new TypeError(`a card needs buttons, with ids of at most ${ACTION_MAX} characters`);
-      return write(to, text, buttons.map(({ action, label, style }) => ({ action, label, ...(style && { style }) })), o);
+      return write(to, text, buttons.map(({ action, label, style }) => ({ action, label, ...(style && { style }) })), o, o?.look);
     },
     async edit({ channelId, messageId }, text, o) {
       if (!/^\d{1,18}$/.test(messageId)) throw refused('no such message');

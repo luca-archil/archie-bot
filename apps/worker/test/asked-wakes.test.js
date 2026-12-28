@@ -2,7 +2,7 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { connect, dmFits, DM_ORDER, migrateUp } from '@archie/db';
+import { connect, dmFits, DM_ORDER, endLeftCards, migrateUp } from '@archie/db';
 import { EXAMPLES } from '../src/examples.js';
 import { sharedExamples } from '../../../packages/provision/src/examples.js';
 import { createAskedWakes, inWords, previewWithoutWakes, readPlan, takeWakes, wakesNote } from '../src/asked-wakes.js';
@@ -40,7 +40,7 @@ async function world({ zone = LA, home = true, dm = true } = {}) {
   const say = async (text, plan, o) => { reply = plan; const run = await message(text, o); const said = await asked.handle(run, { id: run.claim_id, signal: undefined, check: async () => {} }, undefined, { learn: o?.learn, stays: o?.stays }); await finish(run); return said; };
   // The card as it is sent and closed, and the press as the gateway passes it on.
   const cards = [];
-  const surface = { appId: 'A0', async card(to, text, buttons, { check, channels }) { await check(); cards.push({ to, text, buttons, channels, shown: text }); return { channelId: to.channelId, messageId: `m${cards.length}` }; },
+  const surface = { appId: 'A0', async card(to, text, buttons, { check, channels, look }) { await check(); cards.push({ to, text, buttons, channels, look, shown: text }); return { channelId: to.channelId, messageId: `m${cards.length}` }; },
     async edit(ref, text) { cards[Number(ref.messageId.slice(1)) - 1].shown = text; } };
   /** The card step, until it is through: its last statement has run, or it says that it failed. */
   const tick = (surfaces = { slack: surface }) => new Promise((resolve, reject) => {
@@ -83,6 +83,7 @@ test('"remind me every weekday at 9": a card says exactly what would be set, not
   const line = `Set: every weekday at 09:00: “Remind the user to stretch.” (first on Fri, Jan 15, 2027 at 09:00) (${LA}). It arrives in your direct messages.`;
   assert.deepEqual([w.cards.length, w.cards[0].to.channelId, w.cards[0].buttons.map((b) => b.label)], [1, `D${w.actor}`, ['Allow', 'Decline']]);
   assert.equal(w.cards[0].text, `scout understood that you want this:\n\`\`\`\n${line}\n\`\`\`\nNothing is saved unless you press Allow.`);
+  assert.deepEqual(w.cards[0].look, { title: 'Is this what you want?', before: 'scout understood that you want this:', box: [{ value: line }], after: ['Nothing is saved unless you press Allow.'] }, 'and in parts, for the page');
   assert.equal((await w.set()).length, 0);
   assert.equal(await w.press(true), `Done, scout has saved it:\n\`\`\`\n${line}\n\`\`\``);
   const [one] = await w.set();
@@ -859,6 +860,43 @@ test('a card for something asked on the page never goes to a chat service, also 
   };
   assert.equal(await closed(new Error('not now')), false);
   assert.equal(await closed(Object.assign(new Error('no such message'), { gone: true })), true);
+});
+
+test('no card on the page keeps what it asked once that is over, also one that nobody noted down', async () => {
+  const w = await world();
+  const { rows: [c] } = await db.query("INSERT INTO connections (user_id, name, provider, url, host, auth, status) VALUES ($1, 'linear', 'mcp:linear', 'https://mcp.linear.app/mcp', 'mcp.linear.app', 'sign_in', 'active') RETURNING id", [w.userId]);
+  const run = await w.message('x', { status: 'succeeded' });
+  const worker = asService(db, 'worker');
+  const tables = { tool: 'tool_approvals', wake: 'asked_changes' };
+  for (const kind of ['tool', 'wake']) {
+    const { rows: [{ id }] } = kind === 'tool' ? await db.query("INSERT INTO tool_approvals (user_id, bot_id, run_id, connection_id, tool, args_json, digest, expires_at) VALUES ($1, $2, $3, $4, 't', '{}', 'd', now()) RETURNING id", [w.userId, w.botId, run.id, c.id])
+      : await db.query("INSERT INTO asked_changes (user_id, bot_id, run_id, changes, says, expires_at) VALUES ($1, $2, $3, '{}', 'x', now()) RETURNING id", [w.userId, w.botId, run.id]);
+    /** The state of the question, and what is left of two cards that ask it; ref: whether the first of them was noted down. */
+    const left = async (status, { ref = false, hours = 1, outcome } = {}) => {
+      const { rows: cards } = await db.query(`INSERT INTO page_messages (user_id, text, buttons, look) SELECT $1, 'secret', $2, '{"title":"secret"}' FROM generate_series(1, 2) RETURNING id::text`, [w.userId, JSON.stringify([{ action: `${kind}:ok:${id}`, label: 'Allow' }])]);
+      await db.query(`UPDATE ${tables[kind]} SET status = $1, expires_at = now() + $2 * interval '1 hour', card_ref = $3, card_surface = 'web' WHERE id = $4`, [status, hours, ref ? JSON.stringify({ messageId: cards[0].id }) : null, id]);
+      if (outcome) await db.query('UPDATE tool_approvals SET outcome = $1 WHERE id = $2', [outcome, id]);
+      await endLeftCards(worker, kind);
+      const { rows } = await db.query('SELECT text, buttons, look, page_messages::text AS whole FROM page_messages WHERE id = ANY ($1) ORDER BY id', [cards.map((m) => m.id)]);
+      for (const m of rows) assert.deepEqual([m.buttons.length, m.look === null, m.whole.includes('secret')], m.text === 'secret' ? [1, false, true] : [0, true, false]);
+      await db.query('DELETE FROM page_messages WHERE id = ANY ($1)', [cards.map((m) => m.id)]);
+      return rows.map((m) => m.text);
+    };
+    const over = 'That request is over.';
+    assert.deepEqual(await left('pending'), ['secret', 'secret'], 'one of them may be noted down in a moment');
+    assert.deepEqual(await left('pending', { ref: true }), ['secret', 'This was asked again on another card.'], 'another try was the one');
+    assert.deepEqual(await left('pending', { ref: true, hours: -1 }), [over, over]);
+    for (const status of ['declined', 'expired']) for (const ref of [false, true]) assert.deepEqual(await left(status, { ref }), [over, over], status);
+    if (kind === 'tool') {
+      for (const status of ['approved', 'consumed']) assert.deepEqual(await left(status, { ref: true }), ['Allowed.', 'Allowed.'], 'also while it is still being sent');
+      assert.deepEqual(await left('consumed', { ref: true, outcome: 'sent' }), ['Allowed.', 'Allowed.']);
+    }
+    // And the step does it: the question is gone altogether.
+    await db.query(`DELETE FROM ${tables[kind]} WHERE id = $1`, [id]);
+  }
+  const { rows: [card] } = await db.query(`INSERT INTO page_messages (user_id, text, buttons) VALUES ($1, 'secret', '[{"action":"wake:ok:00000000-0000-4000-8000-000000000000"}]') RETURNING id`, [w.userId]);
+  await w.tick({ web: { ...w.surface, appId: 'page' } });
+  assert.equal((await db.query('SELECT text FROM page_messages WHERE id = $1', [card.id])).rows[0].text, 'That request is over.');
 });
 
 test('with the chat on the page off, what was asked there is over for good, its cards lose their buttons and what they asked, and nothing else changes', async () => {

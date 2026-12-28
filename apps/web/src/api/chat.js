@@ -1,6 +1,8 @@
 // The owner's chat with their bots on this page: what they write here is taken in by the gateway like a message from Slack or Discord (page-chat.js).
 // Only for whoever this archie belongs to, and only while ARCHIE_PAGE_CHAT is on.
-import { PAGE_CHAT } from '@archie/db';
+import { closedText } from '@archie/connectors';
+import { askedBy, ASKED_AGAIN, PAGE_CHAT } from '@archie/db';
+import { askedCardOver } from '@archie/triggers';
 import { Refused } from '../onboarding.js';
 
 /** How many messages the page gets when it opens a chat, and how many of the owner's may wait to be taken in. */
@@ -23,6 +25,26 @@ async function botOf(tx, user, id) {
   return bot.id;
 }
 
+/** The page gets what a card asks only as long as it can be answered: after that how it ended, also while the worker has yet to write that on it. */
+async function onlyOpen(tx, user, messages) {
+  const ids = { tool: [], wake: [] };
+  for (const m of messages) { const by = askedBy(m.buttons); if (by) ids[by.kind].push(by.id); }
+  const now = (a) => `CASE WHEN ${a}.status = 'pending' AND ${a}.expires_at <= now() THEN 'expired' ELSE ${a}.status END AS status`;
+  const card = "CASE WHEN a.card_ref IS NOT NULL THEN concat(a.card_surface, ':', a.card_ref->>'messageId') END"; // where it can be answered, as the press checks it
+  const found = async (list, sql) => new Map(list.length ? (await tx.query(sql, [user.id, list])).rows.map((r) => [r.id, r]) : []);
+  const asked = {
+    tool: await found(ids.tool, `SELECT a.id, ${now('a')}, ${card} AS card, a.outcome FROM tool_approvals a WHERE a.user_id = $1 AND a.id = ANY ($2::uuid[])`),
+    wake: await found(ids.wake, `SELECT a.id, ${now('a')}, ${card} AS card, a.says, b.name AS bot FROM asked_changes a JOIN bots b ON b.id = a.bot_id WHERE a.user_id = $1 AND a.id = ANY ($2::uuid[])`),
+  };
+  return messages.map((m) => {
+    const by = askedBy(m.buttons);
+    const is = by && asked[by.kind].get(by.id);
+    const open = is?.status === 'pending';
+    if (!by || open && (is.card === null || is.card === `web:${m.id}`)) return m; // null: it may be noted down in a moment
+    return { ...m, text: open ? ASKED_AGAIN : (by.kind === 'tool' ? closedText : askedCardOver)(is ?? {}), buttons: [], look: null };
+  });
+}
+
 /** @type {Record<string, import('@archie/core').ApiHandler>} */
 export const chat = {
   /**
@@ -39,12 +61,13 @@ export const chat = {
     }
     await owner(tx, user, o);
     const id = await botOf(tx, user, bot);
-    const read = async (from, limit) => (await tx.query(`SELECT m.id::text AS id, m.bot_id AS bot, m.mine, m.text, m.buttons, m.created_at AS at FROM (
-        SELECT * FROM page_messages WHERE user_id = $1 AND (bot_id = $2 OR bot_id IS NULL) AND ($3::timestamptz IS NULL OR changed_at > $3::timestamptz - interval '10 seconds')
+    const read = async (from, limit) => (await tx.query(`SELECT m.id::text AS id, m.bot_id AS bot, m.mine, m.text, m.buttons, m.look, m.created_at AS at FROM (
+        SELECT * FROM page_messages WHERE user_id = $1 AND (bot_id = $2 OR bot_id IS NULL) AND ($3::timestamptz IS NULL OR changed_at > $3::timestamptz - interval '10 seconds' OR buttons <> '[]')
         ORDER BY id DESC LIMIT ${limit}) m ORDER BY m.id`, [user.id, id, from])).rows;
+    // A card with buttons comes every time: its question can be over before the card itself has changed.
     const changed = since === undefined ? null : await read(since, FIRST + 1);
     const whole = !changed || changed.length > FIRST;
-    const messages = whole ? await read(null, FIRST) : changed;
+    const messages = await onlyOpen(tx, user, whole ? await read(null, FIRST) : changed);
     const { rows: [now] } = await tx.query(`SELECT now() AS since,
         EXISTS (SELECT 1 FROM page_inbox i JOIN page_messages m ON m.id = i.message_id WHERE m.user_id = $1 AND m.bot_id = $2)
         OR EXISTS (SELECT 1 FROM runs WHERE user_id = $1 AND bot_id = $2 AND status IN ('queued', 'running') AND reply_to->>'surface' = 'web') AS waiting,

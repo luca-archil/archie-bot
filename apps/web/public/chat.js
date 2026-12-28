@@ -254,9 +254,24 @@ export function createChat({ $, call, wait, over, touch, storage, document, setT
     waits = waiting;
     $('chat-empty').hidden = shown.size > 0;
     if (low && (changed || waiting)) log.scrollTop = log.scrollHeight;
+    const newest = [...shown.values()].at(-1);
+    if (low && changed && newest?.m.buttons.length && log.scrollTop > newest.el.offsetTop) log.scrollTop = newest.el.offsetTop; // a question that is taller than the screen: from its start, not from its buttons
     if (first && log.scrollTop > line.el.offsetTop) log.scrollTop = line.el.offsetTop; // more is new than fits: from its start
     toEnd = false;
     read();
+  }
+
+  /** A question in parts (CardLook in packages/core/src/interfaces.js), and once it is over how it ended instead of what comes after its box. */
+  function asked(look) {
+    const box = make('div', 'sends', '');
+    for (const { name, value, deep } of look.box) {
+      const one = make('div', deep ? `deep${deep}` : '', '');
+      if (name !== undefined) one.append(make('p', 'name', name));
+      one.append(make('p', '', value));
+      box.append(one);
+    }
+    if (!look.box.length) box.append(make('p', '', '(nothing but the request itself)'));
+    return [make('p', 'heading', look.title), ...(look.before ? [make('p', '', look.before)] : []), box, ...look.after.map((t) => make('p', 'after', t))];
   }
 
   function fill(el, m, when) {
@@ -267,7 +282,7 @@ export function createChat({ $, call, wait, over, touch, storage, document, setT
     if (m.buttons.length) say.className = 'bubble ask';
     say.append(make('span', m.mine || m.bot ? 'unseen' : 'from', m.mine ? 'You: ' : m.bot ? `${bot.name}: ` : 'archie'));
     // A question is shown as it was written, to the letter: what is allowed there must be what is read there.
-    if (m.mine || m.buttons.length) say.append(make('p', '', m.text)); else say.append(...written(m.text, make));
+    if (m.look) say.append(...asked(m.look)); else if (m.mine || m.buttons.length) say.append(make('p', '', m.text)); else say.append(...written(m.text, make));
     if (m.buttons.length) {
       const row = make('div', 'row', '');
       const buttons = m.buttons.map(({ action, label, style }) => {

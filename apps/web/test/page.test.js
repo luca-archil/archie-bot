@@ -2784,6 +2784,38 @@ test('a question in the chat is shown to the letter, and its button works once',
   assert.match(other.$('chat-problem').textContent, /isn’t open any more/);
 });
 
+test('a question in parts has what goes out in a box of its own, to the letter, says which bot asks, and is only its outcome when it is over', async () => {
+  const chat = chatty();
+  const look = { title: 'Can other use create_issue on Linear?', box: [{ name: 'title', value: '**not bold** <b>' }, { name: 'labels', value: 'list of 1:' }, { name: '[0]', value: 'x', deep: 1 }], after: ['It goes to https://h.test/mcp.'] };
+  const buttons = [{ action: 'yes:1', label: 'Allow once', style: 'primary' }, { action: 'no:1', label: 'Decline' }];
+  const asks = message('5', 'the whole text', { bot: null, buttons, look }); // a question belongs to no bot's chat: it shows in the one that is open
+  chat.said.messages = [];
+  const page = await open(chat.answers);
+  await chatWith(page);
+  const { document } = page;
+  const el = document.createElement;
+  document.createElement = (tag) => Object.assign(el.call(document, tag), { offsetTop: 700 });
+  Object.assign(page.$('chat-log'), { scrollHeight: 2000, scrollTop: 1500, clientHeight: 500 });
+  chat.said = { messages: [asks], whole: false, since: 's1', waiting: true };
+  await page.clock();
+  await settle();
+  document.createElement = el;
+  assert.equal(page.$('chat-log').scrollTop, 700, 'taller than the screen: read from its start');
+  const all = () => within(page.$('chat-log'));
+  const box = () => within(all().find((el) => el.className === 'sends')).filter((el) => !el.children?.length).map((el) => el.textContent);
+  assert.deepEqual(box(), ['title', '**not bold** <b>', 'labels', 'list of 1:', '[0]', 'x']);
+  assert.ok(all().some((el) => el.className === 'deep1'));
+  assert.match(textOf(page.$('chat-log')), /Can other use create_issue on Linear\?.*It goes to .*Allow once.*Decline/s);
+  assert.doesNotMatch(textOf(page.$('chat-log')), /the whole text/, 'not twice');
+
+  chat.said = { messages: [{ ...asks, buttons: [], look: null, text: 'Allowed. It was sent once.' }], whole: false, since: 's2', waiting: false };
+  await page.clock();
+  await settle();
+  assert.ok(!all().some((el) => el.className === 'sends'));
+  assert.match(textOf(page.$('chat-log')), /Allowed\. It was sent once\./);
+  assert.doesNotMatch(textOf(page.$('chat-log')), /Allow once|Decline|not bold/);
+});
+
 test('what was typed goes only once it is sent, belongs to its bot, and Enter sends it except on a phone', async () => {
   let answer = () => ({ body: { id: '7' } });
   const chat = chatty({ '/api/chat/send': (sent) => answer(sent) });
