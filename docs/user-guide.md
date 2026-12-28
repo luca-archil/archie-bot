@@ -29,12 +29,13 @@ archie is invite only. Your operator adds your Slack account to the allowed list
 Links go only to your direct messages, or to the private reply to your own slash command (shown only to you in Slack or
 Discord). Never forward a link or paste it in a public channel.
 
-**Slack and Discord as one person.** On archie's page, open **Connections**, then **Your chat accounts**, and press **Add Discord** or **Add Slack**. Sign in there and
+**Slack and Discord as one person.** On archie's page, open **Settings**, then the row under **Your chat accounts** (before you have
+a bot, press **Your chat accounts** beside **Sign out**), and press **Add Discord** or **Add Slack**. Sign in there and
 confirm the account the page names. After that you have the same bots, memory and settings in both. **Disconnect** takes an account off again; your bots stay. If that other account
 already has its own archie, an empty one is removed when you confirm. One with bots in it stays as it is: sign in to it, delete it there, and then add the account.
 
 If you signed in more than two hours ago, adding or disconnecting an account and deleting your account ask you to sign in again first. If you lose a device, sign in on another
-and press **Sign out everywhere** at the bottom of the page.
+and press **Sign out everywhere**, under **Settings** at the bottom of the list at the side.
 
 **If you run this archie yourself**, you can also open its web page without a link, once your operator settings switch that on: press **Sign in with Slack**
 or **Sign in with Discord**. You need to have used a link once before.
@@ -108,7 +109,7 @@ Each bot has one conversation here that goes on, and the page keeps its newest 3
 - **Approvals.** When the bot wants to use a tool that asks first, the question comes up in the chat with its buttons. What you ask for on the page is
   approved only on the page, and what you ask for in Slack or Discord only there.
 - **Your sign-in counts for more.** Whoever has a device that is signed in to the page can read these chats, write as you and press those buttons, for up
-  to 30 days. So sign in only on your own devices, keep them locked, and if you lose one, sign in on another and press **Sign out everywhere**.
+  to 30 days. So sign in only on your own devices, keep them locked, and if you lose one, sign in on another and press **Sign out everywhere** under **Settings**.
 - **What it doesn't do yet.** You can't send pictures or files here, and your phone isn't told when there is an answer: it waits on the page.
 
 To have this as an app on your phone, put the page on your home screen (section 1).
@@ -162,7 +163,7 @@ answer. Only what you write to the bot yourself counts, and only in a direct mes
 
 On Slack the picture is next to what the bot says, once archie may set it there. A bot's own Discord app gets the
 bot's name and picture when you connect it, and again when you change them here. To stop that, choose **Stop setting its name and picture** under
-**Connections**, in the bot's Discord **App settings**. Apps connected before this was the default stay as they were until you turn it on there.
+the bot's **Discord**, in **App settings**. Apps connected before this was the default stay as they were until you turn it on there.
 If the app already has a picture, only one you choose here replaces it. A bot's own Slack app shows the picture next to every message too. Only the
 app's own icon, on its profile and in the sidebar, is yours to set, in Slack.
 
@@ -310,9 +311,9 @@ A tool whose key can't be read back fails only that tool: your other tools and
 bots keep working, and the bot tells you it needs you.
 
 **When a tool can't be used.** Ask a bot for something in a direct message that needs a tool it can't use, and it says which tool, why (you have to sign in again, it isn't
-connected or not turned on for this bot, it is off, it doesn't answer) and where to fix it: **Connections**, then **Tools**, on archie's web page. In a channel it says only that
+connected or not turned on for this bot, it is off, it doesn't answer) and where to fix it: **Tools**, on archie's web page. In a channel it says only that
 something it needs isn't working and that you can ask it in a direct message. Other people never hear which of your tools it is, or why. If your operator runs an older
-sandbox version, a direct message doesn't give the reason either and only sends you to **Connections**.
+sandbox version, a direct message doesn't give the reason either and only sends you to **Tools**.
 
 **Approve a tool call.** This works once your operator has turned approvals on. From then on archie asks you before
 **every** call a bot makes with a tool, even one that only reads, and there is no "always allow". Only the everyday look-ups above don't ask. That goes for every tool you connect:
@@ -358,7 +359,7 @@ archie. Ask private things in a direct message.
 2. On the **Bot** tab, choose **Reset Token** and copy it. Paste it only into archie's web page, never into a chat.
 3. From the **OAuth2** URL Generator (scope `bot`; permissions View Channels, Send Messages,
    Send Messages in Threads, Read Message History and Add Reactions), add the bot to your server. Turn off **Public Bot**, so nobody else can add it.
-4. On archie's web page, open **Connections**, then **Bots on Discord and Slack**. Under the bot's name choose **Give it its own Discord app**, paste the token and **Save token**.
+4. On archie's web page, press the bot, then **Discord**. Choose **Give it its own Discord app**, paste the token and **Save token**.
 5. Send the new bot a direct message in Discord, or mention it in a channel it can see.
 
 **Letting others talk to it.** Press the bot, open **Discord** and choose **Let others talk to it**. Anybody in a server the bot is in can then
@@ -429,7 +430,7 @@ of your plan. If your bots have different settings, each stops when all of them 
 that channel in Discord. Only use it where people are fine with a bot reading along, and keep private things out of its
 personality, greeting and instructions.
 
-**Back to the shared archie**, under **Connections**, **Bots on Discord and Slack** and then the bot's **App settings**, undoes it and deletes the stored token. To attach the app again, paste a
+**Back to the shared archie**, under the bot's **Discord**, in **App settings**, undoes it and deletes the stored token. To attach the app again, paste a
 token again.
 
 ## 9. Own Slack app for a bot (when your operator has turned it on)
@@ -437,7 +438,7 @@ token again.
 A bot can also have its own Slack app, with its own name and picture. It answers only you: in direct
 messages and, once you allow it, in channels where you mention it. Anybody else gets no answer, unless you let others talk to it or let it join in (below).
 
-1. On archie's web page, open **Connections**, then **Bots on Discord and Slack**. Under the bot's name choose **Give it its own Slack app**, then **Make the app in Slack**. Slack opens
+1. On archie's web page, press the bot, then **Slack**. Choose **Give it its own Slack app**, then **Make the app in Slack**. Slack opens
    with everything filled in. Pick the workspace where you already talk to archie, press **Create**, then **Install to Workspace**.
 2. In the app's settings, on **OAuth & Permissions**, copy the **Bot User OAuth Token** (it starts with `xoxb-`).
 3. On **Basic Information**, under **App-Level Tokens**, generate one with the scope `connections:write` and copy it
@@ -451,7 +452,7 @@ messages and, once you allow it, in channels where you mention it. Anybody else 
 
 1. Press the bot, open **Slack** and choose **Let it answer you in channels**.
 2. Open the app in Slack. Under **OAuth & Permissions** add the bot token scope `app_mentions:read`, and under **Event Subscriptions** the
-   bot event `app_mention`. Reinstall the app. If Slack gives you a new bot token, choose **New tokens** (under **Connections**, in the bot's **App settings**) and paste both again.
+   bot event `app_mention`. Reinstall the app. If Slack gives you a new bot token, choose **New tokens** (under the bot's **Slack**, in **App settings**) and paste both again.
 
 Then invite it to a channel (`/invite @itsname`) and mention it there. It answers in a thread, and in that thread too you mention it each
 time. **Everyone in the channel can read its answers, and they can use what the bot knows about you.** **Only answer in direct messages**
@@ -489,7 +490,7 @@ invite it only where you trust the people: what they write can influence the bot
 turn it off; it also stops at once when you turn channels off in the bot's settings.
 
 A free Slack workspace allows 10 apps. If the bot stops answering, look at its card: it says so when Slack no
-longer accepts the tokens. Choose **New tokens** under **Connections** and paste new ones. **Back to the shared archie**, under **App settings** there, undoes it and deletes the stored tokens. The app itself stays in Slack until
+longer accepts the tokens. Choose **New tokens** under the bot's **Slack** and paste new ones. **Back to the shared archie**, under **App settings** there, undoes it and deletes the stored tokens. The app itself stays in Slack until
 you delete it there.
 
 ## 10. Letting a bot read other channels (off)

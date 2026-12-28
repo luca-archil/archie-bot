@@ -27,7 +27,7 @@ const PROBLEMS = {
   sign_in_cancelled: 'You cancelled the sign-in. Try again below.',
   sign_in_failed: 'We couldn’t confirm your account just now. Try again below in a minute.',
   owner_only: 'Without a link, only the person who runs this archie can sign in, once they have used a link before. Send archie a direct message to get one.',
-  sign_in_again: 'Nothing was changed, because you signed in here more than two hours ago. Sign in again first, under Connections, Your chat accounts, or with the link that /archie sign-in gives you. Then try once more.',
+  sign_in_again: 'Nothing was changed, because you signed in here more than two hours ago. Sign in again first, under Your chat accounts in Settings, or with the link that /archie sign-in gives you. Then try once more.',
   not_configured: "This part of archie isn't set up yet.",
   gate_closed: "Signing in to Claude isn't open yet. We're still finishing the safety checks on the machines.",
   no_machine: 'Create your machine first.',
@@ -176,13 +176,16 @@ let listed = 0; // which look at the tools is the newest
 let timer = 0;
 let working = false;
 let terminalOpen = null; // the open terminal, so that one closing late can't be taken for the one after it
-let want = null; // a screen the person asked for: 'claude', 'apps' or 'tools' (the parts of Connections), 'bot', 'settings', 'chat', 'ready' or 'delete'
+let want = null; // a screen the person asked for: 'claude', 'tools', 'account' (the page called Settings), 'bot', 'settings' (a bot's), 'chat', 'know', 'ready' or 'delete'
 let setting = null; // the bot whose settings or chat that is, by name
 let part = 'look'; // and the part of them that is on the screen
+let opened = null; // what the small window shows over Tools or Settings: 'tool:' and its name, 'new' (connecting one) 'claude', or 'accounts' (their chat accounts, also over the steps before the first bot). null: it is closed
+let connecting = null; // what the form for a tool was filled in for, by name. null: one of their own
 let placed = null; // the place the browser's history has for what is on the screen, as text. null: none yet
 let nth = history.state?.n ?? 0; // which of the page's entries in the browser's history that is, also after a reload
 let formFor; // the id of the unfinished bot that the form for a bot was last opened for. null: a new one
 let pressed = null; // the row whose window is open, or was last: the keyboard goes back to it
+let seated = null; // what the small window showed last
 let closing = false; // while the browser goes back to the bot's page
 let choosePart = () => {}; // shows the part that is open in a bot's settings, and what that takes the focus to
 let offer = null; // another chat account that just signed in here: { id, surface, name }
@@ -192,7 +195,9 @@ let failure = null; // why the last sign-in or key didn't work
 let made = null; // the bot just made: { name, template }
 let finishing = null; // the name of an unfinished bot being made again
 let shown = null;
-let changes = 0; // how often another tab said that the session changed
+let changes = 0; // goes up when someone else may be signed in here now
+/** Asks, after a wait, whether it is still the same person: what was on its way for an earlier one is not for the screen. */
+const samePersonStill = () => { const [who, then] = [session, changes]; return () => who === session && then === changes; };
 const DELETING = 'deleting-account'; // held by the tab that asks, until it has its answer. The browser lets go of it if that tab closes.
 let looking = false; // the account's state is being fetched: true, or 'quietly'
 let held = null; // what another tab last said about deleting the account, while this one waits to hear how it went
@@ -200,7 +205,7 @@ let unsure = false; // an account deletion was asked for and no answer came back
 let offline = false; // the last look at the server failed
 let known = null; // whose session this is. null: being asked. false: no answer came
 /** The bots are drawn afresh the next time, on their cards and on the settings page. */
-const stale = () => { for (const id of ['bots', 'rail-bots', 'coming-list', 'bot-parts', 'bot-apps']) delete $(id).dataset.drawn; };
+const stale = () => { for (const id of ['bots', 'rail-bots', 'coming-list', 'bot-parts', 'account-bots']) delete $(id).dataset.drawn; };
 /** Buttons that wait for an answer. A look at the server in between leaves them waiting (render). */
 const wait = (buttons, on) => { for (const b of buttons) { b.disabled = on; if (on) b.dataset.waits = 'yes'; else delete b.dataset.waits; } };
 const closeNotes = new Set(); // takes away the notes of a bot that are on the page, or on their way to it
@@ -362,15 +367,24 @@ function hideMemory() {
 }
 /** What was typed, made or asked may be an earlier person's: it doesn't stay for the next one. */
 function dropTyped() {
+  changes++;
   hideNotes();
   chat.drop();
   hideComing();
   unasked ||= !!offer; // if it is still the same person, the question is asked again
   dropped = unasked;
   for (const id of ['adding-yes', 'adding-no']) $(id).disabled = true; // until it is
-  made = finishing = failure = offer = tools = goal = null;
+  made = finishing = failure = offer = tools = goal = connecting = null;
   if (want === 'ready') want = null;
-  for (const id of ['key', 'bot-name', 'bot-job', 'tool-name', 'tool-url', 'tool-key']) $(id).value = '';
+  for (const id of ['key', 'bot-name', 'bot-job', 'tool-name', 'tool-url', 'tool-key', 'tool-find']) $(id).value = '';
+  $('tool-key-where').textContent = '';
+  show('tool-key-where', false);
+  if (opened && opened !== 'claude') { // the window over Tools can name an earlier person's tool
+    opened = pressed = placed = null; // the page takes its place in the history
+    closing = false;
+    $('sheet-title').textContent = $('sheet-note').textContent = '';
+    $('sheet').close();
+  }
   $('bot-templates').replaceChildren(); // the form starts afresh when it is next shown
   newPicture = newVoice = null;
   $('bot-voice').replaceChildren();
@@ -388,7 +402,7 @@ function watchSession() {
 function hear(news) {
   const empty = !state && !looking && !held; // nothing of the person is here or on its way
   const quietly = empty || (!state && !held && looking === 'quietly'); // the screen's words stay, also when two tabs open close together
-  if (news === 'session') { changes++; dropTyped(); hideMemory(); refresh(quietly); return; }
+  if (news === 'session') { dropTyped(); hideMemory(); refresh(quietly); return; }
   if (empty) return;
   if (!state && looking && unsure && held !== 'deleting' && news === 'ended') { refresh(); return; } // it is finding out: only a fresh answer counts now
   if (news === 'ended') { signedOut(PROBLEMS.signed_out); refresh(true); return; } // someone else may have signed in already
@@ -409,18 +423,18 @@ function forget() {
   terminalOpen = null;
   unasked ||= !!offer; // should the session turn out to live on, it is asked again
   hideComing();
-  state = wakes = tools = goal = want = offer = failure = made = finishing = placed = pressed = null;
+  state = wakes = tools = goal = want = offer = failure = made = finishing = placed = pressed = opened = connecting = null;
   closing = false;
   working = offline = looking = unsure = false;
   held = newPicture = newVoice = null;
   openFolds.clear();
   closeNotes.clear();
   chat.drop();
-  for (const id of ['key', 'bot-name', 'bot-job', 'tool-name', 'tool-url', 'tool-key', 'delete-words']) $(id).value = '';
+  for (const id of ['key', 'bot-name', 'bot-job', 'tool-name', 'tool-url', 'tool-key', 'tool-find', 'delete-words']) $(id).value = '';
   railOpen(false);
-  for (const id of ['bot-templates', 'bot-voice', 'bots', 'rail-bots', 'coming-list', 'part-list', 'bot-parts', 'bot-apps', 'chat-figure', 'terminal', 'delete-chats', 'delete-again', 'chat-accounts', 'people-list']) $(id).replaceChildren();
+  for (const id of ['bot-templates', 'bot-voice', 'bots', 'rail-bots', 'coming-list', 'part-list', 'bot-parts', 'account-bots', 'chat-figure', 'terminal', 'delete-chats', 'delete-again', 'chat-accounts', 'people-list']) $(id).replaceChildren();
   for (const id of ['chat-accounts', 'delete-again']) delete $(id).dataset.drawn;
-  for (const id of ['doing', 'settings-title', 'settings-wakes', 'chat-title', 'chat-name', 'chat-empty', 'adding-text', 'claude-text', 'bot-title', 'bot-unfinished', 'bot-tag', 'ready-title', 'ready-text', 'ready-say', 'delete-bots', 'delete-posts', 'delete-claude', 'delete-tools']) $(id).textContent = '';
+  for (const id of ['doing', 'sheet-title', 'settings-title', 'settings-wakes', 'chat-title', 'chat-name', 'chat-empty', 'adding-text', 'claude-text', 'bot-title', 'bot-unfinished', 'bot-tag', 'ready-title', 'ready-text', 'ready-say', 'delete-bots', 'delete-posts', 'delete-claude', 'delete-tools']) $(id).textContent = '';
   $('ready-open').removeAttribute('href');
   stale();
   drawTools();
@@ -504,46 +518,81 @@ function go(id, colour, inside = false) {
   if (!$('sheet').open) $(id).querySelector('h1').focus({ preventScroll: true });
 }
 
+/** What the small window over this page shows. null: it is closed. */
+const inWindow = (id) => (id === 'settings' ? ($('settings-body').dataset.open ? part : null) : ['tools', 'account'].includes(id) || (opened === 'accounts' && !state.bots.length && ['step-machine', 'step-claude', 'step-bot'].includes(id)) ? opened : null);
 /**
- * Opens or closes the small window over a bot's settings, and puts what the page says where it can be seen: with the
+ * Opens or closes the small window over a page, and puts what the page says where it can be seen: with the
  * window open everything behind it is out of reach, a problem and its button too.
  */
 function seat(id) {
   const sheet = $('sheet');
-  const on = id === 'settings' && !!$('settings-body').dataset.open;
-  if (!on && sheet.open) sheet.close();
-  const room = on ? $('sheet-room') : id === 'connections' ? null : $(id).querySelector('.do'); // its parts have one each, and only one part shows
+  const key = inWindow(id);
+  if (!key && sheet.open) sheet.close();
+  const room = key ? $('sheet-room') : $(id).querySelector('.do');
   if (room) {
     if ($('notice').parentElement !== room) room.prepend($('notice'));
     if ($('doing').parentElement !== room) room.append($('doing'));
   } else if ($('doing').nextElementSibling !== $(id)) $(id).before($('notice'), $('doing'));
-  if (!on || sheet.open) return;
-  sheet.showModal();
-  $('bot-parts').scrollTop = 0;
+  if (!key) return;
+  const inside = id === 'settings' ? 'bot-parts' : { accounts: 'account-chats', claude: 'account-claude', new: 'tool-new' }[key] ?? 'tool-parts';
+  for (const one of ['bot-parts', 'tool-parts', 'tool-new', 'account-claude', 'account-chats']) show(one, one === inside);
+  $('sheet-note').textContent = id === 'tools' ? $('tools-text').textContent : '';
+  show('sheet-note', !!$('sheet-note').textContent);
+  if (key === 'accounts') $('sheet-title').textContent = 'Your chat accounts';
+  if (id === 'settings') choosePart(); // its title: another page may have had the window since
+  const moved = seated !== `${id} ${key}`;
+  seated = `${id} ${key}`;
+  if (sheet.open && !moved) return;
+  if (!sheet.open) sheet.showModal();
+  $(inside).scrollTop = 0;
   $('sheet-title').focus({ preventScroll: true });
 }
-/** Closes that window: back to the bot's page, which is an earlier entry of the browser's history unless the window was opened from elsewhere. */
+/** Goes back to the page the window was opened from, where the browser's history has that. */
+function leave() {
+  const { listed } = history.state ?? {};
+  if (!listed || !placed) return false;
+  closing = true;
+  history.go(-listed);
+  return true;
+}
+/** Closes that window: back to its page, which is an earlier entry of the browser's history unless the window was opened from elsewhere. */
 function shut() {
   if (working || closing) return; // it is on its way already: a second press would lead further back
-  const { listed } = history.state ?? {};
-  if (listed) { closing = true; return history.go(-listed); }
+  if (leave()) return;
+  placed = null; // the page takes the window's place
+  if (shown !== 'settings') {
+    opened = null;
+    render();
+    return toRow();
+  }
   part = pressed ?? part;
   delete $('settings-body').dataset.open;
-  placed = null; // the page takes the window's place
   place('settings');
   choosePart(true);
+}
+/** The keyboard goes back to the row whose window was open, or to the heading if that is gone or out of sight. */
+function toRow() {
+  const row = pressed === 'claude' ? $('to-claude') : pressed === 'accounts' ? $(state.bots.length ? 'to-accounts' : 'to-chats') : pressed === 'new' ? $('tool-own')
+    : [['connected', 'tool-list'], ['everyday', 'everyday-list'], ['available', 'tool-more']].flatMap(([box, id]) => ($(box).hidden ? [] : [...$(id).children])).find((li) => li.dataset.key === pressed && !li.hidden)?.querySelector('button');
+  (row ?? $(shown).querySelector('h1')).focus({ preventScroll: !row });
+}
+/** Opens the window over Tools or Settings. from: the row that was pressed, unless that was in another window. */
+function openWindow(key, from = key) {
+  if (!opened) pressed = from;
+  opened = key;
+  render();
 }
 
 /** The one screen that fits how far this person is. */
 function screen() {
   const { machine, claude, bots, signInOpen } = state;
   if (offer) return 'adding';
-  if (terminalOpen) return bots.length ? 'connections' : 'step-claude';
+  if (terminalOpen) return bots.length ? 'account' : 'step-claude';
   if (want === 'delete') return 'delete';
-  if (want === 'accounts') return 'connections'; // before there is a machine or a bot as well
+  if (want === 'account' && bots.length) return 'account'; // without a machine as well: signing out is there
   if (machine === 'none' || (machine !== 'ready' && !bots.length)) return 'step-machine';
   if (want === 'ready' && made) return 'step-ready';
-  if (['claude', 'apps', 'tools', 'accounts'].includes(want) && bots.length) return 'connections';
+  if (want === 'tools' && bots.length) return 'tools';
   if (want === 'claude') return 'step-claude';
   if (want === 'bot' && machine === 'ready' && (finishing || bots.length < state.maxBots)) return 'step-bot';
   if (want === 'settings' && bots.some((b) => b.ready && b.name === setting)) return 'settings';
@@ -556,31 +605,43 @@ function screen() {
 function render() {
   if (!state) return;
   const { bots } = state;
+  if (bots.length && !offer && (terminalOpen || want === 'claude')) { // once there are bots the Claude account is in a window over Settings
+    if (want !== 'account' || opened !== 'claude') pressed = 'claude';
+    want = 'account';
+    opened = 'claude';
+  }
+  if (want === 'accounts' && !offer) { // the same for their chat accounts, which can be asked for before there is a bot too
+    pressed = opened = 'accounts';
+    want = bots.length ? 'account' : null;
+  }
   const now = screen();
   const inside = bots.length > 0 && !['adding', 'step-ready'].includes(now);
-  show('logout', true);
-  show('logout-all', true);
+  // Before there are bots, what is under Leaving in Settings is around the page
+  show('logout', !inside);
+  show('logout-all', !inside);
   show('nav', inside);
-  show('to-delete', !terminalOpen && now !== 'adding');
-  show('to-chats', !inside && !terminalOpen && !['adding', 'step-ready'].includes(now)); // there is no Connections yet
-  show('progress', !bots.length && !['adding', 'delete', 'connections'].includes(now));
+  show('to-delete', !inside && !terminalOpen && now !== 'adding');
+  show('to-chats', !inside && !terminalOpen && !['adding', 'step-ready'].includes(now));
+  show('to-tools', now === 'tools' || !!tools?.open || !!tools?.failed || !!tools?.list?.length);
+  show('progress', !bots.length && !['adding', 'delete'].includes(now));
   const step = ['step-machine', 'step-claude', 'step-bot'].indexOf(now);
   [...$('progress').children].forEach((li, i) => {
     li.className = i < step && (i !== 1 || state.claude.signedIn) ? 'done' : i === step ? 'now' : '';
     if (i === step) li.setAttribute('aria-current', 'step'); else li.removeAttribute('aria-current');
   });
-  for (const [id, on] of [['to-home', now === 'home'], ['to-make', now === 'step-bot' && !finishing], ['to-connections', now === 'connections'], ['to-chats', now === 'connections'], ['to-know', now === 'know'], ['to-delete', now === 'delete']]) {
+  for (const [id, on] of [['to-home', now === 'home'], ['to-make', now === 'step-bot' && !finishing], ['to-tools', now === 'tools'], ['to-know', now === 'know'], ['to-account', now === 'account' || (inside && now === 'delete')], ['to-delete', now === 'delete']]) {
     if (on) $(id).setAttribute('aria-current', 'page'); else $(id).removeAttribute('aria-current');
   }
   renderRail(inside, now);
   for (const c of document.querySelectorAll('.count')) c.hidden = bots.length > 0;
-  const colour = { adding: renderAdding, 'step-machine': renderMachine, 'step-claude': renderClaude, 'step-bot': renderBot, 'step-ready': renderReady, connections: renderConnections, delete: renderDelete, settings: renderSettings, chat: renderChat, know: () => 'paper', home: renderHome }[now]();
+  const colour = { adding: renderAdding, 'step-machine': renderMachine, 'step-claude': renderClaude, 'step-bot': renderBot, 'step-ready': renderReady, tools: renderTools, account: renderAccount, delete: renderDelete, settings: renderSettings, chat: renderChat, know: () => 'paper', home: renderHome }[now]();
+  if (inWindow(now) === 'accounts') renderAccounts();
   if (now !== 'chat') chat.hide();
   renderMemory(state.memory);
   for (const b of document.querySelectorAll('main button')) b.disabled = working || state.machine === 'starting' || !!b.dataset.waits;
-  for (const b of document.querySelectorAll('#nav button, #memory button, #known button, #settings-back, #sheet-close, #part-list button, #connection-list button, #chat button')) b.disabled = working || !!b.dataset.waits; // these don't need the machine
-  if (state.waiting) for (const b of document.querySelectorAll('#tool-list [data-off]')) b.disabled = working; // that can take long, and a tool can be taken away meanwhile
-  for (const i of document.querySelectorAll('#tool-list input')) i.disabled = working || (state.machine === 'starting' && !(state.waiting && i.checked)) || (!tools?.open && !i.checked);
+  for (const b of document.querySelectorAll('#nav button, #memory button, #known button, #settings-back, #sheet-close, #part-list button, #tool-list button, #account button, #chat button')) b.disabled = working || !!b.dataset.waits; // these don't need the machine
+  if (state.waiting) for (const b of document.querySelectorAll('#tool-parts [data-off]')) b.disabled = working; // that can take long, and a tool can be taken away meanwhile
+  for (const i of document.querySelectorAll('#tool-parts input')) i.disabled = working || (state.machine === 'starting' && !(state.waiting && i.checked)) || (!tools?.open && !i.checked);
   $('login-cancel').disabled = false;
   for (const b of document.querySelectorAll('#delete button')) b.disabled = working; // doesn't wait for the machine
   go(now, colour, inside);
@@ -640,17 +701,19 @@ function fromRail(then) {
  * are kept there, and the address stays as it is. Questions on the way are no places: nothing leads back to them.
  */
 function place(now) {
-  const open = $('settings-body').dataset.open ? part : null;
-  const at = { want: now === 'home' ? null : now === 'connections' && terminalOpen ? 'claude' : want, ...(now === 'settings' && { bot: state.bots.find((b) => b.name === setting).id, part: open }), ...(now === 'chat' && { bot: state.bots.find((b) => b.name === setting).id }), ...(now === 'step-bot' && finishing && { bot: state.bots.find((b) => b.name === finishing)?.id }) };
+  if (closing) return; // the entry it goes back to is there already
+  const at = { want: now === 'home' ? null : want, ...(['tools', 'account'].includes(now) && { part: opened }), ...(now === 'settings' && { bot: state.bots.find((b) => b.name === setting).id, part: inWindow(now) }), ...(now === 'chat' && { bot: state.bots.find((b) => b.name === setting).id }), ...(now === 'step-bot' && finishing && { bot: state.bots.find((b) => b.name === finishing)?.id }) };
   const text = JSON.stringify(at);
   const before = placed && JSON.parse(placed);
-  const listed = history.state?.listed ?? 0; // how many entries back the bot's page is, for a part that was opened from there
-  if (!placed) history.replaceState({ at, n: nth, listed: at.part ? listed : 0 }, '');
-  else if (text !== placed) history.pushState({ at, n: ++nth, listed: at.part && before.want === at.want && before.bot === at.bot && (!before.part || listed) ? listed + 1 : 0 }, '');
+  const listed = history.state?.listed ?? 0; // how many entries back the page is, for a window that was opened from there
+  const opener = at.part ? pressed : null; // the row that opened it, for when somebody comes back to it from another page
+  if (!placed) history.replaceState({ at, n: nth, listed: at.part ? listed : 0, opener }, '');
+  else if (text !== placed) history.pushState({ at, n: ++nth, listed: at.part && before.want === at.want && before.bot === at.bot && (!before.part || listed) ? listed + 1 : 0, opener }, '');
   placed = text;
 }
 /** Back or Forward. While something is being done, or a sign-in is open, the browser goes back to the entry of what is on the screen. */
 window.addEventListener('popstate', ({ state: kept }) => {
+  closing = false;
   const off = nth - (kept?.n ?? nth);
   if (state && placed && (working || terminalOpen)) {
     if (off) history.go(off);
@@ -662,6 +725,9 @@ window.addEventListener('popstate', ({ state: kept }) => {
   if (kept?.at) {
     ({ want } = kept.at);
     failure = finishing = null;
+    if (kept.at.part) pressed = kept.opener ?? null;
+    if (['tools', 'account'].includes(want)) opened = kept.at.part ?? null;
+    if (opened?.startsWith('tool:') && !tools?.list?.some((t) => opened === `tool:${t.name}`)) opened = null; // gone since, or an earlier person's
     if (want === 'delete') $('delete-words').value = '';
     if (want === 'settings') {
       const before = setting;
@@ -678,10 +744,11 @@ window.addEventListener('popstate', ({ state: kept }) => {
     }
     notice();
   }
-  closing = false;
   const was = shown;
   render();
-  if (was === 'settings' && shown === 'settings') choosePart(true);
+  if (was !== shown) return;
+  if (shown === 'settings') choosePart(true);
+  else if (['tools', 'account'].includes(shown) && !opened) toRow();
 });
 
 function renderAdding() {
@@ -714,7 +781,7 @@ function renderClaude() {
   const key = claude.auth === 'api_key';
   const failed = failure && !terminalOpen;
   const when = claude.checkedAt ? ` Last checked ${new Date(claude.checkedAt).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}.` : '';
-  $('claude-title').textContent = $('connection-claude-title').textContent = failed ? failure.title : claude.signedIn ? 'Claude account' : 'Sign in to Claude';
+  $('claude-title').textContent = failed ? failure.title : claude.signedIn ? 'Claude account' : 'Sign in to Claude';
   $('claude-text').textContent = failed ? failure.text
     : !signInOpen ? `${PROBLEMS.gate_closed}${bots.length ? '' : ' You can make your first bot now.'}`
     : state.machine === 'starting' ? atWork()
@@ -903,13 +970,14 @@ function levelPicker(box, at, a, permission) {
   label.append(pick);
   box.append(label, Object.assign(document.createElement('p'), { className: 'job', textContent: hint }));
 }
-/** One service a bot is on, under Connections: how it stands there, and what connects or changes it. */
+/** A bot's own app on a service, at the top of that service in its settings: how it stands, and what connects or changes it. */
 function connection(to, service, a) {
   const make = (tag, className, textContent = '') => Object.assign(document.createElement(tag), { className, textContent });
-  const box = make('div', 'connection');
+  const box = make('div', 'panel');
   const head = make('div', 'panel-head');
-  head.append(make('h4', '', service), make('span', a?.status === 'ok' ? 'state on' : 'state', !a ? 'Shared archie' : a.status === 'ok' ? 'Own app' : 'Needs a new token'));
+  head.append(make('h3', '', 'Its own app'), make('span', a?.status === 'ok' ? 'state on' : 'state', !a ? 'Shared archie' : a.status === 'ok' ? 'Own app' : 'Needs a new token'));
   box.append(head);
+  if (!a) box.append(make('p', 'job', `It works through the shared archie here. Give it a ${service} app of its own and it has its own name and picture there, you message it directly, and you choose who it talks to.`));
   to.append(box);
   return box;
 }
@@ -923,13 +991,6 @@ function fold(box, id, title) {
 }
 /** What is rarely needed about an app, folded away. */
 const appSettings = (box, b, service) => fold(box, `${b.name} ${service} app`, 'App settings');
-/** On a bot's settings page: which app it has on a service, and the way to where that is changed. */
-function ownApp(card, service, a) {
-  const box = panel(card, 'Its own app', undefined, !a ? `It has no ${service} app of its own, so there is nothing to set here yet. Connect one and you choose here who it talks to.`
-    : a.status === 'ok' ? `On ${service} it is called ${a.name}.` : `Its own ${service} app, ${a.name}, has stopped working. Give it a new token under Connections.`);
-  box.append(Object.assign(document.createElement('button'), { className: a?.status === 'ok' ? 'quiet small' : 'small', textContent: a?.status === 'ok' ? 'App settings' : a ? 'Open Connections' : `Connect ${service}`, onclick: () => toConnection('apps')() }));
-  return box;
-}
 /** A bot's own Discord app: the person makes it in Discord's developer portal and pastes its bot token here. */
 function discordApp(card, b) {
   const add = (to, tag, className, textContent) => to.appendChild(Object.assign(document.createElement(tag), { className, textContent }));
@@ -976,12 +1037,12 @@ function discordApp(card, b) {
     };
   }
 }
-/** What a bot does on Discord, on its settings page. The app itself is under Connections. */
+/** What a bot does on Discord, on its settings page. */
 function discordRules(card, b) {
   const a = b.discordApp;
-  const box = ownApp(card, 'Discord', a);
+  discordApp(card, b);
   if (!a) return;
-  box.insertBefore(Object.assign(document.createElement('p'), { className: 'job', textContent: `${a.permissions?.guests || a.permissions?.joins ? 'It works for you' : 'It answers only you'}: in direct messages, and in a server when you mention it. Everyone in that channel can read its answers to you, and they can use what it knows about you.` }), box.lastChild);
+  card.append(Object.assign(document.createElement('p'), { className: 'job', textContent: `${a.permissions?.guests || a.permissions?.joins ? 'It works for you' : 'It answers only you'}: in direct messages, and in a server when you mention it. Everyone in that channel can read its answers to you, and they can use what it knows about you.` }));
   for (const p of PERMISSIONS) {
     const on = !!a.permissions?.[p.name];
     const flip = switchPanel(card, b, `discord ${p.name}`, {
@@ -1042,7 +1103,7 @@ function slackApp(card, b) {
 /** What a bot does on Slack, on its settings page. */
 function slackRules(card, b) {
   const a = b.slackApp;
-  ownApp(card, 'Slack', a);
+  slackApp(card, b);
   if (!a) return;
   const on = !!a.permissions?.channels;
   const others = on && !!a.permissions?.guests;
@@ -1055,7 +1116,7 @@ function slackRules(card, b) {
     brief: `${others || joins ? 'It works for you' : 'It answers only you'}: in direct messages, and in a channel when you mention it. Everyone in that channel can read its answers to you, and they can use what it knows about you.`,
     label: 'Only answer in direct messages',
     texts: ['If you gave its app channels:history or groups:history in Slack, it also reads what others wrote there before you mention it, and that can influence it.',
-      'Once, in the app’s settings in Slack: add the scope app_mentions:read under OAuth & Permissions and the bot event app_mention under Event Subscriptions, then reinstall it. If Slack gives you a new bot token, choose New tokens under Connections. Then invite it to a channel.'],
+      'Once, in the app’s settings in Slack: add the scope app_mentions:read under OAuth & Permissions and the bot event app_mention under Event Subscriptions, then reinstall it. If Slack gives you a new bot token, choose New tokens under App settings, above. Then invite it to a channel.'],
   } : {
     brief: 'It answers only you, and only in direct messages. You can let it also answer you in channels when you mention it there.',
     label: 'Let it answer you in channels',
@@ -1264,18 +1325,19 @@ function mayBox(card, b, goTo) {
   const { discordApp, slackApp } = b;
   const channels = !!slackApp?.permissions?.channels;
   const apps = [['discord', discordApp, true], ['slack', slackApp, channels]].filter(([, a]) => a);
-  const down = (a) => (a.status === 'ok' ? '' : 'Its own app has stopped working. Give it a new token under Connections.');
-  const appRow = (add, service, a, what, on, text) => add(what, on, text, on && down(a) ? toConnection('apps') : () => goTo(service), down(a));
+  const down = (a) => (a.status === 'ok' ? '' : 'Its own app has stopped working. Give it a new token.');
+  const appRow = (add, service, a, what, on, text) => add(what, on, text, () => goTo(service), down(a));
+  const ownApps = () => goTo(state.chats.some((c) => c.surface === 'discord') ? 'discord' : 'slack'); // where it could get one
   const talk = othersCanTalk(b);
   const talksNow = apps.some(([, a, open]) => open && !down(a) && a.permissions?.guests);
 
   const you = listOf('For you', 'Without a switch, it answers you in direct messages and when you mention the shared archie in a channel, opens pictures and files you send it, searches the web, and works with its own notes and files. It asks you before it saves a schedule or a setting you ask it for.');
   const mention = 'When you mention its own app there. Everyone in that channel can read the answer.';
-  if (discordApp) you('Answer you in Discord servers', true, mention, toConnection('apps'), down(discordApp));
+  if (discordApp) you('Answer you in Discord servers', true, mention, () => goTo('discord'), down(discordApp));
   if (slackApp) appRow(you, 'slack', slackApp, 'Answer you in Slack channels', channels, channels ? mention : 'Its own app doesn’t answer in channels.');
   you('Read other channels', b.readChannels, !b.readChannels ? 'It can’t look into other channels.' : `When asked, and only channels that whoever asks can see themselves${talk ? '. This counts for others too' : ''}.`, () => goTo('channels'));
   you('Message you first', b.checkIns?.on, checkInsBrief({ ...b.checkIns, on: b.checkIns?.on }), () => goTo('first'));
-  const row = you('Use tools you connected', false, '', toConnection('tools'));
+  const row = you('Use tools you connected', false, '', toPage('tools'));
   tellTools = () => {
     const its = tools?.list?.filter((t) => t.bots.includes(b.name)) ?? [];
     const named = (fits) => its.filter(fits).map((t) => t.name);
@@ -1294,7 +1356,7 @@ function mayBox(card, b, goTo) {
   };
 
   const others = listOf('For other people', 'It can’t open your files, its notes or what archie remembers about you for them. It does know its own personality, greeting and instructions, and people may get those out of it, so keep private things out of them. What you allow it to look up for them can end up in its answer.');
-  if (!apps.length) others('Talk to it', false, 'It has no app of its own. Through the shared archie, people only reach their own bots.', toConnection('apps'));
+  if (!apps.length) others('Talk to it', false, 'It has no app of its own. Through the shared archie, people only reach their own bots.', ownApps);
   for (const [service, a, open] of apps) {
     for (const [permission, what, text, not] of [['guests', `Talk to it on ${SERVICE[service]}`, 'By mentioning it. They only get a reply.', 'It doesn’t answer other people who mention it there.'], ['joins', `Hear from it unasked on ${SERVICE[service]}`, 'It reads along in channels it is in and joins in on its own.', 'It doesn’t speak up on its own there.']]) {
       const on = open && !!a.permissions?.[permission];
@@ -1304,7 +1366,7 @@ function mayBox(card, b, goTo) {
     }
   }
   others('Get reminders from it', talk && b.guestReminders, talk ? REMINDERS_BRIEF[+!!b.guestReminders] : 'Let others talk to it first.',
-    talk ? () => goTo('tools') : apps.length ? () => goTo(apps[0][0]) : toConnection('apps'), talksNow ? '' : 'Nobody else can talk to it until its own app works again.');
+    talk ? () => goTo('tools') : apps.length ? () => goTo(apps[0][0]) : ownApps, talksNow ? '' : 'Nobody else can talk to it until its own app works again.');
   const rows = GUEST_TOOLS.filter((t) => !t.connected || b.guestTools?.includes(t.name) || b.guestToolsConnected?.includes(t.name)).map((t) => [t, others(`Get answers with ${t.title.replace('Web', 'web')}`, false, '')]);
   const tellOwn = tellTools;
   tellTools = () => {
@@ -1315,10 +1377,10 @@ function mayBox(card, b, goTo) {
     const instead = GUEST_TOOLS.some((t) => t.connected && allowed(t) && there(t)); // Linear, which goes before the web
     const unknown = !tools?.list && instead && talksNow; // whether they may still use their own tools comes with the list, and the web waits for that too
     for (const [t, row] of rows) {
-      const stuck = !there(t) ? (shut ? `It can’t reach your ${t.title}: connecting your own tools isn’t open to you now.` : `It can’t reach your ${t.title}. Connect it again under Connections.`)
+      const stuck = !there(t) ? (shut ? `It can’t reach your ${t.title}: connecting your own tools isn’t open to you now.` : `It can’t reach your ${t.title}. Connect it again under Tools.`)
         : !talksNow ? 'Nobody else can talk to it until its own app works again.' : !t.connected && instead ? 'With Linear on for others, it doesn’t search the web for them.' : '';
       row.say(talk && allowed(t), talk ? t.brief[+allowed(t)] : 'Let others talk to it first.',
-        talk ? (there(t) ? () => goTo('tools') : toConnection('tools')) : apps.length ? () => goTo(apps[0][0]) : toConnection('apps'), stuck);
+        talk ? (there(t) ? () => goTo('tools') : toPage('tools')) : apps.length ? () => goTo(apps[0][0]) : ownApps, stuck);
       row.state.hidden = unknown && allowed(t);
       if (row.state.hidden) row.about.textContent = tools?.failed ? 'You allowed this, but archie couldn’t look up whether it works right now.' : 'Looking it up…';
     }
@@ -1880,7 +1942,7 @@ function renderAccounts() {
         first.remove();
         const sure = add(box, 'p', 'job', `Bots stop answering you in this ${service} account, and anything they send you by themselves goes to your other one. Your bots and what they know stay.${key === here ? ' You are signed out here.' : ''} `, { tabIndex: -1 });
         add(sure, 'button', 'small', 'Yes, disconnect it', { onclick: () => disconnect(c, service) });
-        add(sure, 'button', 'quiet small', 'Keep it', { onclick: () => { delete to.dataset.drawn; renderAccounts(); $('connection-accounts').querySelector('button')?.focus(); } });
+        add(sure, 'button', 'quiet small', 'Keep it', { onclick: () => { delete to.dataset.drawn; renderAccounts(); to.querySelector('button')?.focus(); } });
         sure.focus({ preventScroll: true }); // the question, not its button: a key held down would answer it
       } });
     }
@@ -1948,43 +2010,25 @@ function hideComing() {
   delete $('coming-list').dataset.drawn;
 }
 
-/** Everything archie is connected to: the Claude account, each bot's own apps, and the tools. */
-function renderConnections() {
+/** The page called Settings: the Claude account, the way to each bot's own apps, and leaving. */
+function renderAccount() {
   const { claude, bots } = state;
-  const now = terminalOpen ? 'claude' : want;
-  show('connection-list', bots.length > 0);
-  show('accounts-back', !bots.length);
-  $('connections-about').textContent = bots.length ? 'Your Claude account, your bots’ apps and your tools' : 'The chat accounts you use archie from';
-  if (bots.length && $('claude-do').parentElement !== $('connection-claude')) $('connection-claude').append($('claude-do'));
+  if ($('claude-do').parentElement !== $('account-claude')) $('account-claude').append($('claude-do'));
   renderClaude();
-  renderTools();
-  renderAccounts();
+  if (opened === 'claude') $('sheet-title').textContent = $('claude-title').textContent;
+  $('claude-status').textContent = !claude.signedIn ? 'Not signed in' : claude.auth === 'api_key' ? 'Your API key' : 'Your Claude plan';
+  $('accounts-status').textContent = all(state.chats.map((c) => CHATS[c.surface]?.title ?? c.surface));
   const ready = bots.filter((b) => b.ready);
-  const own = ready.flatMap((b) => [b.discordApp, b.slackApp]).filter(Boolean);
-  const connected = tools?.list?.length ?? 0;
-  const status = {
-    claude: !claude.signedIn ? 'Not signed in' : claude.auth === 'api_key' ? 'Your API key' : 'Your Claude plan',
-    apps: own.some((a) => a.status !== 'ok') ? 'One needs a new token' : own.length ? `${own.length} ${own.length === 1 ? 'app' : 'apps'} of their own` : 'All on the shared archie',
-    tools: !tools ? '' : tools.failed ? 'Couldn’t look them up' : tools.list.some((t) => t.state === 'sign_in_again') ? 'One needs you to sign in again' : connected ? `${connected} connected` : 'None yet',
-    accounts: all(state.chats.map((c) => CHATS[c.surface]?.title ?? c.surface)),
-  };
-  show('to-tools', now === 'tools' || !!tools?.open || !!tools?.failed || connected > 0);
-  for (const key of ['claude', 'apps', 'tools', 'accounts']) {
-    $(`${key}-status`).textContent = status[key];
-    $(`connection-${key}`).hidden = key !== now;
-    if (key === now) $(`to-${key}`).setAttribute('aria-current', 'true'); else $(`to-${key}`).removeAttribute('aria-current');
-  }
-  draw('connections-figure', figures.crew);
-  const drawn = JSON.stringify([bots, state.machine]);
-  if ($('bot-apps').dataset.drawn === drawn) return 'paper'; // keeps what somebody is typing
-  $('bot-apps').dataset.drawn = drawn;
-  $('bot-apps').replaceChildren();
-  for (const b of ready) {
-    const box = panel($('bot-apps'), b.displayName || b.name);
-    box.children[0].prepend(smallFace(b, bots.indexOf(b)));
-    discordApp(box, b);
-    slackApp(box, b);
-  }
+  show('account-apps', ready.length > 0);
+  const drawn = JSON.stringify(bots);
+  if ($('account-bots').dataset.drawn === drawn) return 'paper'; // keeps the place of someone who is tabbing
+  $('account-bots').dataset.drawn = drawn;
+  $('account-bots').replaceChildren(...ready.map((b) => {
+    const own = [['discord', 'Discord', b.discordApp], ['slack', 'Slack', b.slackApp]].filter(([, , a]) => a);
+    const wrong = own.find(([, , a]) => a.status !== 'ok') ?? own.find(([, , a]) => a.public);
+    const text = own.map(([, service, a]) => `${service}: ${a.status !== 'ok' ? 'needs a new token' : a.public ? 'its app is public' : 'its own app'}`).join('. ');
+    return line(b.displayName || b.name, text || 'On the shared archie', () => openSettings(b, wrong?.[0] ?? null), smallFace(b, bots.indexOf(b)));
+  }));
   return 'paper';
 }
 
@@ -2110,7 +2154,7 @@ function renderMemory(memory) {
 /** The person's tools, as the server has them now. Only the newest look is shown, and only to the person it was about. Returns what this one found. */
 async function loadTools() {
   const mine = ++listed;
-  const [who, then] = [session, changes];
+  const still = samePersonStill();
   let found = { failed: true };
   try {
     const r = await call('/api/connections/list', {});
@@ -2118,7 +2162,7 @@ async function loadTools() {
   } catch (err) {
     if (err.code === 'not_configured') found = { open: false, list: [], off: true };
   }
-  if (mine === listed && who === session && then === changes) tools = found;
+  if (mine === listed && still()) tools = found;
   return found;
 }
 /** Nothing waits for it: the page can do without. */
@@ -2131,29 +2175,53 @@ const HOW = { key: 'Connected with your key.', sign_in: 'Connected with your sig
 const STATES = { off: 'Off for now: your bots can’t use it here yet. Your key or sign-in stays saved until you disconnect it.', address: 'Your bots can’t use it: its address has a ? in it, and archie can’t ask you to approve calls to an address like that. Disconnect it, then connect it without that part.', sign_in_again: 'Your bots can’t use it until you sign in again.', failed: 'Connecting it didn’t finish. Connect it again.', removing: 'Not fully off yet. A bot that’s already running may still use it. We finish before your bots next start.' };
 /** What turning it on means, next to the switches: archie's own requests to the tool come before any card, and a card shows the whole address. */
 const CONTACT = (t) => `Turning it on for a bot lets archie contact this address ${{ key: 'with your key ', sign_in: 'with your sign-in ' }[t.auth] ?? ''}without asking you each time: to start up, see what the tool offers, and finish. Each thing the bot then does with it waits for your Allow. That message shows the whole address in your chat, so turn it on only if nothing in the address is secret.`;
-/** A new list only when something else than its switches changed: that keeps the place of someone tabbing through it. */
+/** The same in a few words, on its row. */
+const SHORT = { off: 'Off for now', address: 'Can’t be used: its address has a ? in it', sign_in_again: 'Needs you to sign in again', failed: 'Connecting it didn’t finish', removing: 'Not fully off yet' };
+const shownState = (t) => (t.state === 'ready' && t.off ? 'off' : t.state);
+/** A row of the lists on Tools. key: what its window is remembered by. */
+const toolRow = (li, key, ...words) => {
+  li.dataset.key = key;
+  li.dataset.words = words.join(' ').toLowerCase();
+  return li;
+};
+/** One that can be connected, with its button. */
+function offered(key, title, text, [label, run]) {
+  const make = (tag, textContent, more = {}) => Object.assign(document.createElement(tag), { textContent, ...more });
+  const li = make('li', '', { className: 'offered' });
+  const words = make('span', '', { className: 'words' });
+  words.append(make('span', title, { className: 'name' }), make('span', text, { className: 'status' }));
+  const button = make('button', label, { type: 'button', className: 'quiet small', onclick: run });
+  button.ariaLabel = `${label}: ${title}`;
+  li.append(words, button);
+  return toolRow(li, key, title, text);
+}
+/** The connected tools: a row for each, and what its window shows. New ones only when something else than their switches changed: that keeps the place of someone tabbing through them. */
 function drawTools() {
   const { open = false, list = [] } = tools ?? {};
   const bots = state?.bots.map((b) => b.name) ?? [];
+  const called = (name) => state?.bots.find((b) => b.name === name)?.displayName || name;
   const now = JSON.stringify([open, state?.bots.map((b) => [b.name, b.displayName, b.avatarId]), list.map((t) => [t.name, t.url, t.auth, t.state, t.asks, t.everyday])]);
   if ($('tool-list').dataset.drawn !== now) {
     $('tool-list').dataset.drawn = now;
     const make = (tag, textContent, more = {}) => Object.assign(document.createElement(tag), { textContent, ...more });
-    $('tool-list').replaceChildren(...list.map((t) => {
-      const li = make('li', '');
-      li.append(make('h2', t.name), make('p', t.everyday ? 'Looked up by archie itself' : t.url, { className: 'at' }), make('p', '', { className: 'how' }));
+    $('tool-list').replaceChildren(...list.map((t) => toolRow(line(nameOf(t), '', () => { notice(); openWindow(`tool:${t.name}`); }), `tool:${t.name}`, t.name, nameOf(t), t.everyday ? '' : t.url)));
+    for (const li of $('tool-list').children) li.children[0].ariaHasPopup = 'dialog';
+    $('tool-parts').replaceChildren(...list.map((t) => {
+      const page = make('section', '');
+      page.append(make('p', t.everyday ? 'Looked up by archie itself' : t.url, { className: 'at' }), make('p', '', { className: 'how' }));
       if (!['removing', 'address'].includes(t.state)) { // with such an address it can't be turned on
         const set = make('fieldset', '');
         const pick = make('div', '', { className: 'pick' });
         pick.append(...bots.map((bot) => {
           const label = make('label', '');
-          label.append(make('input', '', { type: 'checkbox', name: t.name, value: bot, onchange: (e) => allow(t.name, bot, e.target.checked) }), smallFace(state.bots[bots.indexOf(bot)], bots.indexOf(bot)), state.bots[bots.indexOf(bot)]?.displayName || bot);
+          label.append(make('input', '', { type: 'checkbox', name: t.name, value: bot, onchange: (e) => allow(t.name, bot, e.target.checked) }), smallFace(state.bots[bots.indexOf(bot)], bots.indexOf(bot)), called(bot));
           return label;
         }));
-        set.append(make('legend', `Bots that may use ${t.name}`), pick);
-        li.append(set);
-        if (t.asks) li.append(make('p', CONTACT(t), { className: 'hint' }));
-        if (t.everyday) li.append(make('p', `archie looks this up itself, without asking you each time. ${t.everyday}`, { className: 'hint' }));
+        set.append(make('legend', `Bots that may use ${nameOf(t)}`), pick);
+        page.append(set);
+        if (open) page.append(make('p', 'A bot that’s working now gets it the next time it starts.', { className: 'job' }));
+        if (t.asks) page.append(make('p', CONTACT(t), { className: 'hint' }));
+        if (t.everyday) page.append(make('p', `archie looks this up itself, without asking you each time. ${t.everyday}`, { className: 'hint' }));
       }
       const row = make('div', '', { className: 'row' });
       const button = (label, onclick, className = 'quiet small') => { const b = make('button', label, { className, onclick }); b.ariaLabel = `${label}: ${t.name}`; row.append(b); return b; };
@@ -2162,76 +2230,95 @@ function drawTools() {
         else if (t.state !== 'ready') button(t.auth === 'sign_in' ? 'Sign in again' : 'Connect again', () => connectTool({ name: t.name, url: t.url }), 'small');
       }
       button(t.state === 'removing' ? 'Finish now' : 'Disconnect', () => changeTool('remove', { name: t.name })).dataset.off = 'yes';
-      li.append(row);
-      return li;
+      page.append(row);
+      return page;
     }));
   }
-  list.forEach((t, i) => { $('tool-list').children[i].children[2].textContent = working && slow === t.name ? SAVING : STATES[t.state === 'ready' && t.off ? 'off' : t.state] ?? HOW[t.auth] ?? 'Connected.'; });
-  for (const i of $('tool-list').querySelectorAll('input')) i.checked = list.some((t) => t.name === i.name && t.bots.includes(i.value));
+  list.forEach((t, i) => {
+    const saving = working && slow === t.name;
+    const page = $('tool-parts').children[i];
+    page.hidden = opened !== `tool:${t.name}`;
+    page.children[1].textContent = saving ? SAVING : STATES[shownState(t)] ?? HOW[t.auth] ?? 'Connected.';
+    $('tool-list').children[i].children[0].children[0].children[1].textContent = saving ? 'Saving your change' : SHORT[shownState(t)] ?? (!open ? 'Can’t be used now' : t.bots.length ? all(t.bots.map(called)) : 'No bot may use it yet');
+  });
+  for (const i of $('tool-parts').querySelectorAll('input')) i.checked = list.some((t) => t.name === i.name && t.bots.includes(i.value));
 }
-/** Well-known tools not connected yet. A pick only fills in the form: connecting stays a press of Connect, after the warnings. */
+/** A well-known tool by the name people know it by. */
+const nameOf = (t) => bare([...tools?.presets ?? [], ...tools?.everyday ?? []].find((p) => p.name === t.name && p.url === t.url)?.label ?? t.name);
+const bare = (label) => label.replace(/ \(.*/, ''); // without what it is for
+const ABOUT = { linear: 'Issues and projects', notion: 'Pages and databases', sentry: 'Errors in your apps', monday: 'Boards and tasks', cloudflare: 'Your sites and Workers', supabase: 'Your databases', honeycomb: 'How your services are doing', exa: 'Search the web', github: 'Issues, pull requests and code', stripe: 'Payments and customers', intercom: 'Conversations with customers', posthog: 'How people use your product' };
+/** Well-known tools not connected yet. A press only fills in the form: connecting stays a press of Connect, after the warnings. */
 function drawPresets() {
   const { list = [], presets = [] } = tools ?? {};
   const host = (u) => { try { return new URL(u).hostname; } catch { return null; } };
   const have = new Set(list.flatMap((t) => [t.name, host(t.url)]));
   const left = presets.filter((p) => !have.has(p.name) && !have.has(host(p.url)));
   const now = JSON.stringify(left.map((p) => p.name));
-  show('tool-presets', left.length > 0);
-  if ($('tool-preset-list').dataset.drawn === now) return;
-  $('tool-preset-list').dataset.drawn = now;
-  const group = (label, some) => {
-    const box = Object.assign(document.createElement('optgroup'), { label });
-    box.append(...some.map((p) => option(p.name, p.label)));
-    return some.length ? [box] : [];
-  };
-  $('tool-preset-list').replaceChildren(option('', 'Another one: I’ll type it in'),
-    ...group('For yourself', left.filter((p) => p.personal)), ...group('For work', left.filter((p) => !p.personal)));
-  $('tool-preset-list').value = left.some((p) => p.name === $('tool-name').value) ? $('tool-name').value : '';
-  $('tool-preset-list').onchange = () => pickPreset(left.find((p) => p.name === $('tool-preset-list').value));
+  if ($('tool-more').dataset.drawn === now) return;
+  $('tool-more').dataset.drawn = now;
+  $('tool-more').replaceChildren(...left.map((p) => {
+    const what = ABOUT[p.name] ?? /\((.*)\)/.exec(p.label)?.[1].replace(/^./, (c) => c.toUpperCase());
+    const how = { key: 'Needs a key', open: 'No account and no key' }[p.how] ?? 'You sign in on its own page';
+    return offered(`new:${p.name}`, bare(p.label), [what, how].filter(Boolean).join('. '), ['Connect', () => { notice(); pickPreset(p); openWindow('new', `new:${p.name}`); }]);
+  }));
 }
 /** archie's own look-ups that aren't added yet, each with its button: there is nothing to type in and nothing to sign in to. */
 function drawEveryday() {
   const { list = [], everyday = [] } = tools ?? {};
   const left = everyday.filter((e) => !list.some((t) => t.name === e.name || t.url === e.url));
   const now = JSON.stringify(left);
-  show('everyday', !!tools?.open && left.length > 0);
   if ($('everyday-list').dataset.drawn === now) return;
   $('everyday-list').dataset.drawn = now;
-  const make = (tag, textContent, more = {}) => Object.assign(document.createElement(tag), { textContent, ...more });
-  $('everyday-list').replaceChildren(...left.map((e) => {
-    const li = make('li', '');
-    const about = make('div', '');
-    about.append(make('h4', e.label), make('p', `${e.about} ${e.sends}`));
-    const add = make('button', 'Add', { type: 'button', className: 'small', onclick: () => connectTool({ name: e.name, url: e.url }) });
-    add.ariaLabel = `Add: ${e.label}`;
-    li.append(about, add);
-    return li;
-  }));
+  $('everyday-list').replaceChildren(...left.map((e) => offered(`add:${e.name}`, e.label, `${e.about} ${e.sends}`, ['Add', () => connectTool({ name: e.name, url: e.url })])));
 }
+/** Only what fits the words in the search field stays in sight. */
+function findTools() {
+  const words = $('tool-find').value.trim().toLowerCase();
+  let some = false;
+  for (const [box, list, may] of [['connected', 'tool-list', true], ['everyday', 'everyday-list', !!tools?.open], ['available', 'tool-more', !!tools?.open]]) {
+    let any = false;
+    for (const li of $(list).children) {
+      li.hidden = !li.dataset.words.includes(words);
+      any ||= !li.hidden;
+    }
+    show(box, may && any);
+    some ||= may && any;
+  }
+  $('tool-none').textContent = words && !some ? 'Nothing by that name. You can still connect it yourself.' : '';
+}
+/** Fills in the form for a well-known tool. Without one it is empty. */
 function pickPreset(p) {
-  notice();
+  connecting = p ? bare(p.label) : null;
   $('tool-name').value = p?.name ?? '';
   $('tool-url').value = p?.url ?? '';
   $('tool-key').value = '';
   show('tool-key-where', !!p);
   if (!p) return;
-  const name = p.label.replace(/ \(.*/, ''); // without what it is for
-  $('tool-key-where').textContent = p.how === 'key' ? `${name} needs a key. ${p.key ?? ''}`.trim()
-    : p.how === 'open' ? `${name} needs no account and no key. Leave the key empty.` : `You’ll sign in on ${name}’s own page. Leave the key empty.`;
+  $('tool-key-where').textContent = p.how === 'key' ? `${connecting} needs a key. ${p.key ?? ''}`.trim()
+    : p.how === 'open' ? `${connecting} needs no account and no key. Leave the key empty.` : `You’ll sign in on ${connecting}’s own page. Leave the key empty.`;
 }
 function renderTools() {
   const { open, list, failed, off } = tools ?? {};
+  const t = list?.find((x) => opened === `tool:${x.name}`);
+  if (opened && tools && !failed && !working && !(opened === 'new' ? open : t)) { // disconnected, or no longer open to them: its window goes. What someone is typing stays through a look that failed
+    opened = null;
+    if (!closing && !leave()) placed = null;
+  }
   $('tools-text').textContent = !tools ? 'Looking up your tools…'
     : failed ? 'We couldn’t look up your tools just now.'
     : off ? PROBLEMS.not_configured
     : state.machine === 'starting' ? `${atWork()}${state.waiting && list.length ? ' You can still turn tools off or disconnect them.' : ''}`
-    : list.length ? (open ? 'Choose which bots may use each tool. A bot that’s working now gets it the next time it starts.' : 'Tools aren’t open to you right now, so your bots can’t use these. You can turn them off or disconnect them.')
-    : open ? 'None yet.' : PROBLEMS.tool_not_open;
+    : open ? '' : list.length ? 'Tools aren’t open to you right now, so your bots can’t use these. You can turn them off or disconnect them.' : PROBLEMS.tool_not_open;
+  show('tools-text', !!$('tools-text').textContent);
   show('tools-retry', !!failed);
-  if (!failed) show('tool-form', !!open); // what someone is typing stays through a look that failed
+  for (const id of ['tool-find', 'tool-own']) show(id, !!open);
   drawTools();
   drawEveryday();
   drawPresets();
+  findTools();
+  show('tool-about', !connecting);
+  if (opened) $('sheet-title').textContent = opened !== 'new' ? (t ? nameOf(t) : opened.slice(5)) : connecting ? `Connect ${connecting}` : 'Connect your own';
+  return 'sun';
 }
 
 /** The page has its own words for what goes wrong with a tool. */
@@ -2265,26 +2352,33 @@ function newKey(tool) {
   notice();
   askKey(tool);
 }
+/** The form for a tool they had before: only its key is missing. */
 function askKey({ name, url }) {
-  $('tool-preset-list').value = '';
-  $('tool-name').value = name;
-  $('tool-url').value = url;
-  $('tool-key').value = '';
+  pickPreset({ name, url, label: name });
+  show('tool-key-where', false);
+  openWindow('new');
   $('tool-key').focus();
 }
 /** Connected isn't always usable: while approvals are on, only some tools are. */
 const connectedText = (name, key) => (tools?.list?.some((t) => t.name === name && (t.off || t.state === 'off'))
   ? `${name} is connected, but your bots can’t use it here yet.`
   : `${name} is connected. Choose which bots may use it.${key ? ' We haven’t tried your key.' : ''}`);
-const AT_TOOL = 'at-tool'; // which tool this tab went to sign in at
+const AT_TOOL = 'at-tool'; // which tool this tab went to sign in at: its name, with ' known' after it if that was a well-known one at its own address
 const FOR_CHAT = 'for-chat'; // what a link from the chat asked for, while this tab is away to sign in: { tool, was, bot, surface }, and the state of a sign-in to archie
 let goal = null; // the same, while it is being done here. tool, was, url: that very one, or whichever is connected next. bot: an id, so it is one person's
 const botFor = (asked) => state?.bots.find((b) => b.id === asked?.bot);
 /** It is connected. If the chat asked for that, the server has let the bot use it in the same step: the list says so, and the way back is shown. */
 async function connected(name, key, asked) {
+  const still = samePersonStill();
   await loadTools();
+  if (!still()) return;
   const t = tools?.list?.find((x) => x.name === name);
   const b = botFor(asked);
+  $('tool-find').value = ''; // its row has moved to Connected, where those words may not find it
+  if (t && want === 'tools') { // on with who may use it. Its window takes the place of the form
+    if (opened) placed = null;
+    pressed = opened = `tool:${name}`;
+  }
   notice(b && t?.bots.includes(b.name) && t.state === 'ready' && !t.off ? `${name} is connected, and ${b.displayName || b.name} can use it from its next message.${key ? ' We haven’t tried your key.' : ''}` : connectedText(name, key), true);
   if (!b || !CHATS[asked.surface]) return;
   const { title, url } = CHATS[asked.surface];
@@ -2292,36 +2386,38 @@ async function connected(name, key, asked) {
 }
 /** Straight on with the tool that was picked in the chat: to its own sign-in, or to where its key goes. */
 async function goOn(asked) {
+  const still = samePersonStill();
   want = 'tools';
   const { open, list = [], presets = [] } = await loadTools();
+  if (!still()) return;
   render();
   if (!open) return; // the page says why
   const t = list.find((x) => x.name === asked.tool);
-  if (botFor(asked) && t && ['ready', 'off', 'address'].includes(t.state)) { notice(connectedText(t.name), true); return; } // done already: nothing is turned on twice
+  if (botFor(asked) && t && ['ready', 'off', 'address'].includes(t.state)) { openWindow(`tool:${t.name}`); notice(connectedText(t.name), true); return; } // done already: nothing is turned on twice
   // The server says which one that is. Another bot, or another tool by that name, than the one they picked: nobody is asked for a key for that.
   const pick = await askTools('/api/connections/picked', { tool: asked.tool, was: asked.was, bot: asked.bot }).catch(() => null);
+  if (!still()) return;
   if (!pick) { notice('Your bots or tools have changed since you opened that form, or you’re signed in here as somebody else. Open it again with /archie tools.'); return; }
   goal = { ...asked, url: pick.url };
   const p = pick.url && !pick.again && presets.find((x) => x.url === pick.url);
   if (p) pickPreset(p);
   if (pick.url && !pick.key) { await connectTool({ name: pick.name, url: pick.url }); return; }
-  if (p) $('tool-preset-list').value = p.name;
-  else if (pick.url) askKey(pick);
+  if (!p && pick.url) askKey(pick); else openWindow('new');
   const at = $(pick.url ? 'tool-key' : 'tool-name');
   at.scrollIntoView({ block: 'center' });
   at.focus();
 }
 async function connectTool(tool) {
   let key = false; // what is missing is a key
+  const still = samePersonStill();
   await act(async () => {
-    const then = changes;
     const asked = goal && (!goal.tool || (goal.tool === tool.name && goal.url === tool.url)) ? goal : null;
     const r = await askTools('/api/connections', asked ? { ...tool, bot: asked.bot, ...(asked.tool && { was: asked.was }) } : tool).catch((err) => { key = /_(needs_key|bad_key|no_issuer|no_sign_in|not_accepted)$/.test(err.code); throw err; });
-    if (then !== changes) return; // someone else is signed in here by now
+    if (!still()) return; // someone else is signed in here by now
     if (r.signIn) {
       const to = URL.canParse(r.signIn) ? new URL(r.signIn) : null;
       if (to?.protocol !== 'https:') throw Object.assign(new Error(), { code: 'failed' });
-      sessionStorage.setItem(AT_TOOL, tool.name);
+      sessionStorage.setItem(AT_TOOL, `${tool.name}${tools?.presets?.some((p) => p.name === tool.name && p.url === tool.url) ? ' known' : ''}`);
       if (asked) sessionStorage.setItem(FOR_CHAT, JSON.stringify(asked));
       notice(`Taking you to ${to.hostname} to sign in…`, true);
       location.assign(to.href);
@@ -2329,12 +2425,14 @@ async function connectTool(tool) {
     }
     $('tool-name').value = $('tool-url').value = '';
     show('tool-key-where', false); // it was about the one that is connected now
+    connecting = null;
     if (asked) goal = null;
     await connected(tool.name, tool.key, asked);
+    if (!still()) return;
     $('notice').scrollIntoView({ block: 'nearest' });
   }, 'Connecting…');
-  if (key && shown === 'connections' && want === 'tools' && !$('tool-form').hidden) {
-    if (!$('tool-name').value) askKey(tool); // it came from the list
+  if (key && still() && shown === 'tools' && tools?.open) {
+    if (opened !== 'new') askKey(tool); // it came from the list, or from the chat
     show('notice', true);
     $('tool-key').focus();
   }
@@ -2363,7 +2461,7 @@ async function check() {
 }
 function tell(r) {
   failure = r.ok ? null : { title: CHECK_TITLES[r.reason] ?? 'That didn’t work', text: r.reason === 'refused' ? `Claude said: ${r.detail}` : CHECKS[r.reason] ?? CHECKS.error };
-  if (r.ok && want === 'claude') want = null;
+  if (r.ok && want === 'claude') want = null; // on with the first bot
 }
 
 /** Links in the terminal open only if they go to Claude. */
@@ -2435,10 +2533,12 @@ $('sheet-close').onclick = shut;
     shut();
   };
   sheet.onclose = () => { // a browser may close it all the same
-    if (shown === 'settings' && $('settings-body').dataset.open && !sheet.open) shut();
+    if (sheet.open || !inWindow(shown)) return;
+    if (working) seat(shown); // it stays until that is done, with what it says
+    else shut();
   };
 }
-const toConnection = (which) => () => { want = which; failure = null; finishing = null; notice(); render(); };
+const toPage = (which) => () => { want = which; opened = failure = finishing = null; $('tool-find').value = ''; notice(); render(); };
 const toClaude = () => { want = 'claude'; failure = null; notice(); render(); };
 $('machine-start').onclick = provision;
 $('retry').onclick = () => refresh();
@@ -2486,16 +2586,22 @@ $('bot-form').onsubmit = (e) => {
 $('ready-more').onclick = () => makeBot();
 $('ready-home').onclick = home;
 $('to-home').onclick = () => fromRail(home);
-$('to-connections').onclick = () => fromRail(toConnection('claude'));
-$('to-chats').onclick = toConnection('accounts');
-$('accounts-back').onclick = home;
+$('to-tools').onclick = () => fromRail(toPage('tools'));
+$('to-account').onclick = () => fromRail(toPage('account'));
+$('to-claude').onclick = toClaude;
+$('to-accounts').onclick = $('to-chats').onclick = () => {
+  if (want === 'delete') want = null; // over the step they are at, not over that page
+  notice();
+  openWindow('accounts');
+};
 $('to-know').onclick = () => fromRail(openKnow);
 $('to-make').onclick = () => fromRail(() => makeBot());
 $('rail-open').onclick = () => railOpen(true);
 $('rail-over').onclick = railBack;
 document.addEventListener('keydown', ({ key }) => { if (key === 'Escape' && !$('rail-over').hidden) railBack(); });
 window.addEventListener('resize', () => { if (window.innerWidth > 900) railOpen(false); }); // there it is always in sight
-for (const which of ['claude', 'apps', 'tools', 'accounts']) $(`to-${which}`).onclick = toConnection(which);
+$('tool-find').oninput = findTools;
+$('tool-own').onclick = () => { if (connecting) pickPreset(); notice(); openWindow('new'); }; // what was typed for one of their own is still there
 $('tools-retry').onclick = () => act(loadTools);
 for (const id of ['tool-name', 'tool-url']) $(id).oninput = () => show('tool-key-where', false); // typed: no longer the pick
 $('tool-form').onsubmit = (e) => {
@@ -2507,6 +2613,7 @@ $('tool-form').onsubmit = (e) => {
 };
 const toDelete = () => { want = 'delete'; failure = null; finishing = null; $('delete-words').value = ''; notice(); render(); };
 $('to-delete').onclick = () => fromRail(toDelete);
+$('leave-delete').onclick = toDelete;
 $('delete-cancel').onclick = home;
 $('delete-words').oninput = () => $('delete-words').setCustomValidity('');
 $('delete-form').onsubmit = (e) => {
@@ -2568,8 +2675,8 @@ const signOut = (path, title) => async () => { // also while a sign-in or anythi
   signedOut(OPEN_LINK, title);
   tabs.postMessage('ended');
 };
-$('logout').onclick = signOut('/api/logout', 'You’re signed out.');
-$('logout-all').onclick = signOut('/api/logout/everywhere', 'You’re signed out everywhere.');
+$('logout').onclick = $('leave').onclick = signOut('/api/logout', 'You’re signed out.');
+$('logout-all').onclick = $('leave-all').onclick = signOut('/api/logout/everywhere', 'You’re signed out everywhere.');
 for (const surface of ['slack', 'discord']) {
   $(`sign-in-${surface}`).onclick = async () => {
     $(`sign-in-${surface}`).disabled = true;
@@ -2606,7 +2713,7 @@ const came = new URLSearchParams(location.search).get('problem');
 const account = location.hash === '#account'; // from /archie delete-account
 const accountsFirst = location.hash === '#accounts'; // back from signing in again
 const toolsFirst = location.hash === '#tools'; // back from a tool's sign-in
-const atTool = sessionStorage.getItem(AT_TOOL);
+const [atTool, wellKnown] = sessionStorage.getItem(AT_TOOL)?.split(' ') ?? [];
 sessionStorage.removeItem(AT_TOOL);
 const kept = JSON.parse(sessionStorage.getItem(FOR_CHAT) ?? 'null');
 sessionStorage.removeItem(FOR_CHAT);
@@ -2660,9 +2767,15 @@ if (token && bot && !await here()) {
   if (toolsFirst || (atTool && came) || next) want = 'tools';
   await refresh();
   clearTimeout(slow);
+  const still = samePersonStill();
   if (came) {
-    if (state) problem(atTool ? toolCode(came) : came); else stopped(came);
-    if (state && atTool && kept) goal = kept; // they may try again, or give a key instead
+    if (state && atTool) { // they may try again, or give a key instead
+      if (kept) goal = kept;
+      const { open, list = [], presets = [] } = await loadTools();
+      if (still() && list.some((t) => t.name === atTool)) openWindow(`tool:${atTool}`);
+      else if (still() && open) { pickPreset(wellKnown && presets.find((p) => p.name === atTool)); openWindow('new'); } // one of their own can have a well-known one's name: its address is typed again
+    }
+    if (still()) { if (state) problem(atTool ? toolCode(came) : came); else stopped(came); }
   } else if (atTool && toolsFirst && state) {
     await connected(atTool, '', kept);
     render();

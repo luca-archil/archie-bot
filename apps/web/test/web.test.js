@@ -2446,7 +2446,7 @@ test('How to use opens without a sign-in, and the home and tools pages lead ther
   const page = await (await fetch(w.origin)).text();
   const part = (id) => page.slice(page.indexOf(`<section id="${id}"`));
   assert.match(part('home').split('<section id="settings"')[0], /href="\/how-to"/);
-  assert.match(part('connection-tools'), /href="\/how-to#tools"/);
+  assert.match(part('tools').split('</section>')[0], /href="\/how-to#tools"/);
 });
 
 test('a phone can put the page on its home screen: name, icon and where it opens, without a sign-in', async (t) => {

@@ -1,6 +1,6 @@
 // What a bot is told, after its message, about the outside tools it can't use in this run: which, why, and where that is put right.
 // Not in the runner's --tools-down: what that says around the names is in the sandbox image, gives one reason for all of them, and says it in channels too.
-const PLACE = "Connections > Tools on archie's web page";
+const PLACE = "Tools on archie's web page";
 const WHY = Object.freeze({
   sign_in: `needs the user to sign in to it again, under ${PLACE}`,
   key: `its key can't be used any more; the user connects it again under ${PLACE}`,

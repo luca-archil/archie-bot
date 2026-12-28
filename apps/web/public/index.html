@@ -27,8 +27,11 @@
       <button id="to-home"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11l8-7 8 7v9h-5v-6H9v6H4z"/></svg>Everyone</button>
       <div id="rail-bots"></div>
       <button id="to-make" hidden><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Make a bot</button>
-      <button id="to-connections"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3v6M15 3v6M6 9h12v3a6 6 0 0 1-12 0zM12 18v3"/></svg>Connections</button>
-      <button id="to-know"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4h12v16l-6-4-6 4z"/></svg>What they all know<span id="know-waits" hidden><span class="unseen">, something to decide</span></span></button>
+      <div id="rail-more">
+        <button id="to-tools" hidden><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3v6M15 3v6M6 9h12v3a6 6 0 0 1-12 0zM12 18v3"/></svg>Tools</button>
+        <button id="to-know"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4h12v16l-6-4-6 4z"/></svg>What they all know<span id="know-waits" hidden><span class="unseen">, something to decide</span></span></button>
+        <button id="to-account"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M19 7h1M4 17h1M11 17h9M16 4.5v5M8 14.5v5"/></svg>Settings</button>
+      </div>
     </nav>
     <button id="to-chats" class="link" hidden>Your chat accounts</button>
     <button id="to-delete" class="link" hidden>Delete account</button>
@@ -219,93 +222,53 @@
     <div id="settings-body">
       <div id="part-list"></div>
     </div>
-    <dialog id="sheet" aria-labelledby="sheet-title">
-      <div id="sheet-top">
-        <h2 id="sheet-title" tabindex="-1"></h2>
-        <button id="sheet-close" aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
-      </div>
-      <div id="sheet-room">
-        <div id="bot-parts"></div>
-      </div>
-    </dialog>
   </section>
 
-  <section id="connections" hidden>
-    <div id="connections-top" class="sun">
-      <div>
-        <h1 id="connections-title" tabindex="-1">Connections</h1>
-        <p id="connections-about"></p>
-      </div>
-      <div id="connections-figure"></div>
+  <section id="tools" class="lists" hidden>
+    <h1 tabindex="-1">Tools</h1>
+    <p class="top">What your bots can look things up in, and work with. <a href="/how-to#tools">How to use tools</a></p>
+    <p id="tools-text"></p>
+    <button id="tools-retry" hidden>Try again</button>
+    <input id="tool-find" type="search" placeholder="Search tools" aria-label="Search tools" autocomplete="off" autocapitalize="none" spellcheck="false" hidden>
+    <div id="connected" hidden>
+      <h2>Connected</h2>
+      <ul id="tool-list" class="lines"></ul>
     </div>
-    <div id="connections-body">
-      <nav id="connection-list" aria-label="Connections">
-        <button id="to-claude"><span class="name">Claude account</span><span id="claude-status" class="status"></span></button>
-        <button id="to-apps"><span class="name">Bots on Discord and Slack</span><span id="apps-status" class="status"></span></button>
-        <button id="to-tools" hidden><span class="name">Tools</span><span id="tools-status" class="status"></span></button>
-        <button id="to-accounts"><span class="name">Your chat accounts</span><span id="accounts-status" class="status"></span></button>
-      </nav>
-      <div>
-        <section id="connection-claude" class="part" hidden><h2 id="connection-claude-title"></h2></section>
-        <section id="connection-accounts" class="part" hidden>
-          <h2>Your chat accounts</h2>
-          <p class="intro">You are one person to archie, whichever of these you write from: the same bots, memory and settings.</p>
-          <div id="chat-accounts" class="panels"></div>
-          <button id="accounts-back" class="quiet small" hidden>Back to setup</button>
-        </section>
-        <section id="connection-apps" class="part" hidden>
-          <h2>Bots on Discord and Slack</h2>
-          <p class="intro">Every bot works through the shared archie. Give one an app of its own and it has its own name and picture there, and you message it directly.</p>
-          <div id="bot-apps" class="panels"></div>
-        </section>
-        <section id="connection-tools" class="part" hidden>
-          <h2>Tools</h2>
-          <p id="tools-text" class="lead"></p>
-          <p class="intro"><a href="/how-to#tools">How to use tools</a></p>
-          <button id="tools-retry" hidden>Try again</button>
-          <ul id="tool-list"></ul>
-          <div id="everyday" class="panel" hidden>
-            <h3>Everyday look-ups</h3>
-            <p>No account and no key. Add one, then choose which bots may use it. A bot can only look things up with it, and archie doesn’t ask you each time.</p>
-            <ul id="everyday-list"></ul>
-          </div>
-          <form id="tool-form" class="panel" hidden>
-            <h3>Connect a tool</h3>
-            <p>A tool is a service your bots can use for you. It needs the address of its MCP server, which the service’s help pages give if it has one.</p>
-            <div id="tool-presets" hidden>
-              <label for="tool-preset-list">Which tool</label>
-              <select id="tool-preset-list" aria-describedby="tool-preset-hint"></select>
-              <p id="tool-preset-hint" class="hint">A well-known one fills in its name and address for you.</p>
-            </div>
-            <label for="tool-name">Name</label>
-            <input id="tool-name" maxlength="20" pattern="[a-z][a-z0-9\-]*" autocomplete="off" autocapitalize="none" spellcheck="false" required aria-describedby="tool-name-hint">
-            <p id="tool-name-hint" class="hint">One short word, like docs. Lowercase letters, numbers and dashes.</p>
-            <label for="tool-url">Address</label>
-            <input id="tool-url" type="url" maxlength="500" autocomplete="off" spellcheck="false" placeholder="https://…/mcp" required>
-            <label for="tool-key">Key, if the tool gives you one</label>
-            <input id="tool-key" type="password" autocomplete="off" spellcheck="false" maxlength="4000" aria-describedby="tool-key-hint">
-            <p id="tool-key-hint" class="hint">Leave it empty to sign in on the tool’s own page, or if it needs neither.</p>
-            <p id="tool-key-where" class="hint" hidden></p>
-            <h4>Before you connect it</h4>
-            <ul class="rules">
-              <li>The company behind the tool may get your key or sign-in, and your bots may send it what you saved. It may keep both. Connect only tools you trust.</li>
-              <li>While any bot may use the tool, your key or sign-in is added to everything any of your bots sends to that exact site, not just to the tool’s address.</li>
-              <li>The address isn’t kept secret: this page shows it, and so do the messages in your chat that ask you to allow something. If a service puts a key inside the address itself, don’t connect it that way.</li>
-              <li>Your bots don’t get the key or sign-in itself, but a site that receives it could send it back to them.</li>
-              <li>What the tool answers goes to your bots like anything else they read. Text in it, from the company or from anyone who can write there, can try to steer them, for example into sending your saved things to the tool. Let a bot use only tools you’d trust with what that bot can reach.</li>
-            </ul>
-            <details class="more">
-              <summary>More to know about tools</summary>
-              <ul class="rules">
-                <li>Disconnecting the tool, or deleting your archie account, doesn’t erase what that company already has. It doesn’t cancel your key or sign-in there either: do that with the company.</li>
-              </ul>
-              <p class="hint">Not every tool can be connected. Some let only apps they approved in advance sign in, and offer no key: archie can’t use those. Tools that run only on your own computer, as a desktop app or a local command, can’t be reached from archie either.</p>
-            </details>
-            <div class="row"><button>Connect</button></div>
-          </form>
-        </section>
-      </div>
+    <div id="everyday" hidden>
+      <h2>Everyday look-ups</h2>
+      <p>No account and no key. Add one, then choose which bots may use it. A bot can only look things up with it, and archie doesn’t ask you each time.</p>
+      <ul id="everyday-list" class="lines"></ul>
     </div>
+    <div id="available" hidden>
+      <h2>Available</h2>
+      <ul id="tool-more" class="lines"></ul>
+    </div>
+    <p id="tool-none" role="status"></p>
+    <button id="tool-own" class="quiet" hidden>Connect your own</button>
+  </section>
+
+  <section id="account" class="lists" hidden>
+    <h1 tabindex="-1">Settings</h1>
+    <h2>Your Claude account</h2>
+    <ul class="lines"><li><button id="to-claude"><span class="words"><span class="name">Claude account</span><span id="claude-status" class="status"></span></span></button></li></ul>
+    <div id="account-apps" hidden>
+      <h2>Your bots’ apps</h2>
+      <p>Every bot works through the shared archie. Give one an app of its own and it has its own name and picture on Discord or Slack, and you message it directly.</p>
+      <ul id="account-bots" class="lines"></ul>
+    </div>
+    <h2>Your chat accounts</h2>
+    <ul class="lines"><li><button id="to-accounts"><span class="words"><span class="name">Where you use archie from</span><span id="accounts-status" class="status"></span></span></button></li></ul>
+    <h2>You</h2>
+    <ul class="lines">
+      <li><a href="/how-to"><span class="words"><span class="name">How to use archie</span><span class="status">What to type, and what your bots can do</span></span></a></li>
+      <li><a href="/how-to#phone"><span class="words"><span class="name">Put it on your home screen</span><span class="status">Your page as an app on your phone</span></span></a></li>
+    </ul>
+    <h2>Leaving</h2>
+    <ul id="leaving" class="lines">
+      <li><button id="leave"><span class="words"><span class="name">Sign out</span><span class="status">Only in this browser</span></span></button></li>
+      <li><button id="leave-all"><span class="words"><span class="name">Sign out everywhere</span><span class="status">In every browser you’re signed in with, also if you lost a device</span></span></button></li>
+      <li><button id="leave-delete"><span class="words"><span class="name">Delete account</span><span class="status">Your bots and everything archie keeps about you</span></span></button></li>
+    </ul>
   </section>
 
   <section id="delete" class="task" hidden>
@@ -340,6 +303,53 @@
       </form>
     </div>
   </section>
+
+  <dialog id="sheet" aria-labelledby="sheet-title">
+    <div id="sheet-top">
+      <h2 id="sheet-title" tabindex="-1"></h2>
+      <button id="sheet-close" aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+    </div>
+    <div id="sheet-room">
+      <p id="sheet-note" hidden></p>
+      <div id="bot-parts"></div>
+      <div id="tool-parts" hidden></div>
+      <div id="tool-new" hidden>
+        <form id="tool-form">
+          <p id="tool-about">A tool is a service your bots can use for you. It needs the address of its MCP server, which the service’s help pages give if it has one.</p>
+          <label for="tool-name">Name</label>
+          <input id="tool-name" maxlength="20" pattern="[a-z][a-z0-9\-]*" autocomplete="off" autocapitalize="none" spellcheck="false" required aria-describedby="tool-name-hint">
+          <p id="tool-name-hint" class="hint">One short word, like docs. Lowercase letters, numbers and dashes.</p>
+          <label for="tool-url">Address</label>
+          <input id="tool-url" type="url" maxlength="500" autocomplete="off" spellcheck="false" placeholder="https://…/mcp" required>
+          <label for="tool-key">Key, if the tool gives you one</label>
+          <input id="tool-key" type="password" autocomplete="off" spellcheck="false" maxlength="4000" aria-describedby="tool-key-hint tool-key-where">
+          <p id="tool-key-hint" class="hint">Leave it empty to sign in on the tool’s own page, or if it needs neither.</p>
+          <p id="tool-key-where" class="hint" hidden></p>
+          <h3>Before you connect it</h3>
+          <ul class="rules">
+            <li>The company behind the tool may get your key or sign-in, and your bots may send it what you saved. It may keep both. Connect only tools you trust.</li>
+            <li>While any bot may use the tool, your key or sign-in is added to everything any of your bots sends to that exact site, not just to the tool’s address.</li>
+            <li>The address isn’t kept secret: this page shows it, and so do the messages in your chat that ask you to allow something. If a service puts a key inside the address itself, don’t connect it that way.</li>
+            <li>Your bots don’t get the key or sign-in itself, but a site that receives it could send it back to them.</li>
+            <li>What the tool answers goes to your bots like anything else they read. Text in it, from the company or from anyone who can write there, can try to steer them, for example into sending your saved things to the tool. Let a bot use only tools you’d trust with what that bot can reach.</li>
+          </ul>
+          <details class="more">
+            <summary>More to know about tools</summary>
+            <ul class="rules">
+              <li>Disconnecting the tool, or deleting your archie account, doesn’t erase what that company already has. It doesn’t cancel your key or sign-in there either: do that with the company.</li>
+            </ul>
+            <p class="hint">Not every tool can be connected. Some let only apps they approved in advance sign in, and offer no key: archie can’t use those. Tools that run only on your own computer, as a desktop app or a local command, can’t be reached from archie either.</p>
+          </details>
+          <div class="row"><button>Connect</button></div>
+        </form>
+      </div>
+      <div id="account-claude" hidden></div>
+      <div id="account-chats" hidden>
+        <p>You are one person to archie, whichever of these you write from: the same bots, memory and settings.</p>
+        <div id="chat-accounts" class="panels"></div>
+      </div>
+    </div>
+  </dialog>
 
   <p id="notice" role="alert" hidden></p>
   <p id="doing" role="status"></p>

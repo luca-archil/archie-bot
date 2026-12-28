@@ -322,7 +322,7 @@ test('an expiring sign-in is renewed before the run; one that is over is reporte
 
 test('a tool that can\'t be used: the owner alone is told which, why and where; where others read, neither its name nor the reason', async (t) => {
   const w = await setup(t);
-  const PLACE = /Connections > Tools on archie's web page/;
+  const PLACE = /Tools on archie's web page/;
   assert.match(await w.run('scout', { note: true, othersRead: false }), PLACE, 'nothing connected yet: where to do it');
   assert.equal(await w.run('scout', { note: true }), '', 'told nothing unless the caller says only the owner reads it');
   await w.connect();
@@ -337,7 +337,7 @@ test('a tool that can\'t be used: the owner alone is told which, why and where; 
     const note = await w.run('scout', { note: true, ...o });
     assert.match(note, /ask you in a direct message/);
     const argv = w.api.calls.slice(from).find(([m, , a]) => m === 'run' && a[1] === 'start')[2].join(' ');
-    assert.doesNotMatch(argv, /keyed|notes|sign in|Connections/, JSON.stringify(o));
+    assert.doesNotMatch(argv, /keyed|notes|sign in|web page/, JSON.stringify(o));
   }
   await w.tools.allow(w.user, 'notes', 'scout', false);
   await w.tools.allow(w.user, 'notes', 'writer', false);
@@ -499,7 +499,7 @@ test('at the relay: an image from before it, or no https address for it, means n
   const before = await w.go('scout');
   assert.ok(before.start, String(before.out));
   assert.deepEqual([troubleOf(before.start), before.start.includes('--tools-ask'), w.rules(), w.minted], [[], false, [], []]);
-  assert.match(noteOf(before.start), /can see under Connections > Tools/);
+  assert.match(noteOf(before.start), /can see under Tools/);
   assert.doesNotMatch(before.start.join(' '), /linear|notes|sign in|approvals/, 'its log is open to a later run in a channel');
 });
 

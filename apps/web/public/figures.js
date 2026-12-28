@@ -30,9 +30,6 @@ const letter = svg(172, `<rect x="16" y="50" width="168" height="126" rx="16" fi
 const cloud = svg(168, `<path d="M52 172a38 38 0 0 1-6-75 54 54 0 0 1 104-14 45 45 0 0 1 2 89Z" fill="#fff"/>${pair(116, 15)}${smile(100, 142, 30)}`);
 const toast = svg(184, `<path d="M38 92a34 34 0 0 1 14-64h96a34 34 0 0 1 14 64v84a12 12 0 0 1-12 12H50a12 12 0 0 1-12-12Z" fill="#b8692f"/><path d="M52 84a22 22 0 0 1 6-42h84a22 22 0 0 1 6 42v84a6 6 0 0 1-6 6H58a6 6 0 0 1-6-6Z" fill="#ffd9a0"/>${pair(98, 15)}${smile(100, 126, 30)}`);
 
-/** Together, over Connections: the ones that stand out on its yellow. */
-export const crew = [page, cat, machine, lookout].join('');
-
 /**
  * The pictures a person can give a bot. src/avatars/<name>.png is the same drawing as a see-through 512x512 PNG (this viewBox
  * widened to -30 -20 260 260, with INK as the text colour): draw it again when one changes here.
