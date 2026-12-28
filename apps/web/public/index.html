@@ -46,6 +46,8 @@
     <button id="tab-about"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4a4 4 0 1 1 0 8 4 4 0 0 1 0-8M4 21a8 8 0 0 1 16 0"/></svg>About</button>
   </nav>
   <section id="welcome" hidden>
+    <div class="stage"><div id="crew"></div></div>
+    <div class="card">
     <h1 id="welcome-title" tabindex="-1">Meet your bots.</h1>
     <p id="welcome-text"></p>
     <p id="welcome-more" hidden></p>
@@ -60,14 +62,13 @@
       </div>
       <p class="hint">These are for the person who runs this archie. You stay signed in on this device for 30 days, or longer if you keep using it, so use your own.</p>
     </div>
-    <div id="crew"></div>
+    </div>
   </section>
 
   <section id="adding" class="task" hidden>
-    <div class="title">
+    <div class="stage"><div id="adding-figure" class="figure"></div></div>
+    <div class="card">
       <h1 id="adding-title" tabindex="-1">Add this account?</h1>
-      <div id="adding-figure" class="figure"></div>
-    </div>
     <div class="do">
       <p id="adding-text" class="lead"></p>
       <div class="row">
@@ -75,14 +76,14 @@
         <button id="adding-no" class="quiet">Don’t add it</button>
       </div>
     </div>
+    </div>
   </section>
 
   <section id="step-machine" class="task" hidden>
-    <div class="title">
+    <div class="stage"><div id="machine-figure" class="figure"></div></div>
+    <div class="card">
       <p class="count">Step 1 of 3</p>
       <h1 id="machine-title" tabindex="-1">Create your machine</h1>
-      <div id="machine-figure" class="figure"></div>
-    </div>
     <div class="do">
       <p id="machine-text" class="lead"></p>
       <div class="row">
@@ -90,14 +91,14 @@
         <button id="old-key-remove" class="quiet" hidden>Remove my API key</button>
       </div>
     </div>
+    </div>
   </section>
 
   <section id="step-claude" class="task" hidden>
-    <div class="title">
+    <div class="stage"><div id="claude-figure" class="figure"></div></div>
+    <div id="claude-card" class="card">
       <p class="count">Step 2 of 3</p>
       <h1 id="claude-title" tabindex="-1">Sign in to Claude</h1>
-      <div id="claude-figure" class="figure"></div>
-    </div>
     <div id="claude-do" class="do">
       <p id="claude-text" class="lead"></p>
       <ul id="claude-rules" class="rules">
@@ -124,38 +125,38 @@
         <button>Check and save</button>
       </form>
     </div>
+    </div>
   </section>
 
   <section id="step-bot" class="task" hidden>
-    <div class="title">
+    <div class="stage"><div id="bot-figure" class="figure"></div><span id="bot-tag" aria-hidden="true"></span><p id="bot-sample" hidden></p></div>
+    <div class="card">
       <p class="count">Step 3 of 3</p>
       <h1 id="bot-title" tabindex="-1">Make your first bot</h1>
-      <div class="figure"><div id="bot-figure"></div><span id="bot-tag" aria-hidden="true"></span></div>
-    </div>
     <div class="do">
       <p id="bot-unfinished" class="lead" hidden></p>
       <form id="bot-form">
-        <label for="bot-templates">Start from</label>
-        <select id="bot-templates"></select>
+        <p id="templates-title" class="label">Start from</p>
+        <div id="bot-templates" class="pick" role="radiogroup" aria-labelledby="templates-title"></div>
+        <div id="bot-pictures"></div>
         <label for="bot-name">Name</label>
         <input id="bot-name" maxlength="40" pattern="[a-z0-9][a-z0-9\-]*" autocomplete="off" autocapitalize="none" spellcheck="false" required aria-describedby="name-hint">
         <p id="name-hint" class="hint">Lowercase letters, numbers and dashes.</p>
+        <div id="bot-voice"></div>
+        <p class="hint">Pick one and change it as you like, now or later in About.</p>
         <label for="bot-job">Its job</label>
         <textarea id="bot-job" rows="4" maxlength="4000" required aria-describedby="job-hint"></textarea>
         <p id="job-hint" class="hint">Change this to fit you.</p>
-        <div id="bot-voice"></div>
-        <p class="hint">Pick one and change it as you like, now or later in its settings.</p>
-        <div id="bot-pictures"></div>
         <div class="row"><button>Create bot</button><button id="bot-cancel" type="button" class="quiet">Cancel</button></div>
       </form>
+    </div>
     </div>
   </section>
 
   <section id="step-ready" class="task" hidden>
-    <div class="title">
+    <div class="stage"><div id="ready-figure" class="figure"></div></div>
+    <div class="card">
       <h1 id="ready-title" tabindex="-1"></h1>
-      <div id="ready-figure" class="figure"></div>
-    </div>
     <div class="do">
       <p id="ready-text" class="lead"></p>
       <p id="ready-say" class="say"></p>
@@ -164,6 +165,7 @@
         <button id="ready-more" class="quiet">Make another bot</button>
         <button id="ready-home" class="quiet">See my bots</button>
       </div>
+    </div>
     </div>
   </section>
 
@@ -284,10 +286,9 @@
   </section>
 
   <section id="delete" class="task" hidden>
-    <div class="title">
+    <div class="stage"><div id="delete-figure" class="figure"></div></div>
+    <div class="card">
       <h1 tabindex="-1">Delete your account</h1>
-      <div id="delete-figure" class="figure"></div>
-    </div>
     <div class="do">
       <p id="delete-text" class="lead"></p>
       <ul id="delete-chats" class="rules"></ul>
@@ -313,6 +314,7 @@
         <input id="delete-words" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="60" required>
         <div class="row"><button>Delete my account</button><button id="delete-cancel" type="button" class="quiet">Keep my account</button></div>
       </form>
+    </div>
     </div>
   </section>
 

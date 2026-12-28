@@ -39,6 +39,7 @@ header strong { font-size: 26px; font-weight: 800; letter-spacing: -.05em; margi
 #rail { display: contents; }
 #rail-open { display: none; }
 #rail-bots:empty { display: none; }
+@media (max-width: 1100px) { body:not(.framed) header { flex-wrap: wrap; } body:not(.framed) #progress { order: 3; width: 100%; } }
 .framed { display: grid; grid-template: 1fr auto / 264px minmax(0, 1fr); }
 .framed header { grid-row: 1 / 3; position: sticky; top: 0; height: 100vh; height: 100dvh; flex-direction: column; align-items: stretch; gap: 22px; padding: 24px 14px 16px; overflow-y: auto; }
 .framed header strong { margin: 0; padding: 0 12px; }
@@ -74,40 +75,42 @@ main > #doing { margin: 12px 40px 0; }
 .inside > main > #notice { background: var(--coral); border-radius: 14px; margin-bottom: 20px; border: 2.5px solid var(--ink); position: sticky; top: 12px; z-index: 2; } /* in sight too for somebody far down a card */
 .inside > main > #notice.good { background: var(--mint); }
 
-#welcome { position: relative; overflow: hidden; padding: 58px 56px 40px; }
-#welcome h1 { font-size: clamp(64px, 8.9vw, 128px); max-width: 9.5ch; }
-#welcome-text { font-size: 22px; max-width: 24em; margin: 30px 0 26px; }
+#welcome-text { font-size: 20px; margin-top: 18px; }
+#welcome-text ~ button, #sign-in, #people-list:not(:empty) { margin-top: 22px; }
+#welcome-text:empty { display: none; }
 #welcome-more { max-width: 29em; }
-#people-list { list-style: none; padding: 0; margin: 0 0 26px; max-width: 34em; display: grid; gap: 12px; position: relative; z-index: 1; }
+#people-list { list-style: none; padding: 0; max-width: 34em; display: grid; gap: 12px; position: relative; z-index: 1; }
 #people-list li { border: 2.5px solid var(--ink); border-radius: 14px; padding: 14px 18px; background: var(--paper); overflow-wrap: anywhere; }
 #people-list .name { font-weight: 700; }
 #connect-note, #sign-in .hint { max-width: 29em; margin-top: 16px; }
-#crew { position: absolute; right: 40px; bottom: 0; display: flex; align-items: flex-end; width: min(660px, 46vw); }
-#crew svg:nth-child(2) { width: 120%; }
-#crew.one { width: 310px; right: 90px; }
 .hint { font-size: 16px; margin-top: 6px; }
 
-.task { display: grid; grid-template-columns: 1fr 1fr; gap: 70px; padding: 62px 56px 0; }
-.task h1 { font-size: clamp(52px, 6.4vw, 92px); }
-.title { display: flex; flex-direction: column; }
-.count { font-weight: 700; margin-bottom: 14px; }
-.figure { position: relative; width: 310px; max-width: 80%; margin: auto 0 0 20px; padding-top: 30px; }
-.do { max-width: 590px; padding: 8px 0 50px; }
-.lead { font-size: 23px; line-height: 1.35; margin-bottom: 26px; overflow-wrap: anywhere; }
+/* The welcome, the set-up steps and Make a bot: who it is about on the colour, the words and fields on a card. */
+.task, #welcome { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); gap: 50px; width: 100%; max-width: 1160px; margin: 0 auto; padding: 44px 40px; }
+.stage { position: sticky; top: 44px; align-self: start; display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: min(620px, calc(100dvh - 190px)); text-align: center; }
+.figure { width: min(270px, 60%); transform-origin: 50% 100%; animation: breathe 4s ease-in-out infinite; }
+#crew { display: flex; align-items: flex-end; width: 100%; max-width: 460px; }
+#crew.one { width: min(270px, 60%); }
+.card { align-self: center; padding: 30px 28px 32px; border-radius: 30px; background: var(--paper); }
+.card h1 { font-size: clamp(34px, 3.7vw, 46px); }
+#welcome h1 { font-size: clamp(40px, 5vw, 62px); }
+.card .do { margin-top: 18px; }
+.card #notice { background: var(--back); }
+.count { font-weight: 700; margin-bottom: 8px; }
+.lead { font-size: 20px; line-height: 1.4; margin-bottom: 24px; overflow-wrap: anywhere; }
 .rules { list-style: none; padding: 0; margin-bottom: 32px; display: grid; gap: 16px; }
 #delete h2 { font-size: 28px; margin-bottom: 16px; }
 #delete-chats { margin-bottom: 16px; overflow-wrap: anywhere; }
 #delete-others { margin-bottom: 32px; }
 .rules li { padding-left: 20px; border-left: 5px solid var(--ink); }
-.say { background: var(--paper); border-radius: 20px 20px 20px 4px; padding: 18px 24px; font-size: 24px; line-height: 1.35; margin-bottom: 30px; width: fit-content; max-width: 100%; overflow-wrap: anywhere; }
+.say { background: var(--back); border-radius: 20px 20px 20px 4px; padding: 18px 24px; font-size: 24px; line-height: 1.35; margin-bottom: 30px; width: fit-content; max-width: 100%; overflow-wrap: anywhere; }
 
-label, legend { display: block; font-weight: 700; margin: 24px 0 8px; padding: 0; }
+label, legend, .label { display: block; font-weight: 700; margin: 24px 0 8px; padding: 0; }
 fieldset { border: 0; padding: 0; }
 fieldset legend { margin-top: 0; }
 input, textarea { display: block; width: 100%; font: 500 19px/1.45 Bricolage, system-ui, sans-serif; color: inherit; background: var(--field); border: 2.5px solid var(--ink); border-radius: 14px; padding: 13px 16px; }
 input::placeholder { color: inherit; opacity: .7; }
 textarea { resize: none; overflow: hidden; }
-#bot-name { font-weight: 800; font-size: 34px; line-height: 1.2; letter-spacing: -.03em; }
 form .row, #key-form button { margin-top: 24px; }
 #key-form { margin-top: 30px; }
 .pick { display: flex; flex-wrap: wrap; gap: 10px; }
@@ -115,8 +118,8 @@ form .row, #key-form button { margin-top: 24px; }
 .pick input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
 .pick label:has(:checked) { background: var(--ink); color: var(--on-ink); }
 .pick label:has(:focus-visible) { outline: 3px solid var(--ink); outline-offset: 3px; }
-#bot-tag { position: absolute; left: 88%; top: 30px; width: max-content; max-width: 300px; overflow-wrap: anywhere; background: var(--ink); color: var(--on-ink); font-weight: 800; font-size: 26px; line-height: 1.2; letter-spacing: -.03em; border-radius: 14px 14px 14px 3px; padding: 8px 18px; }
-#bot-tag:empty { display: none; }
+#bot-tag { position: relative; max-width: 100%; margin-top: -14px; padding: 6px 22px 8px; border-radius: 18px; background: var(--ink); color: var(--on-ink); font-weight: 800; font-size: 27px; line-height: 1.2; overflow-wrap: anywhere; }
+#bot-sample { margin-top: 18px; padding: 13px 20px; border-radius: 20px; background: var(--paper); }
 #terminal { height: 22rem; background: #000; border-radius: 14px; padding: 12px; margin: 16px 0; overflow: hidden; }
 
 #home { width: 100%; max-width: 1200px; margin: 0 auto; padding: 38px 40px 50px; }
@@ -270,21 +273,18 @@ form .row, #key-form button { margin-top: 24px; }
   .framed > main > #notice { top: 74px; }
   #progress { order: 3; width: 100%; gap: 14px; font-size: 15px; }
   #progress .now { padding: 5px 12px; }
-  #welcome { padding: 34px 22px 230px; }
-  #welcome h1 { font-size: clamp(52px, 17.4vw, 92px); }
-  #welcome-text { font-size: 19px; margin: 20px 0; }
-  #welcome button { width: 100%; max-width: 420px; }
-  #crew { right: 0; width: min(370px, 100%); }
-  #crew.one { width: 170px; right: 22px; }
-  .task { display: flex; flex-direction: column; gap: 20px; padding: 22px 22px 0; }
-  .task h1 { font-size: clamp(42px, 13.2vw, 72px); }
-  .figure { order: -1; width: 112px; margin: 0 0 14px; padding: 0; }
-  #bot-tag { left: 96%; top: 0; max-width: calc(100vw - 160px); font-size: 19px; }
-  .do { max-width: none; padding: 0 0 34px; }
-  .lead { font-size: 19px; margin-bottom: 20px; }
+  .task, #welcome { display: flex; flex-direction: column; gap: 14px; padding: 16px 14px 28px; }
+  .stage { position: static; align-self: stretch; min-height: 0; }
+  .figure { width: 112px; }
+  #crew { width: 260px; }
+  #crew.one { width: 112px; }
+  #bot-tag { margin-top: -9px; font-size: 21px; }
+  #bot-sample { margin-top: 9px; padding: 9px 16px; }
+  .card { align-self: stretch; padding: 24px 18px 26px; border-radius: 26px; }
+  #welcome button { width: 100%; }
+  #welcome-text, .lead { font-size: 19px; }
   .say { font-size: 20px; }
   .task .row > * { width: 100%; }
-  #bot-name { font-size: 26px; }
   #home, #know, .lists { padding: 26px 16px 40px; }
   #home-lead { font-size: 18px; margin-bottom: 20px; }
   #settings-body { padding: 0 22px 44px; }
@@ -302,7 +302,7 @@ main .persona input, main .persona textarea { width: 100%; box-sizing: border-bo
 #bot-parts .why-quiet ul { list-style: none; padding: 0; margin: 0 0 12px; display: grid; gap: 6px; }
 #bot-parts .why-quiet .problem:empty { display: none; }
 #bot-parts .why-quiet button { margin: 4px 10px 4px 0; }
-#bot-voice select { margin: 8px 0 12px; }
+#bot-voice .pick { margin: 8px 0 12px; }
 #bot-parts .bot-memory { width: 100%; max-width: 34em; margin-top: 10px; }
 #bot-parts .bot-memory h3 { font-size: 18px; margin: 14px 0 10px; }
 #bot-parts .bot-memory h4 { font-size: 16px; margin: 18px 0 8px; overflow-wrap: anywhere; }
@@ -332,7 +332,13 @@ main .avatars input { position: absolute; inset: 0; width: 100%; height: 100%; m
 .avatars label:has(:checked) { border-color: var(--ink); }
 .avatars label:has(:focus-visible) { outline: 3px solid var(--ink); outline-offset: 3px; }
 .portrait { display: block; width: 100%; box-sizing: border-box; border: 2.5px solid var(--ink); border-radius: 22%; }
-.pictures .level { max-width: none; margin-top: 14px; }
+.behind { display: flex; flex-wrap: wrap; gap: 6px 8px; margin-top: 14px; }
+main .behind label { position: relative; width: 44px; height: 44px; margin: 0; border: 3px solid transparent; border-radius: 50%; background: var(--shade); cursor: pointer; }
+main .behind input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+@media (max-width: 380px) { .behind { gap: 6px; } main .behind label { width: 40px; height: 40px; } }
+.behind label:has(:checked) { border-color: var(--ink); box-shadow: inset 0 0 0 3px var(--paper); }
+.behind label:has(:focus-visible) { outline: 3px solid var(--ink); outline-offset: 3px; }
+@media (prefers-reduced-motion: reduce) { .figure { animation: none; } }
 @media (max-width: 900px) { .avatars { grid-template-columns: repeat(4, 1fr); } }
 @media (max-width: 600px) {
   #bots { gap: 10px; }

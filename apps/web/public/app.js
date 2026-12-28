@@ -2,7 +2,7 @@ import { Terminal } from '/xterm.js';
 import { FitAddon } from '/xterm-fit.js';
 import { WebLinksAddon } from '/xterm-links.js';
 import * as figures from '/figures.js';
-import { PERSONALITIES } from '/personalities.js';
+import { PERSONALITIES, SAMPLES } from '/personalities.js';
 import { createChat } from '/chat.js';
 
 const $ = (id) => document.getElementById(id);
@@ -389,7 +389,7 @@ function dropTyped() {
   $('bot-templates').replaceChildren(); // the form starts afresh when it is next shown
   newPicture = newVoice = null;
   $('bot-voice').replaceChildren();
-  for (const id of ['doing', 'adding-text', 'bot-title', 'bot-unfinished', 'bot-tag', 'ready-title', 'ready-say']) $(id).textContent = '';
+  for (const id of ['doing', 'adding-text', 'bot-title', 'bot-unfinished', 'bot-tag', 'bot-sample', 'ready-title', 'ready-say']) $(id).textContent = '';
   drawTools();
 }
 function watchSession() {
@@ -435,7 +435,7 @@ function forget() {
   railOpen(false);
   for (const id of ['bot-templates', 'bot-voice', 'bots', 'rail-bots', 'coming-list', 'part-list', 'bot-parts', 'account-bots', 'chat-figure', 'plans-figure', 'settings-figure', 'terminal', 'delete-chats', 'delete-again', 'chat-accounts', 'people-list']) $(id).replaceChildren();
   for (const id of ['chat-accounts', 'delete-again']) delete $(id).dataset.drawn;
-  for (const id of ['doing', 'sheet-title', 'settings-title', 'settings-wakes', 'plans-name', 'plans-title', 'plans-wakes', 'chat-title', 'chat-name', 'chat-empty', 'adding-text', 'claude-text', 'bot-title', 'bot-unfinished', 'bot-tag', 'ready-title', 'ready-text', 'ready-say', 'delete-bots', 'delete-posts', 'delete-claude', 'delete-tools']) $(id).textContent = '';
+  for (const id of ['doing', 'sheet-title', 'settings-title', 'settings-wakes', 'plans-name', 'plans-title', 'plans-wakes', 'chat-title', 'chat-name', 'chat-empty', 'adding-text', 'claude-text', 'bot-title', 'bot-unfinished', 'bot-tag', 'bot-sample', 'ready-title', 'ready-text', 'ready-say', 'delete-bots', 'delete-posts', 'delete-claude', 'delete-tools']) $(id).textContent = '';
   $('ready-open').removeAttribute('href');
   stale();
   drawTools();
@@ -781,7 +781,7 @@ function renderMachine() {
 }
 
 function renderClaude() {
-  if ($('claude-do').parentElement !== $('step-claude') && !state.bots.length) $('step-claude').append($('claude-do'));
+  if ($('claude-do').parentElement !== $('claude-card') && !state.bots.length) $('claude-card').append($('claude-do'));
   const { claude, signInOpen, bots } = state;
   const open = signInOpen && state.machine === 'ready';
   const key = claude.auth === 'api_key';
@@ -822,32 +822,56 @@ function renderBot() {
   $('bot-name').readOnly = again >= 0;
   $('bot-cancel').textContent = bots.length ? 'Cancel' : 'Back to Claude account';
   if (!$('bot-templates').children.length) {
-    $('bot-templates').append(...[...templates, { id: '', title: 'Describe it myself' }].map((t) => option(t.id, t.title)));
+    startFrom = pickRow($('bot-templates'), [...templates, { id: '', title: 'Describe it myself' }].map((t) => [t.id, t.title]), () => fillBot(startFrom.value));
     fillBot(templates[0].id);
   }
   if (!newPicture) {
     $('bot-pictures').replaceChildren();
     const names = Object.keys(figures.avatars);
-    newPicture = picturePicker($('bot-pictures'), { figure: names[bots.length % names.length], colour, onpick: (picked) => draw('bot-figure', figures.avatars[picked][1]) });
+    newPicture = picturePicker($('bot-pictures'), { figure: names[bots.length % names.length], colour, onpick: (picked) => draw('bot-figure', figures.avatars[picked][1]), onbehind: render });
   }
   if (!newVoice) {
     const voice = newVoice = {};
-    const field = Object.assign(document.createElement('textarea'), { id: 'bot-personality', value: bots[again]?.personality ?? '', maxLength: 4000, rows: 3, placeholder: 'Warm, short and a little funny.' });
+    const field = voice.field = Object.assign(document.createElement('textarea'), { id: 'bot-personality', value: bots[again]?.personality ?? '', maxLength: 4000, rows: 3, placeholder: 'Warm, short and a little funny.' });
     $('bot-voice').replaceChildren(Object.assign(document.createElement('label'), { textContent: 'Personality', htmlFor: field.id }));
-    readyMade($('bot-voice'), field, { choices: PERSONALITIES, none: 'Nothing special', always: true, title: 'Personality to start from', onset: () => { voice.text = field.value; } });
+    readyMade($('bot-voice'), field, { choices: PERSONALITIES, none: 'Nothing special', always: true, row: true, title: 'Personality to start from', onset: () => { voice.text = field.value; sample(); grow(field); } });
     $('bot-voice').append(field);
   }
-  $('bot-tag').textContent = $('bot-name').value;
+  $('bot-tag').textContent = $('bot-name').value || 'No name yet';
+  sample();
   draw('bot-figure', figures.avatars[newPicture.picked()]?.[1] ?? figure);
-  return colour;
+  return newPicture.choice().background;
 }
-const template = () => $('bot-templates').value;
+/** How the personality that is picked sounds. One in somebody's own words has no line of ours. */
+function sample() {
+  const [name] = PERSONALITIES.find(([, text]) => text === newVoice.field.value.trim()) ?? [];
+  $('bot-sample').textContent = SAMPLES[name] ?? '';
+  show('bot-sample', !!name);
+}
+let startFrom = null; // the row of templates on the form for a new bot
 const option = (value, textContent) => Object.assign(document.createElement('option'), { value, textContent });
 /** The drawn pictures to pick from, and what goes behind them. figure: the one picked to begin with, if any. */
 let newPicture = null; // the one on the form for a new bot
 let newVoice = null; // and its personality: text is there once the owner picked or typed one, so an untouched form never replaces what was saved
 let pickers = 0;
-function picturePicker(to, { figure = null, colour = 'lilac', onpick } = {}) {
+/** A row of choices of which one is picked. entries: [value, text]. It is asked and told like a select. */
+function pickRow(to, entries, onchange) {
+  const name = `pick-${++pickers}`;
+  const pick = {
+    onchange,
+    get value() { return inputs.find((i) => i.checked)?.value ?? ''; },
+    set value(value) { for (const i of inputs) i.checked = i.value === value; },
+  };
+  const inputs = entries.map(([value, text]) => {
+    const label = document.createElement('label');
+    const input = Object.assign(document.createElement('input'), { type: 'radio', name, value, onchange: () => { pick.value = value; pick.onchange?.(); } });
+    label.append(input, text);
+    to.append(label);
+    return input;
+  });
+  return pick;
+}
+function picturePicker(to, { figure = null, colour = 'lilac', onpick, onbehind } = {}) {
   const make = (tag, more = {}) => Object.assign(document.createElement(tag), more);
   const name = `picture-${++pickers}`;
   const box = make('fieldset', { className: 'pictures' });
@@ -860,21 +884,26 @@ function picturePicker(to, { figure = null, colour = 'lilac', onpick } = {}) {
     grid.append(label);
     return input;
   });
-  const behind = make('label', { className: 'level', textContent: 'Background' });
-  const pick = make('select', { onchange: () => paint() });
-  pick.append(...Object.entries(figures.backgrounds).map(([value, [title]]) => option(value, title)));
-  pick.value = colour;
-  const paint = () => grid.style.setProperty('--behind', figures.backgrounds[pick.value]?.[1] ?? '');
+  const behind = make('div', { className: 'behind', role: 'radiogroup', ariaLabel: 'Background' });
+  const colours = Object.entries(figures.backgrounds).map(([value, [title, shade]]) => {
+    const label = make('label', { title });
+    label.style.setProperty('--shade', shade);
+    const input = make('input', { type: 'radio', name: `${name}-behind`, value, checked: value === colour, ariaLabel: title, onchange: () => { paint(); onbehind?.(); } });
+    label.append(input);
+    behind.append(label);
+    return input;
+  });
+  const background = () => colours.find((i) => i.checked)?.value ?? colour;
+  const paint = () => grid.style.setProperty('--behind', figures.backgrounds[background()]?.[1] ?? '');
   paint();
-  behind.append(pick);
   box.append(make('legend', { textContent: 'Picture' }), grid, behind);
   to.append(box);
   const picked = () => inputs.find((i) => i.checked)?.value ?? null;
-  return { picked, clear: () => { for (const i of inputs) i.checked = false; }, choice: () => ({ figure: picked(), background: pick.value }) };
+  return { picked, clear: () => { for (const i of inputs) i.checked = false; }, choice: () => ({ figure: picked(), background: background() }) };
 }
 /** Start the form from a template, with a name that is still free. The person's own name for it stays. */
 function fillBot(id, bot = null) {
-  $('bot-templates').value = id;
+  if (startFrom) startFrom.value = id;
   const name = $('bot-name');
   if (bot) name.value = bot.name;
   else if (!name.readOnly && (!name.value || state.templates.some((t) => t.id === name.value))) name.value = state.bots.some((b) => b.name === id) ? '' : id;
@@ -882,9 +911,12 @@ function fillBot(id, bot = null) {
   typed();
 }
 function typed() {
-  $('bot-tag').textContent = $('bot-name').value;
-  const job = $('bot-job');
-  requestAnimationFrame(() => { job.style.height = 'auto'; job.style.height = `${job.scrollHeight + 5}px`; });
+  $('bot-tag').textContent = $('bot-name').value || 'No name yet';
+  grow($('bot-job'));
+}
+/** Makes a field as high as its text. */
+function grow(field) {
+  requestAnimationFrame(() => { field.style.height = 'auto'; field.style.height = `${field.scrollHeight + 5}px`; });
 }
 /** What a bot's owner can let it do with other people, each with its own switch. Off until pressed (apps/web/src/discord-apps.js has the same names). */
 const PERMISSIONS = [{
@@ -1671,10 +1703,11 @@ function talkBox(card, b) {
 const GREETINGS = ['Hi! What shall we do?', 'Hello! How can I help?', 'Hey, good to see you. What’s on your mind?', 'Good to hear from you. Where shall we start?', 'Ready when you are.'].map((text) => [text, text]);
 const OWN = 'own';
 /** A dropdown of ready-made texts for a field. "Write my own" shows the field, with what was in it before. none: what an empty field is called. always: the field is in sight for every choice, and changing a ready-made text there makes it their own. onset: told when the owner picks or, with always, types. */
-function readyMade(wrap, input, { choices, none, always = false, title, onset }) {
-  const pick = Object.assign(document.createElement('select'), { ariaLabel: title });
-  if (none) pick.append(option('', none));
-  pick.append(...choices.map(([name], i) => option(String(i), name)), option(OWN, always ? 'Its own text' : 'Write my own'));
+function readyMade(wrap, input, { choices, none, always = false, row = false, title, onset }) {
+  const entries = [...(none ? [['', none]] : []), ...choices.map(([name], i) => [String(i), name]), [OWN, always ? 'Its own text' : 'Write my own']];
+  const box = Object.assign(document.createElement(row ? 'div' : 'select'), { ariaLabel: title }, row && { className: 'pick', role: 'radiogroup' });
+  const pick = row ? pickRow(box, entries) : box;
+  if (!row) box.append(...entries.map(([value, name]) => option(value, name)));
   const at = choices.findIndex(([, text]) => text === input.value.trim());
   pick.value = at >= 0 ? String(at) : none && !input.value.trim() ? '' : OWN;
   let own = pick.value === OWN ? input.value : null;
@@ -1689,7 +1722,7 @@ function readyMade(wrap, input, { choices, none, always = false, title, onset })
   };
   if (always) input.oninput = () => { pick.value = was = OWN; onset?.(); };
   showField();
-  wrap.append(pick);
+  wrap.append(box);
 }
 /** The persona of a bot as a form: what people see (name, avatar) and how it talks (personality, greeting, instructions). */
 function editBot(card, b) {
@@ -2046,7 +2079,12 @@ function renderPlans() {
   return colour;
 }
 /** One that is gone already, cancelled in a chat say, is as good as cancelled. What goes wrong is said next to it. */
-const cancelPlan = (t) => act(async () => {
+const cancelPlan = async (t) => {
+  await act(() => cancelling(t));
+  const lost = [document.body, $('plans-title')].includes(document.activeElement); // where `act` leaves it, unless the person went elsewhere
+  if (lost && plan.sure === t.id && plan.failed) [...$('plans-list').querySelectorAll('[data-key]')].find((el) => el.dataset.key === `yes ${t.id}`)?.focus({ preventScroll: true }); // it was drawn afresh
+};
+const cancelling = async (t) => {
   const mine = session;
   let failed = null;
   try {
@@ -2059,7 +2097,7 @@ const cancelPlan = (t) => act(async () => {
   if (mine !== session) return;
   if (!failed) wakes = wakes?.filter((w) => w.id !== t.id) ?? null;
   if (plan.sure === t.id) plan = failed ? { sure: t.id, failed } : {};
-});
+};
 
 /** The page called Settings: the Claude account, the way to each bot's own apps, and leaving. */
 function renderAccount() {
@@ -2611,20 +2649,19 @@ $('key-form').onsubmit = (e) => {
 };
 $('bot-first').onclick = () => { want = 'bot'; notice(); render(); }; // what was typed before going back is still there
 $('bot-name').oninput = typed;
-$('bot-templates').onchange = () => fillBot(template());
 $('bot-job').oninput = typed;
 $('bot-cancel').onclick = () => { if (state.bots.length) home(); else toClaude(); };
 $('bot-form').onsubmit = (e) => {
   e.preventDefault();
-  const bot = { name: $('bot-name').value, template: template(), job: $('bot-job').value, personality: newVoice?.text };
+  const bot = { name: $('bot-name').value, template: startFrom?.value ?? '', job: $('bot-job').value, personality: newVoice?.text };
   const picture = newPicture;
   act(async () => {
     await call('/api/bots', bot);
-    // The bot is made. Without its picture it still has its figure, and the picture can be set again in its settings.
+    // The bot is made. Without its picture it still has its figure, and the picture can be set again in About.
     if (picture?.picked()) {
       try { await call('/api/bots/avatar', { bot: bot.name, ...picture.choice() }); } catch (err) {
         if (err.code === 'signed_out') throw err;
-        notice(`${bot.name} is made, but its picture wasn’t saved. Pick it again in its settings.`);
+        notice(`${bot.name} is made, but its picture wasn’t saved. Pick it again in About, under Look and personality.`);
       }
     }
     made = bot;
