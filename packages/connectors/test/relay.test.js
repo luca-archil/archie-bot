@@ -551,7 +551,7 @@ test('the card in parts says all that its text says, and two different values ne
   const row = await w.waitFor();
   const card = await w.deliver();
   assert.deepEqual(card.look.box, [{ name: 'title', value: 'plan' }], 'it goes along with the text');
-  await w.press(row.id, false);
+  await w.approvals.decide({ userId: w.sam.id, id: row.id, yes: false, message: msg, surface: 'slack', workspaceId: 'T1', actor: 'USAM' });
   await call;
 });
 
