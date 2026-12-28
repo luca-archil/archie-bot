@@ -28,7 +28,7 @@ export const chat = {
   /**
    * One bot's chat: what was said with it, and what archie itself said (bot: null), oldest first. since: what the last answer gave, for only what is new or has changed.
    * whole: the messages are the newest ones there are, instead of all that the page has: the first time, and when more has changed than fits in one answer.
-   * waiting: something is still to be answered there.
+   * waiting: something is still to be answered there. doing: what the bot is at just now, one of STEPS (@archie/core), or 'asks': a question of its waits for the owner's yes. null: not known.
    */
   'POST /api/chat': (user, { bot, since }, o) => o.db.transaction(async (tx) => {
     if (since !== undefined && (typeof since !== 'string' || Number.isNaN(Date.parse(since)))) throw new Refused('bad_field');
@@ -47,7 +47,9 @@ export const chat = {
     const messages = whole ? await read(null, FIRST) : changed;
     const { rows: [now] } = await tx.query(`SELECT now() AS since,
         EXISTS (SELECT 1 FROM page_inbox i JOIN page_messages m ON m.id = i.message_id WHERE m.user_id = $1 AND m.bot_id = $2)
-        OR EXISTS (SELECT 1 FROM runs WHERE user_id = $1 AND bot_id = $2 AND status IN ('queued', 'running') AND reply_to->>'surface' = 'web') AS waiting`, [user.id, id]);
+        OR EXISTS (SELECT 1 FROM runs WHERE user_id = $1 AND bot_id = $2 AND status IN ('queued', 'running') AND reply_to->>'surface' = 'web') AS waiting,
+        (SELECT CASE WHEN EXISTS (SELECT 1 FROM tool_approvals a WHERE a.run_id = r.id AND a.status = 'pending' AND a.expires_at > now() AND a.card_ref IS NOT NULL) THEN 'asks' ELSE r.doing END
+          FROM runs r WHERE r.user_id = $1 AND r.bot_id = $2 AND r.status = 'running' AND r.reply_to->>'surface' = 'web' ORDER BY r.created_at LIMIT 1) AS doing`, [user.id, id]);
     return { messages, whole, ...now };
   }),
 

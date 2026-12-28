@@ -16,6 +16,17 @@ const WORDS = {
   too_many_waiting: 'Your last messages are still waiting to be read. Give it a moment, then send this one.',
   no_such_button: 'That question isn’t open any more.',
 };
+/** What the bot is doing, in the line under its name (STEPS in packages/core/src/steps.js). */
+const STEPS = {
+  reads: 'Looking through its files…',
+  writes: 'Writing something down…',
+  web: 'Searching the web…',
+  tool: 'Using a connected tool…',
+  command: 'Running a command…',
+  asks: 'Waiting for your OK',
+};
+/** Answers to press instead of typing. The bot has no part in what they say. */
+const QUICK = { first: ['What can you do?', 'Remind me of something'], question: ['Yes', 'No', 'You choose'], said: ['Tell me more', 'Make it shorter'] };
 const OVER = ['chat_off', 'owner_only', 'no_such_bot']; // asking again doesn't help
 
 const LINK = String.raw`https?:\/\/[^\s<>"]{1,2000}`;
@@ -102,6 +113,7 @@ export function createChat({ $, call, wait, over, touch, storage, document, setT
   let person = 0; // goes up when somebody else may be here
   let timer = 0;
   let sending = false;
+  let waits = false; // something is still to be answered
   let toEnd = true; // the newest message is to be in sight, wherever the person has scrolled
   let trouble = ''; // with what they did last
   let lost = false; // the last look failed
@@ -113,7 +125,26 @@ export function createChat({ $, call, wait, over, touch, storage, document, setT
   /** The newest message was on the screen, not only below what the person is reading. */
   const read = () => { if (bot && shown.size && !document.hidden && atEnd()) saw([...shown.keys()].reduce((a, b) => (later(a, b) ? a : b))); };
   log.onscroll = read;
-  const busy = (on) => { $('chat-waiting').textContent = on ? 'On it…' : 'Here when you need me'; $('chat-top').classList.toggle('works', on); };
+  const busy = (on, doing) => {
+    const words = !on ? 'Here when you need me' : Object.hasOwn(STEPS, doing ?? '') ? STEPS[doing] : 'On it…';
+    if ($('chat-waiting').textContent !== words) $('chat-waiting').textContent = words; // read out once
+    $('chat-top').classList.toggle('works', on && doing !== 'asks');
+  };
+  /** The quick answers that fit what was said last: none while the page may be behind, something is to be answered, a question with buttons is the last thing there, or something is typed. */
+  function quick() {
+    const row = $('chat-quick');
+    const last = shown.size ? shown.get([...shown.keys()].reduce((a, b) => (later(a, b) ? a : b))).m : null;
+    const fits = !bot || since === undefined || lost || waits || sending || field.value.trim() ? null
+      : !last ? 'first' : last.mine || !last.bot || last.buttons.length ? null : /[?？؟][\s*_"”’)\p{Extended_Pictographic}\uFE0F]*$/u.test(last.text) ? 'question' : 'said';
+    if ((row.dataset.fits || null) === fits) return;
+    const low = atEnd();
+    const had = row.contains(document.activeElement);
+    row.dataset.fits = fits ?? '';
+    row.replaceChildren(...(QUICK[fits] ?? []).map((text) => Object.assign(make('button', '', text), { type: 'button', onclick: () => send(text) })));
+    row.hidden = !fits;
+    if (had) log.focus({ preventScroll: true });
+    if (low) log.scrollTop = log.scrollHeight; // the row takes some of the room
+  }
 
   const status = () => { $('chat-problem').textContent = trouble || (lost ? 'Can’t reach archie just now. Trying again…' : ''); };
   const grow = () => { field.style.height = 'auto'; if (field.scrollHeight) field.style.height = `${field.scrollHeight}px`; };
@@ -131,6 +162,8 @@ export function createChat({ $, call, wait, over, touch, storage, document, setT
     pressed.clear();
     log.replaceChildren();
     line = null;
+    waits = false;
+    quick();
     $('chat-waiting').textContent = '';
     $('chat-top').classList.toggle('works', false);
     $('chat-empty').hidden = true;
@@ -172,17 +205,19 @@ export function createChat({ $, call, wait, over, touch, storage, document, setT
       draw(found);
       since = found.since;
       lost = false;
+      quick();
       if (found.waiting) next = SOON;
     } catch (err) {
       if (mine !== turn) return;
       if (OVER.includes(err.code)) { trouble = WORDS[err.code]; status(); over(); return; }
       lost = true;
+      quick(); // the talk may have gone on elsewhere
     }
     status();
     timer = setTimeout(look, next);
   }
 
-  function draw({ messages, whole, waiting }) {
+  function draw({ messages, whole, waiting, doing }) {
     const low = toEnd || atEnd();
     log.ariaLive = shown.size ? 'polite' : 'off'; // a chat that opens isn't read out from the start
     if (whole) {
@@ -197,7 +232,7 @@ export function createChat({ $, call, wait, over, touch, storage, document, setT
       const had = shown.get(m.id);
       if (had?.key === key) continue;
       changed = true;
-      if (had) { had.key = key; fill(had.el, m, had.when); continue; }
+      if (had) { had.key = key; had.m = m; fill(had.el, m, had.when); continue; }
       const all = [...shown];
       const after = all.filter(([id]) => later(id, m.id)).sort(([a], [b]) => (later(a, b) ? 1 : -1))[0]; // one that was saved a little late goes to its place
       const before = Math.max(0, ...all.filter(([id]) => later(m.id, id)).map(([, x]) => x.at));
@@ -207,7 +242,7 @@ export function createChat({ $, call, wait, over, touch, storage, document, setT
       el.tabIndex = -1;
       fill(el, m, when);
       if (after) log.insertBefore(el, after[1].el); else log.append(el);
-      shown.set(m.id, { el, key, at, when });
+      shown.set(m.id, { el, key, at, when, m });
     }
     const first = typeof last === 'string' && messages.filter((m) => !m.mine && later(m.id, last)).map((m) => m.id).sort((a, b) => (later(a, b) ? 1 : -1))[0];
     if (first) {
@@ -215,7 +250,8 @@ export function createChat({ $, call, wait, over, touch, storage, document, setT
       log.insertBefore(line.el, line.over);
     }
     for (const [id, { buttons, at }] of pressed) if (!waiting && Date.now() - at > PRESSED_MS) { wait(buttons, false); pressed.delete(id); }
-    busy(waiting);
+    busy(waiting, doing);
+    waits = waiting;
     $('chat-empty').hidden = shown.size > 0;
     if (low && (changed || waiting)) log.scrollTop = log.scrollHeight;
     if (first && log.scrollTop > line.el.offsetTop) log.scrollTop = line.el.offsetTop; // more is new than fits: from its start
@@ -266,12 +302,14 @@ export function createChat({ $, call, wait, over, touch, storage, document, setT
     look();
   }
 
-  async function send() {
-    const text = field.value.trim();
+  /** What was typed, or a quick answer. */
+  async function send(answer) {
+    const text = answer ?? field.value.trim();
     if (!text || sending || !bot) return;
     const who = person;
     const to = bot.id;
     sending = true;
+    quick();
     wait([$('chat-send')], true);
     trouble = '';
     status();
@@ -280,18 +318,19 @@ export function createChat({ $, call, wait, over, touch, storage, document, setT
     if (who !== person) return;
     sending = false;
     wait([$('chat-send')], false);
-    if (!code) {
+    if (!code && answer === undefined) {
       if (drafts.get(to)?.trim() === text) drafts.delete(to);
       if (typedFor === to && field.value.trim() === text) { field.value = ''; grow(); }
     }
-    if (bot?.id !== to) return;
+    if (bot?.id !== to) { quick(); return; }
     if (code) trouble = WORDS[code] ?? 'We couldn’t tell if that was sent. If it doesn’t show up above in a moment, send it again.';
-    else toEnd = true;
+    else { toEnd = true; waits = true; }
+    quick();
     status();
     look();
   }
 
-  field.oninput = () => { if (typedFor) drafts.set(typedFor, field.value); grow(); };
+  field.oninput = () => { if (typedFor) drafts.set(typedFor, field.value); grow(); quick(); };
   field.onkeydown = (e) => {
     if (e.key !== 'Enter' || e.shiftKey || e.isComposing || touch()) return;
     e.preventDefault();

@@ -13,7 +13,7 @@
 //     mountsFor() is the one place that puts it in a mount list, and this package has no other way to mount
 //     a disk. Deleting a user deletes the home disk by id without reading it.
 import { randomUUID } from 'node:crypto';
-import { packFiles } from '@archie/core';
+import { packFiles, STEPS } from '@archie/core';
 import { createLocalLocks, saidNo, sending } from './locks.js';
 import { runClock, CAP_MS } from './clock.js';
 import { CHANNEL_ROOT, GUEST, RUN_USER, namesFor, assertId } from './names.js';
@@ -743,10 +743,11 @@ export function createProvisioner({
      * last: goes after everything else the event says, also what is said here about tools.
      * files: what people sent, for this run only (packFiles() in @archie/core). They go to its input, and to a folder on no disk that is gone afterwards.
      * logId: the name of the run's log on the bot's disk, for a run that starts the bot more than once: each start needs its own. Everything else goes by runId.
+     * onStep: called with what the bot starts to do, one of STEPS and nothing else. A sandbox image from before this says none. Like onText it isn't awaited; its errors don't count.
      * onText isn't awaited; its first error is returned as textError and the run carries on.
      * @returns {Promise<{ result: object|null, exitCode: number|null, runnerError: string|null, textError: Error|null, unresolved: boolean, wakeMs: number }>}
      */
-    runBot: (userId, botId, { event, last = '', files, runId = randomUUID(), logId = runId, resumeSessionId, maxTurns, maxMs = 10 * 60_000, claudeBin, onText, approvedOnly = false, inChannel = false, othersRead = true, claim, ready, signal, waited, grants, clockEveryMs = 5000 } = {}) =>
+    runBot: (userId, botId, { event, last = '', files, runId = randomUUID(), logId = runId, resumeSessionId, maxTurns, maxMs = 10 * 60_000, claudeBin, onText, onStep, approvedOnly = false, inChannel = false, othersRead = true, claim, ready, signal, waited, grants, clockEveryMs = 5000 } = {}) =>
       locks.run(userId, (lease) => endingGrants(lease, botId, { grants, claim }, async (used) => {
         const bot = await loadBot(userId, botId);
         if (bot.deleted || !bot.diskId) throw new Error(`bot ${botId} has no disk`);
@@ -796,6 +797,7 @@ export function createProvisioner({
           if (msg?.type === 'text' && typeof msg.text === 'string') {
             try { Promise.resolve(onText?.(msg.text)).catch(noteText); } catch (err) { noteText(err); }
           }
+          else if (msg?.type === 'step' && STEPS.includes(msg.step)) { try { onStep?.(msg.step); } catch { /* only shown */ } }
           else if (msg?.type === 'result') { result = { ...msg }; delete result.type; }
         };
         // On record before Archil can accept the exec, so a crash from here on still leaves the run to settle.

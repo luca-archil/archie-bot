@@ -104,6 +104,9 @@ switch it on (`ARCHIE_PAGE_CHAT`), and nobody else can chat there, also not peop
 2. Write and press the arrow. On a computer Enter sends too, and Shift+Enter starts a new line.
 
 It is the same bot as in Slack and Discord, with the same memory and tools. You don't start with its name here, and commands like `/archie list` work too.
+While a bot works, the line under its name says what it is doing: looking through its files, searching the web, using a connected tool, or waiting for
+your OK. When it has answered, there are a few quick answers above the box, like **Tell me more**. A press sends one as your message.
+
 Each bot has one conversation here that goes on, and the page keeps its newest 300 messages.
 
 - **Approvals.** When the bot wants to use a tool that asks first, the question comes up in the chat with its buttons. What you ask for on the page is

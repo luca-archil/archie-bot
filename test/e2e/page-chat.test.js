@@ -59,6 +59,7 @@ scenario('a tool that writes asks on the page when it was asked there, and goes 
     body: JSON.stringify({ jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'write_note', arguments: { title: 'plan', body: 'buy milk' } } }) }).then((r) => r.json());
   const card = await until(async () => (await open()).messages.findLast((m) => m.buttons.some((b) => b.label === R.allow)), 'a card on the page');
   assert.match(card.text, /buy milk/);
+  assert.equal((await open()).doing, 'asks', 'the line under the name says that it waits for them');
   assert.equal(w.providers.tool.calls.length, 0, 'nothing goes out before the yes');
   await page.post('/api/chat/press', { message: card.id, action: card.buttons.find((b) => b.label === R.allow).action });
   assert.ok(!(await pending).error);

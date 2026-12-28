@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // archie-cc-run: run one bot event through Claude Code and print JSON lines on stdout:
 //   {"type":"text","text":"..."}  each text block of the reply as it arrives
+//   {"type":"step","step":"reads"}  what it starts to do: one of STEPS in @archie/core, nothing more about it
 //   {"type":"result", ...}        the run's result (also in <bot>/runs/<id>/result.json)
 // The worker execs this inside the user's sandbox, as the user's uid.
 //
@@ -63,6 +64,7 @@ try {
     apiEnv: values['own-api-key'] ? { ANTHROPIC_API_KEY: values['own-api-key'] } : {},
     allowSharedFilesystem: values['local-folders'],
     onText: (text) => emit({ type: 'text', text }),
+    onStep: (step) => emit({ type: 'step', step }),
   });
   emit({ type: 'result', ...result });
   process.exitCode = result.status === 'succeeded' ? 0 : 1;

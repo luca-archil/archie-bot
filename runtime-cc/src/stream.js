@@ -66,6 +66,16 @@ export function transcriptEntry(ev) {
   }
 }
 
+const STEP_OF = { Read: 'reads', Glob: 'reads', Grep: 'reads', Edit: 'writes', Write: 'writes', WebSearch: 'web', WebFetch: 'web', Bash: 'command' };
+/** Which of STEPS (@archie/core) a stream-json event starts, or null. toolsDir: where the bot's outside tools are; a command that names it uses one. */
+export function stepOf(ev, toolsDir = null) {
+  const blocks = ev?.type === 'assistant' && Array.isArray(ev.message?.content) ? ev.message.content : [];
+  const used = blocks.findLast((b) => b?.type === 'tool_use' && Object.hasOwn(STEP_OF, b.name));
+  if (!used) return null;
+  if (used.name === 'Bash' && toolsDir && String(used.input?.command ?? '').includes(toolsDir)) return 'tool';
+  return STEP_OF[used.name];
+}
+
 /** Collects what a run needs from the stream, one line at a time. */
 export function createStreamState() {
   return {

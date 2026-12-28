@@ -13,6 +13,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { WebSocket } from 'ws';
+import { STEPS } from '@archie/core';
 import { botNamesLock, connect, isDefaultPicture, createPeople, migrateUp, startPeople } from '@archie/db';
 import { createPgStore, createProvisioner, MachineLimitError } from '@archie/provision';
 import { claudeKeyFrom, createConnectLink, createOAuth, createOnboarding, createOwnerSignIn, createPeopleChange, createWeb, openVault, TEMPLATES } from '../src/index.js';
@@ -2465,4 +2466,27 @@ test('a phone can put the page on its home screen: name, icon and where it opens
     const { width, height } = PNG.sync.read(Buffer.from(await icon.arrayBuffer()));
     assert.ok(app.icons.every((i) => i.src !== src || i.sizes === `${width}x${height}`));
   }
+});
+
+test('the page is told what a bot is doing: of a run of this chat that is running, and that a question waits', async (t) => {
+  const { owner } = await chatting(t);
+  const { doing } = await owner.open();
+  assert.equal(doing, null);
+  const run = async (surface, status, what) => (await db.query(`INSERT INTO runs (user_id, bot_id, trigger_kind, event, reply_to, status, doing) VALUES ($1, $2, 'message', '{}', $3, $4, $5) RETURNING id`,
+    [owner.id, owner.bot, { surface, channelId: owner.id }, status, what])).rows[0].id;
+  await run('slack', 'running', 'web');
+  await run('web', 'succeeded', 'writes');
+  assert.equal((await owner.open()).doing, null, 'not of another chat, nor of one that is over');
+  await db.query('DELETE FROM runs');
+  const id = await run('web', 'running', 'reads');
+  assert.deepEqual((({ waiting, doing: now }) => [waiting, now])(await owner.open()), [true, 'reads']);
+  const { rows: [{ id: tool }] } = await db.query("INSERT INTO connections (user_id, name, provider, url, host, auth, status) VALUES ($1, 'x', 'mcp:x', 'https://x.example/mcp', 'x.example', 'none', 'active') RETURNING id", [owner.id]);
+  await db.query("INSERT INTO tool_approvals (user_id, bot_id, run_id, connection_id, tool, args_json, digest, expires_at) VALUES ($1, $2, $3, $4, 't', '{}', 'd', now())", [owner.id, owner.bot, id, tool]);
+  const asked = async (...a) => { await db.query('UPDATE tool_approvals SET expires_at = now() + $1::interval, card_ref = $2, status = $3', a); return (await owner.open()).doing; };
+  assert.equal(await asked('1 hour', null, 'pending'), 'reads', 'the card is not there yet');
+  assert.equal(await asked('1 hour', '{}', 'pending'), 'asks');
+  assert.equal(await asked('-1 minute', '{}', 'pending'), 'reads', 'too late to answer');
+  assert.equal(await asked('1 hour', '{}', 'approved'), 'reads', 'answered');
+  for (const step of STEPS) await db.query('UPDATE runs SET doing = $1', [step]);
+  for (const other of ['my notes.txt', 'secret', '']) await assert.rejects(db.query('UPDATE runs SET doing = $1', [other]), { code: '23514' }, other);
 });

@@ -74,6 +74,7 @@ export class NotFromSurface extends Error {}
  *   (Slack: "is thinking…", Discord: typing) until the returned stop() is called. Throws when it can't show it; a
  *   surface without it, or whose working() threw, gets an "On it…" message instead. stop() never throws. check: called each
  *   time it is shown again; what it throws ends that for good
+ * @property {boolean} [steps]   it shows what the bot is doing as it goes (one of STEPS in steps.js), read from runs.doing: the worker keeps that up to date for its runs only
  * @property {boolean} [whispersByDm]   it can't do that in a channel: a whisper is a direct message
  * @property {(target: { channelId: string }, text: string, o?: { check?: () => Promise<void> }) => Promise<object>} post   into
  *   a channel, in no thread; returns what edit() takes
