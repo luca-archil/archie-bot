@@ -13,6 +13,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { WebSocket } from 'ws';
+import { STEPS } from '@archie/core';
 import { botNamesLock, connect, isDefaultPicture, createPeople, migrateUp, startPeople } from '@archie/db';
 import { createPgStore, createProvisioner, MachineLimitError } from '@archie/provision';
 import { claudeKeyFrom, createConnectLink, createOAuth, createOnboarding, createOwnerSignIn, createPeopleChange, createWeb, openVault, TEMPLATES } from '../src/index.js';
@@ -2324,5 +2325,6 @@ test('the page is told what a bot is doing: of a run of this chat that is runnin
   assert.equal(await asked('1 hour', '{}', 'pending'), 'asks');
   assert.equal(await asked('-1 minute', '{}', 'pending'), 'reads', 'too late to answer');
   assert.equal(await asked('1 hour', '{}', 'approved'), 'reads', 'answered');
-  await assert.rejects(db.query("UPDATE runs SET doing = 'my notes.txt'"), { code: '23514' });
+  for (const step of STEPS) await db.query('UPDATE runs SET doing = $1', [step]);
+  for (const other of ['my notes.txt', 'secret', '']) await assert.rejects(db.query('UPDATE runs SET doing = $1', [other]), { code: '23514' }, other);
 });

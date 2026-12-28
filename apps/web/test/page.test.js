@@ -2701,3 +2701,26 @@ test('the hint in the box fits one line of a phone, whatever the bot is called',
     assert.equal(page.$('chat-text').placeholder, hint);
   }
 });
+
+test('quick answers go when the page cannot see whether the talk went on, and come back fitting what is there then', async () => {
+  let away = false;
+  const chat = chatty({ '/api/chat': () => (away ? { status: 502, body: { error: 'failed' } } : { body: chat.said }) });
+  const page = await open(chat.answers);
+  const row = () => (page.$('chat-quick').hidden ? [] : page.$('chat-quick').children.map((b) => b.textContent));
+  chat.said.messages = [message('9', 'Shall I send it?')];
+  await chatWith(page);
+  assert.deepEqual(row(), ['Yes', 'No', 'You choose']);
+  away = true;
+  page.clock();
+  await settle();
+  assert.match(page.$('chat-problem').textContent, /Can’t reach archie/);
+  assert.deepEqual(row(), []);
+  type(page, 'x');
+  type(page, '');
+  assert.deepEqual(row(), [], 'nor by typing');
+  away = false;
+  chat.said = { ...chat.said, messages: [message('9', 'Shall I send it?'), message('10', 'no', { mine: true }), message('11', 'Then I leave it.')] };
+  page.clock();
+  await settle();
+  assert.deepEqual([row(), page.$('chat-problem').textContent], [['Tell me more', 'Make it shorter'], '']);
+});

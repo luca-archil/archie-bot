@@ -130,11 +130,11 @@ export function createChat({ $, call, wait, over, touch, storage, document, setT
     if ($('chat-waiting').textContent !== words) $('chat-waiting').textContent = words; // read out once
     $('chat-top').classList.toggle('works', on && doing !== 'asks');
   };
-  /** The quick answers that fit what was said last: none while something is to be answered, a question with buttons is the last thing there, or something is typed. */
+  /** The quick answers that fit what was said last: none while the page may be behind, something is to be answered, a question with buttons is the last thing there, or something is typed. */
   function quick() {
     const row = $('chat-quick');
     const last = shown.size ? shown.get([...shown.keys()].reduce((a, b) => (later(a, b) ? a : b))).m : null;
-    const fits = !bot || since === undefined || waits || sending || field.value.trim() ? null
+    const fits = !bot || since === undefined || lost || waits || sending || field.value.trim() ? null
       : !last ? 'first' : last.mine || !last.bot || last.buttons.length ? null : /[?？؟][\s*_"”’)\p{Extended_Pictographic}\uFE0F]*$/u.test(last.text) ? 'question' : 'said';
     if ((row.dataset.fits || null) === fits) return;
     const low = atEnd();
@@ -204,13 +204,14 @@ export function createChat({ $, call, wait, over, touch, storage, document, setT
       if (!Array.isArray(found.messages)) throw Object.assign(new Error(), { code: 'failed' });
       draw(found);
       since = found.since;
-      quick();
       lost = false;
+      quick();
       if (found.waiting) next = SOON;
     } catch (err) {
       if (mine !== turn) return;
       if (OVER.includes(err.code)) { trouble = WORDS[err.code]; status(); over(); return; }
       lost = true;
+      quick(); // the talk may have gone on elsewhere
     }
     status();
     timer = setTimeout(look, next);
