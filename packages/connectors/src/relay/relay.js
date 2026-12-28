@@ -11,7 +11,7 @@ const VERSION = '2025-03-26';
  * What the bot is told when the tool can't be used: which and where to fix it, but only if the owner alone reads the answer (grants.js: alone).
  * Otherwise neither the tool nor the reason, so that the bot has nothing to tell.
  */
-const FIX = "the user can do that under Connections > Tools on archie's web page.";
+const FIX = "the user can do that under Tools on archie's web page.";
 const TROUBLE = {
   key: (c) => `${c.name} can't be used until the user ${c.auth === 'sign_in' ? 'signs in to it' : 'connects it'} again: ${FIX}`,
   refused: (c) => `${c.name} refused archie: it may not allow this, or the user has to ${c.auth === 'sign_in' ? 'sign in to it' : 'connect it'} again: ${FIX}`,

@@ -78,7 +78,8 @@ const within = (el) => (typeof el === 'string' ? [] : [el, ...el.children.flatMa
 const openCard = (page) => within(page.$('bots')).find((el) => el.className === 'open').onclick();
 const openSettings = openCard;
 const rowOf = (page, name) => within(page.$('part-list')).find((el) => el.onclick && textOf(el).includes(name));
-const openApps = (page) => page.$('to-apps').onclick();
+const openTool = (page, name) => within(page.$('tool-list')).find((el) => el.onclick && textOf(el).includes(name)).onclick();
+const pickTool = (page, label) => within(page.$('tool-more')).find((el) => el.ariaLabel === `Connect: ${label}`).onclick();
 const tick = () => new Promise((r) => { setImmediate(r); });
 /** Presses a button that brings the page up to date, and waits until it has. */
 async function refresh(page) { page.$('check').onclick(); for (let i = 0; i < 20; i++) await tick(); }
@@ -548,7 +549,7 @@ test('a tool that is turned off or removed while there is no room says the chang
   page.$('to-tools').onclick();
   await settle();
   const all = (el) => [el, ...(el.children ?? []).flatMap(all)];
-  const find = (ok) => all(page.$('tool-list')).find(ok);
+  const find = (ok) => all(page.$('tool-parts')).find(ok);
   answers.change = (path) => {
     tools = [{ ...tool, bots: [], state: path.endsWith('/remove') ? 'removing' : 'ready' }];
     return { status: 409, body: { error: 'no_room' } };
@@ -560,7 +561,7 @@ test('a tool that is turned off or removed while there is no room says the chang
   find((e) => e.textContent === 'Disconnect').onclick();
   await settle();
   assert.equal(page.$('notice').textContent, off);
-  assert.match(textOf(page.$('tool-list')), /Not fully off yet\. A bot that’s already running may still use it/);
+  assert.match(textOf(page.$('tool-parts')), /Not fully off yet\. A bot that’s already running may still use it/);
 });
 
 /** Opens the tools page with one tool. `server.tools` is what the server has; every answer is a copy. */
@@ -570,7 +571,7 @@ async function openTools(server, answers = {}) {
   page.$('to-tools').onclick();
   await settle();
   const all = (el) => [el, ...(el.children ?? []).flatMap(all)];
-  return { page, answers, find: (ok) => all(page.$('tool-list')).find(ok) };
+  return { page, answers, find: (ok) => all(page.$('tool-parts')).find(ok) };
 }
 const docs = { name: 'docs', url: 'https://docs.example/mcp', auth: 'key', state: 'ready', bots: ['notes'] };
 const failed = { status: 500, body: { error: 'failed' } };
@@ -585,7 +586,7 @@ test('a bot renamed while its tools are listed is listed under its new name, and
     assert.match(textOf(find((e) => e.className === 'pick')), new RegExp(name));
     assert.equal(find((e) => e.type === 'checkbox').value, 'notes');
   }
-  assert.doesNotMatch(textOf(page.$('tool-list')), /Nora/);
+  assert.doesNotMatch(textOf(page.$('tool-list')) + textOf(page.$('tool-parts')), /Nora/);
 });
 
 test('a tool that could not be turned off is not called off, also when the clock looks at the same moment', async () => {
@@ -676,11 +677,11 @@ test('tools leave the page when another tab changes the session', async () => {
   const page = await open(answers, browser);
   page.$('to-tools').onclick();
   await settle();
-  assert.match(textOf(page.$('tool-list')), /docs\.example/);
+  assert.match(textOf(page.$('tool-parts')), /docs\.example/);
   page.$('tool-key').value = 'half-typed';
   answers.state = () => new Promise(() => {});
   for (const other of browser) other.onmessage?.({ data: 'session' });
-  assert.doesNotMatch(textOf(page.$('tool-list')), /docs/);
+  assert.doesNotMatch(textOf(page.$('tool-list')) + textOf(page.$('tool-parts')), /docs/);
   assert.equal(page.$('tool-key').value, '');
 });
 
@@ -741,27 +742,26 @@ test('a preset fills in the form and says how it connects, and one already conne
   answers.tools = () => ({ body: { open: true, tools: [structuredClone(docs)], presets } });
   page.$('tools-retry').onclick();
   await settle();
-  const [own, ...groups] = page.$('tool-preset-list').children;
-  assert.equal(own.value, '');
-  assert.deepEqual(groups.map((g) => [g.label, g.children.map((o) => o.value)]), [['For yourself', ['flights']], ['For work', ['linear', 'github']]], 'docs.example is connected already');
-  const pick = (value) => { page.$('tool-preset-list').value = value; page.$('tool-preset-list').onchange(); };
-  assert.equal(page.$('tool-presets').hidden, false);
+  const offers = page.$('tool-more').children.map((li) => li.dataset.key);
+  assert.deepEqual(offers.sort(), ['new:flights', 'new:github', 'new:linear'], 'docs.example is connected already');
   let asked = 0;
   answers.change = () => { asked += 1; return {}; };
-  pick('github');
+  pickTool(page, 'GitHub');
+  assert.deepEqual([page.$('sheet').open, page.$('sheet-title').textContent, page.$('tool-new').hidden], [true, 'Connect GitHub', false]);
   assert.deepEqual([page.$('tool-name').value, page.$('tool-url').value, page.$('tool-key').value], ['github', 'https://api.githubcopilot.com/mcp/', '']);
   assert.match(page.$('tool-key-where').textContent, /^GitHub needs a key\. A personal access token/);
-  pick('linear');
+  pickTool(page, 'Linear');
   assert.equal(page.$('tool-name').value, 'linear');
   assert.match(page.$('tool-key-where').textContent, /sign in on Linear’s own page/);
-  pick('flights');
+  pickTool(page, 'Flights Inc');
   assert.equal(page.$('tool-key-where').textContent, 'Flights Inc needs no account and no key. Leave the key empty.');
-  pick('linear');
+  pickTool(page, 'Linear');
   await settle();
   assert.equal(asked, 0, 'a pick connects nothing by itself');
   page.$('tool-url').oninput();
   assert.equal(page.$('tool-key-where').hidden, true);
-  pick('');
+  page.$('tool-own').onclick();
+  assert.equal(page.$('sheet-title').textContent, 'Connect your own');
   assert.deepEqual([page.$('tool-name').value, page.$('tool-url').value], ['', ''], 'one to type in starts empty');
 });
 
@@ -802,8 +802,7 @@ test('a tool no bot can use here yet is not called connected and ready, and what
     answers.tools = () => ({ body: { open: true, tools: structuredClone(server.tools), presets: [github] } });
     page.$('tools-retry').onclick();
     await settle();
-    page.$('tool-preset-list').value = 'github';
-    page.$('tool-preset-list').onchange();
+    pickTool(page, 'GitHub');
     page.$('tool-key').value = 'a-long-enough-key';
     assert.equal(page.$('tool-key-where').hidden, false);
     answers.change = () => { server.tools = [{ name: 'github', url: github.url, auth: 'key', state: 'ready', bots: [], ...(off && { off }) }]; return { body: {} }; };
@@ -1015,7 +1014,7 @@ test('the settings page has a part for each thing that says how it stands, and s
   await refresh(page);
   assert.deepEqual([3, 5, 7, 8].map((i) => heads()[i][1]), ['Others can talk to it, it joins in', 'Nothing yet', 'Its own app, others can talk to it, joins in', 'Warning: its app is public']);
   assert.deepEqual(inSight(), ['Discord']);
-  assert.deepEqual(more().map((el) => el.open), [true, false]);
+  assert.deepEqual(more().map((el) => el.open), [true, false, false]);
   list()[5].onclick();
   assert.deepEqual(inSight(), ['What others can use']);
   bot.checkIns = { on: true, perDay: 2, from: 22, to: 8 };
@@ -1026,10 +1025,9 @@ test('the settings page has a part for each thing that says how it stands, and s
   assert.equal(heads()[6][1], 'Stopped working: needs a new token');
   assert.deepEqual(inSight(), [], 'the part that was open is gone, and its window with it');
 
-  openApps(page);
-  const settings = () => within(page.$('bot-apps')).find((el) => el.className === 'more');
+  const settings = () => within(page.$('bot-parts')).find((el) => el.className === 'more' && holds(el, 'App settings'));
   assert.ok(holds(settings(), 'Back to the shared archie'));
-  assert.ok(holds(page.$('bot-apps'), 'New token') && !holds(settings(), 'New token'), 'what fixes it is in sight');
+  assert.ok(holds(page.$('bot-parts'), 'New token') && !holds(settings(), 'New token'), 'what fixes it is in sight');
   bot.discordApp = app();
   await refresh(page);
   assert.ok(holds(settings(), 'New token'), 'and folded away while it works');
@@ -1328,9 +1326,7 @@ test('a bot joins in on its own only after the owner presses for it, and the car
   assert.match(textOf(page.$('bot-parts')), /would read the channel’s last 20 messages[^]*at most 60 times a day[^]*Message Content Intent/);
   await button('Let it join in on its own').onclick();
   await settle();
-  openApps(page);
-  assert.match(textOf(page.$('bot-apps')), /Your bot could answer others there too/);
-  openSettings(page);
+  assert.match(textOf(page.$('bot-parts')), /Your bot could answer others there too/);
   assert.ok(button('Let others talk to it'), 'the other switch is still off');
   await button('Stop letting it join in').onclick();
   assert.deepEqual(asked, [true, false].map((on) => ({ id: 'b1', version: 7, permission: 'joins', on })));
@@ -1461,8 +1457,8 @@ test('Back leads through the places the person was, a part of a bot’s settings
   let bots = ['owl', 'cat'];
   const page = await open({ state: () => { const s = stateOf('Sam'); s.body.bots = bots.map((name) => ({ id: { owl: 'b1', cat: 'b2' }[name], name, job: 'secret job', ready: true })); return s; } });
   await settle();
-  page.document.querySelectorAll = (q) => (q === 'main > section' ? ['home', 'connections', 'settings', 'delete', 'step-bot'].map((id) => { const el = page.$(id); el.id = id; return el; }) : []);
-  const now = () => ['home', 'connections', 'settings', 'delete'].find((id) => !page.$(id).hidden);
+  page.document.querySelectorAll = (q) => (q === 'main > section' ? ['home', 'tools', 'account', 'settings', 'delete', 'step-bot'].map((id) => { const el = page.$(id); el.id = id; return el; }) : []);
+  const now = () => ['home', 'tools', 'account', 'settings', 'delete'].find((id) => !page.$(id).hidden);
   assert.equal(page.been.length, 1, 'opening the page adds nothing');
   await refresh(page);
   assert.equal(page.been.length, 1, 'nor does looking again');
@@ -1470,7 +1466,7 @@ test('Back leads through the places the person was, a part of a bot’s settings
   openSettings(page);
   const part = (name) => rowOf(page, name);
   part('What it remembers').onclick();
-  openApps(page);
+  page.$('to-account').onclick();
   assert.equal(page.$('sheet').open, false, 'the window goes with the page it was over');
   assert.equal(page.been.length, 4);
   assert.doesNotMatch(JSON.stringify(page.been), /owl|secret|Sam/, 'no names or texts are kept there');
@@ -1499,19 +1495,20 @@ test('Back while something is being done goes nowhere, and leads on as before wh
   const bot = { id: 'b1', name: 'owl', job: 'x', ready: true };
   const page = await open({ state: () => { const s = stateOf('Sam'); s.body.bots = [structuredClone(bot)]; return s; }, change: () => new Promise((r) => { done = () => r({}); }), tools: () => ({ body: { open: true, tools: [{ name: 'notion', url: 'https://x.test', auth: 'key', state: 'ready', bots: [] }] } }) });
   await settle();
-  page.document.querySelectorAll = (q) => (q === 'main > section' ? ['home', 'connections'].map((id) => Object.assign(page.$(id), { id })) : []);
-  const now = () => ['home', 'connections'].find((id) => !page.$(id).hidden);
-  openApps(page);
+  page.document.querySelectorAll = (q) => (q === 'main > section' ? ['home', 'tools'].map((id) => Object.assign(page.$(id), { id })) : []);
+  const now = () => ['home', 'tools'].find((id) => !page.$(id).hidden);
+  page.$('to-tools').onclick();
+  openTool(page, 'notion');
   const before = structuredClone(page.been);
-  within(page.$('tool-list')).find((el) => el.textContent === 'Disconnect').onclick();
+  within(page.$('tool-parts')).find((el) => el.textContent === 'Disconnect').onclick();
   page.walk(-1);
-  assert.deepEqual([now(), page.at(), page.been], ['connections', 1, before], 'nothing moved and no entry was lost');
+  assert.deepEqual([now(), page.at(), page.been], ['tools', 2, before], 'nothing moved and no entry was lost');
   done();
   await settle();
-  page.walk(-1);
+  page.walk(-2);
   assert.deepEqual([now(), page.at()], ['home', 0]);
   page.walk(1);
-  assert.deepEqual([now(), page.at()], ['connections', 1]);
+  assert.deepEqual([now(), page.at(), page.$('sheet').open], ['tools', 1, false]);
   assert.deepEqual(page.been, before);
 });
 
@@ -1600,13 +1597,13 @@ test('a bot’s look and personality are picked from ready-made ones or written,
   assert.equal(page.$('notice').textContent, 'Saved. Hoot uses it from its next message.', 'the name it has now');
 });
 
-test('under Connections each bot has its own picture by its name', async () => {
+test('in Settings each bot has its own picture by its name', async () => {
   const avatarId = 'a'.repeat(32);
   const state = () => { const s = stateOf('Sam'); s.body.bots = [{ id: 'b1', name: 'half', job: 'x', ready: false }, { id: 'b2', name: 'owl', job: 'x', ready: true, avatarId }]; return s; };
   const page = await open({ state });
   await settle();
-  openApps(page);
-  const faces = within(page.$('bot-apps')).filter((el) => el.className === 'small-face');
+  page.$('to-account').onclick();
+  const faces = within(page.$('account-bots')).filter((el) => el.className === 'small-face');
   assert.deepEqual(faces.map((el) => el.innerHTML), [`<img class="portrait" src="/avatar/${avatarId}.png" alt="">`]);
 });
 
@@ -1730,9 +1727,9 @@ test('a bot gets its own Slack app from a filled-in link and two tokens, and goe
   } });
   await settle();
   const all = (el) => (typeof el === 'string' ? [] : [el, ...el.children.flatMap(all)]);
-  const find = (test) => [...all(page.$('bot-apps')), ...all(page.$('bot-parts'))].find(test);
+  const find = (test) => all(page.$('bot-parts')).find(test);
   const button = (text) => find((el) => el.textContent === text);
-  openApps(page);
+  openSettings(page);
   const give = button('Give it its own Slack app');
   await give.onclick({ target: give });
   assert.equal(find((el) => el.textContent === 'Make the app in Slack').href, 'https://api.slack.com/apps?new_app=1');
@@ -1742,8 +1739,7 @@ test('a bot gets its own Slack app from a filled-in link and two tokens, and goe
   await find((el) => el.onsubmit && all(el).includes(bot)).onsubmit({ preventDefault() {} });
   await settle();
   assert.deepEqual([bot.value, token.value], ['', '']);
-  assert.match(textOf(page.$('bot-apps')), /It is called Owl there\./);
-  openSettings(page);
+  assert.match(textOf(page.$('bot-parts')), /It is called Owl there\./);
   assert.match(textOf(page.$('bot-parts')), /only in direct messages[^]*Everyone in the channel could then read its answers[^]*channels:history or groups:history in Slack, it would also read what others wrote/);
   await button('Let it answer you in channels').onclick();
   await settle();
@@ -1767,7 +1763,6 @@ test('a bot gets its own Slack app from a filled-in link and two tokens, and goe
   await settle();
   assert.ok(button('Let it answer you in channels'));
   assert.deepEqual(asked.splice(2, 2), [true, false].map((on) => ['/api/bots/slack-app/permission', { id: 'b1', version: 7, permission: 'channels', on }]));
-  openApps(page);
   const back = button('Back to the shared archie');
   await back.onclick({ target: back });
   await settle();
@@ -2174,13 +2169,14 @@ test('where it is switched on, the signed-out screen has the owner\'s sign-in, a
 
   Object.assign(answers, { search: '', state: () => stateOf('Sam') });
   page = await open(answers);
-  assert.equal(page.$('logout-all').hidden, true);
+  page.$('to-account').onclick();
+  assert.equal(page.$('leave-all-row').hidden, true);
   answers.state = () => { const s = stateOf('Sam'); s.body.stays = true; return s; };
   await refresh(page);
-  assert.equal(page.$('logout-all').hidden, false);
+  assert.deepEqual([page.$('leave-all-row').hidden, page.$('logout-all').hidden], [false, true], 'in Settings, not around the page too');
   answers.state = () => signedOut;
   asked.length = 0;
-  await page.$('logout-all').onclick();
+  await page.$('leave-all').onclick();
   for (let i = 0; i < 20; i++) await tick();
   assert.deepEqual(asked.map(([path]) => path), ['/api/logout/everywhere', '/api/sign-in'], 'and then it offers the way back in');
   assert.match(page.$('welcome-title').textContent, /everywhere/);
@@ -2195,7 +2191,7 @@ test('the side list has every bot one press away and is empty for the next perso
   assert.deepEqual(rail().map((b) => textOf(b)).map((t) => [t.includes('Owl'), t.includes('fox'), t.includes('Not finished yet')]), [[true, false, false], [false, true, true]]);
   assert.equal(page.$('to-make').hidden, false);
 
-  page.document.querySelectorAll = (q) => (q === 'main > section' ? ['home', 'connections', 'settings', 'delete', 'step-bot'].map((id) => { const el = page.$(id); el.id = id; return el; }) : []);
+  page.document.querySelectorAll = (q) => (q === 'main > section' ? ['home', 'tools', 'account', 'settings', 'delete', 'step-bot'].map((id) => { const el = page.$(id); el.id = id; return el; }) : []);
   page.$('rail-over').hidden = true; // as in index.html
   page.$('rail-open').onclick();
   assert.deepEqual([page.$('rail-over').hidden, page.$('pages').inert], [false, true], 'open over the page, which can’t be reached meanwhile');
@@ -2311,12 +2307,127 @@ test('with as many bots as one may have, the side list offers no new one', async
   assert.equal(page.$('to-make').hidden, true);
 });
 
-test('Connections opens also when the tools could not be looked up', async () => {
+test('Tools opens also when the tools could not be looked up', async () => {
   const page = await open({ state: async () => stateOf('Ann'), tools: async () => ({ status: 500, body: { error: 'failed' } }) });
   await settle();
-  page.$('to-connections').onclick();
-  assert.equal(page.$('connections').hidden, false);
-  assert.deepEqual([page.$('to-tools').hidden, page.$('tools-status').textContent], [false, 'Couldn’t look them up']);
+  assert.equal(page.$('to-tools').hidden, false);
+  page.$('to-tools').onclick();
+  assert.deepEqual([page.$('tools').hidden, page.$('tools-retry').hidden, page.$('available').hidden, page.$('tool-own').hidden], [false, false, true, true]);
+  assert.match(page.$('tools-text').textContent, /couldn’t look up/);
+});
+
+test('a tool’s window opens from its row, closes back to it, and goes with the tool', async () => {
+  const server = { tools: [structuredClone(docs), { ...structuredClone(docs), name: 'wiki', url: 'https://wiki.example/mcp', bots: [] }] };
+  const { page, answers, find } = await openTools(server);
+  const rows = () => page.$('tool-list').children.map((li) => textOf(li).replace(/\s+/g, ' ').trim());
+  assert.deepEqual(rows(), ['docs notes', 'wiki No bot may use it yet']);
+  const start = page.at();
+  openTool(page, 'wiki');
+  assert.deepEqual([page.$('sheet').open, page.$('sheet-title').textContent, page.$('tool-parts').children.map((el) => el.hidden)], [true, 'wiki', [true, false]]);
+  assert.equal(page.at(), start + 1);
+  page.$('sheet-close').onclick();
+  assert.deepEqual([page.$('sheet').open, page.at(), page.$('tools').hidden], [false, start, false]);
+  page.walk(1);
+  assert.deepEqual([page.$('sheet').open, page.$('sheet-title').textContent], [true, 'wiki'], 'Forward');
+  await refresh(page);
+  assert.equal(page.$('sheet').open, true, 'a look at the server closes nothing');
+
+  answers.change = () => { server.tools = server.tools.slice(0, 1); return {}; };
+  await page.$('tool-parts').children[1].children.at(-1).children.find((el) => el.textContent === 'Disconnect').onclick();
+  await settle();
+  assert.deepEqual([page.$('sheet').open, page.at(), rows()], [false, start, ['docs notes']]);
+  assert.ok(find((e) => e.textContent === 'Disconnect'));
+});
+
+test('a look that fails keeps the window of a tool and what is typed for a new one', async () => {
+  const { page, answers } = await openTools({ tools: [structuredClone(docs)] });
+  page.$('tool-own').onclick();
+  page.$('tool-name').value = 'mine';
+  answers.tools = () => ({ status: 500, body: { error: 'failed' } });
+  await refresh(page);
+  assert.deepEqual([page.$('sheet').open, page.$('tool-new').hidden, page.$('tool-name').value], [true, false, 'mine']);
+  assert.match(page.$('sheet-note').textContent, /couldn’t look up/);
+  page.$('sheet-close').onclick();
+  answers.tools = () => ({ body: { open: true, tools: [structuredClone(docs)] } });
+  await refresh(page);
+  page.$('tool-own').onclick();
+  assert.equal(page.$('tool-name').value, 'mine');
+});
+
+test('the search leaves what fits, in every list, and says when nothing does', async () => {
+  const everyday = [{ name: 'books', label: 'Books', url: 'https://openlibrary.org/', about: 'Find books.', sends: 'It goes to Open Library.' }];
+  const { page, answers } = await openTools({ tools: [] });
+  answers.tools = () => ({ body: { open: true, tools: [structuredClone(docs)], everyday, presets: PICKS } });
+  await refresh(page);
+  const look = (words) => { page.$('tool-find').value = words; page.$('tool-find').oninput(); return ['connected', 'everyday', 'available'].map((id) => !page.$(id).hidden); };
+  assert.deepEqual(look(''), [true, true, true]);
+  assert.deepEqual(look(' DOCS'), [true, false, false]);
+  assert.deepEqual(look('library'), [false, true, false]);
+  assert.deepEqual(look('issues'), [false, false, true]);
+  assert.equal(page.$('tool-none').textContent, '');
+  assert.deepEqual(look('zzz'), [false, false, false]);
+  assert.match(page.$('tool-none').textContent, /connect it yourself/);
+  page.$('to-tools').onclick();
+  assert.deepEqual([page.$('tool-find').value, page.$('available').hidden], ['', false], 'the page starts whole again');
+});
+
+test('a tool that was just connected shows who may use it, in place of the form', async () => {
+  const server = { tools: [] };
+  const { page, answers } = await openTools(server);
+  answers.tools = () => ({ body: { open: true, tools: structuredClone(server.tools), presets: PICKS } });
+  await refresh(page);
+  const start = page.at();
+  pickTool(page, 'GitHub');
+  page.$('tool-key').value = 'a-long-enough-key';
+  answers.change = () => { server.tools = [{ name: 'github', url: PICKS[1].url, auth: 'key', state: 'ready', bots: [] }]; return {}; };
+  page.$('tool-form').onsubmit({ preventDefault() {} });
+  await settle();
+  assert.deepEqual([page.$('sheet-title').textContent, page.$('tool-new').hidden, page.$('tool-parts').hidden, page.at()], ['GitHub', true, false, start + 1]);
+  assert.match(page.$('notice').textContent, /Choose which bots may use it/);
+  page.$('sheet-close').onclick();
+  assert.deepEqual([page.$('sheet').open, page.at()], [false, start]);
+});
+
+test('back from a sign-in on a tool’s page: its window, or the form when it was not connected', async () => {
+  const tool = { name: 'linear', url: PICKS[0].url, auth: 'sign_in', state: 'ready', bots: [] };
+  for (const [tools, more, title] of [[[tool], {}, 'Linear'], [[], { search: '?problem=tool_denied' }, 'Connect Linear'], [[{ ...tool, state: 'sign_in_again' }], { search: '?problem=tool_denied' }, 'Linear']]) {
+    const page = await open({ hash: '#tools', ...more, kept: { 'at-tool': 'linear' }, state: () => stateOf('Sam'), tools: () => ({ body: { open: true, tools: structuredClone(tools), presets: PICKS } }) });
+    await settle();
+    assert.deepEqual([page.$('sheet').open, page.$('sheet-title').textContent], [true, title]);
+    assert.notEqual(page.$('notice').textContent, '');
+    page.$('sheet-close').onclick();
+    assert.deepEqual([page.$('sheet').open, page.$('tools').hidden], [false, false]);
+  }
+});
+
+test('Settings leads to the Claude account, to each bot’s own apps, and out', async () => {
+  const app = { id: 'a', version: 1, name: 'Owl', status: 'ok', permissions: {} };
+  const state = () => { const s = stateOf('Sam'); s.body.bots = [{ id: 'b1', name: 'owl', job: 'x', ready: true, slackApp: { ...app, status: 'broken' }, discordApp: app }, { id: 'b2', name: 'cat', job: 'x', ready: true }, { id: 'b3', name: 'new', job: 'x', ready: false }]; return s; };
+  const page = await open({ state });
+  await settle();
+  page.$('to-account').onclick();
+  const start = page.at();
+  assert.equal(page.$('claude-status').textContent, 'Your Claude plan');
+  const rows = page.$('account-bots').children;
+  assert.deepEqual(rows.map((li) => within(li).find((el) => el.className === 'status').textContent), ['Discord: its own app. Slack: needs a new token', 'On the shared archie']);
+  page.$('to-claude').onclick();
+  assert.deepEqual([page.$('sheet').open, page.$('account-claude').hidden, page.$('sheet-title').textContent], [true, false, page.$('claude-title').textContent]);
+  await refresh(page);
+  assert.equal(page.$('sheet').open, true, 'checking it again leaves it open');
+  page.$('sheet-close').onclick();
+  assert.deepEqual([page.$('sheet').open, page.at(), page.$('account').hidden], [false, start, false]);
+  within(rows[0]).find((el) => el.onclick).onclick();
+  assert.deepEqual([page.$('settings').hidden, page.$('sheet-title').textContent], [false, 'Slack'], 'to the app that needs them');
+  page.walk(-1);
+  page.$('leave-delete').onclick();
+  assert.equal(page.$('delete').hidden, false);
+  assert.deepEqual([page.$('logout').hidden, page.$('to-delete').hidden], [true, true]);
+});
+
+test('before there is a bot, signing out and deleting are around the page', async () => {
+  const page = await open({ state: () => { const s = stateOf('Sam'); s.body.bots = []; s.body.stays = true; return s; } });
+  await settle();
+  assert.deepEqual(['logout', 'logout-all', 'to-delete'].map((id) => page.$(id).hidden), [false, false, false]);
 });
 
 /** An archie whose owner may chat on the page. asked: what the page asked of the chat; said: what the next look at it finds. */

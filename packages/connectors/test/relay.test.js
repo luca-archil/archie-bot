@@ -356,17 +356,17 @@ test('a tool in trouble is named, with where to fix it, only in a run whose answ
     if (/isn't working/.test(message)) assert.equal(code, -32003, 'the code is the same for every reason too');
     return message;
   };
-  for (const [status, re] of [[401, /^keyed refused archie.*Connections > Tools/], [403, /^keyed refused/], [500, /^keyed failed/]]) {
+  for (const [status, re] of [[401, /^keyed refused archie.*Tools/], [403, /^keyed refused/], [500, /^keyed failed/]]) {
     w.server.status = status;
     assert.match(await said(DM), re);
     assert.match(await said({ surface: 'slack', externalUserId: 'U1' }), re, 'just a person: a direct message');
     for (const to of [null, { surface: 'slack', channelId: 'C1' }, { surface: 'slack', channelId: 'C1', externalUserId: 'U1' }, { surface: 'slack', channelId: 'C1', private: false }, { surface: 'slack', channelId: 'C1', private: 'true' }]) {
-      assert.doesNotMatch(await said(to), /keyed|refused|failed|sign|Connections/i, JSON.stringify(to));
+      assert.doesNotMatch(await said(to), /keyed|refused|failed|sign|web page/i, JSON.stringify(to));
     }
   }
   w.server.status = null;
   w.sealed.clear();
-  assert.match(await said(DM), /^keyed can't be used until the user connects it again.*Connections > Tools/);
+  assert.match(await said(DM), /^keyed can't be used until the user connects it again.*Tools/);
   assert.doesNotMatch(await said({ surface: 'slack', channelId: 'C1' }), /keyed|connect/i);
 });
 
@@ -381,7 +381,7 @@ test('what goes wrong with an approved call is told in full to the owner alone; 
   const bad = [
     [ok({ error: { code: -31999, message: 'keyed: workspace suspended' } }), /-31999.*keyed: workspace suspended/],
     [ok({ result: { isError: true, content: [{ type: 'text', text: 'keyed: token expired' }], structuredContent: { why: 'keyed' } } }), /keyed: token expired/],
-    [() => ({ status: 401, headers: {}, messages: [''] }), /keyed refused archie.*Connections > Tools.*not known whether the tool took the call\. Do not send it again/],
+    [() => ({ status: 401, headers: {}, messages: [''] }), /keyed refused archie.*Tools.*not known whether the tool took the call\. Do not send it again/],
   ];
   for (const [to, names, alone] of [['{"surface":"slack","channelId":"D1","private":true}', true, true], ['{"surface":"slack","channelId":"D1","private":true}', false, false], ['{"surface":"slack","channelId":"C1"}', true, false]]) {
     await w.db.query('UPDATE runs SET reply_to = $2 WHERE id = $1', [w.runId, to]);
@@ -393,7 +393,7 @@ test('what goes wrong with an approved call is told in full to the owner alone; 
       answer = a;
       const said = await ask(rpc('tools/call', { name: 'read_note', arguments: {} }));
       if (alone) assert.match(said, re);
-      else assert.doesNotMatch(said, /keyed|31999|suspended|expired|refused|Connections/);
+      else assert.doesNotMatch(said, /keyed|31999|suspended|expired|refused|web page/);
     }
     assert.match(await ask(rpc('tools/call', { name: 'read_note', arguments: {} })), /not known whether the tool took the call\. Do not send it again/);
     answer = ok({ result: found });
@@ -994,7 +994,7 @@ test('for somebody else\'s question a tool in trouble is not named, nor why', as
     const { code, message } = (await w.say(token, rpc('tools/list', {}))).json.error;
     assert.equal(code, -32003);
     assert.match(message, /isn't working/);
-    assert.doesNotMatch(message, /linear|sign|refused|failed|Connections/i);
+    assert.doesNotMatch(message, /linear|sign|refused|failed|web page/i);
   }
 });
 
