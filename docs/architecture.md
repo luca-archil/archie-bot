@@ -253,8 +253,11 @@ interval (e.g. 15 min free, 1 min paid).
 
 - A DM carries a **one-time connect link** (15 minutes) made for one Slack or Discord account. Its secret is in the
   URL fragment, so link previews and access logs never see it. The person then signs in with Slack or Discord, and
-  the link counts only if that is the account it was made for. A two-hour session follows. The same link signs someone
-  in to Claude again later.
+  the link counts only if that is the account it was made for. The same link signs someone in to Claude again later.
+- **Sessions** last 30 days on that device, and each visit begins the 30 days anew (at most one write a day). A session keeps the chat account it was
+  opened with (`opened_by`) and is over for good once that account isn't the person's any more or may not use archie. What changes who gets in (the
+  list of people, adding or disconnecting a chat account, deleting the account) asks for a real sign-in of the last two hours, checked in the
+  transaction that writes it. "Sign out everywhere" ends all of the person's sessions. So does a first start, and one with a new restore id, for everybody.
 - **archie's own page as a place to chat** (`SURFACES` in `packages/core/src/types.js`, migration 0054). `identities` and `threads` also take
   `web`, archie's own page. It is not a service to sign in with (`SIGN_IN_SURFACES`), so archie names its page there instead of sending a link, and
   nobody can be put on the list of people for it: `people_may` says yes only for the archie account of the owner on record.
@@ -273,13 +276,23 @@ interval (e.g. 15 min free, 1 min paid).
 - **The owner's sign-in without a link** (`ARCHIE_SIGN_IN`, `apps/web/src/owner.js`, migration 0050). Off by default. The signed-out page then has
   a button for Slack and one for Discord. Only the owner in `people_policy` gets in, with that chat account or another one of the same archie, and
   only to an account that exists: nothing is created. `people_owner(text)` tells web whose archie this is, and web can read no more of the policy. The
-  state is random and in a cookie of its own; there is no row for it, because it stands for no permission. The session lasts 30 days, is marked
-  (`opened_by` ends in `:kept:` and the list's last change of owner, restore or removal of that account, so a later one ends it for good), and every request asks again whether the switch is on, they are still the owner and the chat account is still on
-  the list. If not the owner any more, or switched off, it is deleted. Its id starts with `kept.`, which the image before this one refuses to look
-  up, so a rollback signs them out instead of keeping a session it can't check. Deleting the account, or adding another chat account, takes a sign-in of the last two hours, asked
-  in the transaction that writes it. "Sign out everywhere" ends all of the person's sessions.
-- **A second chat account** joins the same archie when its link is opened in a browser that is signed in: the page names
-  the account and adds it only after a yes. One that already has its own archie is refused, and stays as it is.
+  state is random and in a cookie of its own; there is no row for it, because it stands for no permission. A session from such a sign-in is marked
+  (`web_sessions.without_link`), and web, started with the setting off, first deletes those.
+- **One person, one account** (`apps/web/src/accounts.js`, `packages/db/src/people.js`, migration 0057). A person is a row in `users`, and their Slack and Discord
+  accounts are its `identities`. The list of people (`people`) still holds the chat account that was let in, but every question about it is asked for the
+  person: `people_may` says yes if any of their accounts is on the list, a removal takes all of them off, and `people_shown` and `people_look` give one
+  entry for each person, with the linked accounts and their names (kept at sign-in; earlier ones show the number until the next one). Slack accounts
+  are compared without the workspace, because archie serves one. The owner on record is one chat account; that person's others count as the owner too,
+  except while a restored list waits to be confirmed, because the links come from the same backup.
+- **Adding a chat account** is signing in with it while signed in (**Your chat accounts** on the page, or a connect link opened there), then a yes to the
+  account the page names. It need not be on the list by itself: whoever may use archie vouches for what they link. If it already has an archie of its
+  own, an empty one is moved over and removed after the yes, and one with anything in it is refused and stays as it is. `account_disconnect` takes one off
+  again, but never the last one or the owner's recorded one. Web can only do either through these database functions, which take the session, not a
+  person: under the lock of the list they look once more that it is alive, from the last two hours, and of somebody who may use archie.
+- **How a session ends.** `web_session_lives` is asked each time. A session is over once its person was taken off the list, or the account it was opened
+  with was disconnected, after it began, so letting them in or connecting the account again brings no old session back. The owner's yes to a change
+  of the list counts for the chat accounts that were shown, for the account that signed in, and, if a session vouched for it, only while that one lasts.
+  An answer that still waits for a chat account goes nowhere once that account is no longer this person's.
 - **Claude sign-in** is `claude auth login` on a terminal in the user's own sandbox, run as `archie` in its own
   cgroup. It is the only command that terminal can run. Our services pass the bytes between the browser and the
   sandbox and never parse, keep or log them, and never open `~/.claude`. No bot runs meanwhile. `claude setup-token`

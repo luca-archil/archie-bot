@@ -12,7 +12,8 @@ import { WebSocketServer } from 'ws';
 import { SIGN_IN_SURFACES } from '@archie/core';
 import { createMemoryStore } from '@archie/memory';
 import { API } from './api/index.js';
-import { accountPlace, addAccount, closeSession, closeSessions, dropOffer, findSession, isInvited, linkOf, offerAccount, offeredAccount, openSession, redeemLink, startSignIn, takeState, KEPT_TTL_MS, SESSION_TTL_MS, STATE_TTL_MS } from './access.js';
+import { accountPlace, addAccount, closeSession, closeSessions, disconnectAccount, dropOffer, findSession, isInvited, linkOf, moveAccount, nameAccount, offerAccount, offeredAccount, openSession, redeemLink, renewSession, startSignIn, takeState, SESSION_TTL_MS, STATE_TTL_MS } from './access.js';
+import { createAccounts } from './accounts.js';
 import { ToolError } from '@archie/connectors';
 import { drawnAvatar } from './drawn.js';
 import { Refused } from './onboarding.js';
@@ -21,7 +22,8 @@ const SESSION = '__Host-archie_session';
 const STATE = '__Host-archie_state';
 const PEOPLE_STATE = '__Host-archie_people_state'; // that sign-in's own, so that neither ends the other in the same browser
 const OWNER_STATE = '__Host-archie_owner_state'; // and the owner's sign-in without a link
-const ADDING = '__Host-archie_adding'; // an account that waits for the person's yes: <secret>.<its name>
+const ACCOUNT_STATE = '__Host-archie_account_state'; // and one with a chat account of somebody who is signed in
+const ADDING = '__Host-archie_adding'; // an account that waits for the person's yes: <secret>.<its name in the question>.<and in the lists>
 const PEOPLE = '__Host-archie_people'; // the owner's sign-in for one change of who may use archie
 const BODY_MAX = 16 * 1024;
 const TEXTS_BODY_MAX = 32 * 1024; // a bot's texts, each as long as it may be, in a script whose letters take three bytes
@@ -57,9 +59,11 @@ FILES.set('/icon.png', { type: 'image/png', body: drawnAvatar('computer', 'coral
 const same = (a, b) => typeof a === 'string' && typeof b === 'string' && a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
 const cookie = (name, value, ms) => `${name}=${value}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=${Math.floor(ms / 1000)}`;
 const offerIn = (req) => {
-  const [secret, name = ''] = (cookies(req)[ADDING] ?? '').split('.');
-  return { secret, name: Buffer.from(name, 'base64url').toString('utf8') };
+  const [secret, ...names] = (cookies(req)[ADDING] ?? '').split('.');
+  const [name, called] = [0, 1].map((i) => Buffer.from(names[i] ?? '', 'base64url').toString('utf8'));
+  return { secret, name, called };
 };
+const offerCookie = ({ secret, name, called }) => cookie(ADDING, [secret, ...[name, called].map((s) => Buffer.from(s).toString('base64url'))].join('.'), STATE_TTL_MS);
 function cookies(req) {
   const out = {};
   for (const part of (req.headers.cookie ?? '').split(';')) {
@@ -71,13 +75,15 @@ function cookies(req) {
 
 /**
  * @param {{ db: object, origin: string, oauth: object, onboarding: object, allowed?: (who: { surface: string, externalUserId: string }) => boolean, api?: Record<string, import('@archie/core').ApiHandler>, log?: (event: string, fields?: Record<string, string>) => void, recheckMs?: number }} o
- *   allowed: allowList() in packages/core; without it, nobody. people: createPeopleChange(db); without it, the list can't be changed here. owner: createOwnerSignIn(db); without it, signing in takes a link
+ *   allowed: allowList() in packages/core; without it, nobody. people: createPeopleChange(db); without it, the list can't be changed here. owner: createOwnerSignIn(db); without it, signing in takes a link.
+ *   slackTeam: the Slack workspace archie is in
  */
 const RELAY_AT_ONCE = 32;
 const RELAY_BODY_MS = 10_000;
 const RELAY_STREAM = { afterMs: 10_000, everyMs: 15_000 };
 
-export function createWeb({ db, origin, oauth, onboarding, connections = null, discordApps = null, slackApps = null, relay = null, people = null, owner = null, pageChat = false, allowed = () => false, api = API, log = () => {}, recheckMs = RECHECK_MS, relayStream = RELAY_STREAM }) {
+export function createWeb({ db, origin, oauth, onboarding, connections = null, discordApps = null, slackApps = null, relay = null, people = null, owner = null, slackTeam = null, pageChat = false, allowed = () => false, api = API, log = () => {}, recheckMs = RECHECK_MS, relayStream = RELAY_STREAM }) {
+  const accounts = createAccounts(db, { slackTeam, people: !!people });
   let relaying = 0; // relay requests being read or answered
   const terminals = new Set(); // every terminal connection, from its upgrade on: { session, end }
   const headers = {
@@ -94,11 +100,13 @@ export function createWeb({ db, origin, oauth, onboarding, connections = null, d
     res.writeHead(status, { ...headers, 'content-type': 'application/json', ...more });
     res.end(JSON.stringify(body));
   };
-  /** The session with this id, while it lasts, its owner is on the list, and so is the chat account they signed in with. A kept one: also while they own this archie. */
+  /** The session with this id, while it lasts, its owner is on the list, and so is the chat account they signed in with. */
   const live = async (id, tx = null) => {
     const session = await findSession(tx ?? db, id, { hold: !!tx });
-    if (session?.kept && !await owner?.isOwner(session, tx ?? db)) { await closeSession(tx ?? db, id); return null; } // for good, also if they become the owner again
-    return session && (!session.by || await allowed(session.by, tx ?? db)) && await isInvited(tx ?? db, session.user, allowed) ? session : null;
+    if (!session) return null;
+    if ((!session.by || await allowed(session.by, tx ?? db)) && await isInvited(tx ?? db, session.user, allowed)) return tx ? findSession(tx, id) : session; // in a transaction the list may have made this wait: as it is now
+    if (!tx) await closeSession(db, id); // for good, also if they are let in again. In a transaction the next look does it
+    return null;
   };
   const sessionOf = (req) => live(cookies(req)[SESSION]);
   /**
@@ -125,6 +133,8 @@ export function createWeb({ db, origin, oauth, onboarding, connections = null, d
     return body;
   }
 
+  /** A visit makes the sign-in last another 30 days, in the browser too. */
+  const visited = async (res, session) => { if (await renewSession(db, session)) res.setHeader('set-cookie', cookie(SESSION, session.id, SESSION_TTL_MS)); };
   const end = async (id) => { await closeSession(db, id); for (const t of terminals) if (t.session === id) t.end(); };
 
   /** Back from Slack or Discord. Every way it can go wrong ends on the page with a fixed code. */
@@ -132,62 +142,77 @@ export function createWeb({ db, origin, oauth, onboarding, connections = null, d
     const state = url.searchParams.get('state');
     const change = people?.surfaceOf(state); // a sign-in for one change of the list: it opens no session
     const own = owner?.surfaceOf(state); // the owner's, without a link
-    const begun = change ? PEOPLE_STATE : own ? OWNER_STATE : STATE;
+    const mine = accounts.surfaceOf(state); // one with a chat account of whoever is signed in here
+    const begun = change ? PEOPLE_STATE : own ? OWNER_STATE : mine ? ACCOUNT_STATE : STATE;
     // The browser that comes back must be the one that started. If not, a sign-in this one did start is left as it is.
     const ours = !!state && same(cookies(req)[begun], state);
     const back = (code, set = [], next = '/') => {
       res.writeHead(303, { ...headers, location: code ? `/?problem=${code}` : next, 'set-cookie': [...(ours ? [cookie(begun, '', 0)] : []), ...set] });
       res.end();
     };
-    if (!ours) return back(own ? 'sign_in_over' : 'start_again');
-    const link = change || own ? { surface: change ?? own } : await takeState(db, state);
+    if (!ours) return back(own || mine ? 'sign_in_over' : 'start_again');
+    const link = change || own || mine ? { surface: change ?? own ?? mine } : await takeState(db, state);
     if (!link) return back('link_expired');
     const code = url.searchParams.get('code');
-    if (!code) return back(own ? 'sign_in_cancelled' : 'cancelled');
+    if (!code) return back(own || mine ? 'sign_in_cancelled' : 'cancelled');
     let who;
     try {
       who = await oauth.identify(link.surface, code);
     } catch (err) {
       log('identify failed', { surface: link.surface, ...dbError(err) });
-      return back(own ? 'sign_in_failed' : 'provider_failed');
+      return back(own || mine ? 'sign_in_failed' : 'provider_failed');
     }
+    // Discord's username, and the name Slack shows: a display name on Discord can be anyone's.
+    const called = link.surface === 'discord' ? who.account : who.name;
+    const account = { surface: link.surface, workspaceId: who.workspaceId, externalUserId: who.externalUserId };
+    await nameAccount(db, account, called);
     if (change) {
       const { proof, problem } = await people.signed(state, change, who);
       return proof ? back(null, [cookie(PEOPLE, proof, STATE_TTL_MS)], '/#people') : back(problem);
     }
     const had = await sessionOf(req);
+    /** This browser is this person's from now on. Its earlier sign-in ends: nobody could end that one any more. */
+    const signIn = async (user, by, next, withoutLink = false) => {
+      const session = await openSession(db, user, by, { withoutLink });
+      if (!session) return null;
+      if (had) await end(had.id);
+      log('signed in', { user });
+      return () => back(null, [cookie(SESSION, session, SESSION_TTL_MS)], next);
+    };
+    /** Ask the person signed in here whether this account is to join theirs. from: the link it came with, or the account alone. */
+    const offer = async (from, place) => {
+      if (!had.fresh) return back('sign_in_again'); // a link stays good
+      if (place === 'apart') {
+        const can = await moveAccount(db, had.id, account);
+        if (can !== 'can') return back(can === 'owner_account' ? 'owner_archie' : 'separate_account');
+      }
+      return back(null, [offerCookie(await offerAccount(db, from, had.id, who.account, called))], '/#add');
+    };
     if (own) {
-      const by = { surface: own, externalUserId: who.externalUserId };
-      const { user, since } = await owner.signed(own, who) ?? {};
-      if (!user || !await allowed(by)) return back('owner_only');
-      const session = await openSession(db, user, by, { kept: since });
-      if (!session) return back('owner_only');
-      if (had) await end(had.id); // this browser's earlier one, which nobody could end any more
-      log('owner signed in', { user });
-      return back(null, [cookie(SESSION, session, KEPT_TTL_MS)]);
+      const user = await owner.signed(own, who);
+      if (!user || !await allowed(account)) return back('owner_only');
+      return (await signIn(user, account, '/', true) ?? (() => back('owner_only')))();
+    }
+    if (mine) {
+      if (!had) return back('signed_out');
+      if (!accounts.reachable(mine, who)) return back('other_workspace');
+      const place = await accountPlace(db, account, had.user);
+      if (place === 'other') return back('other_account');
+      if (place !== 'mine') return people || await allowed(account) ? offer(account, place) : back('not_invited');
+      if (!await allowed(account)) return back('not_invited');
+      return (await signIn(had.user, account, '/#accounts', had.withoutLink) ?? (() => back('signed_out')))();
     }
     // The link is for one account. Anyone else who gets hold of it stops here, and it stays usable for its owner.
     if (who.externalUserId !== link.externalUserId || who.workspaceId !== link.workspaceId) return back('wrong_account');
     if (!await allowed(link)) return back('not_invited');
-    // Signed in here already: an account nobody has yet can join that archie, but only once the person says so.
-    const here = link.accountSettings ? null : had;
-    const place = here && await accountPlace(db, link, here.user);
-    if (place === 'apart') return back('separate_account');
-    if (place === 'new') {
-      if (!here.fresh) return back('sign_in_again'); // the link stays good
-      const offer = await offerAccount(db, link, here.id, who.account);
-      return back(null, [cookie(ADDING, `${offer.secret}.${Buffer.from(offer.name).toString('base64url')}`, STATE_TTL_MS)], '/#add');
-    }
+    // Signed in here already: an account that isn't theirs can join that archie, but only once the person says so.
+    const place = !link.accountSettings && had && await accountPlace(db, link, had.user);
+    if (place === 'new' || place === 'apart') return offer(link, place);
     const user = await redeemLink(db, link, who.name);
     if (!user) return back('link_expired');
+    await nameAccount(db, account, called); // it may be only now that there is one
     // The page may have kept what to do next with this very sign-in: the state tells it that this is the one. It is used up by now.
-    const next = link.accountSettings ? '/#account' : `/#in=${state}`;
-    if (had?.kept && had.user === user && !link.accountSettings) return back(null, [], next); // a link doesn't shorten it
-    const session = await openSession(db, user, link);
-    if (!session) return back('link_expired');
-    if (had?.kept) await end(had.id); // it would go on for weeks with nobody to end it
-    log('signed in', { user });
-    return back(null, [cookie(SESSION, session, SESSION_TTL_MS)], next);
+    return (await signIn(user, link, link.accountSettings ? '/#account' : `/#in=${state}`) ?? (() => back('link_expired')))();
   }
 
   /** Back from a tool's own sign-in. It only counts for the signed-in person who started it. */
@@ -233,8 +258,11 @@ export function createWeb({ db, origin, oauth, onboarding, connections = null, d
     if (at === 'GET /api/state') {
       const session = await sessionOf(req);
       if (!session) return send(res, 401, { error: 'signed_out' });
+      await visited(res, session);
       // In one answer, so that the page can't show one person's facts with another's account.
-      return send(res, 200, { ...await onboarding.state(session.user), memory: await createMemoryStore(db).list(session.user), stays: session.kept, chat: pageChat && await ownsArchie(session.user) });
+      return send(res, 200, { ...await onboarding.state(session.user), memory: await createMemoryStore(db).list(session.user),
+        accounts: { ...await accounts.waysIn(session.user, SIGN_IN_SURFACES.filter((s) => oauth.configured?.(s))), kept: await accounts.recorded(session.user),
+          here: session.by && `${session.by.surface}:${session.by.externalUserId}`, fresh: session.fresh }, chat: pageChat && await ownsArchie(session.user) });
     }
     if (at === 'GET /api/sign-in') return send(res, 200, { with: owner ? SIGN_IN_SURFACES.filter(oauth.configured) : [] });
     if (at === 'GET /api/adding') {
@@ -242,7 +270,8 @@ export function createWeb({ db, origin, oauth, onboarding, connections = null, d
       if (!session) return send(res, 401, { error: 'signed_out' });
       const offer = offerIn(req);
       const account = await offeredAccount(db, session.id, offer);
-      return account ? send(res, 200, { id: account.id, surface: account.surface, name: offer.name }) : send(res, 409, { error: 'offer_over' });
+      if (!account) return send(res, 409, { error: 'offer_over' });
+      return send(res, 200, { id: account.id, surface: account.surface, name: offer.name, move: await accountPlace(db, account, session.user) === 'apart' });
     }
     if (people && at === 'GET /api/people') {
       const asked = await people.shown(cookies(req)[PEOPLE]);
@@ -316,7 +345,17 @@ export function createWeb({ db, origin, oauth, onboarding, connections = null, d
       return send(res, 200, { url: oauth.authorizeUrl(surface, started) }, { 'set-cookie': cookie(OWNER_STATE, started.state, STATE_TTL_MS) });
     }
     if (people && at === 'POST /api/people/start') {
-      const started = await people.start((await json(req)).proposal);
+      const { proposal } = await json(req);
+      const here = await sessionOf(req);
+      if (here) await visited(res, here);
+      const list = here && await people.look(proposal, here.user);
+      if (list) return send(res, 200, { list });
+      if (here?.fresh && here.by) {
+        const { rows: [by] } = await db.query('SELECT surface, workspace_id AS "workspaceId", external_user_id AS "externalUserId" FROM identities WHERE (user_id, surface, external_user_id) = ($1, $2, $3)', [here.user, here.by.surface, here.by.externalUserId]);
+        const proof = by && await people.signedIn(proposal, by, here.id);
+        if (proof) return send(res, 200, { ready: true }, { 'set-cookie': cookie(PEOPLE, proof, STATE_TTL_MS) });
+      }
+      const started = await people.start(proposal);
       if (!started) throw new Refused('link_expired');
       if (!oauth.configured(started.surface)) throw new Refused('not_configured');
       return send(res, 200, { url: oauth.authorizeUrl(started.surface, started) }, { 'set-cookie': cookie(PEOPLE_STATE, started.state, STATE_TTL_MS) });
@@ -330,6 +369,7 @@ export function createWeb({ db, origin, oauth, onboarding, connections = null, d
     const now = await sessionOf(req);
     if (!now) return send(res, 401, { error: 'signed_out' });
     const { user } = now;
+    await visited(res, now);
     if (at === 'POST /api/logout') {
       await end(id);
       return send(res, 200, { ok: true }, { 'set-cookie': cookie(SESSION, '', 0) });
@@ -340,19 +380,55 @@ export function createWeb({ db, origin, oauth, onboarding, connections = null, d
       log('signed out everywhere', { user });
       return send(res, 200, { ok: true }, { 'set-cookie': cookie(SESSION, '', 0) });
     }
+    if (at === 'POST /api/accounts/start') {
+      const { surface } = await json(req);
+      if (!SIGN_IN_SURFACES.includes(surface)) throw new Refused('bad_request');
+      if (!oauth.configured(surface)) throw new Refused('not_configured');
+      // With an account they have it only says again who they are. Another one lasts longer than this browser's session, so an old one can't add it.
+      if (!(await still(id)).fresh && (await accounts.waysIn(user, [surface])).add.length) throw new Refused('sign_in_again');
+      const started = accounts.start(surface);
+      return send(res, 200, { url: oauth.authorizeUrl(surface, started) }, { 'set-cookie': cookie(ACCOUNT_STATE, started.state, STATE_TTL_MS) });
+    }
+    if (at === 'POST /api/accounts/disconnect') {
+      const account = await json(req);
+      if (![account.surface, account.workspaceId, account.id].every((v) => typeof v === 'string' && !v.includes('\0'))) throw new Refused('bad_request');
+      await still(id);
+      const result = await db.transaction(async (tx) => {
+        const session = await findSession(tx, id, { hold: true });
+        if (!session) throw new Refused('signed_out');
+        if (!session.fresh) throw new Refused('sign_in_again');
+        // The routine takes the list's lock whole, so nothing here may have a share of it before. Whoever was taken off the list has no session by now.
+        return disconnectAccount(tx, id, account);
+      });
+      if (result !== 'done') throw new Refused(result === 'over' ? 'account_gone' : result);
+      log('account disconnected', { user });
+      const stays = !!await live(id); // not when it is the account this browser signed in with
+      if (!stays) for (const t of terminals) if (t.session === id) t.end();
+      return send(res, 200, { ok: true, signedOut: !stays }, stays ? {} : { 'set-cookie': cookie(SESSION, '', 0) });
+    }
     if (at === 'POST /api/adding') {
-      const { add, id: shown } = await json(req);
+      const { add, id: shown, move = false } = await json(req);
       await still(id);
       if (typeof add !== 'boolean' || typeof shown !== 'string') throw new Refused('bad_request');
       // One transaction, so that nobody is signed out or taken off the list between the last look and the account being added.
       await db.transaction(async (tx) => {
         // Another login lasts longer than this browser's session, so an old one can't add it: the phone may be somebody else's by now.
-        if (add && !(await still(id, tx)).fresh) throw new Refused('sign_in_again');
+        const session = add && await findSession(tx, id, { hold: true });
+        if (add && !session) throw new Refused('signed_out');
+        if (add && !session.fresh) throw new Refused('sign_in_again');
         const account = await offeredAccount(tx, id, offerIn(req));
         // Another tab may have put another account here since the page asked.
         if (!account || shown !== account.id) throw new Refused('offer_over');
-        if (add && !await allowed(account, tx)) throw new Refused('not_invited');
-        if (!await (add ? addAccount(tx, id, account.id) : dropOffer(tx, account.id))) throw new Refused('offer_over');
+        const { called } = offerIn(req);
+        // Its own empty archie goes with it, which the page has said. account_move takes the list's lock whole, so it comes before allowed has a share of it.
+        const moves = add && await accountPlace(tx, account, user) === 'apart';
+        if (moves !== (add && move === true)) throw new Refused('offer_over');
+        const moved = moves && await moveAccount(tx, id, account, { go: true, name: called });
+        if (moves && moved !== 'done') throw new Refused(moved === 'sign_in_again' ? moved : 'separate_account');
+        if (add && !(await still(id, tx)).fresh) throw new Refused('sign_in_again');
+        // On the list in the database a person is let in with all their accounts. The one in the settings knows single accounts.
+        if (add && !people && !await allowed(account, tx)) throw new Refused('not_invited');
+        if (!await (add && !moves ? addAccount(tx, id, account.id, called) : dropOffer(tx, account.id))) throw new Refused('offer_over');
       });
       if (add) log('account added', { user });
       return send(res, 200, { ok: true }, { 'set-cookie': cookie(ADDING, '', 0) });

@@ -78,6 +78,9 @@ main > #doing { margin: 12px 40px 0; }
 #welcome h1 { font-size: clamp(64px, 8.9vw, 128px); max-width: 9.5ch; }
 #welcome-text { font-size: 22px; max-width: 24em; margin: 30px 0 26px; }
 #welcome-more { max-width: 29em; }
+#people-list { list-style: none; padding: 0; margin: 0 0 26px; max-width: 34em; display: grid; gap: 12px; position: relative; z-index: 1; }
+#people-list li { border: 2.5px solid var(--ink); border-radius: 14px; padding: 14px 18px; background: var(--paper); overflow-wrap: anywhere; }
+#people-list .name { font-weight: 700; }
 #connect-note, #sign-in .hint { max-width: 29em; margin-top: 16px; }
 #crew { position: absolute; right: 40px; bottom: 0; display: flex; align-items: flex-end; width: min(660px, 46vw); }
 #crew svg:nth-child(2) { width: 120%; }
@@ -180,9 +183,10 @@ form .row, #key-form button { margin-top: 24px; }
 #sheet-room > #notice { flex: none; max-height: 45%; overflow-y: auto; margin: 0 20px 12px; padding: 12px 18px; border: 2.5px solid var(--ink); border-radius: 14px; background: var(--coral); }
 #sheet-room > #notice.good { background: var(--mint); }
 #sheet-room > #doing { flex: none; margin: 0; padding: 12px 26px 16px; border-top: 2.5px solid var(--ink); }
-#bot-parts, #tool-parts, #tool-new, #account-claude { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 6px 26px 34px; }
+#bot-parts, #tool-parts, #tool-new, #account-claude, #account-chats { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 6px 26px 34px; }
 #sheet-note { flex: none; margin: 0; padding: 0 26px 12px; font-weight: 700; }
 #sheet:has(#terminal-box:not([hidden])) { width: min(860px, calc(100% - 28px)); }
+#account-chats > p { margin-bottom: 18px; }
 #account-claude .do { max-width: none; padding: 0; }
 #account-claude .row > * { flex: 1 1 auto; }
 #tool-parts .at { font-size: 16px; overflow-wrap: anywhere; }
@@ -296,7 +300,7 @@ form .row, #key-form button { margin-top: 24px; }
   #settings-body { padding: 0 22px 44px; }
   #sheet { inset: calc(44px + env(safe-area-inset-top)) env(safe-area-inset-right) 0 env(safe-area-inset-left); width: auto; border-width: 2.5px 0 0; border-radius: 28px 28px 0 0; animation-name: up; }
   #sheet-top { padding-left: 20px; }
-  #bot-parts, #tool-parts, #tool-new, #account-claude { padding-inline: 20px; padding-bottom: calc(34px + env(safe-area-inset-bottom)); }
+  #bot-parts, #tool-parts, #tool-new, #account-claude, #account-chats { padding-inline: 20px; padding-bottom: calc(34px + env(safe-area-inset-bottom)); }
   .panel { padding: 18px 18px 20px; }
   #memory-text { font-size: 18px; }
 }

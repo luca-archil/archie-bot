@@ -39,7 +39,7 @@ export const wording = {
   enable: (bot) => ['/api/connections/enable', { name: 'notebook', bot }],
   // The tool relay, steps 2 and 3 (notes/plan/tool-relay-design.md; button names from apps/gateway/src/presses/tool.js and the card).
   relay: { at: '/relay/v1', allow: 'Allow once', decline: 'Decline', env: { ARCHIE_RELAY: 'on' } },
-  deleteAccount: ['/api/account/delete', (chats) => ({ confirm: 'delete my account', chats })],
+  deleteAccount: ['/api/account/delete', (chats) => ({ confirm: 'delete my account', chats: chats.map(({ surface, workspaceId, id }) => ({ surface, workspaceId, id })) })],
   deleting: /Your account is being deleted/,
   gone: /Your archie account is gone\./,
   slow: /longer/i, // to the person, once, after 10 tries
