@@ -671,6 +671,42 @@ test('typed keys go when the server says it is someone else, without word from a
   for (const id of ['key', 'tool-name', 'tool-url', 'tool-key']) assert.equal(page.$(id).value, '', id);
 });
 
+test('nothing of an earlier person’s tool stays in the window, the search or the history', async () => {
+  const tools = [{ name: 'sams-wiki', url: 'https://wiki.example/mcp', auth: 'key', state: 'ready', bots: [] }];
+  const { page, answers } = await openTools({ tools });
+  const line = () => within(page.$('tool-list')).find((el) => el.onclick).onclick();
+  line();
+  within(page.$('tool-parts')).find((el) => el.textContent === 'Use a new key').onclick();
+  assert.deepEqual([page.$('sheet').open, page.$('sheet-title').textContent], [true, 'Connect sams-wiki']);
+  page.$('tool-find').value = 'sams';
+  const next = stateOf('Kim');
+  next.body.chats[0].id = 'U2';
+  answers.state = () => next;
+  answers.tools = () => ({ body: { open: true, tools: [] } });
+  page.clock();
+  await settle();
+  const clean = () => assert.deepEqual([page.$('sheet').open, page.$('sheet-title').textContent.includes('sams'), page.$('tool-find').value, page.$('tools').hidden], [false, false, '', false]);
+  clean();
+  page.walk(-1);
+  await settle();
+  clean();
+});
+
+test('a tool found by what it is about: its window closes onto a row that can be seen', async () => {
+  const answers = { state: () => stateOf('Sam'), tools: () => ({ body: { open: true, tools: [], presets: PICKS } }) };
+  const page = await open(answers);
+  page.$('to-tools').onclick();
+  await settle();
+  page.$('tool-find').value = 'issues';
+  page.$('tool-find').oninput();
+  within(page.$('tool-more').children.find((li) => li.dataset.key === 'new:linear')).find((el) => el.onclick).onclick();
+  answers.tools = () => ({ body: { open: true, tools: [{ name: 'linear', url: PICKS[0].url, auth: 'key', state: 'ready', bots: [] }], presets: PICKS } });
+  answers.change = () => ({});
+  page.$('tool-form').onsubmit({ preventDefault() {} });
+  await settle();
+  assert.deepEqual([page.$('sheet-title').textContent, page.$('tool-find').value, page.$('tool-list').children[0].hidden], ['Linear', '', false]);
+});
+
 test('tools leave the page when another tab changes the session', async () => {
   const browser = new Set();
   const answers = { state: () => stateOf('Sam'), tools: () => ({ body: { open: true, tools: [{ name: 'docs', url: 'https://docs.example/mcp', auth: 'none', state: 'ready', bots: [] }] } }) };
@@ -2390,10 +2426,11 @@ test('a tool that was just connected shows who may use it, in place of the form'
 
 test('back from a sign-in on a tool’s page: its window, or the form when it was not connected', async () => {
   const tool = { name: 'linear', url: PICKS[0].url, auth: 'sign_in', state: 'ready', bots: [] };
-  for (const [tools, more, title] of [[[tool], {}, 'Linear'], [[], { search: '?problem=tool_denied' }, 'Connect Linear'], [[{ ...tool, state: 'sign_in_again' }], { search: '?problem=tool_denied' }, 'Linear']]) {
-    const page = await open({ hash: '#tools', ...more, kept: { 'at-tool': 'linear' }, state: () => stateOf('Sam'), tools: () => ({ body: { open: true, tools: structuredClone(tools), presets: PICKS } }) });
+  for (const [tools, more, title, at = 'linear'] of [[[tool], {}, 'Linear'], [[], { search: '?problem=tool_denied' }, 'Connect Linear', 'linear known'], [[], { search: '?problem=tool_denied' }, 'Connect your own'], [[{ ...tool, state: 'sign_in_again' }], { search: '?problem=tool_denied' }, 'Linear']]) {
+    const page = await open({ hash: '#tools', ...more, kept: { 'at-tool': at }, state: () => stateOf('Sam'), tools: () => ({ body: { open: true, tools: structuredClone(tools), presets: PICKS } }) });
     await settle();
     assert.deepEqual([page.$('sheet').open, page.$('sheet-title').textContent], [true, title]);
+    if (title.startsWith('Connect')) assert.equal(page.$('tool-url').value, at === 'linear' ? '' : PICKS[0].url, 'one of their own by that name was at another address');
     assert.notEqual(page.$('notice').textContent, '');
     page.$('sheet-close').onclick();
     assert.deepEqual([page.$('sheet').open, page.$('tools').hidden], [false, false]);

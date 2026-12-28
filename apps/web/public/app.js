@@ -364,9 +364,17 @@ function dropTyped() {
   unasked ||= !!offer; // if it is still the same person, the question is asked again
   dropped = unasked;
   for (const id of ['adding-yes', 'adding-no']) $(id).disabled = true; // until it is
-  made = finishing = failure = offer = tools = goal = null;
+  made = finishing = failure = offer = tools = goal = connecting = null;
   if (want === 'ready') want = null;
-  for (const id of ['key', 'bot-name', 'bot-job', 'tool-name', 'tool-url', 'tool-key']) $(id).value = '';
+  for (const id of ['key', 'bot-name', 'bot-job', 'tool-name', 'tool-url', 'tool-key', 'tool-find']) $(id).value = '';
+  $('tool-key-where').textContent = '';
+  show('tool-key-where', false);
+  if (opened && opened !== 'claude') { // the window over Tools can name an earlier person's tool
+    opened = pressed = placed = null; // the page takes its place in the history
+    closing = false;
+    $('sheet-title').textContent = $('sheet-note').textContent = '';
+    $('sheet').close();
+  }
   $('bot-templates').replaceChildren(); // the form starts afresh when it is next shown
   newPicture = newVoice = null;
   $('bot-voice').replaceChildren();
@@ -534,10 +542,10 @@ function shut() {
   place('settings');
   choosePart(true);
 }
-/** The keyboard goes back to the row whose window was open, or to the heading if that is gone. */
+/** The keyboard goes back to the row whose window was open, or to the heading if that is gone or out of sight. */
 function toRow() {
   const row = pressed === 'claude' ? $('to-claude') : pressed === 'new' ? $('tool-own')
-    : ['tool-list', 'everyday-list', 'tool-more'].flatMap((id) => [...$(id).children]).find((li) => li.dataset.key === pressed)?.querySelector('button');
+    : [['connected', 'tool-list'], ['everyday', 'everyday-list'], ['available', 'tool-more']].flatMap(([box, id]) => ($(box).hidden ? [] : [...$(id).children])).find((li) => li.dataset.key === pressed && !li.hidden)?.querySelector('button');
   (row ?? $(shown).querySelector('h1')).focus({ preventScroll: !row });
 }
 /** Opens the window over Tools or Settings. from: the row that was pressed, unless that was in another window. */
@@ -684,6 +692,7 @@ window.addEventListener('popstate', ({ state: kept }) => {
     failure = finishing = null;
     if (kept.at.part) pressed = kept.opener ?? null;
     if (['tools', 'account'].includes(want)) opened = kept.at.part ?? null;
+    if (opened?.startsWith('tool:') && !tools?.list?.some((t) => opened === `tool:${t.name}`)) opened = null; // gone since, or an earlier person's
     if (want === 'delete') $('delete-words').value = '';
     if (want === 'settings') {
       const before = setting;
@@ -2260,7 +2269,7 @@ function askKey({ name, url }) {
 const connectedText = (name, key) => (tools?.list?.some((t) => t.name === name && (t.off || t.state === 'off'))
   ? `${name} is connected, but your bots can’t use it here yet.`
   : `${name} is connected. Choose which bots may use it.${key ? ' We haven’t tried your key.' : ''}`);
-const AT_TOOL = 'at-tool'; // which tool this tab went to sign in at
+const AT_TOOL = 'at-tool'; // which tool this tab went to sign in at: its name, with ' known' after it if that was a well-known one at its own address
 const FOR_CHAT = 'for-chat'; // what a link from the chat asked for, while this tab is away to sign in: { tool, was, bot, surface }, and the state of a sign-in to archie
 let goal = null; // the same, while it is being done here. tool, was, url: that very one, or whichever is connected next. bot: an id, so it is one person's
 const botFor = (asked) => state?.bots.find((b) => b.id === asked?.bot);
@@ -2269,6 +2278,7 @@ async function connected(name, key, asked) {
   await loadTools();
   const t = tools?.list?.find((x) => x.name === name);
   const b = botFor(asked);
+  $('tool-find').value = ''; // its row has moved to Connected, where those words may not find it
   if (t && want === 'tools') { // on with who may use it. Its window takes the place of the form
     if (opened) placed = null;
     pressed = opened = `tool:${name}`;
@@ -2300,15 +2310,15 @@ async function goOn(asked) {
 }
 async function connectTool(tool) {
   let key = false; // what is missing is a key
+  const then = changes;
   await act(async () => {
-    const then = changes;
     const asked = goal && (!goal.tool || (goal.tool === tool.name && goal.url === tool.url)) ? goal : null;
     const r = await askTools('/api/connections', asked ? { ...tool, bot: asked.bot, ...(asked.tool && { was: asked.was }) } : tool).catch((err) => { key = /_(needs_key|bad_key|no_issuer|no_sign_in|not_accepted)$/.test(err.code); throw err; });
     if (then !== changes) return; // someone else is signed in here by now
     if (r.signIn) {
       const to = URL.canParse(r.signIn) ? new URL(r.signIn) : null;
       if (to?.protocol !== 'https:') throw Object.assign(new Error(), { code: 'failed' });
-      sessionStorage.setItem(AT_TOOL, tool.name);
+      sessionStorage.setItem(AT_TOOL, `${tool.name}${tools?.presets?.some((p) => p.name === tool.name && p.url === tool.url) ? ' known' : ''}`);
       if (asked) sessionStorage.setItem(FOR_CHAT, JSON.stringify(asked));
       notice(`Taking you to ${to.hostname} to sign in…`, true);
       location.assign(to.href);
@@ -2321,7 +2331,7 @@ async function connectTool(tool) {
     await connected(tool.name, tool.key, asked);
     $('notice').scrollIntoView({ block: 'nearest' });
   }, 'Connecting…');
-  if (key && shown === 'tools' && tools?.open) {
+  if (key && then === changes && shown === 'tools' && tools?.open) {
     if (opened !== 'new') askKey(tool); // it came from the list, or from the chat
     show('notice', true);
     $('tool-key').focus();
@@ -2596,7 +2606,7 @@ const change = /^#people(?:=([\da-f-]{36}))?$/.exec(location.hash); // the owner
 const came = new URLSearchParams(location.search).get('problem');
 const account = location.hash === '#account'; // from /archie delete-account
 const toolsFirst = location.hash === '#tools'; // back from a tool's sign-in
-const atTool = sessionStorage.getItem(AT_TOOL);
+const [atTool, wellKnown] = sessionStorage.getItem(AT_TOOL)?.split(' ') ?? [];
 sessionStorage.removeItem(AT_TOOL);
 const kept = JSON.parse(sessionStorage.getItem(FOR_CHAT) ?? 'null');
 sessionStorage.removeItem(FOR_CHAT);
@@ -2648,7 +2658,7 @@ if (token && bot && !await here()) {
       if (kept) goal = kept;
       const { open, list = [], presets = [] } = await loadTools();
       if (list.some((t) => t.name === atTool)) openWindow(`tool:${atTool}`);
-      else if (open) { pickPreset(presets.find((p) => p.name === atTool)); openWindow('new'); }
+      else if (open) { pickPreset(wellKnown && presets.find((p) => p.name === atTool)); openWindow('new'); } // one of their own can have a well-known one's name: its address is typed again
     }
     if (state) problem(atTool ? toolCode(came) : came); else stopped(came);
   } else if (atTool && toolsFirst && state) {
