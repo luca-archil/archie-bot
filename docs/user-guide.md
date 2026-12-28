@@ -144,7 +144,7 @@ You get a card with the exact words, and nothing is saved before you press **All
 only tells you to ask in a direct message. People see the new name; to pick the bot by name in archie's own chat, still write the one you made it with.
 
 archie says it is changing the bot and messages you when it is done. The bot reads the change from its next run. You can
-also change these on the web page: press the bot. On a phone you first see the list of settings: tap one to open it, and **All settings**, or your browser's Back button, to go back. **Look and personality** has ready-made personalities,
+also change these on the web page: press the bot. You see everything there is to set, in a list. Press a row to open it, and the cross, Escape or your browser's Back button to go back. **Look and personality** has ready-made personalities,
 greetings and jobs to pick from, or you write your own. Every bot comes with one of archie's own
 drawings as its picture. Under **Change its picture** you pick another, on a background you choose, or a file of yours. archie never replaces one you chose.
 
@@ -209,7 +209,7 @@ schedule runs next, and **Cancel this** next to one to delete it. Work the bot h
 ### Let it check in with you
 
 A bot can also message you first when it thinks it has something for you: a thing you were waiting for, a question that was left open, a date that is close. This is
-off until you turn it on: on the web page, press the bot, open **Activity** and press **Let it check in with me**.
+off until you turn it on: on the web page, press the bot, open **Message you first** and press **Let it check in with me**.
 
 - You choose how often, at most: once, twice or three times a day, and the quiet hours, 21:00 to 09:00 at first. It only writes in your direct messages.
 - Most of the time it keeps quiet. It doesn't write while you are talking to it. If you don't answer, it waits a day, then three days, then a week.
@@ -236,7 +236,7 @@ bot that is already starting or working can still use it, and a bot's own notes 
 contain it.
 
 **A bot's own notes.** Each bot also writes down things for itself, and is asked to say so in its answer when it does. Notes are for facts: how it should behave belongs in its instructions, which only change with your Allow (section 3). On the web page, press the bot,
-open **Memory** and press **See what it remembers** to read them, and **Forget** next to one to delete it, or **Forget everything**. This wakes the bot's
+open **What it remembers** and press **See what it remembers** to read them, and **Forget** next to one to delete it, or **Forget everything**. This wakes the bot's
 machine if it is asleep. The bot's earlier conversations and work files can still contain what you deleted, and it can
 write it down again.
 
@@ -248,7 +248,7 @@ write it down again.
   Whoever talks to the bot in that channel, also somebody who joined later, can hear about it. It doesn't go to other channels.
 
 archie keeps the last 50 exchanges of each for at most 30 days, and gives the bot the latest of them. Each bot has its own.
-On the web page, **Settings**, **Memory**, **See your latest conversations** shows yours, and lets you forget one exchange, a whole
+On the web page, **Settings**, **What it remembers**, **See your latest conversations** shows yours, and lets you forget one exchange, a whole
 channel or all your direct messages. Of what other people said in a channel you see only how many messages there are, though an answer the bot gave you there
 can quote them; forgetting the channel deletes those too. **Forget everything** under its own notes deletes all of these as well. An answer the bot is working on right then can still contain them,
 and the messages in Slack and Discord stay where they are.
@@ -494,7 +494,7 @@ you delete it there.
 
 ## 10. Letting a bot read other channels (off)
 
-In a bot's **Settings**, under **Other channels**, **Let it read other channels** lets it look beyond the conversation it is asked in: "what did #launch decide
+In a bot's **Settings**, under **Read other channels**, **Let it read other channels** lets it look beyond the conversation it is asked in: "what did #launch decide
 this week?" It can list the channels that whoever asks and the app are both in, and read the latest 50 messages of the ones it needs (in Slack
 without the replies in threads). It works with the shared archie and with a bot's own app, in Slack and in Discord, each for its own channels.
 

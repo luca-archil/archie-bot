@@ -182,7 +182,8 @@ let part = 'look'; // and the part of them that is on the screen
 let placed = null; // the place the browser's history has for what is on the screen, as text. null: none yet
 let nth = history.state?.n ?? 0; // which of the page's entries in the browser's history that is, also after a reload
 let formFor; // the id of the unfinished bot that the form for a bot was last opened for. null: a new one
-let backTo = null; // the part whose “All settings” was pressed, while the browser goes back to the list
+let pressed = null; // the row whose window is open, or was last: the keyboard goes back to it
+let closing = false; // while the browser goes back to the bot's page
 let choosePart = () => {}; // shows the part that is open in a bot's settings, and what that takes the focus to
 let offer = null; // another chat account that just signed in here: { id, surface, name }
 let dropped = false; // the question was for whoever was signed in before another tab changed that
@@ -231,7 +232,7 @@ async function act(fn, doing = '') {
   if (shown !== was || !lost()) return;
   from.focus({ preventScroll: !!code });
   if (lost() && inMemory && !$('memory').hidden) $('memory-title').focus({ preventScroll: !!code });
-  if (lost()) $(shown).querySelector('h1').focus({ preventScroll: true });
+  if (lost()) ($('sheet').open ? $('sheet-title') : $(shown).querySelector('h1')).focus({ preventScroll: true });
 }
 
 /** Someone else may sign in to this browser without this tab hearing of it, so a tab in sight keeps asking. Facts stay at
@@ -408,7 +409,8 @@ function forget() {
   terminalOpen = null;
   unasked ||= !!offer; // should the session turn out to live on, it is asked again
   hideComing();
-  state = wakes = tools = goal = want = offer = failure = made = finishing = placed = null;
+  state = wakes = tools = goal = want = offer = failure = made = finishing = placed = pressed = null;
+  closing = false;
   working = offline = looking = unsure = false;
   held = newPicture = newVoice = null;
   openFolds.clear();
@@ -493,17 +495,43 @@ async function changePeople(found = null) {
 function go(id, colour, inside = false) {
   for (const s of document.querySelectorAll('main > section')) s.hidden = s.id !== id;
   document.body.className = inside ? `${colour} inside framed` : colour;
-  const room = id === 'connections' ? null : $(id).querySelector('.do'); // its parts have one each, and only one part shows
-  if (room) {
-    if ($('notice').parentElement !== room) room.prepend($('notice'));
-    if ($('doing').parentElement !== room) room.append($('doing'));
-  } else if ($('notice').nextElementSibling !== $(id)) $(id).before($('notice'), $('doing'));
+  seat(id);
   if (shown === id) return;
   const first = shown === null;
   shown = id;
   if (first) return;
   window.scrollTo(0, 0);
-  $(id).querySelector('h1').focus({ preventScroll: true });
+  if (!$('sheet').open) $(id).querySelector('h1').focus({ preventScroll: true });
+}
+
+/**
+ * Opens or closes the small window over a bot's settings, and puts what the page says where it can be seen: with the
+ * window open everything behind it is out of reach, a problem and its button too.
+ */
+function seat(id) {
+  const sheet = $('sheet');
+  const on = id === 'settings' && !!$('settings-body').dataset.open;
+  if (!on && sheet.open) sheet.close();
+  const room = on ? $('sheet-room') : id === 'connections' ? null : $(id).querySelector('.do'); // its parts have one each, and only one part shows
+  if (room) {
+    if ($('notice').parentElement !== room) room.prepend($('notice'));
+    if ($('doing').parentElement !== room) room.append($('doing'));
+  } else if ($('doing').nextElementSibling !== $(id)) $(id).before($('notice'), $('doing'));
+  if (!on || sheet.open) return;
+  sheet.showModal();
+  $('bot-parts').scrollTop = 0;
+  $('sheet-title').focus({ preventScroll: true });
+}
+/** Closes that window: back to the bot's page, which is an earlier entry of the browser's history unless the window was opened from elsewhere. */
+function shut() {
+  if (working || closing) return; // it is on its way already: a second press would lead further back
+  const { listed } = history.state ?? {};
+  if (listed) { closing = true; return history.go(-listed); }
+  part = pressed ?? part;
+  delete $('settings-body').dataset.open;
+  placed = null; // the page takes the window's place
+  place('settings');
+  choosePart(true);
 }
 
 /** The one screen that fits how far this person is. */
@@ -550,7 +578,7 @@ function render() {
   if (now !== 'chat') chat.hide();
   renderMemory(state.memory);
   for (const b of document.querySelectorAll('main button')) b.disabled = working || state.machine === 'starting' || !!b.dataset.waits;
-  for (const b of document.querySelectorAll('#nav button, #memory button, #known button, #settings-back, #part-back, #part-list button, #connection-list button, #chat button')) b.disabled = working || !!b.dataset.waits; // these don't need the machine
+  for (const b of document.querySelectorAll('#nav button, #memory button, #known button, #settings-back, #sheet-close, #part-list button, #connection-list button, #chat button')) b.disabled = working || !!b.dataset.waits; // these don't need the machine
   if (state.waiting) for (const b of document.querySelectorAll('#tool-list [data-off]')) b.disabled = working; // that can take long, and a tool can be taken away meanwhile
   for (const i of document.querySelectorAll('#tool-list input')) i.disabled = working || (state.machine === 'starting' && !(state.waiting && i.checked)) || (!tools?.open && !i.checked);
   $('login-cancel').disabled = false;
@@ -563,7 +591,7 @@ function render() {
 function renderRail(inside, now) {
   const { bots, machine, maxBots } = state;
   show('rail-open', inside);
-  if (!inside) railOpen(false);
+  if (!inside) { railOpen(false); $('rail').classList.toggle('slides', false); }
   show('to-make', bots.length < maxBots && machine === 'ready');
   const drawn = JSON.stringify(bots.map((b) => [b.id, b.name, b.displayName, b.avatarId, b.ready]));
   if ($('rail-bots').dataset.drawn !== drawn) { // keeps the place of someone who is tabbing
@@ -589,6 +617,7 @@ function renderRail(inside, now) {
 function railOpen(on) {
   if ($('rail-over').hidden === !on) return;
   show('rail-over', on);
+  $('rail').classList.toggle('slides', true); // from now on: as the page appears nothing slides shut
   $('rail').classList.toggle('open', on);
   for (const id of ['pages', 'foot', 'rail-open']) $(id).inert = on; // all that is behind it
   $('rail-open').setAttribute('aria-expanded', String(on));
@@ -614,8 +643,10 @@ function place(now) {
   const open = $('settings-body').dataset.open ? part : null;
   const at = { want: now === 'home' ? null : now === 'connections' && terminalOpen ? 'claude' : want, ...(now === 'settings' && { bot: state.bots.find((b) => b.name === setting).id, part: open }), ...(now === 'chat' && { bot: state.bots.find((b) => b.name === setting).id }), ...(now === 'step-bot' && finishing && { bot: state.bots.find((b) => b.name === finishing)?.id }) };
   const text = JSON.stringify(at);
-  if (!placed) history.replaceState({ at, n: nth, listed: !!at.part && !!history.state?.listed }, '');
-  else if (text !== placed) history.pushState({ at, n: ++nth, listed: !!at.part && placed === JSON.stringify({ ...at, part: null }) }, ''); // listed: opened from the list, which is the entry before
+  const before = placed && JSON.parse(placed);
+  const listed = history.state?.listed ?? 0; // how many entries back the bot's page is, for a part that was opened from there
+  if (!placed) history.replaceState({ at, n: nth, listed: at.part ? listed : 0 }, '');
+  else if (text !== placed) history.pushState({ at, n: ++nth, listed: at.part && before.want === at.want && before.bot === at.bot && (!before.part || listed) ? listed + 1 : 0 }, '');
   placed = text;
 }
 /** Back or Forward. While something is being done, or a sign-in is open, the browser goes back to the entry of what is on the screen. */
@@ -633,8 +664,9 @@ window.addEventListener('popstate', ({ state: kept }) => {
     failure = finishing = null;
     if (want === 'delete') $('delete-words').value = '';
     if (want === 'settings') {
+      const before = setting;
       setting = state.bots.find((b) => b.id === kept.at.bot)?.name ?? null;
-      part = kept.at.part ?? backTo ?? 'look';
+      part = kept.at.part ?? ((setting === before && pressed) || 'look');
       if (kept.at.part) $('settings-body').dataset.open = 'yes'; else delete $('settings-body').dataset.open;
     }
     if (want === 'chat') setting = state.bots.find((b) => b.id === kept.at.bot)?.name ?? null;
@@ -646,7 +678,7 @@ window.addEventListener('popstate', ({ state: kept }) => {
     }
     notice();
   }
-  backTo = null;
+  closing = false;
   const was = shown;
   render();
   if (was === 'settings' && shown === 'settings') choosePart(true);
@@ -1242,7 +1274,7 @@ function mayBox(card, b, goTo) {
   if (discordApp) you('Answer you in Discord servers', true, mention, toConnection('apps'), down(discordApp));
   if (slackApp) appRow(you, 'slack', slackApp, 'Answer you in Slack channels', channels, channels ? mention : 'Its own app doesn’t answer in channels.');
   you('Read other channels', b.readChannels, !b.readChannels ? 'It can’t look into other channels.' : `When asked, and only channels that whoever asks can see themselves${talk ? '. This counts for others too' : ''}.`, () => goTo('channels'));
-  you('Message you first', b.checkIns?.on, checkInsBrief({ ...b.checkIns, on: b.checkIns?.on }), () => goTo('activity'));
+  you('Message you first', b.checkIns?.on, checkInsBrief({ ...b.checkIns, on: b.checkIns?.on }), () => goTo('first'));
   const row = you('Use tools you connected', false, '', toConnection('tools'));
   tellTools = () => {
     const its = tools?.list?.filter((t) => t.bots.includes(b.name)) ?? [];
@@ -1749,6 +1781,7 @@ const openSettings = (b, at = null) => {
   want = 'settings';
   setting = b.name;
   part = at ?? 'look';
+  pressed = at ?? null;
   failure = finishing = null;
   if (at) $('settings-body').dataset.open = 'yes'; else delete $('settings-body').dataset.open;
   notice();
@@ -1955,7 +1988,7 @@ function renderConnections() {
   return 'paper';
 }
 
-/** The settings of one bot: its parts in a list under headings, and the one that is chosen next to it. On a phone it is the list or the part. */
+/** The page about one bot: a row for each part of its settings, under headings. A row opens its part in a small window over the page. */
 function renderSettings() {
   const { bots } = state;
   const i = bots.findIndex((b) => b.name === setting);
@@ -1967,78 +2000,68 @@ function renderSettings() {
   draw('settings-figure', face(b, i));
   const now = JSON.stringify([b, state.machine]);
   tellTools();
-  if ($('bot-parts').dataset.drawn === now) { choosePart(); return 'paper'; } // keeps what somebody is typing or reading
+  if ($('bot-parts').dataset.drawn === now) { choosePart(); return colour; } // keeps what somebody is typing or reading
   $('bot-parts').dataset.drawn = now;
   hideNotes();
   const tools = GUEST_TOOLS.findLast((t) => b.guestTools?.includes(t.name))?.name;
+  const own = { perDay: 1, from: 21, to: 9, ...b.checkIns };
   const groups = [
     ['The bot itself', [
       ['look', 'Look and personality', 'Name, picture and how it talks', (to) => editBot(to, b)],
-      ['memory', 'Memory', 'Its notes and latest conversations', (to) => {
+      ['memory', 'What it remembers', 'Its notes and latest conversations', (to) => {
         const notes = panel(to, 'Its own notes', undefined, 'What this bot wrote down for itself. Looking at them wakes its machine.');
         botMemoryBox(notes, b, talkBox(panel(to, 'Your latest conversations', undefined, 'What it remembers of what you said to each other: up to 50 exchanges in your direct messages and in each channel, for at most 30 days.'), b));
       }],
-      ['activity', 'Activity', 'What it does, and who uses it', (to) => { useBox(panel(to, 'How much it’s used', undefined, 'How often it answered you and others lately. Only numbers, never what anybody wrote.'), b); ownWorkBox(panel(to, 'What it does on its own', undefined, 'Its schedules, tasks and watches, each with a way to cancel it.'), b); checkInsBox(to, b); quietBox(panel(to, 'When it’s quiet', undefined, 'What holds it back right now, and what it did in the last day.'), b); }],
+      ['activity', 'Activity', 'What it does, and who uses it', (to) => { useBox(panel(to, 'How much it’s used', undefined, 'How often it answered you and others lately. Only numbers, never what anybody wrote.'), b); ownWorkBox(panel(to, 'What it does on its own', undefined, 'Its schedules, tasks and watches, each with a way to cancel it.'), b); quietBox(panel(to, 'When it’s quiet', undefined, 'What holds it back right now, and what it did in the last day.'), b); }],
+    ]],
+    ['What it may do', [
+      ['may', 'Everything in one list', [othersCanTalk(b) ? 'Others can talk to it' : 'Others can’t talk to it', joinsIn(b) && 'it joins in'].filter(Boolean).join(', '), (to) => mayBox(to, b, (key) => drawn.find((p) => p.key === key).open())],
+      ['first', 'Message you first', own.on ? `At most ${['', 'once', 'twice', 'three times'][own.perDay]} a day, never between ${clock(own.from)} and ${clock(own.to)}` : 'Only for schedules, tasks and watches you set', (to) => checkInsBox(to, b), !!own.on],
+      ...othersCanTalk(b) ? [['tools', 'What others can use', [{ web_search: 'Web search', linear: 'Linear, when you allow it' }[tools], b.guestReminders && 'Reminders'].filter(Boolean).join(', ') || 'Nothing yet', (to) => { guestToolsBox(to, b); remindersBox(to, b); }]] : [],
+      ['channels', 'Read other channels', b.readChannels ? 'When asked' : 'It can’t look into them', (to) => readChannelsBox(to, b), !!b.readChannels],
     ]],
     ['Where it talks', [
       ['discord', 'Discord', appStatus(b.discordApp), (to) => discordRules(to, b)],
       ['slack', 'Slack', appStatus(b.slackApp, !!b.slackApp?.permissions?.channels), (to) => slackRules(to, b)],
-    ]],
-    ['What it may do', [
-      ['may', 'Everything in one list', [othersCanTalk(b) ? 'Others can talk to it' : 'Others can’t talk to it', joinsIn(b) && 'it joins in'].filter(Boolean).join(', '), (to) => mayBox(to, b, (key) => {
-        const { button } = drawn.find((p) => p.key === key);
-        button.onclick();
-        if (button.offsetParent !== null) button.focus();
-      })],
-      ...othersCanTalk(b) ? [['tools', 'What others can use', [{ web_search: 'Web search', linear: 'Linear, when you allow it' }[tools], b.guestReminders && 'Reminders'].filter(Boolean).join(', ') || 'Nothing yet', (to) => { guestToolsBox(to, b); remindersBox(to, b); }]] : [],
-      ['channels', 'Other channels', b.readChannels ? 'Reads them when asked' : 'Off', (to) => readChannelsBox(to, b)],
     ]],
   ];
   if (!groups.some(([, parts]) => parts.some(([key]) => key === part))) { part = 'look'; delete $('settings-body').dataset.open; }
   const add = (to, tag, className, textContent) => to.appendChild(Object.assign(document.createElement(tag), { className, textContent }));
   $('bot-parts').replaceChildren();
   $('part-list').replaceChildren();
-  const drawn = groups.flatMap(([heading, parts], n) => {
-    const group = add($('part-list'), 'div', 'group', '');
-    group.role = 'group';
-    add(group, 'h2', '', heading).id = `part-group-${n}`;
-    group.setAttribute('aria-labelledby', `part-group-${n}`);
-    return parts.map((p) => [group, ...p]);
-  }).map(([group, key, title, status, fill]) => {
-    const button = add(group, 'button', '', '');
-    add(button, 'span', 'name', title);
-    add(button, 'span', 'status', status);
-    button.onclick = () => {
-      part = key;
-      $('settings-body').dataset.open = 'yes';
-      choosePart(true);
-      place('settings');
-    };
-    const page = add($('bot-parts'), 'section', 'part', '');
-    const name = add(page, 'h2', '', title);
-    name.tabIndex = -1;
-    const inside = add(page, 'div', 'panels', '');
-    fill(inside);
-    return { key, button, page, name };
+  const drawn = groups.flatMap(([heading, parts]) => {
+    add($('part-list'), 'h2', '', heading);
+    const rows = add($('part-list'), 'ul', 'lines', '');
+    return parts.map(([key, title, status, fill, on]) => {
+      const open = () => {
+        if (!$('settings-body').dataset.open) pressed = key; // not from inside another window
+        part = key;
+        $('settings-body').dataset.open = 'yes';
+        choosePart(true);
+        place('settings');
+      };
+      const row = line(title, status, open);
+      const button = row.children[0];
+      button.ariaHasPopup = 'dialog';
+      if (on !== undefined) add(button, 'span', 'value', on ? 'On' : 'Off');
+      rows.append(row);
+      const page = add($('bot-parts'), 'section', 'panels', '');
+      fill(page);
+      return { key, title, button, page, open };
+    });
   });
-  $('part-back').onclick = () => {
-    if (history.state?.listed) { backTo = part; return history.back(); }
-    delete $('settings-body').dataset.open;
-    choosePart(true);
-    place('settings');
-  };
   choosePart = (moved = false) => {
-    for (const { key, button, page, name } of drawn) {
-      const on = key === part;
-      page.hidden = !on;
-      if (on) button.setAttribute('aria-current', 'true'); else button.removeAttribute('aria-current');
-      if (!on || !moved) continue;
-      if (!$('settings-body').dataset.open) button.focus();
-      else if (button.offsetParent === null) { window.scrollTo(0, 0); name.focus(); } // on a phone the part takes the place of the list
-    }
+    for (const { key, page } of drawn) page.hidden = key !== part;
+    const now = drawn.find(({ key }) => key === part);
+    $('sheet-title').textContent = now.title;
+    if (!moved) return;
+    seat('settings');
+    if (!$('settings-body').dataset.open) return now.button.focus();
+    $('bot-parts').scrollTop = 0;
+    $('sheet-title').focus({ preventScroll: true });
   };
   choosePart();
-  return 'paper';
+  return colour;
 }
 
 /** Facts come from bots, so they are only ever set as text. Without `memory` none are left on the page, hidden or not. */
@@ -2400,6 +2423,21 @@ const provision = () => act(() => {
 const dropKey = () => act(async () => { await call('/api/claude/key/remove', {}); failure = null; });
 const home = () => { want = null; failure = null; finishing = null; notice(); render(); };
 $('settings-back').onclick = home;
+$('sheet-close').onclick = shut;
+{
+  const sheet = $('sheet');
+  let beside = false; // a press that began inside and ended next to the window, as in selecting text, closes nothing
+  sheet.onpointerdown = ({ target }) => { beside = target === sheet; };
+  sheet.onclick = ({ target }) => { if (beside && target === sheet) shut(); };
+  sheet.oncancel = (e) => { // Escape. A file field that is left without a choice sends one too
+    if (e.target !== sheet) return;
+    e.preventDefault();
+    shut();
+  };
+  sheet.onclose = () => { // a browser may close it all the same
+    if (shown === 'settings' && $('settings-body').dataset.open && !sheet.open) shut();
+  };
+}
 const toConnection = (which) => () => { want = which; failure = null; finishing = null; notice(); render(); };
 const toClaude = () => { want = 'claude'; failure = null; notice(); render(); };
 $('machine-start').onclick = provision;
