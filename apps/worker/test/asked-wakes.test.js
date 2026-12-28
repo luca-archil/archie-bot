@@ -40,7 +40,7 @@ async function world({ zone = LA, home = true, dm = true } = {}) {
   const say = async (text, plan, o) => { reply = plan; const run = await message(text, o); const said = await asked.handle(run, { id: run.claim_id, signal: undefined, check: async () => {} }, undefined, { learn: o?.learn, stays: o?.stays }); await finish(run); return said; };
   // The card as it is sent and closed, and the press as the gateway passes it on.
   const cards = [];
-  const surface = { appId: 'A0', async card(to, text, buttons, { check, channels }) { await check(); cards.push({ to, text, buttons, channels, shown: text }); return { channelId: to.channelId, messageId: `m${cards.length}` }; },
+  const surface = { appId: 'A0', async card(to, text, buttons, { check, channels, look }) { await check(); cards.push({ to, text, buttons, channels, look, shown: text }); return { channelId: to.channelId, messageId: `m${cards.length}` }; },
     async edit(ref, text) { cards[Number(ref.messageId.slice(1)) - 1].shown = text; } };
   /** The card step, until it is through: its last statement has run, or it says that it failed. */
   const tick = (surfaces = { slack: surface }) => new Promise((resolve, reject) => {
@@ -83,6 +83,7 @@ test('"remind me every weekday at 9": a card says exactly what would be set, not
   const line = `Set: every weekday at 09:00: “Remind the user to stretch.” (first on Fri, Jan 15, 2027 at 09:00) (${LA}). It arrives in your direct messages.`;
   assert.deepEqual([w.cards.length, w.cards[0].to.channelId, w.cards[0].buttons.map((b) => b.label)], [1, `D${w.actor}`, ['Allow', 'Decline']]);
   assert.equal(w.cards[0].text, `scout understood that you want this:\n\`\`\`\n${line}\n\`\`\`\nNothing is saved unless you press Allow.`);
+  assert.deepEqual(w.cards[0].look, { title: 'Is this what you want?', box: [{ value: line }], after: ['Nothing is saved unless you press Allow.'] }, 'and in parts, for the page');
   assert.equal((await w.set()).length, 0);
   assert.equal(await w.press(true), `Done, scout has saved it:\n\`\`\`\n${line}\n\`\`\``);
   const [one] = await w.set();

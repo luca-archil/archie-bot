@@ -26,7 +26,7 @@ test('the page says something and never changes it, the other two answer and cha
   for (const other of [worker, gateway]) {
     const id = await add(other);
     await other.query("UPDATE page_messages SET text = 'x', buttons = '[]', changed_at = now() WHERE id = $1 AND user_id = $2", [id, user]);
-    for (const fixed of ['mine = true', 'user_id = user_id', 'bot_id = NULL', 'created_at = now()']) await assert.rejects(other.query(`UPDATE page_messages SET ${fixed}`), denied, fixed);
+    for (const fixed of ['mine = true', 'user_id = user_id', 'bot_id = NULL', 'created_at = now()', "look = '{}'"]) await assert.rejects(other.query(`UPDATE page_messages SET ${fixed}`), denied, fixed);
     await assert.rejects(other.query(press, [said]), denied, 'only the page can say that the owner said or pressed something');
   }
   await assert.rejects(gateway.query('DELETE FROM page_messages'), denied, 'only the page, and the worker with a bot that is deleted');
@@ -37,7 +37,7 @@ test('the page says something and never changes it, the other two answer and cha
   for (const sql of ["UPDATE page_inbox SET action = 'b'", 'UPDATE page_inbox SET taken_at = NULL', 'SELECT action FROM page_inbox', 'SELECT message_id FROM page_inbox']) await assert.rejects(gateway.query(sql), denied, sql);
 
   // The gateway takes in what waits, and that is all it can read: no answer, no card and nothing said before.
-  for (const sql of ['SELECT text FROM page_messages', 'SELECT buttons FROM page_messages', 'SELECT bot_id FROM page_messages', 'SELECT * FROM page_messages', "SELECT id FROM page_messages WHERE text LIKE 'h%'",
+  for (const sql of ['SELECT text FROM page_messages', 'SELECT buttons FROM page_messages', 'SELECT look FROM page_messages', 'SELECT bot_id FROM page_messages', 'SELECT * FROM page_messages', "SELECT id FROM page_messages WHERE text LIKE 'h%'",
     "UPDATE page_messages SET text = 'y' RETURNING text", "INSERT INTO page_messages (user_id, text) SELECT user_id, text FROM page_messages"]) await assert.rejects(gateway.query(sql), denied, sql);
   await db.query('DELETE FROM page_inbox');
   const take = async (who = gateway) => (await who.query('SELECT * FROM page_inbox_take()')).rows;

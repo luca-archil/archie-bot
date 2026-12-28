@@ -44,38 +44,39 @@ const quote = (s) => JSON.stringify(String(s)).replace(/[`<>@&\p{Cc}\p{Cf}\p{Zl}
  * @returns {string|null}
  */
 export function show(args) {
-  try { return showAll(args); } catch (err) { if (err instanceof Cant) return null; throw err; }
+  const all = walked(args);
+  return all && textOf(all);
 }
 /** What kind of container, so that an empty object and an empty list never look alike or look like nothing. */
 const kind = (x) => (Array.isArray(x) ? (x.length ? `list of ${x.length}:` : '[] (an empty list)') : Object.keys(x).length ? 'object:' : '{} (an empty object)');
-function showAll(args) {
-  const lines = [];
-  let ok = true;
-  const walk = (v, indent, depth) => {
-    if (!ok) return;
-    if (depth > 3) { ok = false; return; }
-    if (Array.isArray(v)) {
-      if (v.length > 20) { ok = false; return; }
-      v.forEach((x, i) => { if (x !== null && typeof x === 'object') { lines.push(`${indent}[${i}] ${kind(x)}`); walk(x, `${indent}  `, depth + 1); } else lines.push(`${indent}[${i}] ${scalar(x)}`); });
-    } else if (v && typeof v === 'object') {
-      const keys = Object.keys(v);
-      if (keys.length > 20) { ok = false; return; }
-      for (const k of keys) {
-        if (k.length > 60) { ok = false; return; }
-        // Never approve blind: what looks private is not hidden from the owner, the call is not asked at all.
-        if (HIDDEN.test(k)) { ok = false; return; }
-        if (v[k] !== null && typeof v[k] === 'object') { lines.push(`${indent}${quote(k)}: ${kind(v[k])}`); walk(v[k], `${indent}  `, depth + 1); } else lines.push(`${indent}${quote(k)}: ${scalar(v[k])}`);
-      }
+const textOf = (all) => (all.length ? all.map(({ deep, key, at, value, inside }) => `${'  '.repeat(deep + 1)}${key === undefined ? `[${at}]` : `${quote(key)}:`} ${inside ?? scalar(value)}`).join('\n') : '  (no arguments)');
+const scalar = (x) => (typeof x === 'string' ? quote(x) : String(x));
+/** Every argument in its order, those inside another one under it: { deep, key or at (its place in a list), value or inside (what kind of container) }. Null as for show(). */
+function walked(args) {
+  const all = [];
+  const walk = (v, deep) => {
+    if (v === null || typeof v !== 'object') return;
+    if (deep > 3) throw new Cant();
+    const keys = Object.keys(v);
+    if (keys.length > 20) throw new Cant();
+    for (const k of keys) {
+      const list = Array.isArray(v);
+      // Never approve blind: what looks private is not hidden from the owner, the call is not asked at all.
+      if (!list && (k.length > 60 || HIDDEN.test(k))) throw new Cant();
+      const x = v[k];
+      const place = { deep, ...(list ? { at: Number(k) } : { key: k }) };
+      if (x !== null && typeof x === 'object') { all.push({ ...place, inside: kind(x) }); walk(x, deep + 1); continue; }
+      if (typeof x === 'string' && x.length > MAX_STRING) throw new Cant();
+      all.push({ ...place, value: x });
     }
   };
-  const scalar = (x) => {
-    if (typeof x === 'string') { if (x.length > MAX_STRING) ok = false; return quote(x); }
-    return String(x);
-  };
-  walk(args, '  ', 0);
-  const text = lines.length ? lines.join('\n') : '  (no arguments)';
-  return ok && text.length <= MAX_TEXT ? text : null;
+  try { walk(args, 0); return textOf(all).length <= MAX_TEXT ? all : null; } catch (err) { if (err instanceof Cant) return null; throw err; }
 }
+/**
+ * For a card in parts, where every value has its own place: without the quotes, but only what can't be mistaken for anything else. A number or a yes
+ * or no that is text keeps them, and so does what has an escape in it, begins with a sign or a space, ends with a space or reads like kind().
+ */
+const bare = (s) => (quote(s) === `"${s}"` && /^[\p{L}\p{N}](?:.*\S)?$/u.test(s) && Number.isNaN(Number(s)) && !/^(?:true|false|null|(?:object|list of \d+):)$/.test(s) ? s : quote(s));
 
 /** @param {{ tool: string, args: object, bot?: string, connection: { name: string, host: string }, where?: string|null }} o   where: for somebody else's question, the link to it. The arguments are in a code block, so nothing in them is formatted (quote writes every ` as an escape) */
 export function cardText({ tool, args, bot, connection, where = null }) {
@@ -85,6 +86,16 @@ export function cardText({ tool, args, bot, connection, where = null }) {
   try { name = quote(tool); } catch { return null; }
   const text = `${where ? `Somebody else asked this bot something in a channel: ${where}\n` : ''}${plain(bot ?? 'One of your bots')} wants to use \`${name}\` on ${plain(connection.name)} (${plain(connection.url ?? connection.host)}). It will send:\n\`\`\`\n${body}\n\`\`\`\n${where ? 'If you press Allow, it can tell everybody in that channel what comes back. ' : ''}This is not sent unless you press Allow, and then only once, in the next ${(where ? GUEST_WAIT_MS : WAIT_MS) / 60_000} minutes.`;
   return text.replaceAll('](', ']\\(').length <= MAX_CARD ? text : null; // as the chat service writes it
+}
+/** The same card in parts (CardLook in @archie/core), for a place that draws one itself. Only of what cardText() shows whole. */
+export function cardLook({ tool, args, connection, where = null }) {
+  return {
+    title: `Use ${bare(tool)} on ${plain(connection.name)}?`,
+    ...(where && { before: `Somebody else asked this bot something in a channel: ${where}` }),
+    box: walked(args).map(({ deep, key, at, value, inside }) => ({ name: key === undefined ? `[${at}]` : bare(key), value: inside ?? (typeof value === 'string' ? bare(value) : String(value)), ...(deep && { deep }) })),
+    after: [`It goes to ${plain(connection.url ?? connection.host)}.`, ...(where ? ['If you press Allow, it can tell everybody in that channel what comes back.'] : []),
+      `This is not sent unless you press Allow, and then only once, in the next ${(where ? GUEST_WAIT_MS : WAIT_MS) / 60_000} minutes.`],
+  };
 }
 /** A link to where somebody else asked, as the chat service gives it: nothing else gets on the card. */
 const LINK = /^https:\/\/[a-z0-9.-]+\/[\w./?=&-]*$/i;
@@ -197,7 +208,9 @@ export function createApprovals({ db, eligible = async () => true, lists = [], s
       if (!r) return null;
       const where = r.place && await linkTo(r.place).catch(() => null);
       const known = !r.guest || (typeof where === 'string' && where.length <= LONGEST.length && LINK.test(where));
-      return { id: r.id, try: r.try, to: r.to ?? [], text: known ? cardText({ tool: r.tool, args: JSON.parse(r.args_json), bot: r.bot, connection: r.connection, where }) : null, buttons: cardButtons(r.id) };
+      const call = { tool: r.tool, args: JSON.parse(r.args_json), bot: r.bot, connection: r.connection, where };
+      const text = known ? cardText(call) : null;
+      return { id: r.id, try: r.try, to: r.to ?? [], text, look: text === null ? null : cardLook(call), buttons: cardButtons(r.id) };
     },
     /** Still pending, and this is the latest try? An older one that hung must not add a second card. */
     stillToSend: async ({ id, try: n }, to) => (await rows(`SELECT 1 FROM tool_approvals a JOIN users u ON u.id = a.user_id AND u.deleting_at IS NULL WHERE a.id = $1 AND a.card_tries = $2 AND a.card_ref IS NULL AND a.status = 'pending' AND a.expires_at > now() AND ${LIVE('a')}

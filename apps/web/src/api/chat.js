@@ -39,7 +39,7 @@ export const chat = {
     }
     await owner(tx, user, o);
     const id = await botOf(tx, user, bot);
-    const read = async (from, limit) => (await tx.query(`SELECT m.id::text AS id, m.bot_id AS bot, m.mine, m.text, m.buttons, m.created_at AS at FROM (
+    const read = async (from, limit) => (await tx.query(`SELECT m.id::text AS id, m.bot_id AS bot, m.mine, m.text, m.buttons, m.look, m.created_at AS at FROM (
         SELECT * FROM page_messages WHERE user_id = $1 AND (bot_id = $2 OR bot_id IS NULL) AND ($3::timestamptz IS NULL OR changed_at > $3::timestamptz - interval '10 seconds')
         ORDER BY id DESC LIMIT ${limit}) m ORDER BY m.id`, [user.id, id, from])).rows;
     const changed = since === undefined ? null : await read(since, FIRST + 1);

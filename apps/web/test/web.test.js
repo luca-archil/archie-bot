@@ -2045,8 +2045,10 @@ test('the owner chats with a bot on the page; what they write waits for the gate
   await stop();
   assert.deepEqual([m.kind, m.externalUserId, m.bot, m.text], ['message', owner.id, owner.bot, 'hello there']);
   assert.deepEqual(await inbox(), []);
-  const card = await createPageChat({ db: asService(db, 'worker') }).card(m, 'Send it?', [{ action: 'tool:ok:1', label: 'Allow' }]);
+  const look = { title: 'Send it?', box: [{ name: 'to', value: 'Sam' }], after: [] };
+  const card = await createPageChat({ db: asService(db, 'worker') }).card(m, 'Send it?', [{ action: 'tool:ok:1', label: 'Allow' }], { look });
   const third = await owner.open(second.since);
+  assert.deepEqual(third.messages.map((x) => x.look), [null, look], 'only a card has parts');
   assert.deepEqual(third.messages.at(-1).buttons, [{ action: 'tool:ok:1', label: 'Allow' }]);
   assert.equal(third.waiting, false);
 
@@ -2060,7 +2062,7 @@ test('the owner chats with a bot on the page; what they write waits for the gate
   await db.query("UPDATE page_messages SET changed_at = now() - interval '1 minute'");
   const fourth = await owner.open();
   await createPageChat({ db: asService(db, 'worker') }).edit(card, 'Sent.');
-  assert.deepEqual((({ whole, messages }) => [whole, messages.map((x) => [x.text, x.buttons])])(await owner.open(fourth.since)), [false, [['Sent.', []]]]);
+  assert.deepEqual((({ whole, messages }) => [whole, messages.map((x) => [x.text, x.buttons, x.look])])(await owner.open(fourth.since)), [false, [['Sent.', [], look]]], 'what was asked stays');
   await db.query("INSERT INTO page_messages (user_id, bot_id, text) SELECT $1, $2, 'n' || n FROM generate_series(1, 100) n", [owner.id, owner.bot]);
   const fifth = await owner.open(fourth.since);
   assert.deepEqual([fifth.whole, fifth.messages.length, fifth.messages.at(-1).text], [true, 100, 'n100']);

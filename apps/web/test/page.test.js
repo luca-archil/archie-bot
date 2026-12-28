@@ -2723,6 +2723,31 @@ test('a question in the chat is shown to the letter, and its button works once',
   assert.match(other.$('chat-problem').textContent, /isn’t open any more/);
 });
 
+test('a question in parts has what goes out in a box of its own, to the letter, and keeps it when it is over', async () => {
+  const chat = chatty();
+  const look = { title: 'Use create_issue on Linear?', box: [{ name: 'title', value: '**not bold** <b>' }, { name: 'labels', value: 'list of 1:' }, { name: '[0]', value: 'x', deep: 1 }], after: ['It goes to https://h.test/mcp.'] };
+  const buttons = [{ action: 'yes:1', label: 'Allow once', style: 'primary' }, { action: 'no:1', label: 'Decline' }];
+  const asks = message('5', 'the whole text', { buttons, look });
+  chat.said.messages = [asks];
+  const page = await open(chat.answers);
+  await chatWith(page);
+  const all = () => within(page.$('chat-log'));
+  const box = () => within(all().find((el) => el.className === 'sends')).filter((el) => !el.children?.length).map((el) => el.textContent);
+  assert.deepEqual(box(), ['title', '**not bold** <b>', 'labels', 'list of 1:', '[0]', 'x']);
+  assert.ok(all().some((el) => el.className === 'deep1'));
+  assert.match(textOf(page.$('chat-log')), /Use create_issue on Linear\?.*It goes to .*Allow once.*Decline/s);
+  assert.doesNotMatch(textOf(page.$('chat-log')), /the whole text/, 'not twice');
+
+  const now = async (more) => { chat.said = { messages: [{ ...asks, buttons: [], ...more }], whole: false, since: 's2', waiting: false }; await page.clock(); await settle(); return textOf(page.$('chat-log')); };
+  const over = await now({ text: 'Allowed. It was sent once.' });
+  assert.equal(box().length, 6);
+  assert.match(over, /Allowed\. It was sent once\./);
+  assert.doesNotMatch(over, /Allow once|Decline|It goes to/);
+  const saved = await now({ text: 'Done, notes has saved it:\n```\nEvery day at 9\n```' });
+  assert.ok(!all().some((el) => el.className === 'sends'), 'what brings its own box is not shown twice');
+  assert.match(saved, /Every day at 9/);
+});
+
 test('what was typed goes only once it is sent, belongs to its bot, and Enter sends it except on a phone', async () => {
   let answer = () => ({ body: { id: '7' } });
   const chat = chatty({ '/api/chat/send': (sent) => answer(sent) });

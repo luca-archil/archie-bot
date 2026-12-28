@@ -78,9 +78,9 @@ export class NotFromSurface extends Error {}
  * @property {boolean} [whispersByDm]   it can't do that in a channel: a whisper is a direct message
  * @property {(target: { channelId: string }, text: string, o?: { check?: () => Promise<void> }) => Promise<object>} post   into
  *   a channel, in no thread; returns what edit() takes
- * @property {(target: object, text: string, buttons: Button[], o?: { check?: () => Promise<void> }) => Promise<object>} card   a
+ * @property {(target: object, text: string, buttons: Button[], o?: { check?: () => Promise<void>, look?: CardLook }) => Promise<object>} card   a
  *   message with buttons, to a channel, a thread or (externalUserId) a person; returns what edit() takes, and edit()
- *   takes the buttons away
+ *   takes the buttons away. look: the same card in parts, for a surface that draws cards itself (archie's own page); the others show the text
  * @property {(at: { channelId: string, messageId: string }, name: string, o?: { check?: () => Promise<void> }) => Promise<void>} [react]   put one of
  *   REACTIONS (reactions.js) on the message that started a run, as a person would. Only that message, and only a name in REACTIONS. Slack needs the reactions:write scope
  * @property {(userRef: object, text: string, o?: { check?: () => Promise<void> }) => Promise<object>} dm   check: also before the message itself, if something is sent first
@@ -107,6 +107,12 @@ export class NotFromSurface extends Error {}
 export const SURFACE_METHODS = Object.freeze(['receive', 'answer', 'parts', 'reply', 'post', 'card', 'edit', 'whisper', 'dm']);
 
 /**
+ * @typedef {object} CardLook   what a card asks, in parts: together they say all that its text says. Every value is as it may be shown, to the letter: nothing in it is read as formatting
+ * @property {string} title
+ * @property {string} [before]
+ * @property {{ name?: string, value: string, deep?: number }[]} box   exactly what a yes sends or saves. deep: how far inside the ones above it, 1 to 3
+ * @property {string[]} after   what a yes means. Of no use once the card is over
+ *
  * @typedef {object} Button
  * @property {string} action   see Incoming.action
  * @property {string} label

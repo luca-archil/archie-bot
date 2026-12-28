@@ -43,6 +43,17 @@ body:has(> main > #chat:not([hidden])) > footer { display: none; }
 .bubble code { background: color-mix(in srgb, var(--ink) 11%, transparent); border-radius: 5px; padding: 1px 5px; }
 .bubble pre { background: color-mix(in srgb, var(--ink) 9%, transparent); border-radius: 10px; padding: 10px 12px; overflow-x: auto; overflow-wrap: normal; }
 .message .ask { width: min(440px, 94%); max-width: none; margin: 6px 0; padding: 16px 18px 18px; border: 2.5px solid var(--ink); border-radius: 24px; }
+/* What a yes would send or save. */
+.ask .heading { font-size: 19px; line-height: 1.3; }
+.ask .sends { padding: 12px 15px; border-radius: 15px; background: color-mix(in srgb, var(--back) 40%, var(--paper)); font-weight: 600; }
+.ask .sends > * + * { margin-top: 9px; }
+.ask .sends .name { font-size: 15px; font-weight: 500; }
+.ask .deep1 { margin-left: 14px; }
+.ask .deep2 { margin-left: 28px; }
+.ask .deep3 { margin-left: 42px; }
+.ask .after { font-size: 15px; }
+.ask .after + .after { margin-top: 4px; }
+.ask .done { font-weight: 700; }
 .ask .row { gap: 10px; margin-top: 14px; }
 .ask .row button { flex: 1 1 120px; margin: 0; border-radius: 99px; }
 

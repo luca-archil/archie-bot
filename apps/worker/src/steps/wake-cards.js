@@ -39,7 +39,7 @@ export default function createWakeCardsStep({ db, surfaces, log, allowed }) {
       };
       try {
         // Only into the direct message the person started (owner_dms), never one we open and never the channel they asked in.
-        const ref = await surfaces[to.surface].card({ workspaceId: to.workspaceId, channelId: to.channelId, externalUserId: to.externalUserId }, card.text, card.buttons, { check, single: true, channels: card.channels });
+        const ref = await surfaces[to.surface].card({ workspaceId: to.workspaceId, channelId: to.channelId, externalUserId: to.externalUserId }, card.text, card.buttons, { check, single: true, channels: card.channels, look: card.look });
         const sent = ref?.channelId === to.channelId && (await rows(`UPDATE asked_changes a SET card_surface = $3, card_workspace = $4, card_actor = $5, card_dm = $8, card_ref = $9
           WHERE a.id = $1 AND ${OPEN} AND ${OWNER} AND EXISTS (SELECT 1 FROM owner_dms d WHERE d.user_id = a.user_id AND ${SAME_DM}) RETURNING a.id`, [...dm, JSON.stringify(ref)])).length > 0;
         if (!sent) await surfaces[to.surface].edit(ref, askedCardOver({})).catch(() => {});

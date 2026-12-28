@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createPeople, migrateUp, startPeople } from '@archie/db';
 import { asService, openTestDb } from '../../db/test/helpers.js';
-import { approveHook, createApprovals, createConnections, createEveryday, createGrants, createRelay, IN_DATABASE, cardText, closedText, offered } from '../src/index.js';
+import { approveHook, createApprovals, createConnections, createEveryday, createGrants, createRelay, IN_DATABASE, cardLook, cardText, closedText, offered } from '../src/index.js';
 import { events } from '../src/relay/upstream.js';
 import { readRequest, strictJson } from '../src/relay/protocol.js';
 import { fakeTool } from './fake-tool.js';
@@ -524,6 +524,35 @@ test('a card is delivered only for a live request, and only the latest try may r
   await w.db.query("UPDATE tool_approvals SET card_after = now() WHERE id = $1", [row.id]);
   assert.equal(await w.approvals.takeCard(), null);
   await done;
+});
+
+test('the card in parts says all that its text says, and two different values never look the same there either', async (t) => {
+  const connection = { name: 'Linear', host: 'h.test', url: 'https://h.test/mcp' };
+  const look = (args, more = {}) => cardLook({ tool: 'create_issue', args, connection, ...more });
+  assert.deepEqual(look({ title: 'Finish the slides', due: '2026-12-31', labels: ['a', 2], more: { deep: [true] } }), {
+    title: 'Use create_issue on Linear?',
+    box: [{ name: 'title', value: 'Finish the slides' }, { name: 'due', value: '2026-12-31' }, { name: 'labels', value: 'list of 2:' }, { name: '[0]', value: 'a', deep: 1 }, { name: '[1]', value: '2', deep: 1 },
+      { name: 'more', value: 'object:' }, { name: 'deep', value: 'list of 1:', deep: 1 }, { name: '[0]', value: 'true', deep: 2 }],
+    after: ['It goes to https://h.test/mcp.', 'This is not sent unless you press Allow, and then only once, in the next 10 minutes.'],
+  });
+  assert.deepEqual(look({}).box, []);
+  const values = [5, '5', '5 ', ' 5', '1e3', 1000, true, 'true', null, 'null', '', [], '[] (an empty list)', {}, '{} (an empty object)', ['x'], 'list of 1:', { x: 1 }, 'object:', '"5"', '\\u0040x', '@x', 'a\u202eb', 'ab', 'a\nb', 'a\\nb', 'a b', 'a\u00a0b'];
+  const shown = values.map((x) => look({ x }).box[0].value);
+  assert.equal(new Set(shown).size, values.length, JSON.stringify(shown));
+  assert.ok(shown.every((s) => !/[\p{Cc}\p{Cf}]/u.test(s)));
+  assert.notEqual(look({ '[0]': 'a' }).box[0].name, look(['a']).box[0].name);
+  assert.equal(cardLook({ tool: 'a\u202eb', args: {}, connection }).title, 'Use "a\\u202eb" on Linear?');
+  const others = look({}, { where: 'https://acme.slack.com/archives/C1/p1' });
+  assert.match(others.before, /Somebody else asked .*C1\/p1$/);
+  assert.match(others.after.join(' '), /tell everybody in that channel .* next 4 minutes/);
+
+  const w = await asked(t);
+  const call = callOf(w, { title: 'plan' });
+  const row = await w.waitFor();
+  const card = await w.deliver();
+  assert.deepEqual(card.look.box, [{ name: 'title', value: 'plan' }], 'it goes along with the text');
+  await w.press(row.id, false);
+  await call;
 });
 
 test('empty containers are not confused; the endpoint is shown whole; a client that leaves during setup gets nothing sent', async (t) => {
