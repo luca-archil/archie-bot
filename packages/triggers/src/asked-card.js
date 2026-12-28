@@ -20,8 +20,9 @@ const NOTHING = 'Nothing is saved unless you press Allow.';
 /** @param {{ id: string, bot?: string, says: string, places?: object[] }} o   places: in the chat app the card goes to @returns {{ text: string, look: object, channels: string[], buttons: object[] }|null}   null: too long to show whole */
 export function askedCard({ id, bot, says, places }) {
   const channels = idsOf(places);
-  const text = `${clear(bot ?? 'One of your bots')} understood that you want this:\n${block(says)}\n${linksTo(channels)}${NOTHING}`;
-  return text.length > CARD_MAX ? null : { text, look: { title: 'Is this what you want?', box: [{ value: says }], after: [NOTHING] }, channels, buttons: [{ action: `wake:ok:${id}`, label: 'Allow', style: 'primary' }, { action: `wake:no:${id}`, label: 'Decline' }] };
+  const understood = `${clear(bot ?? 'One of your bots')} understood that you want this:`;
+  const text = `${understood}\n${block(says)}\n${linksTo(channels)}${NOTHING}`;
+  return text.length > CARD_MAX ? null : { text, look: { title: 'Is this what you want?', before: understood, box: [{ value: says }], after: [NOTHING] }, channels, buttons: [{ action: `wake:ok:${id}`, label: 'Allow', style: 'primary' }, { action: `wake:no:${id}`, label: 'Decline' }] };
 }
 
 /** @returns {{ id: string, yes: boolean }|null} */

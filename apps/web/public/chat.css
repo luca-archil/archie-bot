@@ -53,7 +53,6 @@ body:has(> main > #chat:not([hidden])) > footer { display: none; }
 .ask .deep3 { margin-left: 42px; }
 .ask .after { font-size: 15px; }
 .ask .after + .after { margin-top: 4px; }
-.ask .done { font-weight: 700; }
 .ask .row { gap: 10px; margin-top: 14px; }
 .ask .row button { flex: 1 1 120px; margin: 0; border-radius: 99px; }
 

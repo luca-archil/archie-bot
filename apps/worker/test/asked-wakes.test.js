@@ -83,7 +83,7 @@ test('"remind me every weekday at 9": a card says exactly what would be set, not
   const line = `Set: every weekday at 09:00: “Remind the user to stretch.” (first on Fri, Jan 15, 2027 at 09:00) (${LA}). It arrives in your direct messages.`;
   assert.deepEqual([w.cards.length, w.cards[0].to.channelId, w.cards[0].buttons.map((b) => b.label)], [1, `D${w.actor}`, ['Allow', 'Decline']]);
   assert.equal(w.cards[0].text, `scout understood that you want this:\n\`\`\`\n${line}\n\`\`\`\nNothing is saved unless you press Allow.`);
-  assert.deepEqual(w.cards[0].look, { title: 'Is this what you want?', box: [{ value: line }], after: ['Nothing is saved unless you press Allow.'] }, 'and in parts, for the page');
+  assert.deepEqual(w.cards[0].look, { title: 'Is this what you want?', before: 'scout understood that you want this:', box: [{ value: line }], after: ['Nothing is saved unless you press Allow.'] }, 'and in parts, for the page');
   assert.equal((await w.set()).length, 0);
   assert.equal(await w.press(true), `Done, scout has saved it:\n\`\`\`\n${line}\n\`\`\``);
   const [one] = await w.set();

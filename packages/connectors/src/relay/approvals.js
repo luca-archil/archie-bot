@@ -75,8 +75,12 @@ function walked(args) {
 /**
  * For a card in parts, where every value has its own place: without the quotes, but only what can't be mistaken for anything else. A number or a yes
  * or no that is text keeps them (so a name like "1." is never taken for a place in a list), and so does what has an escape in it, begins with a sign or a space, ends with a space or reads like kind().
+ * Here also what looks like a plain space, or like nothing, is written as an escape.
  */
-const bare = (s) => (quote(s) === `"${s}"` && /^[\p{L}\p{N}](?:.*\S)?$/u.test(s) && Number.isNaN(Number(s)) && !/^(?:true|false|null|(?:object|list of \d+):)$/.test(s) ? s : quote(s));
+const bare = (s) => {
+  const seen = quote(s).replace(/(?! )[\p{Zs}\p{Default_Ignorable_Code_Point}\u2800]/gu, (c) => { const n = c.codePointAt(0).toString(16); return n.length > 4 ? `\\u{${n}}` : `\\u${n.padStart(4, '0')}`; });
+  return seen === `"${s}"` && /^[\p{L}\p{N}](?:.*\S)?$/u.test(s) && Number.isNaN(Number(s)) && !/^(?:true|false|null|(?:object|list of \d+):)$/.test(s) ? s : seen;
+};
 
 /** @param {{ tool: string, args: object, bot?: string, connection: { name: string, host: string }, where?: string|null }} o   where: for somebody else's question, the link to it. The arguments are in a code block, so nothing in them is formatted (quote writes every ` as an escape) */
 export function cardText({ tool, args, bot, connection, where = null }) {
@@ -88,9 +92,9 @@ export function cardText({ tool, args, bot, connection, where = null }) {
   return text.replaceAll('](', ']\\(').length <= MAX_CARD ? text : null; // as the chat service writes it
 }
 /** The same card in parts (CardLook in @archie/core), for a place that draws one itself. Only of what cardText() shows whole. */
-export function cardLook({ tool, args, connection, where = null }) {
+export function cardLook({ tool, args, bot, connection, where = null }) {
   return {
-    title: `Use ${bare(tool)} on ${plain(connection.name)}?`,
+    title: `Can ${plain(bot ?? 'one of your bots')} use ${bare(tool)} on ${plain(connection.name)}?`,
     ...(where && { before: `Somebody else asked this bot something in a channel: ${where}` }),
     box: walked(args).map(({ deep, key, at, value, inside }) => ({ name: key === undefined ? `${at + 1}.` : bare(key), value: inside ?? (typeof value === 'string' ? bare(value) : String(value)), ...(deep && { deep }) })),
     after: [`It goes to ${plain(connection.url ?? connection.host)}.`, ...(where ? ['If you press Allow, it can tell everybody in that channel what comes back.'] : []),

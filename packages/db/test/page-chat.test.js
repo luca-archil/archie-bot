@@ -2,7 +2,7 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { migrateUp, PAGE_CHAT, pageChatSql } from '../src/index.js';
+import { endPageCards, migrateUp, PAGE_CHAT, pageChatSql } from '../src/index.js';
 import { asService, openTestDb } from './helpers.js';
 
 let db;
@@ -83,6 +83,24 @@ test('the page says something and never changes it, the other two answer and cha
   assert.deepEqual([await count('page_messages'), await count('page_inbox')], [1, 0]);
   await db.query('DELETE FROM users WHERE id = $1', [user]);
   assert.equal(await count('page_messages'), 0);
+});
+
+test('what a card shows in parts goes with its buttons, however it ends, and nobody can change it before', async () => {
+  const { rows: [{ id: user }] } = await db.query('INSERT INTO users DEFAULT VALUES RETURNING id');
+  const card = async () => (await db.query(`INSERT INTO page_messages (user_id, text, buttons, look) VALUES ($1, 'secret plan', '[{"action":"a","label":"b"}]', '{"title":"secret plan"}') RETURNING id`, [user])).rows[0].id;
+  const kept = async (id) => (await db.query('SELECT look, page_messages::text AS whole FROM page_messages WHERE id = $1', [id])).rows[0];
+  for (const role of ['worker', 'gateway']) {
+    const id = await card();
+    const who = asService(db, role);
+    await who.query("UPDATE page_messages SET text = 'still open', changed_at = now() WHERE id = $1 AND user_id = $2", [id, user]);
+    assert.deepEqual((await kept(id)).look, { title: 'secret plan' }, 'as long as it can be answered');
+    await who.query("UPDATE page_messages SET text = 'Declined.', buttons = '[]', changed_at = now() WHERE id = $1 AND user_id = $2", [id, user]);
+    assert.equal((await kept(id)).look, null, role);
+    assert.doesNotMatch((await kept(id)).whole, /secret/);
+  }
+  const id = await card();
+  await endPageCards(asService(db, 'worker'));
+  assert.doesNotMatch((await kept(id)).whole, /secret/, 'also when the chat is turned off');
 });
 
 test('a press and the deleting of old messages: the one that is first wins, and no press is lost unseen', { skip: !process.env.TEST_DATABASE_URL && 'needs two connections (TEST_DATABASE_URL)' }, async () => {

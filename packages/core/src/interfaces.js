@@ -80,7 +80,7 @@ export class NotFromSurface extends Error {}
  *   a channel, in no thread; returns what edit() takes
  * @property {(target: object, text: string, buttons: Button[], o?: { check?: () => Promise<void>, look?: CardLook }) => Promise<object>} card   a
  *   message with buttons, to a channel, a thread or (externalUserId) a person; returns what edit() takes, and edit()
- *   takes the buttons away. look: the same card in parts, for a surface that draws cards itself (archie's own page); the others show the text
+ *   takes the buttons away. look: the same card in parts, for a surface that draws cards itself (archie's own page), which keeps it no longer than the buttons; the others show the text
  * @property {(at: { channelId: string, messageId: string }, name: string, o?: { check?: () => Promise<void> }) => Promise<void>} [react]   put one of
  *   REACTIONS (reactions.js) on the message that started a run, as a person would. Only that message, and only a name in REACTIONS. Slack needs the reactions:write scope
  * @property {(userRef: object, text: string, o?: { check?: () => Promise<void> }) => Promise<object>} dm   check: also before the message itself, if something is sent first
@@ -111,7 +111,7 @@ export const SURFACE_METHODS = Object.freeze(['receive', 'answer', 'parts', 'rep
  * @property {string} title
  * @property {string} [before]
  * @property {{ name?: string, value: string, deep?: number }[]} box   exactly what a yes sends or saves. deep: how far inside the ones above it, 1 to 3
- * @property {string[]} after   what a yes means. Of no use once the card is over
+ * @property {string[]} after   what a yes means
  *
  * @typedef {object} Button
  * @property {string} action   see Incoming.action

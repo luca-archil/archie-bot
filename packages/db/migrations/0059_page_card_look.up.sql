@@ -1,3 +1,9 @@
 -- A card on archie's own page in parts, so that the page can draw it: CardLook (packages/core/src/interfaces.js). Its text stays what was asked, whole.
--- Written once with the message and never changed: none of the services has the right to.
+-- None of the services has the right to change it once it is written. It goes with the buttons, however the card ends: what a bot wanted to send is not kept in the chat.
 ALTER TABLE page_messages ADD COLUMN look jsonb CHECK (jsonb_typeof(look) = 'object');
+CREATE FUNCTION page_messages_over() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  NEW.look := NULL;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER page_messages_over BEFORE UPDATE OF buttons ON page_messages FOR EACH ROW WHEN (NEW.buttons = '[]') EXECUTE FUNCTION page_messages_over();

@@ -2062,7 +2062,7 @@ test('the owner chats with a bot on the page; what they write waits for the gate
   await db.query("UPDATE page_messages SET changed_at = now() - interval '1 minute'");
   const fourth = await owner.open();
   await createPageChat({ db: asService(db, 'worker') }).edit(card, 'Sent.');
-  assert.deepEqual((({ whole, messages }) => [whole, messages.map((x) => [x.text, x.buttons, x.look])])(await owner.open(fourth.since)), [false, [['Sent.', [], look]]], 'what was asked stays');
+  assert.deepEqual((({ whole, messages }) => [whole, messages.map((x) => [x.text, x.buttons, x.look])])(await owner.open(fourth.since)), [false, [['Sent.', [], null]]], 'what was asked is gone with the buttons');
   await db.query("INSERT INTO page_messages (user_id, bot_id, text) SELECT $1, $2, 'n' || n FROM generate_series(1, 100) n", [owner.id, owner.bot]);
   const fifth = await owner.open(fourth.since);
   assert.deepEqual([fifth.whole, fifth.messages.length, fifth.messages.at(-1).text], [true, 100, 'n100']);
