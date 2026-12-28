@@ -5,17 +5,16 @@ body:has(> main > #chat:not([hidden])) > footer { display: none; }
 #chat { --side: max(24px, 50% - 350px); position: relative; display: flex; flex-direction: column; min-height: 0; }
 
 /* The bot itself, with its name and what it is doing. */
-#chat-top { padding: 14px 130px 0; display: flex; flex-direction: column; align-items: center; }
-#chat-figure { width: 92px; transform-origin: 50% 100%; animation: breathe 4s ease-in-out infinite; }
-.works > #chat-figure { animation: hop .8s ease-in-out infinite; }
-#chat-tag { position: relative; max-width: 100%; margin-top: -8px; padding: 5px 18px 7px; border-radius: 16px; background: var(--ink); color: var(--on-ink); text-align: center; line-height: 1.2; }
-#chat-tag > * { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#chat-name { font-weight: 800; }
-#chat-waiting { min-height: 17px; font-size: 14px; font-weight: 500; }
-#chat-settings { position: absolute; top: 16px; right: 18px; margin: 0; background: var(--paper); color: var(--ink); border-color: transparent; }
+.bot-top { padding: 14px 24px 0; display: flex; flex-direction: column; align-items: center; }
+.bot-figure { width: 92px; transform-origin: 50% 100%; animation: breathe 4s ease-in-out infinite; }
+.works > .bot-figure { animation: hop .8s ease-in-out infinite; }
+.bot-tag { position: relative; max-width: 100%; margin-top: -8px; padding: 5px 18px 7px; border-radius: 16px; background: var(--ink); color: var(--on-ink); text-align: center; line-height: 1.2; }
+.bot-tag > * { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bot-tag > :first-child { font-weight: 800; font-size: 18px; line-height: 1.2; letter-spacing: 0; }
+.bot-tag > * + * { min-height: 17px; font-size: 14px; font-weight: 500; }
 @keyframes breathe { 50% { transform: scale(1.025, .975); } }
 @keyframes hop { 0%, 100% { transform: scale(1.04, .95); } 45% { transform: translateY(-7px) scale(.98, 1.03); } }
-@media (prefers-reduced-motion: reduce) { #chat #chat-figure { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .bot-top > .bot-figure { animation: none; } }
 
 #chat-empty { padding: 28px var(--side) 0; font-size: 20px; font-weight: 600; }
 #chat-log { position: relative; flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 18px var(--side); display: flex; flex-direction: column; gap: 5px; }
@@ -63,11 +62,42 @@ body:has(> main > #chat:not([hidden])) > footer { display: none; }
 #chat-send svg { width: 24px; fill: none; stroke: currentColor; stroke-width: 2.8; stroke-linecap: round; stroke-linejoin: round; }
 @media (max-width: 900px) {
   #chat { --side: 14px; }
-  #chat-top { padding: 10px 14px 0; }
-  #chat-figure { width: 70px; }
-  #chat-settings { top: 10px; right: 10px; padding-inline: 12px; }
+  .bot-top { padding: 10px 14px 0; }
+  .bot-figure { width: 70px; }
   #chat-empty { padding: 22px 22px 0; font-size: 18px; }
   #chat-form { padding-bottom: calc(10px + env(safe-area-inset-bottom)); }
 }
-@media (max-height: 480px) { #chat #chat-quick { display: none; } #chat-top { padding-inline: 108px; } #chat-figure { display: none; } #chat-tag { margin-top: 0; } } /* a phone's keyboard is open, or it lies on its side: the room goes to the messages */
-@media (max-width: 900px) and (max-height: 480px) { #chat-top { padding-inline: 14px 108px; } } /* only Settings is beside the name here */
+@media (max-height: 480px) { #chat #chat-quick { display: none; } #chat .bot-figure { display: none; } #chat .bot-tag { margin-top: 0; } } /* a phone's keyboard is open, or it lies on its side: the room goes to the messages */
+
+/* Chat, Plans and About: the pages of one bot. Beside its figure where there is room, above it where there isn't, and at a phone's thumb. */
+#bot-tabs { position: absolute; z-index: 3; right: 18px; top: 16px; display: flex; padding: 4px; border-radius: 99px; background: var(--paper); }
+#bot-tabs[hidden] { display: none; }
+#bot-tabs button { flex: 1; display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 44px; margin: 0; padding: 6px 17px; border: 0; border-radius: 99px; background: none; color: var(--ink); font-weight: 700; }
+#bot-tabs button[hidden] { display: none; }
+#bot-tabs button:hover { background: color-mix(in srgb, var(--ink) 8%, transparent); }
+#bot-tabs [aria-current] { background: var(--ink) !important; color: var(--on-ink); }
+#bot-tabs svg { display: none; width: 21px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+main:has(> #bot-tabs:not([hidden])) { position: relative; }
+@media (max-width: 1180px) { #bot-tabs { position: static; align-self: center; margin-top: 14px; } }
+@media (max-width: 900px) {
+  html:has(#bot-tabs:not([hidden])) { scroll-padding-bottom: calc(90px + env(safe-area-inset-bottom)); } /* nothing is left behind the bar */
+  #bot-tabs { position: sticky; order: 1; align-self: stretch; top: auto; bottom: calc(12px + env(safe-area-inset-bottom)); margin: 0 14px calc(12px + env(safe-area-inset-bottom)); box-shadow: 0 4px 18px #1d143030; }
+  #bot-tabs svg { display: block; }
+  #chat-form { padding-bottom: 10px; }
+  main:has(> #chat:not([hidden])) > #bot-tabs.typing { display: none; }
+}
+@media (max-width: 599px) and (max-height: 480px), (max-width: 900px) and (max-height: 260px) { main:has(#chat-text:focus) > #bot-tabs { display: none; } } /* the keyboard is open */
+
+#plans, #settings { width: 100%; max-width: 780px; margin: 0 auto; }
+#plans-body { padding: 26px 40px 64px; }
+#plans-title { font-size: clamp(28px, 3vw, 36px); margin-bottom: 18px; }
+#plans-list > p { max-width: 34em; }
+#plans-list .lines { background: var(--paper); }
+#plans-list li { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 18px; padding: 16px 18px; }
+#plans-list button { margin: 0; }
+.plan { flex: 1 1 260px; min-width: 0; overflow-wrap: anywhere; }
+.plan .name { font-weight: 700; white-space: pre-wrap; max-height: 14em; overflow-y: auto; }
+.sure { flex: 1 1 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.sure > p { flex: 1 1 100%; font-weight: 700; }
+#plans-list > .after { margin-top: 16px; font-size: 16px; }
+@media (max-width: 900px) { #plans-body { padding: 22px 16px 40px; } }
