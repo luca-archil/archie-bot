@@ -92,12 +92,14 @@ export function askedBy(buttons) {
   return kind ? { kind, id } : null;
 }
 /**
- * For the worker, after it has closed the cards it knows of: no card on the page keeps what it asked once that is over. Also one that was written but never
- * noted down (the worker stopped in between, or another try took its place), and one whose closing failed. Whoever can close it still says how it ended.
+ * For the worker, after it has closed the cards it knows of: no card on the page keeps what it asked once it can't be answered any more. Also one that was
+ * allowed and is still being sent, one that was written but never noted down (the worker stopped in between, or another try took its place), and one whose
+ * closing failed. Whoever can close it still says how it ended.
  */
-export const endLeftCards = (db, kind) => db.query(`UPDATE page_messages m SET text = 'That request is over.', buttons = '[]', changed_at = now()
-  WHERE m.buttons <> '[]' AND m.buttons->0->>'action' ~ '^${kind}:ok:${UUID}$' AND NOT EXISTS (SELECT 1 FROM ${ASKED[kind]} a WHERE a.id::text = right(m.buttons->0->>'action', 36) AND a.expires_at > now()
-    AND (a.status = 'pending' AND a.card_ref IS NULL OR a.card_ref->>'messageId' = m.id::text AND (a.status = 'pending'${kind === 'tool' ? " OR a.status IN ('approved', 'consumed') AND a.outcome IS NULL" : ''})))`);
+export const endLeftCards = (db, kind) => db.query(`UPDATE page_messages m SET buttons = '[]', changed_at = now(),
+    text = CASE WHEN EXISTS (SELECT 1 FROM ${ASKED[kind]} a WHERE a.id::text = right(m.buttons->0->>'action', 36) AND a.status IN ('approved', 'consumed')) THEN 'Allowed.' ELSE 'That request is over.' END
+  WHERE m.buttons <> '[]' AND m.buttons->0->>'action' ~ '^${kind}:ok:${UUID}$' AND NOT EXISTS (SELECT 1 FROM ${ASKED[kind]} a WHERE a.id::text = right(m.buttons->0->>'action', 36)
+    AND a.status = 'pending' AND a.expires_at > now() AND (a.card_ref IS NULL OR a.card_ref->>'messageId' = m.id::text))`);
 
 const OVER = 'This ended when the chat on this page was turned off.';
 /**

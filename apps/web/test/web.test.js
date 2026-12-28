@@ -2504,6 +2504,14 @@ test('the page is told what a bot is doing: of a run of this chat that is runnin
   assert.deepEqual(await cards(['declined', null], 'declined'), [['Declined. Nothing was sent.', 0, null], ['Declined. Nothing has changed.', 0, null]]);
   assert.deepEqual((await cards(['approved', null], 'pending'))[0], ["Allowed. It's being sent, once.", 0, null]);
   assert.deepEqual((await cards(['consumed', 'sent'], 'pending'))[0], ['Allowed. It was sent once.', 0, null]);
+  // A page that is open is told too, though nothing has changed the message.
+  await cards(['pending', null], 'pending');
+  await db.query("UPDATE page_messages SET changed_at = now() - interval '1 minute'");
+  const { since } = await owner.open();
+  const news = async () => (await owner.open(since)).messages.map((m) => m.text);
+  assert.deepEqual(await news(), ['secret', 'secret']);
+  await db.query("UPDATE tool_approvals SET status = 'approved'");
+  assert.deepEqual(await news(), ["Allowed. It's being sent, once.", 'secret']);
   await db.query('DELETE FROM tool_approvals');
   assert.deepEqual((await owner.open()).messages.find((m) => m.bot === null).text, 'That request is over. Nothing was sent.');
   for (const step of STEPS) await db.query('UPDATE runs SET doing = $1', [step]);

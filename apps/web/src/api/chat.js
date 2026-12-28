@@ -60,8 +60,9 @@ export const chat = {
     await owner(tx, user, o);
     const id = await botOf(tx, user, bot);
     const read = async (from, limit) => (await tx.query(`SELECT m.id::text AS id, m.bot_id AS bot, m.mine, m.text, m.buttons, m.look, m.created_at AS at FROM (
-        SELECT * FROM page_messages WHERE user_id = $1 AND (bot_id = $2 OR bot_id IS NULL) AND ($3::timestamptz IS NULL OR changed_at > $3::timestamptz - interval '10 seconds')
+        SELECT * FROM page_messages WHERE user_id = $1 AND (bot_id = $2 OR bot_id IS NULL) AND ($3::timestamptz IS NULL OR changed_at > $3::timestamptz - interval '10 seconds' OR buttons <> '[]')
         ORDER BY id DESC LIMIT ${limit}) m ORDER BY m.id`, [user.id, id, from])).rows;
+    // A card with buttons comes every time: its question can be over before the card itself has changed.
     const changed = since === undefined ? null : await read(since, FIRST + 1);
     const whole = !changed || changed.length > FIRST;
     const messages = await onlyOpen(tx, user, whole ? await read(null, FIRST) : changed);

@@ -888,9 +888,8 @@ test('no card on the page keeps what it asked once that is over, also one that n
     assert.deepEqual(await left('pending', { ref: true, hours: -1 }), [over, over]);
     for (const status of ['declined', 'expired']) for (const ref of [false, true]) assert.deepEqual(await left(status, { ref }), [over, over], status);
     if (kind === 'tool') {
-      assert.deepEqual(await left('approved', { ref: true }), ['secret', over], 'still being sent');
-      assert.deepEqual(await left('consumed', { ref: true, hours: -1 }), [over, over], 'it stopped while it was sent');
-      assert.deepEqual(await left('consumed', { ref: true, outcome: 'sent' }), [over, over]);
+      for (const status of ['approved', 'consumed']) assert.deepEqual(await left(status, { ref: true }), ['Allowed.', 'Allowed.'], 'also while it is still being sent');
+      assert.deepEqual(await left('consumed', { ref: true, outcome: 'sent' }), ['Allowed.', 'Allowed.']);
     }
     // And the step does it: the question is gone altogether.
     await db.query(`DELETE FROM ${tables[kind]} WHERE id = $1`, [id]);
