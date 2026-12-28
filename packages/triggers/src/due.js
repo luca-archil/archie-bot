@@ -72,12 +72,15 @@ export function createDuePicker({ db, allowed = () => false, watchAllowed = allo
 
   const ownersOf = (identities) => [...new Set(identities.map(({ user_id }) => user_id))];
 
-  async function invited(userId) {
-    return (await eligibleIdentities('SELECT 1 FROM users u WHERE u.id = $1 AND i.user_id = u.id AND u.deleting_at IS NULL', [userId])).length > 0;
-  }
+  /** Their chat accounts that may use archie. */
+  const chatsOf = (userId) => eligibleIdentities('SELECT 1 FROM users u WHERE u.id = $1 AND i.user_id = u.id AND u.deleting_at IS NULL', [userId]);
+  const invited = async (userId) => (await chatsOf(userId)).length > 0;
 
-  /** The daily limit notice: for its owner, and if it goes to one chat account, for that one. */
-  const mayTell = async ({ user_id: userId, home_channel: to }) => await invited(userId) && (!to?.externalUserId || await allowed(to));
+  /** The daily limit notice: for its owner, and if it goes to one chat account, that one has to be theirs still. */
+  const mayTell = async ({ user_id: userId, home_channel: to }) => {
+    const chats = await chatsOf(userId);
+    return to?.externalUserId ? chats.some((c) => c.surface === to.surface && c.externalUserId === to.externalUserId) : chats.length > 0;
+  };
 
   async function releaseWatch(trigger, claim, next = trigger.due_token) {
     await db.query('UPDATE triggers SET watch_claim = NULL, next_run_at = $3 WHERE id = $1 AND watch_claim = $2',
