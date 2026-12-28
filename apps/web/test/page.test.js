@@ -692,6 +692,35 @@ test('nothing of an earlier person’s tool stays in the window, the search or t
   clean();
 });
 
+test('a tool that is connected as the session ends, or as someone else signs in, is not named afterwards', async () => {
+  for (const end of ['signed out', 'someone else']) {
+    const browser = new Set();
+    const tools = { list: () => ({ body: { open: true, tools: [], presets: PICKS } }) };
+    const answers = { state: () => stateOf('Sam'), tools: () => tools.list(), change: () => ({}) };
+    const page = await open(answers, browser);
+    page.$('to-tools').onclick();
+    await settle();
+    page.$('tool-own').onclick();
+    page.$('tool-name').value = 'sams-wiki';
+    page.$('tool-url').value = 'https://wiki.example/mcp';
+    const kim = stateOf('Kim');
+    kim.body.chats[0].id = 'U2';
+    const out = { status: 401, body: { error: 'signed_out' } };
+    let late;
+    tools.list = () => new Promise((done) => { late = done; });
+    page.$('tool-form').onsubmit({ preventDefault() {} });
+    await settle();
+    assert.ok(late, 'it is connected, and the list is asked for');
+    tools.list = () => ({ body: { open: true, tools: [], presets: PICKS } });
+    answers.state = () => (end === 'signed out' ? out : kim);
+    if (end !== 'signed out') for (const other of browser) other.onmessage?.({ data: 'session' });
+    late(end === 'signed out' ? out : { body: { open: true, tools: [{ name: 'sams-wiki', url: 'https://wiki.example/mcp', auth: 'none', state: 'ready', bots: [] }] } });
+    await settle();
+    assert.equal(page.$('sheet').open, false, end);
+    for (const id of ['notice', 'sheet-title', 'sheet-note', 'tool-list', 'tool-parts']) assert.doesNotMatch(textOf(page.$(id)), /sams/, `${end}: ${id}`);
+  }
+});
+
 test('a tool found by what it is about: its window closes onto a row that can be seen', async () => {
   const answers = { state: () => stateOf('Sam'), tools: () => ({ body: { open: true, tools: [], presets: PICKS } }) };
   const page = await open(answers);

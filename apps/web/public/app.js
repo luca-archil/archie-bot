@@ -189,7 +189,9 @@ let failure = null; // why the last sign-in or key didn't work
 let made = null; // the bot just made: { name, template }
 let finishing = null; // the name of an unfinished bot being made again
 let shown = null;
-let changes = 0; // how often another tab said that the session changed
+let changes = 0; // goes up when someone else may be signed in here now
+/** Asks, after a wait, whether it is still the same person: what was on its way for an earlier one is not for the screen. */
+const samePersonStill = () => { const [who, then] = [session, changes]; return () => who === session && then === changes; };
 const DELETING = 'deleting-account'; // held by the tab that asks, until it has its answer. The browser lets go of it if that tab closes.
 let looking = false; // the account's state is being fetched: true, or 'quietly'
 let held = null; // what another tab last said about deleting the account, while this one waits to hear how it went
@@ -358,6 +360,7 @@ function hideMemory() {
 }
 /** What was typed, made or asked may be an earlier person's: it doesn't stay for the next one. */
 function dropTyped() {
+  changes++;
   hideNotes();
   chat.drop();
   hideComing();
@@ -392,7 +395,7 @@ function watchSession() {
 function hear(news) {
   const empty = !state && !looking && !held; // nothing of the person is here or on its way
   const quietly = empty || (!state && !held && looking === 'quietly'); // the screen's words stay, also when two tabs open close together
-  if (news === 'session') { changes++; dropTyped(); hideMemory(); refresh(quietly); return; }
+  if (news === 'session') { dropTyped(); hideMemory(); refresh(quietly); return; }
   if (empty) return;
   if (!state && looking && unsure && held !== 'deleting' && news === 'ended') { refresh(); return; } // it is finding out: only a fresh answer counts now
   if (news === 'ended') { signedOut(PROBLEMS.signed_out); refresh(true); return; } // someone else may have signed in already
@@ -2060,7 +2063,7 @@ function renderMemory(memory) {
 /** The person's tools, as the server has them now. Only the newest look is shown, and only to the person it was about. Returns what this one found. */
 async function loadTools() {
   const mine = ++listed;
-  const [who, then] = [session, changes];
+  const still = samePersonStill();
   let found = { failed: true };
   try {
     const r = await call('/api/connections/list', {});
@@ -2068,7 +2071,7 @@ async function loadTools() {
   } catch (err) {
     if (err.code === 'not_configured') found = { open: false, list: [], off: true };
   }
-  if (mine === listed && who === session && then === changes) tools = found;
+  if (mine === listed && still()) tools = found;
   return found;
 }
 /** Nothing waits for it: the page can do without. */
@@ -2275,7 +2278,9 @@ let goal = null; // the same, while it is being done here. tool, was, url: that 
 const botFor = (asked) => state?.bots.find((b) => b.id === asked?.bot);
 /** It is connected. If the chat asked for that, the server has let the bot use it in the same step: the list says so, and the way back is shown. */
 async function connected(name, key, asked) {
+  const still = samePersonStill();
   await loadTools();
+  if (!still()) return;
   const t = tools?.list?.find((x) => x.name === name);
   const b = botFor(asked);
   $('tool-find').value = ''; // its row has moved to Connected, where those words may not find it
@@ -2290,14 +2295,17 @@ async function connected(name, key, asked) {
 }
 /** Straight on with the tool that was picked in the chat: to its own sign-in, or to where its key goes. */
 async function goOn(asked) {
+  const still = samePersonStill();
   want = 'tools';
   const { open, list = [], presets = [] } = await loadTools();
+  if (!still()) return;
   render();
   if (!open) return; // the page says why
   const t = list.find((x) => x.name === asked.tool);
   if (botFor(asked) && t && ['ready', 'off', 'address'].includes(t.state)) { openWindow(`tool:${t.name}`); notice(connectedText(t.name), true); return; } // done already: nothing is turned on twice
   // The server says which one that is. Another bot, or another tool by that name, than the one they picked: nobody is asked for a key for that.
   const pick = await askTools('/api/connections/picked', { tool: asked.tool, was: asked.was, bot: asked.bot }).catch(() => null);
+  if (!still()) return;
   if (!pick) { notice('Your bots or tools have changed since you opened that form, or you’re signed in here as somebody else. Open it again with /archie tools.'); return; }
   goal = { ...asked, url: pick.url };
   const p = pick.url && !pick.again && presets.find((x) => x.url === pick.url);
@@ -2310,11 +2318,11 @@ async function goOn(asked) {
 }
 async function connectTool(tool) {
   let key = false; // what is missing is a key
-  const then = changes;
+  const still = samePersonStill();
   await act(async () => {
     const asked = goal && (!goal.tool || (goal.tool === tool.name && goal.url === tool.url)) ? goal : null;
     const r = await askTools('/api/connections', asked ? { ...tool, bot: asked.bot, ...(asked.tool && { was: asked.was }) } : tool).catch((err) => { key = /_(needs_key|bad_key|no_issuer|no_sign_in|not_accepted)$/.test(err.code); throw err; });
-    if (then !== changes) return; // someone else is signed in here by now
+    if (!still()) return; // someone else is signed in here by now
     if (r.signIn) {
       const to = URL.canParse(r.signIn) ? new URL(r.signIn) : null;
       if (to?.protocol !== 'https:') throw Object.assign(new Error(), { code: 'failed' });
@@ -2329,9 +2337,10 @@ async function connectTool(tool) {
     connecting = null;
     if (asked) goal = null;
     await connected(tool.name, tool.key, asked);
+    if (!still()) return;
     $('notice').scrollIntoView({ block: 'nearest' });
   }, 'Connecting…');
-  if (key && then === changes && shown === 'tools' && tools?.open) {
+  if (key && still() && shown === 'tools' && tools?.open) {
     if (opened !== 'new') askKey(tool); // it came from the list, or from the chat
     show('notice', true);
     $('tool-key').focus();
@@ -2653,14 +2662,15 @@ if (token && bot && !await here()) {
   if (toolsFirst || (atTool && came) || next) want = 'tools';
   await refresh();
   clearTimeout(slow);
+  const still = samePersonStill();
   if (came) {
     if (state && atTool) { // they may try again, or give a key instead
       if (kept) goal = kept;
       const { open, list = [], presets = [] } = await loadTools();
-      if (list.some((t) => t.name === atTool)) openWindow(`tool:${atTool}`);
-      else if (open) { pickPreset(wellKnown && presets.find((p) => p.name === atTool)); openWindow('new'); } // one of their own can have a well-known one's name: its address is typed again
+      if (still() && list.some((t) => t.name === atTool)) openWindow(`tool:${atTool}`);
+      else if (still() && open) { pickPreset(wellKnown && presets.find((p) => p.name === atTool)); openWindow('new'); } // one of their own can have a well-known one's name: its address is typed again
     }
-    if (state) problem(atTool ? toolCode(came) : came); else stopped(came);
+    if (still()) { if (state) problem(atTool ? toolCode(came) : came); else stopped(came); }
   } else if (atTool && toolsFirst && state) {
     await connected(atTool, '', kept);
     render();
