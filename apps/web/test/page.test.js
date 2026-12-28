@@ -1976,10 +1976,14 @@ test('what a bot does on its own is shown on its page called Plans and cancelled
   button('Cancel this: Say <b>hi</b>, Repeats: daily 09:00').onclick();
   for (const bad of [{ status: 500, body: { error: 'failed' } }, { body: { error: 'bad_trigger' } }]) {
     gone = bad;
+    let focused = null;
+    page.$('plans-list').querySelectorAll = () => all(page.$('plans-list')).filter((el) => el.dataset?.key).map((el) => Object.assign(el, { focus() { focused = el; } }));
     await button('Yes, cancel it').onclick();
     await settle();
     assert.match(shown(), /daily 09:00[^]*Something went wrong/, 'a failure leaves it there and says so');
+    assert.equal(focused, button('Yes, cancel it'), 'and the focus is on the button to try again');
   }
+  page.$('plans-list').querySelectorAll = () => [];
   gone = { body: { ok: true } };
   list = list.filter((t) => t.id !== 's1');
   await button('Yes, cancel it').onclick();

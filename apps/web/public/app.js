@@ -834,7 +834,7 @@ function renderBot() {
     const voice = newVoice = {};
     const field = voice.field = Object.assign(document.createElement('textarea'), { id: 'bot-personality', value: bots[again]?.personality ?? '', maxLength: 4000, rows: 3, placeholder: 'Warm, short and a little funny.' });
     $('bot-voice').replaceChildren(Object.assign(document.createElement('label'), { textContent: 'Personality', htmlFor: field.id }));
-    readyMade($('bot-voice'), field, { choices: PERSONALITIES, none: 'Nothing special', always: true, row: true, title: 'Personality to start from', onset: () => { voice.text = field.value; sample(); } });
+    readyMade($('bot-voice'), field, { choices: PERSONALITIES, none: 'Nothing special', always: true, row: true, title: 'Personality to start from', onset: () => { voice.text = field.value; sample(); grow(field); } });
     $('bot-voice').append(field);
   }
   $('bot-tag').textContent = $('bot-name').value || 'No name yet';
@@ -912,8 +912,11 @@ function fillBot(id, bot = null) {
 }
 function typed() {
   $('bot-tag').textContent = $('bot-name').value || 'No name yet';
-  const job = $('bot-job');
-  requestAnimationFrame(() => { job.style.height = 'auto'; job.style.height = `${job.scrollHeight + 5}px`; });
+  grow($('bot-job'));
+}
+/** Makes a field as high as its text. */
+function grow(field) {
+  requestAnimationFrame(() => { field.style.height = 'auto'; field.style.height = `${field.scrollHeight + 5}px`; });
 }
 /** What a bot's owner can let it do with other people, each with its own switch. Off until pressed (apps/web/src/discord-apps.js has the same names). */
 const PERMISSIONS = [{
