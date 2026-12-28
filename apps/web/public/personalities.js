@@ -10,6 +10,18 @@ export const PERSONALITIES = [
   ['Dry wit', 'Dry and deadpan. Few words, the odd understated joke, never unkind.'],
 ];
 
+/** A line in each of those voices, shown while someone picks one. */
+export const SAMPLES = {
+  'Warm and friendly': 'Good to see you! What can I take off your plate?',
+  'Straight to the point': 'Ready. What do you need?',
+  Playful: 'You rang? I was only pretending to be busy.',
+  'Calm and careful': 'Hello. Take your time, I’m here.',
+  'Upbeat coach': 'Hey! What’s the one thing we’re moving forward today?',
+  'Polite and formal': 'Good day. How may I be of assistance?',
+  Curious: 'Hello! What’s on your mind?',
+  'Dry wit': 'Oh good, company.',
+};
+
 const plain = (name) => name.trim().replace(/\s+/g, ' ').toLowerCase();
 /** The text of the ready-made personality a person named in chat, or undefined. */
 export const personalityNamed = (name) => PERSONALITIES.find(([n]) => plain(n) === plain(name))?.[1];

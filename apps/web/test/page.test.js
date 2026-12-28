@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { STEPS } from '@archie/core';
 import { GUEST_LEVELS, JOIN_LEVELS, WHY } from '@archie/db';
 import { readFile } from 'node:fs/promises';
-import { PERSONALITIES } from '../public/personalities.js';
+import { PERSONALITIES, SAMPLES } from '../public/personalities.js';
 import { createChat, written } from '../public/chat.js';
 
 const script = (await readFile(new URL('../public/app.js', import.meta.url), 'utf8')).replace(/^import .*$/gm, '');
@@ -54,15 +54,15 @@ async function open(answers, browser = new Set()) {
   Object.assign(history, { go, back: () => go(-1) });
   Object.defineProperty(history, 'state', { get: () => been[at].state });
   const window = { addEventListener: (name, fn) => { heard[name] = fn; }, scrollTo() {}, localStorage: answers.device ?? { getItem: () => null, setItem() {} }, ResizeObserver: class { constructor(fn) { this.fn = fn; } observe(el) { el.resized = this.fn; } } };
-  const figures = { bots: [{ figure: '', colour: 'sun' }], machine: '', asleep: '', oops: '', crew: '', avatars: { cat: ['Cat', ''], mug: ['Mug', ''] }, backgrounds: { sun: ['Yellow', '#ffc83a'], sky: ['Blue', '#90d0ff'] } };
+  const figures = { bots: [{ figure: '', colour: 'sun' }], machine: '', asleep: '', oops: '', crew: '', avatars: { cat: ['Cat', ''], mug: ['Mug', ''] }, backgrounds: { lilac: ['Lilac', '#b7a2ff'], sun: ['Yellow', '#ffc83a'], sky: ['Blue', '#90d0ff'] } };
   class BroadcastChannel {
     constructor() { browser.add(this); }
     postMessage(data) { for (const other of browser) if (other !== this) other.onmessage?.({ data }); }
   }
   const show = (visible) => { document.hidden = !visible; on.visibilitychange(); };
   answers.opened?.({ show }); // for a test that acts before the page has finished opening
-  await new AsyncFunction('PERSONALITIES', 'createChat', 'window', 'figures', 'requestAnimationFrame', 'document', 'BroadcastChannel', 'location', 'history', 'fetch', 'setTimeout', 'clearTimeout', 'AbortSignal', 'navigator', 'sessionStorage', script)(
-    PERSONALITIES, createChat, window, figures, () => {}, document, BroadcastChannel,
+  await new AsyncFunction('PERSONALITIES', 'SAMPLES', 'createChat', 'window', 'figures', 'requestAnimationFrame', 'document', 'BroadcastChannel', 'location', 'history', 'fetch', 'setTimeout', 'clearTimeout', 'AbortSignal', 'navigator', 'sessionStorage', script)(
+    PERSONALITIES, SAMPLES, createChat, window, figures, () => {}, document, BroadcastChannel,
     { hash: answers.hash ?? '', search: answers.search ?? '', origin: 'https://archie.test', assign: (to) => { went.push(to); } }, history, fetch, (fn, ms, ...args) => { waits.set(++n, { ms, fn: () => fn(...args) }); return n; }, (id) => { waits.delete(id); }, AbortSignal, { locks: { request: async (...args) => args.at(-1)() } }, sessionStorage);
   const due = () => [...waits.values()].map((w) => w.ms);
   const clock = () => { const now = [...waits.values()]; waits.clear(); for (const w of now) w.fn(); };
@@ -313,15 +313,20 @@ test('a new bot starts from a ready-made personality that can be changed, and an
   await settle();
   page.$('bot-first').onclick();
   const parts = () => within(page.$('bot-voice'));
-  const pick = () => parts().find((el) => el.onchange);
+  const picked = () => parts().filter((el) => el.checked).map((el) => el.value);
   const field = () => parts().find((el) => el.id === 'bot-personality');
-  const choose = (name) => { pick().value = pick().children.find((o) => o.textContent === name).value; pick().onchange(); };
+  const choose = (name) => parts().find((el) => el.children?.[1] === name).children[0].onchange();
+  const heard = () => (page.$('bot-sample').hidden ? '' : page.$('bot-sample').textContent);
+  assert.deepEqual(Object.keys(SAMPLES), PERSONALITIES.map(([name]) => name), 'each has a line of its own');
   assert.deepEqual([field().value, field().hidden], ['', false]);
+  assert.equal(heard(), '');
   choose('Playful');
+  assert.equal(heard(), SAMPLES.Playful);
   assert.match(field().value, /^Playful and a little funny/);
   field().value += ' Loves owls.';
   field().oninput();
-  assert.equal(pick().value, 'own', 'no longer the ready-made one');
+  assert.deepEqual(picked(), ['own'], 'no longer the ready-made one');
+  assert.equal(heard(), '', 'and none of our lines for it');
   choose('Dry wit');
   assert.match(field().value, /^Dry and deadpan/);
   choose('Its own text');
@@ -348,7 +353,7 @@ test('a new bot starts from a ready-made personality that can be changed, and an
   await settle();
   page.$('to-home').onclick();
   openCard(page);
-  assert.deepEqual([field().value, pick().value], ['Hoots.', 'own']);
+  assert.deepEqual([field().value, ...picked()], ['Hoots.', 'own']);
   page.$('bot-form').onsubmit({ preventDefault() {} });
   await settle();
   assert.equal(sent[3], undefined, 'nor does what it was filled in with');
@@ -1745,11 +1750,15 @@ test('a bot’s look and personality are picked from ready-made ones or written,
 
   asked.length = 0;
   all().find((el) => el.type === 'file').files = [];
-  const tiles = () => all().filter((el) => el.type === 'radio');
+  const tiles = () => all().filter((el) => el.type === 'radio' && !el.name.endsWith('-behind'));
+  const shade = (value) => all().find((el) => el.type === 'radio' && el.name.endsWith('-behind') && el.value === value);
   assert.deepEqual(tiles().map((el) => [el.ariaLabel, el.checked]), [['Cat', false], ['Mug', false]], 'none is picked until somebody does');
   tiles()[1].checked = true;
   tiles()[1].onchange();
-  all().find((el) => el.textContent === 'Background').children[0].value = 'sky';
+  assert.equal(shade('lilac').checked, true);
+  shade('lilac').checked = false; // as a browser does for the others of a row
+  shade('sky').checked = true;
+  shade('sky').onchange();
   await save();
   assert.deepEqual(asked, [['/api/bots/avatar', { bot: 'owl', figure: 'mug', background: 'sky' }]]);
 
@@ -1775,7 +1784,7 @@ test('the starting point fills in a new bot, and its picture is sent after it is
   const page = await open({ state, bots: () => { asked.push('made'); return {}; }, other: (path, body) => { asked.push([path, body]); return path === '/api/bots/avatar' ? { status: 500, body: { error: 'failed' } } : {}; } });
   await settle();
   const fields = () => [page.$('bot-name').value, page.$('bot-job').value];
-  const pick = (value) => { page.$('bot-templates').value = value; page.$('bot-templates').onchange(); };
+  const pick = (value) => within(page.$('bot-templates')).find((el) => el.type === 'radio' && el.value === value).onchange();
   assert.deepEqual(fields(), ['notes', 'Keep notes']);
   pick('cooking');
   assert.deepEqual(fields(), ['cooking', 'Cook']);
@@ -1788,7 +1797,7 @@ test('the starting point fills in a new bot, and its picture is sent after it is
   assert.equal(asked[0], 'made');
   assert.deepEqual(asked.find(([path]) => path === '/api/bots/avatar')[1], { bot: 'chef', figure: 'cat', background: 'sun' });
   assert.match(page.$('ready-title').textContent, /chef/, 'a picture that fails doesn’t undo the bot');
-  assert.equal(page.$('notice').textContent, 'chef is made, but its picture wasn’t saved. Pick it again in its settings.');
+  assert.equal(page.$('notice').textContent, 'chef is made, but its picture wasn’t saved. Pick it again in About, under Look and personality.');
 });
 
 test('a card says why its bot has been quiet, when its owner asks', async () => {
