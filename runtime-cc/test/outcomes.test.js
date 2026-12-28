@@ -3,6 +3,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { readdir, writeFile } from 'node:fs/promises';
+import { STEPS } from '@archie/core';
+import { stepOf } from '../src/stream.js';
 import { makeEnv, fakeClaude, runFixture, readJson, readLines } from './helpers.js';
 import { classify, createStreamState, REPLIES, runProcess, PROC_LIMITS } from '../src/index.js';
 
@@ -283,3 +285,23 @@ test('a mention\'s earlier messages go in the prompt before the user\'s, and not
       assert.ok(!(await readFile(path.join(dir, name), 'utf8')).includes('the plan is X'), name);
     }
   }));
+
+test('a step is one of a few words, made from which tool it is and never from what it is given', () => {
+  const use = (name, input = {}) => ({ type: 'assistant', message: { content: [{ type: 'text', text: 'SECRET' }, { type: 'tool_use', id: 't', name, input }] } });
+  const at = (name, command) => stepOf(use(name, { command }), '/tools/b1');
+  assert.deepEqual(['Read', 'Glob', 'Grep', 'Edit', 'Write', 'WebSearch', 'WebFetch'].map((n) => at(n)), ['reads', 'reads', 'reads', 'writes', 'writes', 'web', 'web']);
+  assert.deepEqual([at('Bash', 'date'), at('Bash', '/tools/b1/linear/tools/get --id 1'), stepOf(use('Bash', { command: 'null' }))], ['command', 'tool', 'command']);
+  for (const name of ['SECRET', 'constructor', undefined]) assert.equal(at(name), null);
+  for (const ev of [null, {}, { type: 'user', message: use('Read').message }, { type: 'assistant', message: { content: 'x' } }, { type: 'assistant', message: { content: [null] } }]) assert.equal(stepOf(ev), null);
+  for (const name of ['Read', 'Edit', 'WebSearch', 'Bash']) assert.ok(STEPS.includes(at(name)));
+  assert.ok(STEPS.includes('tool'));
+});
+
+test('a run says its steps as it goes', async () => {
+  const env = await makeEnv();
+  try {
+    const steps = [];
+    await runFixture(env, 'sensitive', { onStep: (s) => steps.push(s) });
+    assert.deepEqual(steps, ['reads']);
+  } finally { await env.cleanup(); }
+});

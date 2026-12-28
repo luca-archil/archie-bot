@@ -1,6 +1,7 @@
 // The page's own script, with a stand-in for the browser: whose facts it shows when sessions end and change.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { STEPS } from '@archie/core';
 import { GUEST_LEVELS, JOIN_LEVELS, WHY } from '@archie/db';
 import { readFile } from 'node:fs/promises';
 import { PERSONALITIES } from '../public/personalities.js';
@@ -2636,4 +2637,67 @@ test('what a bot wrote: Markdown as elements, never as HTML, and a link shows wh
   const started = Date.now();
   for (const hard of ['[', '*', '**', '`', '**a', '[a](', 'https://']) of(hard.repeat(40_000 / hard.length));
   assert.ok(Date.now() - started < 5000);
+});
+
+test('the line under the name says what the bot is doing, in fixed words only', async () => {
+  const chat = chatty();
+  const page = await open(chat.answers);
+  await chatWith(page);
+  const says = async (waiting, doing) => { chat.said = { messages: [], whole: false, since: 's2', waiting, doing }; page.clock(); await settle(); return page.$('chat-waiting').textContent; };
+  const seen = [];
+  for (const step of [...STEPS, 'asks']) seen.push(await says(true, step));
+  assert.equal(new Set(seen).size, STEPS.length + 1, 'each has its own words');
+  assert.ok(!seen.includes('On it…'));
+  for (const other of [null, undefined, 'later', 'constructor']) assert.equal(await says(true, other), 'On it…');
+  assert.equal(await says(false, 'reads'), 'Here when you need me');
+});
+
+test('quick answers fit what was said last, send at once, and stay away while something is open, typed or being answered', async () => {
+  let answer = () => ({ body: { id: '30' } });
+  const chat = chatty({ '/api/chat/send': (sent) => answer(sent) });
+  const page = await open(chat.answers);
+  const row = () => (page.$('chat-quick').hidden ? [] : page.$('chat-quick').children.map((b) => b.textContent));
+  const now = async (messages, waiting = false) => { chat.said = { messages, whole: true, since: 's2', waiting }; page.clock(); await settle(); return row(); };
+  await chatWith(page);
+  assert.deepEqual(row(), ['What can you do?', 'Remind me of something'], 'nothing said yet');
+  const said = ['Tell me more', 'Make it shorter'];
+  const question = ['Yes', 'No', 'You choose'];
+  assert.deepEqual(await now([message('9', 'It is done.')]), said);
+  for (const text of ['Shall I send it?', '**Shall I?** 😊', '送りますか？']) assert.deepEqual(await now([message('9', text)]), question, text);
+  assert.deepEqual(await now([message('9', 'Allow it?', { buttons: [{ action: 'x', label: 'Allow' }] })]), [], 'a card has its own buttons');
+  assert.deepEqual(await now([message('9', 'Hi'), message('10', 'from archie', { bot: null })]), []);
+  assert.deepEqual(await now([message('9', 'Hi'), message('10', 'thanks', { mine: true })]), []);
+  assert.deepEqual(await now([message('9', 'Shall I?')], true), [], 'still being answered');
+  assert.deepEqual(await now([message('9', 'Shall I?')]), question);
+  type(page, 'my own words');
+  assert.deepEqual(row(), []);
+  type(page, '');
+  assert.deepEqual(row(), question);
+
+  const press = (text) => page.$('chat-quick').children.find((b) => b.textContent === text).onclick();
+  answer = () => ({ status: 500, body: { error: 'failed' } });
+  await press('Yes');
+  await settle();
+  assert.match(page.$('chat-problem').textContent, /couldn’t tell if that was sent/);
+  assert.deepEqual(row(), question, 'it can be pressed again');
+  let done;
+  answer = () => new Promise((r) => { done = r; });
+  const before = chat.asked.filter(([path]) => path === '/send').length;
+  const sending = press('Yes');
+  assert.deepEqual(row(), [], 'one press sends one');
+  chat.said = { messages: [message('30', 'Yes', { mine: true })], whole: false, since: 's3', waiting: true };
+  done({ body: { id: '30' } });
+  await sending;
+  await settle();
+  assert.deepEqual(chat.asked.filter(([path]) => path === '/send').slice(before).map(([, sent]) => sent), [{ bot: 'b1', text: 'Yes' }]);
+  assert.deepEqual(row(), []);
+});
+
+test('the hint in the box fits one line of a phone, whatever the bot is called', async () => {
+  for (const [name, hint] of [['shopper', 'Message shopper'], ['Eighteen letters..', 'Message Eighteen letters..'], ['Bartholomew the Shopping Assistant', 'Message Bartholomew the…'], ['😀'.repeat(19), `Message ${'😀'.repeat(16)}…`]]) {
+    const { answers } = chatty();
+    const page = await open({ ...answers, state: () => { const s = answers.state(); s.body.bots[0].displayName = name; return s; } });
+    await chatWith(page);
+    assert.equal(page.$('chat-text').placeholder, hint);
+  }
 });

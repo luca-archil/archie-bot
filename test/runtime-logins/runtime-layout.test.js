@@ -68,7 +68,7 @@ test('the migrations leave exactly the routines and the layout that runtime.js b
     for (const g of guarded) assert.match(g.path, /search_path=pg_catalog, .*pg_temp/, g.proname);
     const later = (await listMigrations()).filter((m) => m.version >= '0027').length;
     const all = await routines(db);
-    await migrateDown(db, { steps: 1 }); // 0056 is three columns of bots: no routine and no right of its own
+    await migrateDown(db, { steps: 2 }); // 0058 is a column of runs and 0056 three of bots: no routine and no right of their own
     assert.deepEqual(await routines(db), all);
     const MAY = 'people_may(text,boolean)';
     await migrateDown(db, { steps: 1 });
@@ -93,8 +93,8 @@ test('the migrations leave exactly the routines and the layout that runtime.js b
     const latestRights = await rights(db);
     await db.exec(runtimeLayoutSql());
     assert.deepEqual([await routines(db), await rights(db)], [all, latestRights], 'the few rights 0045 to 0051 give are those of the whole layout');
-    await migrateDown(db, { steps: 1 });
-    assert.deepEqual([await routines(db), await rights(db)], [all, latestRights], 'undoing 0056 leaves both');
+    await migrateDown(db, { steps: 2 });
+    assert.deepEqual([await routines(db), await rights(db)], [all, latestRights], 'undoing 0058 and 0056 leaves both');
     await migrateDown(db, { steps: 1 });
     const rights54 = latestRights.filter((r) => !/^page_(messages|inbox)\b|^page_(messages|inbox)_id_seq\b/.test(r.name));
     assert.ok(latestRights.length > rights54.length);
@@ -199,7 +199,7 @@ test('the migrations leave exactly the routines and the layout that runtime.js b
     assert.ok(!Object.keys(at29).some((name) => name.includes('guest')) && !rights29.some((r) => r.name.includes('guest')), 'nothing of 0030 is left');
     await db.exec(file29.slice(file29.indexOf('DO $layout$')));
     assert.deepEqual([await routines(db), await rights(db)], [at29, rights29], 'undoing 0030 leaves the rights of 0029');
-    await migrateDown(db, { steps: later - 28 });
+    await migrateDown(db, { steps: later - 29 });
     const [at27, rights27] = [await routines(db), await rights(db)];
     assert.ok(rights27.some((r) => r.rolname === RUNTIME_ROLES.gateway && r.name === 'relay_grants' && r.may === 'SELECT'), 'the image before gets back the reads it had');
     await db.exec(file27.slice(file27.indexOf('DO $layout$')));

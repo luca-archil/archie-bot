@@ -2097,3 +2097,29 @@ for (const lost of [false, true]) { // a test each: a worker takes any run in th
     assert.ok(!w.runs.some((r) => r.context?.includes('Everybody in this channel')));
   });
 }
+
+test('what a bot is doing is kept with its run while it goes, only for a surface that shows it', async (t) => {
+  const w = await start(t);
+  const { who } = await w.person('notes');
+  let shows = true;
+  const seen = [];
+  const slack = new Proxy(w.surfaces.slack, { get: (s, k) => (k === 'steps' ? shows : Reflect.get(s, k)) });
+  const doing = async () => (await db.query("SELECT doing FROM runs WHERE status = 'running'")).rows[0]?.doing;
+  const provisioner = Object.assign(Object.create(w.provisioner), { runBot: async (user, bot, { onStep, ...o }) => {
+    seen.push(typeof onStep);
+    if (onStep) {
+      for (const step of ['reads', 'web', 'web', 'tool']) onStep(step);
+      await until(async () => await doing() === 'tool', 'the newest step');
+      onStep('not a word'); // the database refuses it: the run goes on
+      onStep('writes');
+    }
+    return w.provisioner.runBot(user, bot, o);
+  } });
+  await w.work({ surfaces: { slack }, provisioner });
+  for (const [ts, text] of [['7.1', 'one'], ['7.2', 'two']]) {
+    await w.send(w.fake.dmFrom(who, text, { ts }));
+    await until(() => w.fake.texts(`D${who}`, ts).includes(`did: ${text}`), text);
+    shows = false;
+  }
+  assert.deepEqual(seen, ['function', 'undefined']);
+});

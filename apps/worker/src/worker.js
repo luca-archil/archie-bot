@@ -486,9 +486,23 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     let session = thread?.session_id ?? null;
     const before = { tokens: 0, suggestions: [] }; // of the starts that only asked for channels
     let again = {}; // for a start after the first
+    // What it is doing, for a surface that shows it: the newest step, one write at a time. Nothing waits for it, and nothing fails with it.
+    let step = null;
+    let kept; // what the run's row says; not known at first: an earlier try may have left something
+    let keeping = null;
+    const doing = !surface.steps ? undefined : (now) => {
+      step = now;
+      keeping ??= (async () => {
+        while (step !== kept && !claim.signal.aborted) {
+          kept = step;
+          await rows("UPDATE runs SET doing = $3 WHERE id = $1 AND claim_id = $2 AND status = 'running'", [run.id, claim.id, kept]);
+        }
+      })().catch((err) => log('step not kept', { run: run.id, ...dbError(err) })).finally(() => { keeping = null; });
+    };
     const launch = () => {
       refused = null;
-      return provisioner.runBot(run.user_id, run.bot_id, { event, ...(typeof run.event?.text === 'string' && { last: voiceNote() }), ...(files.length ? { files } : {}), runId: run.id, approvedOnly: true, inChannel, othersRead: inChannel, waited, onText: show, claim: claim.check, ready, signal: claim.signal, ...(own ? { grants: own } : {}), ...(session ? { resumeSessionId: session } : {}), ...again });
+      doing?.(null);
+      return provisioner.runBot(run.user_id, run.bot_id, { event, ...(typeof run.event?.text === 'string' && { last: voiceNote() }), ...(files.length ? { files } : {}), runId: run.id, approvedOnly: true, inChannel, othersRead: inChannel, waited, onText: show, ...(doing && { onStep: doing }), claim: claim.check, ready, signal: claim.signal, ...(own ? { grants: own } : {}), ...(session ? { resumeSessionId: session } : {}), ...again });
     };
     // For tools at the relay (grants: it is on): good for this run, this bot and one tool, only while we hold this claim.
     const own = grants && {

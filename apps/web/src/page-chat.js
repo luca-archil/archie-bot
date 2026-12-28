@@ -50,6 +50,7 @@ export function createPageChat({ db, log = () => {}, pollMs = 1000 }) {
     receive: async () => null, // nothing is posted to the gateway: listen()
     answer: (text) => (text === null ? {} : { text }),
     parts: (text) => split(text, PAGE_CHAT.part),
+    steps: true, // api/chat.js
     reply: say,
     post: say,
     whisper: say, // nobody else reads it

@@ -798,3 +798,12 @@ test('with cards, a run\'s own time stops while a card waits; without waiting it
   const out = await b.prov.runBot(b.userId, b.botIds[0], { event: { kind: 'message', text: 'hi' }, maxMs: 60, clockEveryMs: 10, waited: async () => Date.now() - t0 });
   assert.equal(out.result.status, 'succeeded', 'all of it spent waiting for an answer: the working time never ran out');
 });
+
+test('runBot passes on the steps it knows and nothing else a sandbox says of them; an error there changes nothing', async () => {
+  const { userId, botIds, prov } = await setup({ onRun: async () => ({ stdout: lines(...['reads', 'my notes.txt', 7, null, 'tool'].map((step) => ({ type: 'step', step })), { type: 'result', status: 'succeeded' }) }) });
+  await prov.provisionUser(userId);
+  await prov.addBot(userId, botIds[0]);
+  const steps = [];
+  const out = await prov.runBot(userId, botIds[0], { event: { kind: 'message', text: 'x' }, onStep: (s) => { steps.push(s); throw new Error('x'); } });
+  assert.deepEqual([steps, out.result.status, out.textError], [['reads', 'tool'], 'succeeded', null]);
+});

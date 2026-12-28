@@ -14,7 +14,7 @@ import { buildAppendedPrompt, eventPrompt } from './prompt.js';
 import { takeFiles } from './files.js';
 import { runProcess } from './proc.js';
 import { takeSuggestions } from './outbox.js';
-import { createStreamState, classify, usageOf, denialsOf, transcriptEntry, REPLIES } from './stream.js';
+import { createStreamState, classify, usageOf, denialsOf, stepOf, transcriptEntry, REPLIES } from './stream.js';
 
 export const DEFAULT_LIMITS = Object.freeze({
   maxTurns: 25, // --max-turns
@@ -88,6 +88,7 @@ const SESSION_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
  *        a user's own API key instead of their Claude login (BYO key; a placeholder, the real key is added
  *        at egress), or a local mock API in tests. Nothing else can be passed to Claude Code's environment.
  * @param {(text: string) => void} [o.onText] each text block of the reply as it arrives
+ * @param {(step: string) => void} [o.onStep] what it starts to do, as one of STEPS (@archie/core)
  * @param {() => Date} [o.now]
  * @param {boolean} [o.allowSharedFilesystem] local dev and tests only (see @archie/runtime scope.js)
  */
@@ -111,6 +112,7 @@ export async function runClaudeCode({
   guardHook = HOOK_PATH,
   apiEnv = {},
   onText = () => {},
+  onStep = () => {},
   now = () => new Date(),
   allowSharedFilesystem = false,
 }) {
@@ -273,6 +275,8 @@ export async function runClaudeCode({
           // Allowlisted fields only; an unparsable line is recorded by its size, never its bytes.
           if (!channel) log(ev ? { at: now().toISOString(), event: transcriptEntry(ev) } : { at: now().toISOString(), unparsed: { bytes: line.length } });
           for (const t of texts) onText(t);
+          const step = stepOf(ev, tools);
+          if (step) onStep(step);
         },
       });
     } catch (err) {

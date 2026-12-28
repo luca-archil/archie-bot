@@ -1822,7 +1822,8 @@ function renderChat() {
   $('chat-name').textContent = name;
   draw('chat-figure', character(b, index));
   $('chat-settings').onclick = () => openSettings(b);
-  $('chat-text').placeholder = `Message ${name}`;
+  const letters = [...name];
+  $('chat-text').placeholder = `Message ${letters.length > 18 ? `${letters.slice(0, 16).join('').trimEnd()}…` : name}`; // one line on a phone
   $('chat-empty').textContent = `Write to ${name} here like in Slack or Discord. It has the same memory and tools. You can’t send it files here yet.`;
   if (known) chat.show({ id: b.id, name }); else chat.hide(known === false); // what is in it may be somebody else's by now
   return colourOf(b, index);

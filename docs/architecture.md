@@ -270,6 +270,11 @@ interval (e.g. 15 min free, 1 min paid).
   asked on the page, also what was allowed there but not used yet, and takes the buttons and the text off those cards; a press that still waits counts for
   nothing once its card has lost its buttons, so switching the chat on again brings nothing back. Every ten minutes the worker also
   keeps only the newest 300 messages of each bot, besides what still waits or can be pressed.
+- **What a bot is doing, on that page** (`packages/core/src/steps.js`, migration 0058). The runner on the bot's machine makes one word of each tool Claude
+  starts (`stepOf` in `runtime-cc/src/stream.js`): `reads`, `writes`, `web`, `tool` or `command`, never a name, a path or anything the bot wrote. The provisioner passes on
+  only those words, and the worker keeps the newest in `runs.doing`, only for a surface that shows it (`Surface.steps`). The page gets it with the
+  chat while the run is running, or `asks` while a card of that run waits for the owner. A sandbox image from before this says no steps: the page then shows "On it…".
+  The quick answers are fixed words of the page (`QUICK` in `apps/web/public/chat.js`), sent like anything the owner types.
 - **The owner's sign-in without a link** (`ARCHIE_SIGN_IN`, `apps/web/src/owner.js`, migration 0050). Off by default. The signed-out page then has
   a button for Slack and one for Discord. Only the owner in `people_policy` gets in, with that chat account or another one of the same archie, and
   only to an account that exists: nothing is created. `people_owner(text)` tells web whose archie this is, and web can read no more of the policy. The
