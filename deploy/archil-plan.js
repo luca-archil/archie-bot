@@ -41,14 +41,16 @@ export function toolsPeopleProblem(env) {
   const allowed = new Set(peopleOf(env.ARCHIE_ALLOWED_PEOPLE).filter((p) => PERSON.test(p)));
   return !tools.every((p) => PERSON.test(p) && allowed.has(p)) || new Set(tools).size !== tools.length;
 }
-// The sandbox images that passed the hard gate. The first is the newest (gate run c670d591f7d5196a, on main df6864b;
-// notes/plan/gate-df6864b2-c670.md) and the first whose bots can open the files people send; the second (gate run 1bd55db72de43caf)
-// is the first that keeps a bot's notes, files and profile closed while it works in a channel; the third (gate run 7c858cc2b75b5e16)
-// also passed the clean-up before the relay; the fourth (gate run 67ecd746a417b3d9) is the first that can take the tool relay; the
+// The sandbox images that passed the hard gate. The first is the newest (gate run 159287691bc7c94a, on main d466924;
+// notes/plan/gate-d4669243-1592.md) and the first that tells what a bot is doing while it works and reads a long job whole; the
+// second (gate run c670d591f7d5196a) is the first whose bots can open the files people send; the third (gate run 1bd55db72de43caf)
+// is the first that keeps a bot's notes, files and profile closed while it works in a channel; the fourth (gate run 7c858cc2b75b5e16)
+// also passed the clean-up before the relay; the fifth (gate run 67ecd746a417b3d9) is the first that can take the tool relay; the
 // older ones (gate runs 876f8088a99a32ed and d0e4e7847a3fe671, security run 2) stay so that settings for a rollback are still
 // accepted. Bots run on one of these only, and both image variables must be the same one; another image needs a new gate run and a
 // reviewed line here.
 export const GATE_PASSED_IMAGE_IDS = Object.freeze([
+  '28a9577273553afad784761132a584f8dea6d9115b9f4e2e07a820997874eb23',
   'a419d009a4b10a7df46f3803f1a9c5bf2d7f6ad9d08a7f77feafd979ab24f31e',
   'a9e76d8557c3162e106fc0a89baaa1d33d49ea00187c13497403a11ae3dc62c3',
   'd8515566af0163d71b0ae1712ea9b4a8d21974ee0932c3d93eb8f259171ccc83',
