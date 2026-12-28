@@ -31,7 +31,7 @@ header strong { font-size: 26px; font-weight: 800; letter-spacing: -.05em; margi
 #progress .now { background: var(--ink); color: var(--on-ink); border-radius: 99px; padding: 7px 16px; }
 #nav { display: flex; gap: 28px; }
 #nav button, #nav a { min-height: 44px; padding: 8px 2px; border: 0; border-radius: 0; background: none; color: inherit; font-size: 17px; font-weight: 600; }
-#nav [aria-current], #to-delete[aria-current] { box-shadow: 0 3px var(--mark); }
+#nav [aria-current], #to-delete[aria-current], #to-chats[aria-current] { box-shadow: 0 3px var(--mark); }
 .inside header { background: var(--bar); color: #fff; padding: 12px 40px; }
 .inside header :focus-visible { outline-color: var(--mark); }
 
@@ -77,6 +77,9 @@ main > #doing { margin: 12px 40px 0; }
 #welcome h1 { font-size: clamp(64px, 8.9vw, 128px); max-width: 9.5ch; }
 #welcome-text { font-size: 22px; max-width: 24em; margin: 30px 0 26px; }
 #welcome-more { max-width: 29em; }
+#people-list { list-style: none; padding: 0; margin: 0 0 26px; max-width: 34em; display: grid; gap: 12px; position: relative; z-index: 1; }
+#people-list li { border: 2.5px solid var(--ink); border-radius: 14px; padding: 14px 18px; background: var(--paper); overflow-wrap: anywhere; }
+#people-list .name { font-weight: 700; }
 #connect-note, #sign-in .hint { max-width: 29em; margin-top: 16px; }
 #crew { position: absolute; right: 40px; bottom: 0; display: flex; align-items: flex-end; width: min(660px, 46vw); }
 #crew svg:nth-child(2) { width: 120%; }
@@ -163,6 +166,8 @@ form .row, #key-form button { margin-top: 24px; }
 .pick .portrait { border-width: 1.5px; }
 .panel-head .small-face + h3 { margin-right: auto; }
 #connections-body { display: grid; grid-template-columns: 300px minmax(0, 760px); gap: 56px; padding: 40px 40px 64px; }
+#connection-list[hidden] + div { grid-column: 1 / -1; max-width: 760px; }
+#accounts-back { margin-top: 20px; }
 #connection-list { display: flex; flex-direction: column; gap: 6px; align-self: start; position: sticky; top: 24px; }
 #connection-list button { flex-direction: column; align-items: flex-start; min-height: 44px; padding: 11px 16px; border-color: transparent; background: none; color: inherit; text-align: left; }
 #connection-list button:hover { border-color: var(--ink); }

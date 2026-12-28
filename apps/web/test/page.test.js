@@ -923,19 +923,22 @@ test('from the chat to the key of a tool, or to an address: the form is ready, a
 });
 
 test('the owner sees the change and the list after signing in for it, and it counts only when they press the button', async () => {
-  const LIST = [{ person: 'slack:UANN', tools: true }, { person: 'discord:5', tools: false }];
+  const one = (person, tools, owner, name, ...more) => ({ person, tools, owner, name, accounts: [{ surface: person.split(':')[0], id: person.split(':')[1], name }, ...more] });
+  const LIST = [one('slack:UOWNER', true, true, 'sam', { surface: 'discord', id: '9', name: 'sammy' }), one('slack:UANN', true, false, 'Ann'), one('discord:5', false, false, null)];
+  const NEW = one('slack:U0NEW', false, false, null);
+  const people = (page) => page.$('people-list').children.map((li) => li.children.map((p) => p.textContent));
   for (const [action, held, title, text, button] of [
-    ['allow', false, /Let them in/, /slack:U0NEW may use archie, but may not connect tools/, 'Allow'],
-    ['remove', false, /Take them off/, /slack:U0NEW may no longer use archie/, 'Remove'],
+    ['allow', false, /Let them in/, /Slack account U0NEW may use archie, but may not connect tools\. That goes for any chat account they add/, 'Allow'],
+    ['remove', false, /Take them off/, /Slack account U0NEW may no longer use archie, from any of their chat accounts/, 'Remove'],
     ['look', true, /list right/, /restored from a backup/, 'Yes, let them in'],
-    ['look', false, /Who may use archie/, /^$/, null],
+    ['look', false, /Who may use archie/, /\/archie allow or \/archie remove/, null],
   ]) {
     const asked = [];
-    const answers = { hash: '#people', people: async (path) => { asked.push(path); return { body: { id: 'p1', action, person: action === 'look' ? null : 'slack:U0NEW', tools: false, held, owner: 'slack:UOWNER', list: LIST } }; } };
+    const answers = { hash: '#people', people: async (path) => { asked.push(path); return { body: { id: 'p1', action, person: action === 'look' ? null : 'slack:U0NEW', tools: false, held, owner: 'slack:UOWNER', list: LIST, asked: action === 'look' ? null : NEW } }; } };
     const page = await open(answers);
     assert.match(page.$('welcome-title').textContent, title);
     assert.match(page.$('welcome-text').textContent, text);
-    assert.match(page.$('welcome-more').textContent, /slack:UOWNER \(you\), slack:UANN \(may connect tools\), discord:5\./);
+    assert.deepEqual(people(page), [['sam (you, the owner)', 'Slack: sam · Discord: sammy'], ['Ann', 'Slack: Ann', 'May connect their own tools'], ['Hasn’t signed in yet', 'Discord account 5']], 'each person once');
     assert.equal(page.$('connect').hidden, !button);
     assert.equal(asked.length, 1, 'nothing is changed by looking');
     if (!button) continue;
@@ -943,17 +946,18 @@ test('the owner sees the change and the list after signing in for it, and it cou
     await page.$('connect').onclick();
     assert.equal(asked.length, 2);
     assert.match(page.$('welcome-title').textContent, /Done/);
+    assert.equal(page.$('people-list').hidden, true);
     assert.equal(page.$('connect').hidden, true);
   }
   for (const action of ['allow', 'remove']) {
-    const page = await open({ hash: '#people', people: async () => ({ body: { id: 'p1', action, person: 'slack:U0NEW', tools: false, held: true, owner: 'slack:UOWNER', list: LIST } }) });
-    assert.match(page.$('welcome-text').textContent, /slack:U0NEW may[^]*still only you get in until you confirm the whole list/);
+    const page = await open({ hash: '#people', people: async () => ({ body: { id: 'p1', action, person: 'slack:U0NEW', tools: false, held: true, owner: 'slack:UOWNER', list: LIST, asked: NEW } }) });
+    assert.match(page.$('welcome-text').textContent, /U0NEW may[^]*still only you get in until you confirm the whole list/);
     await page.$('connect').onclick();
     assert.match(page.$('welcome-text').textContent, /saved. Only you get in until you confirm the list/);
   }
-  const less = await open({ hash: '#people', people: async () => ({ body: { id: 'p1', action: 'allow', person: 'slack:UANN', tools: false, held: false, owner: 'slack:UOWNER', list: LIST } }) });
+  const less = await open({ hash: '#people', people: async () => ({ body: { id: 'p1', action: 'allow', person: 'slack:UANN', tools: false, held: false, owner: 'slack:UOWNER', list: LIST, asked: LIST[1] } }) });
   assert.deepEqual([less.$('welcome-title').textContent, less.$('connect').textContent], ['Take their tools away?', 'Take away']);
-  assert.match(less.$('welcome-text').textContent, /slack:UANN may use archie, but may not connect tools\. If one of their bots is working on something now, it is stopped/);
+  assert.match(less.$('welcome-text').textContent, /^Ann \(Slack: Ann\) may use archie, but may not connect tools\.[^]* If one of their bots is working on something now, it is stopped/);
   const over = await open({ hash: '#people', people: async () => ({ status: 409, body: { error: 'link_expired' } }) });
   assert.match(over.$('welcome-text').textContent, /expired or was already used/);
   const id = '0b7c2f7e-1111-4222-8333-444455556666';
@@ -963,6 +967,87 @@ test('the owner sees the change and the list after signing in for it, and it cou
   await link.$('connect').onclick();
   assert.deepEqual(asked, ['/api/people/start']);
   assert.match(link.$('welcome-text').textContent, /expired or was already used/);
+  // Signed in already: the list at once, without going to Slack or Discord. Otherwise off to sign in.
+  const look = { id: 'p1', action: 'look', person: null, tools: false, held: false, owner: 'slack:UOWNER', list: LIST, asked: null };
+  for (const [body, went, shown] of [[{ list: look }, [], 3], [{ ready: true }, [], 3], [{ url: 'https://slack.test/in' }, ['https://slack.test/in'], 0]]) {
+    const page = await open({ hash: `#people=${id}`, people: async (path) => ({ body: path === '/api/people/start' ? body : look }) });
+    await page.$('connect').onclick();
+    assert.deepEqual([page.went, people(page).length], [went, shown]);
+  }
+});
+
+test('the chat accounts can be reached before there is a machine or a bot', async () => {
+  const chats = [{ surface: 'slack', workspaceId: 'T1', id: 'U1', name: 'Sam' }];
+  const page = await open({ state: () => { const s = stateOf('Sam'); Object.assign(s.body, { machine: 'none', bots: [], chats, accounts: { add: ['discord'], again: ['slack'], kept: null, here: 'slack:U1', fresh: true } }); return s; } });
+  await settle();
+  assert.deepEqual([page.$('step-machine').hidden, page.$('to-chats').hidden], [false, false]);
+  page.$('to-chats').onclick();
+  assert.deepEqual([page.$('connections').hidden, page.$('connection-accounts').hidden, page.$('connection-list').hidden, page.$('accounts-back').hidden], [false, false, true, false]);
+  assert.match(textOf(page.$('chat-accounts')), /Sam[^]*Add Discord/);
+  page.$('accounts-back').onclick();
+  assert.equal(page.$('step-machine').hidden, false);
+  await page.$('logout').onclick();
+  await settle();
+  assert.deepEqual([page.$('welcome').hidden, page.$('to-chats').hidden], [false, true]);
+});
+
+test('under Connections are the person\'s chat accounts: added by signing in, disconnected after a second press', async () => {
+  const slack = { surface: 'slack', workspaceId: 'T1', id: 'U1', name: 'Sam' };
+  const discord = { surface: 'discord', workspaceId: '', id: '5', name: 'sammy' };
+  const sent = [];
+  let chats = [slack];
+  let accounts = { add: ['discord'], again: ['slack'], kept: 'slack:U1', here: 'slack:U1', fresh: true };
+  let out = false;
+  const answers = { state: () => { const s = stateOf('Sam'); Object.assign(s.body, { chats, accounts }); return s; },
+    other: (path, body) => { if (path.startsWith('/api/accounts/')) sent.push([path, body]); return { body: path === '/api/accounts/start' ? { url: 'https://discord.test/in' } : { ok: true, signedOut: out } }; } };
+  const page = await open(answers);
+  await settle();
+  page.$('to-accounts').onclick();
+  const part = () => page.$('chat-accounts');
+  const button = (text) => within(part()).find((el) => el.textContent === text);
+  assert.match(textOf(part()), /Slack[^]*Sam[^]*as its owner by this account[^]*Add Discord/);
+  assert.equal(button('Disconnect'), undefined, 'the only one stays');
+  await button('Add Discord').onclick();
+  await settle();
+  assert.deepEqual([sent, page.went], [[['/api/accounts/start', { surface: 'discord' }]], ['https://discord.test/in']]);
+
+  chats = [slack, discord];
+  accounts = { ...accounts, add: [], again: ['slack', 'discord'] };
+  sent.length = 0;
+  await refresh(page);
+  assert.equal(within(part()).filter((el) => el.textContent === 'Disconnect').length, 1, 'not the one archie knows its owner by');
+  button('Disconnect').onclick();
+  const asking = button('Yes, disconnect it');
+  await refresh(page);
+  assert.equal(button('Yes, disconnect it'), asking, 'the question stays open when the page looks again');
+  assert.deepEqual(sent, []);
+  chats = [slack];
+  await asking.onclick();
+  await settle();
+  assert.deepEqual(sent, [['/api/accounts/disconnect', { surface: 'discord', workspaceId: '', id: '5' }]]);
+  assert.doesNotMatch(textOf(part()), /sammy/);
+
+  // A sign-in of days ago: that comes first.
+  chats = [slack, discord];
+  accounts = { ...accounts, fresh: false };
+  await refresh(page);
+  assert.match(textOf(part()), /Sign in again first/);
+  assert.equal(button('Disconnect'), undefined);
+  await button('Sign in with Discord').onclick();
+  await settle();
+  assert.deepEqual(sent.at(-1), ['/api/accounts/start', { surface: 'discord' }]);
+
+  // The one they signed in here with: signed out, and nothing of them stays on the page.
+  accounts = { ...accounts, fresh: true, here: 'discord:5' };
+  await refresh(page);
+  button('Disconnect').onclick();
+  assert.match(textOf(part()), /You are signed out here/);
+  out = true;
+  answers.state = () => signedOut;
+  await button('Yes, disconnect it').onclick();
+  await settle();
+  assert.match(page.$('welcome-text').textContent, /Discord is disconnected/);
+  assert.equal(textOf(part()).trim(), '');
 });
 
 test('others may talk to a bot only after the owner presses for it, and the card says what they get and can find out', async () => {
@@ -2175,9 +2260,6 @@ test('where it is switched on, the signed-out screen has the owner\'s sign-in, a
 
   Object.assign(answers, { search: '', state: () => stateOf('Sam') });
   page = await open(answers);
-  assert.equal(page.$('logout-all').hidden, true);
-  answers.state = () => { const s = stateOf('Sam'); s.body.stays = true; return s; };
-  await refresh(page);
   assert.equal(page.$('logout-all').hidden, false);
   answers.state = () => signedOut;
   asked.length = 0;

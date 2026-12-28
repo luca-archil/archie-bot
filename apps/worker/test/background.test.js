@@ -284,6 +284,15 @@ test('a background run whose worker died is closed, its home is told, and steps 
   assert.deepEqual([w.posted.length, w.posted[0].how, w.posted[0].to], [1, 'dm', w.who]);
 });
 
+test('an answer that waited for a chat account its person has disconnected goes nowhere, though that account may use archie by itself again', async (t) => {
+  const w = await start(t);
+  const id = await w.queue('hello', { asked: true, by: w.who });
+  await db.query("UPDATE identities SET external_user_id = $2 WHERE external_user_id = $1", [w.who, `8${w.who}`]);
+  await w.worker.start();
+  await w.over(id);
+  assert.deepEqual([w.ran, w.posted, (await w.status(id)).status], [[], [], 'cancelled']);
+});
+
 test('runs of someone who is no longer on the list are dropped, and with no list that is everyone', async (t) => {
   for (const allowed of [allowList(['discord:1']), allowList([])]) {
     const ended = [];

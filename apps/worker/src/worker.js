@@ -10,7 +10,7 @@ import { randomUUID } from 'node:crypto';
 import { botIdentity, FILE_LIMITS, previewText, previewWithoutRequests, reactionNote, REACTIONS, renderAgents, SIGN_IN_SURFACES, takeReactions } from '@archie/core';
 import { ImageNotApprovedError, MachineLimitError, UnresolvedRunError } from '@archie/provision';
 import { Refused } from '@archie/web';
-import { createConnectLink, isInvited } from '@archie/web/access';
+import { createConnectLink, isInvited, isTheirs } from '@archie/web/access';
 import { createAskedMemory, memoryNote, previewWithoutMemory, takeMemory } from './asked-memory.js';
 import { createAskedWakes, previewWithoutWakes, takeWakes, wakesNote } from './asked-wakes.js';
 import { voiceNote } from './voice.js';
@@ -91,9 +91,10 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
   });
   /**
    * May this run's person still use archie, through the chat account it is for? The one that wrote, or the one a background run's answer goes to.
-   * Another account of theirs that may is not enough. A channel, or a run from before the account was kept, has none: then any of theirs.
+   * Another account of theirs that may is not enough, and neither is one that may but isn't theirs any more: it was disconnected while this waited. A channel, or a run from before the account was kept, has none: then any of theirs.
    */
-  const hears = async (run) => await isInvited(db, run.user_id, allowed) && (!run.to?.externalUserId || await allowed(run.to));
+  const reaches = async (userId, to) => !to?.externalUserId || (await allowed(to) && await isTheirs(db, userId, to));
+  const hears = async (run) => await isInvited(db, run.user_id, allowed) && await reaches(run.user_id, run.to);
   /**
    * Is what this run was given still its person's to use? A tool that is in the sandbox itself is asked for nowhere else while the run goes on, so
    * when the person may not have tools any more, the run ends. Once seen with such a tool it counts as having it: the sandbox may still hold it.
@@ -122,7 +123,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
   const others = { rows, provisioner, surfaceOf, invited: (userId) => isInvited(db, userId, allowed), LEASE, log };
   const talk = createTalk({ rows });
   const [guests, joins] = [createGuests({ ...others, talk, grants }), createJoins({ ...others, talk })];
-  const checkIns = createCheckIns({ ...others, talk, allowed });
+  const checkIns = createCheckIns({ ...others, talk, reaches });
   const askedWakes = createAskedWakes({ rows, provisioner, log });
   const askedMemory = createAskedMemory({ rows, provisioner, talk, log });
   const busy = new Set();
@@ -395,7 +396,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
         const other = await surfaceOf(home);
         for (const part of other.parts(`${SAY.not_there}\n${text}`)) {
           await claim.check();
-          if (home.externalUserId && !await allowed(home)) throw new NotInvited();
+          if (!await reaches(run.user_id, home)) throw new NotInvited();
           await post(shownAs(home), part, claim);
         }
         return null;
@@ -733,7 +734,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
 
   /** Decided and saved already, and it only takes away: it is finished also for somebody who was taken off the list since. */
   const goesOn = (c) => c.kind === 'delete_user' || (c.kind === 'edit_bot' && !!c.args.tools);
-  const askerInvited = async (c) => await allowed(c.tell) && await isInvited(db, c.user_id, allowed);
+  const askerInvited = async (c) => await reaches(c.user_id, c.tell) && await isInvited(db, c.user_id, allowed);
   const tellAsker = (c, text) => sayWhile(() => askerInvited(c), (o) => surfaces[c.tell.surface].dm(c.tell, text, o)).catch((err) => log('could not tell', { chore: c.id, ...dbError(err) }));
   async function doChore(c, claim) {
     // The person confirmed deletion while signed in. Finish that privacy

@@ -32,7 +32,7 @@ async function world({ reply = claude(IDEA), memory = async () => ({ files: [], 
   const rows = async (sql, params) => { if (broken(sql)) throw new Error('database away'); return (await worker.query(sql, params)).rows; };
   // As the real ones do: asked before every try, and nothing goes out after a no.
   const surface = { dm: async (to, text, o) => { await o.last(); await dm(o); posted.push({ to, text }); return {}; } };
-  const checkIns = createCheckIns({ rows, talk: createTalk({ rows }), surfaceOf: async () => chat ?? surface, clock, invited, allowed, LEASE: "now() + interval '1 minute'", log: (...a) => logged.push(a),
+  const checkIns = createCheckIns({ rows, talk: createTalk({ rows }), surfaceOf: async () => chat ?? surface, clock, invited, reaches: async (_user, to) => await allowed(to), LEASE: "now() + interval '1 minute'", log: (...a) => logged.push(a),
     provisioner: { botMemory: memory, guestReply: async (...a) => { asked.push(a); await started(asked.length); await a[2].ready(); return reply(...a); } } });
   const set = (what, ...params) => db.query(`UPDATE bot_check_ins SET ${what} WHERE bot_id = $1`, [bot, ...params]);
   const row = () => one('SELECT *, extract(epoch FROM next_at - now()) / 3600 AS hours FROM bot_check_ins WHERE bot_id = $1', [bot]);

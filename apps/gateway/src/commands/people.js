@@ -1,4 +1,4 @@
-// The owner's commands for who may use archie. They only propose: the change is made on the page, after the owner's own new sign-in there.
+// The owner's commands for who may use archie. They only propose: the change is made on the page, for the owner who signed in there.
 // To anybody else these commands don't exist, so this is not in the list of commands. Design: notes/plan/people-command.md.
 
 const SAID = /^(people|allow|remove)\b\s*([\s\S]*)$/i;
@@ -9,7 +9,7 @@ function personOf(text, surface) {
   const at = service?.toLowerCase() ?? surface;
   return `${at}:${at === 'slack' ? id.toUpperCase() : id}`;
 }
-const HOW = 'Write /archie people to see the list, /archie allow slack:U0123ABC (with "tools" at the end if they may connect their own), or /archie remove slack:U0123ABC. On Discord it is discord: and the number.';
+const HOW = 'Write /archie people to see the list, /archie allow @Sam (with "tools" at the end if they may connect their own), or /archie remove @Sam. It covers every chat account that person adds to theirs. If I can\'t see who you mean, use slack: or discord: and their member ID.';
 const ANSWERS = {
   elsewhere: 'I only take that in our direct message. Write me anything there first, then ask again.',
   bad_request: HOW,
@@ -37,5 +37,5 @@ export async function proposePeople({ db, origin, m, asked }) {
   if (!r || r.status === 'not_owner') return null;
   if (r.status !== 'proposed') return ANSWERS[r.status] ?? HOW;
   const what = { look: 'See who may use archie', allow: `Let ${asked.person} use archie${asked.tools ? ' and connect their own tools' : ''}`, remove: `Take ${asked.person} off archie` }[asked.action];
-  return `${what}: sign in on this page${asked.action === 'look' ? '' : ' and confirm. Nothing changes before that'}.\n${origin}/#people=${r.proposal}\nIt works for 10 minutes, and only for you.`;
+  return `${what}: open this page${asked.action === 'look' ? '' : ' and confirm. Nothing changes before that'}. You may have to sign in there first.\n${origin}/#people=${r.proposal}\nIt works for 10 minutes, and only for you.`;
 }

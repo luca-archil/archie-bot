@@ -30,6 +30,7 @@
       <button id="to-connections"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3v6M15 3v6M6 9h12v3a6 6 0 0 1-12 0zM12 18v3"/></svg>Connections</button>
       <button id="to-know"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4h12v16l-6-4-6 4z"/></svg>What they all know<span id="know-waits" hidden><span class="unseen">, something to decide</span></span></button>
     </nav>
+    <button id="to-chats" class="link" hidden>Your chat accounts</button>
     <button id="to-delete" class="link" hidden>Delete account</button>
     <button id="logout" class="link" hidden>Sign out</button>
   </div>
@@ -40,6 +41,7 @@
     <h1 id="welcome-title" tabindex="-1">Meet your bots.</h1>
     <p id="welcome-text"></p>
     <p id="welcome-more" hidden></p>
+    <ul id="people-list" hidden></ul>
     <button id="connect" hidden>Continue</button>
     <button id="retry" hidden>Try again</button>
     <p id="connect-note" class="hint" hidden>Continue only if archie sent this link to you. You’ll sign in with the chat account you got it on.</p>
@@ -48,7 +50,7 @@
         <button id="sign-in-slack">Sign in with Slack</button>
         <button id="sign-in-discord">Sign in with Discord</button>
       </div>
-      <p class="hint">These are for the person who runs this archie. You stay signed in on this device for 30 days, so use your own.</p>
+      <p class="hint">These are for the person who runs this archie. You stay signed in on this device for 30 days, or longer if you keep using it, so use your own.</p>
     </div>
     <div id="crew"></div>
   </section>
@@ -233,7 +235,7 @@
     <div id="connections-top" class="sun">
       <div>
         <h1 id="connections-title" tabindex="-1">Connections</h1>
-        <p>Your Claude account, your bots’ apps and your tools</p>
+        <p id="connections-about"></p>
       </div>
       <div id="connections-figure"></div>
     </div>
@@ -242,9 +244,16 @@
         <button id="to-claude"><span class="name">Claude account</span><span id="claude-status" class="status"></span></button>
         <button id="to-apps"><span class="name">Bots on Discord and Slack</span><span id="apps-status" class="status"></span></button>
         <button id="to-tools" hidden><span class="name">Tools</span><span id="tools-status" class="status"></span></button>
+        <button id="to-accounts"><span class="name">Your chat accounts</span><span id="accounts-status" class="status"></span></button>
       </nav>
       <div>
         <section id="connection-claude" class="part" hidden><h2 id="connection-claude-title"></h2></section>
+        <section id="connection-accounts" class="part" hidden>
+          <h2>Your chat accounts</h2>
+          <p class="intro">You are one person to archie, whichever of these you write from: the same bots, memory and settings.</p>
+          <div id="chat-accounts" class="panels"></div>
+          <button id="accounts-back" class="quiet small" hidden>Back to setup</button>
+        </section>
         <section id="connection-apps" class="part" hidden>
           <h2>Bots on Discord and Slack</h2>
           <p class="intro">Every bot works through the shared archie. Give one an app of its own and it has its own name and picture there, and you message it directly.</p>
@@ -309,6 +318,7 @@
       <p id="delete-text" class="lead"></p>
       <ul id="delete-chats" class="rules"></ul>
       <p id="delete-others"></p>
+      <div id="delete-again"></div>
       <h2>What goes</h2>
       <ul class="rules">
         <li id="delete-bots"></li>
