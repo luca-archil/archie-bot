@@ -40,8 +40,8 @@ async function open(answers, browser = new Set()) {
   const kept = new Map(Object.entries(answers.kept ?? {}));
   const sessionStorage = { getItem: (k) => kept.get(k) ?? null, setItem: (k, v) => { kept.set(k, v); }, removeItem: (k) => { kept.delete(k); } };
   const document = { hidden: false, getElementById: $, createElement: element, querySelectorAll: () => [], addEventListener: (name, fn) => { on[name] = fn; }, body: element(), documentElement: element(), activeElement: element() };
-  const been = [{ state: null, url: undefined }]; // the browser's history, and which entry it is at
-  let at = 0;
+  const been = structuredClone(answers.been) ?? [{ state: null, url: undefined }]; // the browser's history, and which entry it is at
+  let at = answers.at ?? 0;
   const heard = {};
   const went = []; // the other sites it was sent to
   const history = {
@@ -60,10 +60,10 @@ async function open(answers, browser = new Set()) {
     postMessage(data) { for (const other of browser) if (other !== this) other.onmessage?.({ data }); }
   }
   const show = (visible) => { document.hidden = !visible; on.visibilitychange(); };
-  answers.opened?.({ show }); // for a test that acts before the page has finished opening
-  await new AsyncFunction('PERSONALITIES', 'SAMPLES', 'createChat', 'window', 'figures', 'requestAnimationFrame', 'document', 'BroadcastChannel', 'location', 'history', 'fetch', 'setTimeout', 'clearTimeout', 'AbortSignal', 'navigator', 'sessionStorage', script)(
+  answers.opened?.({ show, $, been, walk, at: () => at }); // for a test that acts before the page has finished opening
+  await new AsyncFunction('PERSONALITIES', 'SAMPLES', 'createChat', 'window', 'figures', 'requestAnimationFrame', 'document', 'BroadcastChannel', 'location', 'history', 'fetch', 'setTimeout', 'clearTimeout', 'AbortSignal', 'navigator', 'sessionStorage', 'performance', script)(
     PERSONALITIES, SAMPLES, createChat, window, figures, () => {}, document, BroadcastChannel,
-    { hash: answers.hash ?? '', search: answers.search ?? '', origin: 'https://archie.test', assign: (to) => { went.push(to); } }, history, fetch, (fn, ms, ...args) => { waits.set(++n, { ms, fn: () => fn(...args) }); return n; }, (id) => { waits.delete(id); }, AbortSignal, { locks: { request: async (...args) => args.at(-1)() } }, sessionStorage);
+    { hash: answers.hash ?? '', search: answers.search ?? '', origin: 'https://archie.test', assign: (to) => { went.push(to); } }, history, fetch, (fn, ms, ...args) => { waits.set(++n, { ms, fn: () => fn(...args) }); return n; }, (id) => { waits.delete(id); }, AbortSignal, { locks: { request: async (...args) => args.at(-1)() } }, sessionStorage, { getEntriesByType: () => [{ type: answers.arrived ?? 'navigate' }] });
   const due = () => [...waits.values()].map((w) => w.ms);
   const clock = () => { const now = [...waits.values()]; waits.clear(); for (const w of now) w.fn(); };
   return Object.assign(page, { $, document, went, kept, been, walk, at: () => at, show, due, clock, giveUp: () => giveUp(), shown: () => ['memory', 'memory-facts', 'memory-suggestions'].map((id) => textOf($(id))).join(' ') });
@@ -564,7 +564,7 @@ test('a tool that is turned off or removed while there is no room says the chang
   find((e) => e.type === 'checkbox').onchange({ target: { checked: false } });
   await settle();
   assert.equal(page.$('notice').textContent, off);
-  find((e) => e.textContent === 'Disconnect').onclick();
+  find((e) => e.textContent === 'Yes, disconnect it').onclick();
   await settle();
   assert.equal(page.$('notice').textContent, off);
   assert.match(textOf(page.$('tool-parts')), /Not fully off yet\. A bot that’s already running may still use it/);
@@ -642,7 +642,7 @@ test('a tool that is gone after a disconnect that failed is not called a problem
     const server = { tools: [structuredClone(docs)] };
     const { page, answers, find } = await openTools(server);
     answers.change = () => { if (gone) server.tools = []; return failed; };
-    find((e) => e.textContent === 'Disconnect').onclick();
+    find((e) => e.textContent === 'Yes, disconnect it').onclick();
     await settle();
     assert.match(page.$('notice').textContent, gone ? /^$/ : /^Something went wrong/);
   }
@@ -1667,7 +1667,7 @@ test('Back while something is being done goes nowhere, and leads on as before wh
   page.$('to-tools').onclick();
   openTool(page, 'notion');
   const before = structuredClone(page.been);
-  within(page.$('tool-parts')).find((el) => el.textContent === 'Disconnect').onclick();
+  within(page.$('tool-parts')).find((el) => el.textContent === 'Yes, disconnect it').onclick();
   page.walk(-1);
   assert.deepEqual([now(), page.at(), page.been], ['tools', 2, before], 'nothing moved and no entry was lost');
   done();
@@ -1755,8 +1755,8 @@ test('a bot’s look and personality are picked from ready-made ones or written,
   assert.deepEqual(tiles().map((el) => [el.ariaLabel, el.checked]), [['Cat', false], ['Mug', false]], 'none is picked until somebody does');
   tiles()[1].checked = true;
   tiles()[1].onchange();
-  assert.equal(shade('lilac').checked, true);
-  shade('lilac').checked = false; // as a browser does for the others of a row
+  assert.equal(shade('sun').checked, true, 'the colour the bot has');
+  shade('sun').checked = false; // as a browser does for the others of a row
   shade('sky').checked = true;
   shade('sky').onchange();
   await save();
@@ -2547,7 +2547,7 @@ test('a tool’s window opens from its row, closes back to it, and goes with the
   assert.equal(page.$('sheet').open, true, 'a look at the server closes nothing');
 
   answers.change = () => { server.tools = server.tools.slice(0, 1); return {}; };
-  await page.$('tool-parts').children[1].children.at(-1).children.find((el) => el.textContent === 'Disconnect').onclick();
+  await within(page.$('tool-parts').children[1]).find((el) => el.textContent === 'Yes, disconnect it').onclick();
   await settle();
   assert.deepEqual([page.$('sheet').open, page.at(), rows()], [false, start, ['docs notes']]);
   assert.ok(find((e) => e.textContent === 'Disconnect'));
@@ -3105,4 +3105,117 @@ test('quick answers go when the page cannot see whether the talk went on, and co
   page.clock();
   await settle();
   assert.deepEqual([row(), page.$('chat-problem').textContent], [['Tell me more', 'Make it shorter'], '']);
+});
+
+test('disconnecting a tool asks first, and Keep it changes nothing', async () => {
+  const { page, answers, find } = await openTools({ tools: [structuredClone(docs)] });
+  const asked = [];
+  answers.change = (path) => { asked.push(path); return {}; };
+  const question = () => find((e) => e.tabIndex === -1 && /any more/.test(textOf(e)));
+  const first = find((e) => e.textContent === 'Disconnect');
+  for (const el of [first, question()]) el.focus = () => { page.focused = el; };
+  assert.equal(question().hidden, true);
+  first.onclick();
+  await settle();
+  assert.deepEqual([question().hidden, first.hidden, page.focused === question(), asked.length], [false, true, true, 0]);
+  find((e) => e.textContent === 'Keep it').onclick();
+  await settle();
+  assert.deepEqual([question().hidden, first.hidden, page.focused === first, asked.length], [true, false, true, 0]);
+  first.onclick();
+  find((e) => e.textContent === 'Yes, disconnect it').onclick();
+  await settle();
+  assert.equal(asked.filter((path) => path.endsWith('/remove')).length, 1);
+});
+
+test('only another colour behind its picture is saved too, and a picture of their own has none to pick', async () => {
+  for (const drawing of [{ figure: 'mug', background: 'sun' }, undefined]) {
+    const asked = [];
+    const page = await open({ state: () => { const s = stateOf('Sam'); s.body.bots = [{ id: 'b1', name: 'owl', job: 'x', ready: true, drawing }]; return s; }, other: (path, body) => { if (path.startsWith('/api/bots/')) asked.push([path, body]); return { body: {} }; } });
+    await settle();
+    openCard(page);
+    const all = () => within(page.$('bot-parts'));
+    const save = async () => { all().find((el) => el.type === 'file').files = []; await all().find((el) => el.onsubmit).onsubmit({ preventDefault() {} }); await settle(); };
+    const shade = (value) => all().find((el) => el.type === 'radio' && el.name.endsWith('-behind') && el.value === value);
+    assert.equal(all().find((el) => el.className === 'behind').hidden, !drawing);
+    assert.deepEqual(all().filter((el) => el.type === 'radio' && !el.name.endsWith('-behind')).map((el) => el.checked), [false, !!drawing], 'the one it has is picked');
+    assert.equal(shade('sun').checked, true);
+    let undone = false;
+    all().find((el) => el.textContent === 'Undo changes').click = () => { undone = true; };
+    await save();
+    assert.deepEqual([asked, undone], [[], true], 'nothing was changed');
+    if (!drawing) continue;
+    shade('sun').checked = false;
+    shade('sky').checked = true;
+    shade('sky').onchange();
+    await save();
+    assert.deepEqual(asked, [['/api/bots/avatar', { bot: 'owl', figure: 'mug', background: 'sky' }]]);
+  }
+});
+
+test('Back from another page leads to where they were; opening the page again starts at the first one', async () => {
+  const been = [{ state: { at: { want: null }, n: 0, listed: 0, opener: null } }, { state: { at: { want: 'account', part: null }, n: 1, listed: 0, opener: null } }];
+  for (const [arrived, account] of [['back_forward', true], ['reload', false], ['navigate', false]]) {
+    const page = await open({ state: () => stateOf('Sam'), been, at: 1, arrived });
+    await settle();
+    assert.equal(page.been[1].state.at.want, account ? 'account' : null, arrived);
+    if (!account) continue;
+    assert.deepEqual([page.been.length, page.been[1].state], [2, been[1].state], 'the same entry');
+    page.document.querySelectorAll = (q) => (q === 'main > section' ? ['home', 'account'].map((id) => Object.assign(page.$(id), { id })) : []);
+    page.walk(-1);
+    assert.equal(page.$('account').hidden, true, 'and Back again to Everyone');
+  }
+  const gone = await open({ state: () => stateOf('Sam'), been: [{ state: { at: { want: 'chat', bot: 'another' }, n: 0, listed: 0, opener: null } }], arrived: 'back_forward' });
+  await settle();
+  assert.deepEqual(gone.been[0].state.at, { want: null }, 'a bot that is not theirs');
+  const out = await open({ state: () => signedOut, been, at: 1, arrived: 'back_forward' });
+  await settle();
+  assert.equal(out.$('welcome').hidden, false);
+});
+
+test('Back from another page opens the window of a tool again once the tools are there, unless it is gone or they moved on', async () => {
+  const been = [{ state: { at: { want: 'tools', part: null }, n: 0, listed: 0, opener: null } }, { state: { at: { want: 'tools', part: 'tool:docs' }, n: 1, listed: 1, opener: 'tool:docs' } }];
+  for (const then of ['there', 'gone', 'failed', 'moved on', 'back again']) {
+    const late = [];
+    let early;
+    const opening = open({ state: () => stateOf('Sam'), been, at: 1, arrived: 'back_forward', tools: () => new Promise((done) => { late.push(done); }), opened: (page) => { early = page; } });
+    await settle();
+    assert.ok(late.length, 'the tools are asked for');
+    assert.deepEqual([early.$('sheet').open, early.been[early.at()].state.at], [false, { want: 'tools', part: null }], 'on Tools until they are there');
+    if (then === 'moved on') early.$('to-home').onclick();
+    if (then === 'back again') early.walk(-1);
+    for (const done of late) done(then === 'failed' ? failed : { body: { open: true, tools: then === 'gone' ? [] : [structuredClone(docs)] } });
+    const page = await opening;
+    await settle();
+    assert.equal(page.$('sheet').open, then === 'there', then);
+    assert.deepEqual(page.been[page.at()].state.at, { there: { want: 'tools', part: 'tool:docs' }, 'moved on': { want: null } }[then] ?? { want: 'tools', part: null }, then);
+    assert.equal(page.at(), { 'moved on': 2, 'back again': 0 }[then] ?? 1, then);
+    if (then !== 'there') continue;
+    page.$('sheet-close').onclick();
+    assert.deepEqual([page.$('sheet').open, page.at()], [false, 0], 'its window closes to the page it was opened from');
+  }
+});
+
+test('before the first bot Back closes the chat accounts and leaves the page about deleting', async () => {
+  let bots = [];
+  const page = await open({ state: () => { const s = stateOf('Sam'); s.body.bots = bots; return s; } });
+  await settle();
+  page.document.querySelectorAll = (q) => (q === 'main > section' ? ['home', 'step-bot', 'delete'].map((id) => Object.assign(page.$(id), { id })) : []);
+  const now = () => [['home', 'step-bot', 'delete'].find((id) => !page.$(id).hidden), page.$('sheet').open, page.at()];
+  await refresh(page);
+  assert.deepEqual(now(), ['step-bot', false, 0]);
+  page.$('to-chats').onclick();
+  assert.deepEqual(now(), ['step-bot', true, 1]);
+  page.walk(-1);
+  assert.deepEqual(now(), ['step-bot', false, 0]);
+  page.walk(1);
+  assert.deepEqual(now(), ['step-bot', true, 1], 'Forward');
+  page.$('sheet-close').onclick();
+  assert.deepEqual(now(), ['step-bot', false, 0], 'its button does the same');
+  page.$('to-delete').onclick();
+  assert.deepEqual(now(), ['delete', false, 1]);
+  page.walk(-1);
+  assert.deepEqual(now(), ['step-bot', false, 0]);
+  bots = stateOf('Sam').body.bots;
+  await refresh(page);
+  assert.deepEqual(now(), ['home', false, 0], 'the first bot takes the place of the steps');
 });
