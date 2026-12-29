@@ -2470,6 +2470,19 @@ test('a phone can put the page on its home screen: name, icon and where it opens
   }
 });
 
+test('the page is told whether the next message goes on with the conversation: only this chat, with this bot, counts', async (t) => {
+  const { owner } = await chatting(t);
+  const goesOn = async () => (await owner.open()).goesOn;
+  assert.equal(await goesOn(), false, 'nothing said yet');
+  const thread = (surface, channel, session) => db.query('INSERT INTO threads (surface, workspace_id, channel_id, thread_id, user_id, bot_id, session_id) VALUES ($1, $2, $3, $4::text, $5, $4::uuid, $6)',
+    [surface, surface === 'web' ? '' : 'T1', channel, owner.bot, owner.id, session]);
+  await thread('slack', 'D1', randomUUID());
+  await thread('web', owner.id, null);
+  assert.equal(await goesOn(), false, 'as after an answer from channels');
+  await db.query("UPDATE threads SET session_id = $1 WHERE surface = 'web'", [randomUUID()]);
+  assert.equal(await goesOn(), true);
+});
+
 test('the page is told what a bot is doing: of a run of this chat that is running, and that a question waits', async (t) => {
   const { owner } = await chatting(t);
   const { doing } = await owner.open();

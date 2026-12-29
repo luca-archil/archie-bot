@@ -3051,6 +3051,11 @@ test('quick answers fit what was said last, send at once, and stay away while so
   assert.deepEqual(await now([message('9', 'Hi'), message('10', 'thanks', { mine: true })]), []);
   assert.deepEqual(await now([message('9', 'Shall I?')], true), [], 'still being answered');
   assert.deepEqual(await now([message('9', 'Shall I?')]), question);
+  chat.said = { messages: [message('9', 'Shall I?')], whole: true, since: 's2', waiting: false, goesOn: false };
+  page.clock();
+  await settle();
+  assert.deepEqual(row(), [], 'the bot no longer has what it said, as after an answer from channels');
+  assert.deepEqual(await now([message('9', 'Shall I?')]), question);
   type(page, 'my own words');
   assert.deepEqual(row(), []);
   type(page, '');

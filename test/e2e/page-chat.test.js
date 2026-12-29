@@ -35,6 +35,7 @@ scenario('the owner picks a bot on the page, writes to it and reads the answer t
   const slack = w.slack.messages.length;
   const answer = await say('hello from my phone', /\S/);
   assert.equal(answer.bot, bot);
+  assert.equal((await open()).goesOn, true, 'the next message goes on with that conversation');
   assert.match((await say('/archie list', /notes/)).text, /notes/);
   assert.equal(w.slack.messages.length, slack, 'nothing of it goes to Slack');
   const { rows } = await w.db.query("SELECT status FROM runs WHERE reply_to->>'surface' = 'web'");
