@@ -10,9 +10,9 @@ export const ROUNDS = 4;
 export const ROUND_MS = 5 * 60_000;
 const GUEST_ROUNDS = 3; // for somebody else, who waits in a channel: list, read, answer
 const ROOM = 12_000; // characters of background for one start
-/** How old one service's yes may be, in ms, once all have answered: an older one is asked for again, and after so many times the answer is left out. */
-const FRESH = 2_000;
-const ASKS = 4;
+/** How long ago a service may have begun to answer, in ms, once all have: the first channel it was sure of is that old. Longer, and it is asked again; after so many times the answer is left out. */
+const FRESH = 10_000;
+const ASKS = 3;
 const OFF = 'You may not read channels any more: the user turned it off, or you lost access.';
 
 const NAMES = { slack: 'Slack', discord: 'Discord' };
@@ -148,21 +148,22 @@ export async function channelReader({ rows, surface, run, to, claim, log, source
     async still() {
       const told = from.filter((s) => s.named.size || s.given.size);
       if (!told.length) { await claim.check(); return; } // it was told of none, only why not
-      const at = new Map(); // when each last said yes
+      const at = new Map(); // when each was last asked
       const ask = async (s) => {
+        const asked = Date.now();
         await check(s);
         if (s.named.size) {
           const now = new Set((await s.surface.channels(s.to, how(s))).channels.map((c) => c.id));
           if (![...s.named].every((id) => now.has(id))) throw new Error('a channel it was told of can\'t be read any more');
         }
         if (s.given.size) await s.surface.stillReads(s.to, [...s.given], how(s));
-        at.set(s, Date.now());
+        at.set(s, asked);
       };
       let old = told;
       for (let i = 0; old.length; i++) {
         if (i === ASKS) throw new Error('the services answer too slowly to be sure of all of them at once');
         await Promise.all(old.map(ask));
-        old = told.filter((s) => Date.now() - at.get(s) > fresh); // one may have answered long before another
+        old = told.filter((s) => Date.now() - at.get(s) > fresh); // one may have answered long before another, or been sure of its first channel long before its last
       }
       for (const s of told) await s.check?.(); // the services may have taken long to answer
       await check();

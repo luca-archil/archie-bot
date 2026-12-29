@@ -103,15 +103,28 @@ for (const [what, id, change] of [['removed or replaced', 'A8', (own) => { own.f
 
 test('a channel left while the other service still answers: a yes that has become old is asked for again', async () => {
   const w = await start({ slack: slackApp(), discord: discordApp });
-  const reader = await w.open({ fresh: 20 });
+  const reader = await w.open({ fresh: 250 });
   await reader.look({ list: false, read: ['C1', '30001'] });
   await reader.still();
   const { stillReads } = w.slack;
   let first = true;
-  w.discord.stillReads = async () => { if (first) { first = false; await new Promise((r) => { setTimeout(r, 60); }); w.slack.stillReads = async () => { throw new Error('left it'); }; } };
+  w.discord.stillReads = async () => { if (first) { first = false; await new Promise((r) => { setTimeout(r, 400); }); w.slack.stillReads = async () => { throw new Error('left it'); }; } };
   await assert.rejects(reader.still(), /left it/);
   w.slack.stillReads = stillReads;
   await reader.still();
+});
+
+test('a channel left while the same service still looks at its others: that yes is old too', async () => {
+  const w = await start({ slack: slackApp() });
+  const reader = await w.open({ fresh: 250 });
+  await reader.look({ list: false, read: ['C1', 'G2'] });
+  let asks = 0;
+  w.slack.stillReads = async () => {
+    asks += 1;
+    if (asks > 1) throw new Error('left the first');
+    await new Promise((r) => { setTimeout(r, 400); }); // sure of C1 at once, and of G2 only now
+  };
+  await assert.rejects(reader.still(), /left the first/);
 });
 
 test('two services that are never sure at the same time: the answer is left out', async () => {
