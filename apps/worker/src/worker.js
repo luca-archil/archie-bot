@@ -473,8 +473,8 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     const mayAsk = !!(asked && !run.trigger_id && run.event?.kind === 'message' && typeof run.event.text === 'string' && run.event.text.trim());
     if (asked && provisioner.takesContext && run.event?.kind === 'message' && typeof run.event.text === 'string') {
       reader = await aside(async () => channelReader({ rows, surface, run, to, claim,
-        // archie's own page has no channels: from there it reads those of the owner's linked accounts.
-        ...(!surface.channels && to.private === true && { sources: await linkedSources({ rows, surfaceOf, reaches, run, surface: to.surface }) }),
+        // Where only the owner reads the answer, it reads the channels of their accounts in other services too. archie's own page has none itself.
+        ...(to.private === true && { others: () => linkedSources({ rows, surfaceOf, reaches, run, surface, to }) }),
         log: (err) => log('channels not read', { run: run.id, ...dbError(err) }) }));
     }
     let still = surface.current && (() => surface.current(to)); // may Claude be given the context?
@@ -526,7 +526,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
           out = null;
           // Its session holds what it is told from now on, so whatever it says later is marked as with a tool (talk.js).
           await rows('UPDATE bots SET had_tools = true WHERE id = $1 AND user_id = $2 AND NOT had_tools', [run.bot_id, run.user_id]);
-          // On archie's page that session isn't for a later message either (see keep), also when this worker stops before it says so: let go of before anything is read.
+          // Once it is told of another service's channels, that session isn't for a later message either (see keep), also when this worker stops before it says so: let go of before anything is read.
           if (reader.elsewhere && asked) {
             await rows(`UPDATE threads SET session_id = NULL WHERE ${THREAD} AND bot_id = $6
               AND EXISTS (SELECT 1 FROM runs WHERE id = $7 AND claim_id = $8 AND status = 'running' AND lease_until > now())`, [...key, run.bot_id, run.id, claim.id]);
@@ -644,7 +644,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       await tell([SAY.channels_over, changed, recalled?.says].filter(Boolean).join('\n\n')); // what was set or cancelled comes from the owner's message alone
       undelivered = 'channels not readable any more';
     }
-    if ((recalled?.forgot || (reader?.looked && reader.elsewhere)) && result) result = { ...result, suggestions: [] };
+    if ((recalled?.forgot || reader?.apart) && result) result = { ...result, suggestions: [] };
     // Suggestions and the session are kept only if they may still read it now, whatever was said: archie's own words are sent without asking.
     if (reader?.looked && result && !gone) {
       try { await guarded.last(); } catch (err) {
@@ -655,9 +655,9 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       }
     }
     // A session that led to an unexplained error may be what's broken. The next message starts a new one. So it does after
-    // an answer that was left out: that session holds what may not be read any more. And so it does on archie's page after any look: an account may be
+    // an answer that was left out: that session holds what may not be read any more. And so it does once it was told of channels in another service: that account may be
     // unlinked, or reading switched off, before the next message, which would go on with everything that was read.
-    const keep = result && !gone && !(reader?.looked && reader.elsewhere) && !recalled?.forgot && result.reason !== 'error' ? result.sessionId ?? null : null;
+    const keep = result && !gone && !reader?.apart && !recalled?.forgot && result.reason !== 'error' ? result.sessionId ?? null : null;
     const tokens = before.tokens + tokensOf(result);
     // All of it or nothing: once the run is someone else's, its thread and its owner's sign-in may have moved on.
     // Deletion locks the owner before cancelling runs. Save in the same order.

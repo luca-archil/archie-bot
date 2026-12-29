@@ -1999,6 +1999,36 @@ test('asked on archie\'s page: after an answer from other channels the next mess
   assert.match(w.runs[4].context, /hi again/, 'what they said before is still there');
 });
 
+test('asked in a direct message in Slack: it reads a Discord channel too, and the next message starts with nothing of it; after Slack alone it goes on', async (t) => {
+  const { w, who, id } = await readingFromPage(t, byTurn('[read: C2]', 'It is on friday.', 'As I said.', '[channels]', '[read: 30200]', 'After lunch.', 'What do you mean?'));
+  const ask = async (text, ts) => { await w.send(w.fake.dmFrom(who, text, { ts, thread_ts: '5.1' })); await until(() => w.runs.length && w.fake.calls.some(([m, b]) => m === 'chat.postMessage' && b.channel === `D${who}`)); await idle(); return w.fake.texts(`D${who}`, '5.1'); };
+  await ask('when do we ship?', '5.1');
+  assert.match(w.runs[0].raw, /on Slack and Discord, also from here/);
+  await ask('sure?', '5.2');
+  assert.equal(w.runs.length, 3);
+  assert.ok(w.runs[2].resume, 'only Slack was read: one conversation, as before');
+  assert.equal((await ask('and lunch?', '5.3')).at(-1), 'After lunch.');
+  assert.match(w.runs[4].context, /in Slack, id C2\b[^]*plans in Team on Discord, id 30200/);
+  assert.match(w.runs[5].context, /lunch at noon/);
+  assert.ok(!JSON.stringify((await db.query('SELECT * FROM talk WHERE user_id = $1', [id])).rows).includes('lunch'), 'not kept as said lately');
+  await db.query("DELETE FROM identities WHERE user_id = $1 AND surface = 'discord'", [id]);
+  await ask('who said that?', '5.4');
+  assert.equal(w.runs.length, 7);
+  assert.equal(w.runs[6].resume, null);
+  assert.ok(!/lunch at noon|After lunch/.test(JSON.stringify(w.runs[6])));
+});
+
+test('asked in a channel in Slack, where others read the answer: nothing of Discord is looked up or named', async (t) => {
+  const { w, who, discord } = await readingFromPage(t, byTurn('[channels]\n[read: 30200]', 'I found nothing.'));
+  const before = discord.calls?.length;
+  await w.send(w.fake.mention(who, 'when is lunch?', { ts: '6.1' }));
+  await until(() => w.runs.length === 2);
+  await idle();
+  assert.ok(!/Discord/.test(w.runs[0].raw));
+  assert.ok(!/Discord|lunch at noon|plans/.test(w.runs[1].context));
+  assert.equal(discord.calls?.length, before);
+});
+
 test('asked on archie\'s page: after a look nothing is suggested for the profile, from no start of that message', async (t) => {
   let turn = 0;
   const { id, ask } = await readingFromPage(t, async ({ say }) => {
