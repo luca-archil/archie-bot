@@ -60,7 +60,7 @@ async function open(answers, browser = new Set()) {
     postMessage(data) { for (const other of browser) if (other !== this) other.onmessage?.({ data }); }
   }
   const show = (visible) => { document.hidden = !visible; on.visibilitychange(); };
-  answers.opened?.({ show }); // for a test that acts before the page has finished opening
+  answers.opened?.({ show, $, been, at: () => at }); // for a test that acts before the page has finished opening
   await new AsyncFunction('PERSONALITIES', 'SAMPLES', 'createChat', 'window', 'figures', 'requestAnimationFrame', 'document', 'BroadcastChannel', 'location', 'history', 'fetch', 'setTimeout', 'clearTimeout', 'AbortSignal', 'navigator', 'sessionStorage', 'performance', script)(
     PERSONALITIES, SAMPLES, createChat, window, figures, () => {}, document, BroadcastChannel,
     { hash: answers.hash ?? '', search: answers.search ?? '', origin: 'https://archie.test', assign: (to) => { went.push(to); } }, history, fetch, (fn, ms, ...args) => { waits.set(++n, { ms, fn: () => fn(...args) }); return n; }, (id) => { waits.delete(id); }, AbortSignal, { locks: { request: async (...args) => args.at(-1)() } }, sessionStorage, { getEntriesByType: () => [{ type: answers.arrived ?? 'navigate' }] });
@@ -3170,6 +3170,27 @@ test('Back from another page leads to where they were; opening the page again st
   const out = await open({ state: () => signedOut, been, at: 1, arrived: 'back_forward' });
   await settle();
   assert.equal(out.$('welcome').hidden, false);
+});
+
+test('Back from another page opens the window of a tool again once the tools are there, unless it is gone or they moved on', async () => {
+  const been = [{ state: { at: { want: 'tools', part: null }, n: 0, listed: 0, opener: null } }, { state: { at: { want: 'tools', part: 'tool:docs' }, n: 1, listed: 1, opener: 'tool:docs' } }];
+  for (const then of ['there', 'gone', 'failed', 'moved on']) {
+    const late = [];
+    let early;
+    const opening = open({ state: () => stateOf('Sam'), been, at: 1, arrived: 'back_forward', tools: () => new Promise((done) => { late.push(done); }), opened: (page) => { early = page; } });
+    await settle();
+    assert.ok(late.length, 'the tools are asked for');
+    assert.deepEqual([early.$('sheet').open, early.been[early.at()].state.at], [false, { want: 'tools', part: null }], 'on Tools until they are there');
+    if (then === 'moved on') early.$('to-home').onclick();
+    for (const done of late) done(then === 'failed' ? failed : { body: { open: true, tools: then === 'gone' ? [] : [structuredClone(docs)] } });
+    const page = await opening;
+    await settle();
+    assert.equal(page.$('sheet').open, then === 'there', then);
+    assert.deepEqual(page.been[page.at()].state.at, { there: { want: 'tools', part: 'tool:docs' }, 'moved on': { want: null } }[then] ?? { want: 'tools', part: null }, then);
+    if (then !== 'there') continue;
+    page.$('sheet-close').onclick();
+    assert.deepEqual([page.$('sheet').open, page.at()], [false, 0], 'its window closes to the page it was opened from');
+  }
 });
 
 test('before the first bot Back closes the chat accounts and leaves the page about deleting', async () => {

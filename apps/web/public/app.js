@@ -2329,7 +2329,7 @@ function drawTools() {
       }
       const remove = () => changeTool('remove', { name: t.name });
       const sure = make('div', '', { tabIndex: -1, hidden: true });
-      const ask = make('p', `Disconnect ${nameOf(t)}? Your bots can’t use it any more then${['key', 'sign_in'].includes(t.auth) ? `, and archie forgets your ${t.auth === 'key' ? 'key' : 'sign-in'} for it` : ''}. You can connect it again later.`, { className: 'job' });
+      const ask = make('p', `Disconnect ${nameOf(t)}? Your bots don’t get it any more${['key', 'sign_in'].includes(t.auth) ? `, and archie forgets your ${t.auth === 'key' ? 'key' : 'sign-in'} for it` : ''}. One that’s already running may still use it until it next starts. You can connect it again later.`, { className: 'job' });
       const first = button(t.state === 'removing' ? 'Finish now' : 'Disconnect', t.state === 'removing' ? remove : () => {
         first.hidden = true;
         sure.hidden = false;
@@ -2882,8 +2882,14 @@ if (token && bot && !await here()) {
   await refresh();
   clearTimeout(slow);
   if (back && state && placed) {
-    history.replaceState(left, '');
-    comeBack(left);
+    const there = () => { history.replaceState(left, ''); comeBack(left); };
+    there();
+    if (left.at.part?.startsWith('tool:')) { // Tools for now: whether they still have that one is known once the tools are there
+      const at = placed;
+      const same = samePersonStill();
+      const { list } = await loadTools();
+      if (same() && placed === at && !working && !closing && list?.some((t) => left.at.part === `tool:${t.name}`)) there(); else render();
+    }
   }
   const still = samePersonStill();
   if (came) {
