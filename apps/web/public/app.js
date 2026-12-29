@@ -651,7 +651,7 @@ function render() {
   $('login-cancel').disabled = false;
   for (const b of document.querySelectorAll('#delete button')) b.disabled = working; // doesn't wait for the machine
   go(now, colour, inside);
-  if (inside) place(now);
+  if (inside || (!bots.length && !['adding', 'step-ready'].includes(now))) place(now);
 }
 
 /** The person's bots at the side of every page, one press away. On a phone they are behind the button at the top. */
@@ -708,7 +708,8 @@ function fromRail(then) {
  */
 function place(now) {
   if (closing) return; // the entry it goes back to is there already
-  const at = { want: now === 'home' ? null : want, ...(['tools', 'account'].includes(now) && { part: opened }), ...(now === 'settings' && { bot: state.bots.find((b) => b.name === setting).id, part: inWindow(now) }), ...(['chat', 'plans'].includes(now) && { bot: state.bots.find((b) => b.name === setting).id }), ...(now === 'step-bot' && finishing && { bot: state.bots.find((b) => b.name === finishing)?.id }) };
+  const steps = !state.bots.length; // all of them are one place: which one it is, is up to how far this person is
+  const at = { want: now === 'home' || (steps && now !== 'delete') ? null : want, ...(steps && inWindow(now) && { part: opened }), ...(!steps && ['tools', 'account'].includes(now) && { part: opened }), ...(now === 'settings' && { bot: state.bots.find((b) => b.name === setting).id, part: inWindow(now) }), ...(['chat', 'plans'].includes(now) && { bot: state.bots.find((b) => b.name === setting).id }), ...(!steps && now === 'step-bot' && finishing && { bot: state.bots.find((b) => b.name === finishing)?.id }) };
   const text = JSON.stringify(at);
   const before = placed && JSON.parse(placed);
   const listed = history.state?.listed ?? 0; // how many entries back the page is, for a window that was opened from there
@@ -727,12 +728,17 @@ window.addEventListener('popstate', ({ state: kept }) => {
   }
   nth -= off;
   if (!state || !placed || !off) return;
+  comeBack(kept);
+});
+/** Shows the place that an entry of the browser's history was made for. */
+function comeBack(kept) {
   placed = null; // this entry is what will be on the screen, also when that is something else than it was: a bot can be gone
   if (kept?.at) {
-    ({ want } = kept.at);
+    const steps = !state.bots.length;
+    if (!steps || kept.at.want || want === 'delete') ({ want } = kept.at); // else they stay at the step they are at
     failure = finishing = null;
     if (kept.at.part) pressed = kept.opener ?? null;
-    if (['tools', 'account'].includes(want)) opened = kept.at.part ?? null;
+    if (steps || ['tools', 'account'].includes(want)) opened = kept.at.part ?? null;
     if (opened?.startsWith('tool:') && !tools?.list?.some((t) => opened === `tool:${t.name}`)) opened = null; // gone since, or an earlier person's
     if (want === 'delete') $('delete-words').value = '';
     if (want === 'settings') {
@@ -754,8 +760,8 @@ window.addEventListener('popstate', ({ state: kept }) => {
   render();
   if (was !== shown) return;
   if (shown === 'settings') choosePart(true);
-  else if (['tools', 'account'].includes(shown) && !opened) toRow();
-});
+  else if ((!state.bots.length || ['tools', 'account'].includes(shown)) && !opened) toRow();
+}
 
 function renderAdding() {
   const service = CHATS[offer.surface]?.title ?? 'chat';
@@ -878,7 +884,7 @@ function picturePicker(to, { figure = null, colour = 'lilac', onpick, onbehind }
   const grid = make('div', { className: 'avatars' });
   const inputs = Object.entries(figures.avatars).map(([value, [title, svg]]) => {
     const label = make('label', { title });
-    const input = make('input', { type: 'radio', name, value, checked: value === figure, ariaLabel: title, onchange: () => onpick?.(value) });
+    const input = make('input', { type: 'radio', name, value, checked: value === figure, ariaLabel: title, onchange: () => { onpick?.(value); paint(); } });
     const tile = make('span', { innerHTML: svg }); // a fixed drawing of ours
     label.append(input, tile);
     grid.append(label);
@@ -894,12 +900,16 @@ function picturePicker(to, { figure = null, colour = 'lilac', onpick, onbehind }
     return input;
   });
   const background = () => colours.find((i) => i.checked)?.value ?? colour;
-  const paint = () => grid.style.setProperty('--behind', figures.backgrounds[background()]?.[1] ?? '');
+  const picked = () => inputs.find((i) => i.checked)?.value ?? null;
+  const paint = () => {
+    grid.style.setProperty('--behind', figures.backgrounds[background()]?.[1] ?? '');
+    behind.hidden = !picked(); // the colour goes behind one of these: not behind a picture of their own
+  };
   paint();
   box.append(make('legend', { textContent: 'Picture' }), grid, behind);
   to.append(box);
-  const picked = () => inputs.find((i) => i.checked)?.value ?? null;
-  return { picked, clear: () => { for (const i of inputs) i.checked = false; }, choice: () => ({ figure: picked(), background: background() }) };
+  const changed = () => !!picked() && (picked() !== figure || background() !== colour);
+  return { picked, changed, clear: () => { for (const i of inputs) i.checked = false; paint(); }, choice: () => ({ figure: picked(), background: background() }) };
 }
 /** Start the form from a template, with a name that is still free. The person's own name for it stays. */
 function fillBot(id, bot = null) {
@@ -1747,7 +1757,7 @@ function editBot(card, b) {
     return [field, input, value];
   });
   const pictures = fold(looks, `${b.name} picture`, 'Change its picture');
-  const drawnPicture = picturePicker(pictures, { onpick: () => { picture.value = ''; } });
+  const drawnPicture = picturePicker(pictures, { figure: b.drawing?.figure, colour: colourOf(b, state.bots.findIndex((one) => one.id === b.id)), onpick: () => { picture.value = ''; } });
   const pictureLabel = Object.assign(document.createElement('label'), { textContent: 'Or a picture of your own (PNG or JPEG, up to 1 MB)' });
   const picture = Object.assign(document.createElement('input'), { type: 'file', accept: 'image/png,image/jpeg', onchange: () => { if (picture.files[0]) drawnPicture.clear(); } });
   pictureLabel.append(picture);
@@ -1762,7 +1772,7 @@ function editBot(card, b) {
     e.preventDefault();
     const changes = Object.fromEntries(inputs.filter(([, input, was]) => input.value.trim() !== was.trim()).map(([field, input]) => [field, input.value]));
     const file = picture.files[0];
-    if (!Object.keys(changes).length && !file && !drawnPicture.picked()) { cancel.click(); return; }
+    if (!Object.keys(changes).length && !file && !drawnPicture.changed()) { cancel.click(); return; }
     save.disabled = true;
     try {
       if (Object.keys(changes).length) await call('/api/bots/persona', { bot: b.name, ...changes });
@@ -1772,7 +1782,7 @@ function editBot(card, b) {
         let text = '';
         for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
         await call('/api/bots/avatar', { bot: b.name, image: btoa(text) });
-      } else if (drawnPicture.picked()) await call('/api/bots/avatar', { bot: b.name, ...drawnPicture.choice() });
+      } else if (drawnPicture.changed()) await call('/api/bots/avatar', { bot: b.name, ...drawnPicture.choice() });
       notice(`Saved. ${('displayName' in changes ? changes.displayName.trim() : b.displayName) || b.name} uses it from its next message.`, true);
       stale();
       await refresh();
@@ -2317,8 +2327,22 @@ function drawTools() {
         if (t.auth === 'key') button('Use a new key', () => newKey(t));
         else if (t.state !== 'ready') button(t.auth === 'sign_in' ? 'Sign in again' : 'Connect again', () => connectTool({ name: t.name, url: t.url }), 'small');
       }
-      button(t.state === 'removing' ? 'Finish now' : 'Disconnect', () => changeTool('remove', { name: t.name })).dataset.off = 'yes';
-      page.append(row);
+      const remove = () => changeTool('remove', { name: t.name });
+      const sure = make('div', '', { tabIndex: -1, hidden: true });
+      const ask = make('p', `Disconnect ${nameOf(t)}? Your bots can’t use it any more then${['key', 'sign_in'].includes(t.auth) ? `, and archie forgets your ${t.auth === 'key' ? 'key' : 'sign-in'} for it` : ''}. You can connect it again later.`, { className: 'job' });
+      const first = button(t.state === 'removing' ? 'Finish now' : 'Disconnect', t.state === 'removing' ? remove : () => {
+        first.hidden = true;
+        sure.hidden = false;
+        sure.focus({ preventScroll: true }); // the question, not its button: a key held down would answer it
+      });
+      const answered = () => { sure.hidden = true; first.hidden = false; first.focus({ preventScroll: true }); };
+      const yes = make('button', 'Yes, disconnect it', { className: 'small', onclick: () => { answered(); return remove(); } });
+      const no = make('button', 'Keep it', { className: 'quiet small', onclick: answered });
+      for (const b of [first, yes, no]) b.dataset.off = 'yes';
+      const answers = make('div', '', { className: 'row' });
+      answers.append(yes, no);
+      sure.append(ask, answers);
+      page.append(row, sure);
       return page;
     }));
   }
@@ -2806,6 +2830,7 @@ sessionStorage.removeItem(AT_TOOL);
 const kept = JSON.parse(sessionStorage.getItem(FOR_CHAT) ?? 'null');
 sessionStorage.removeItem(FOR_CHAT);
 let next = kept?.state && location.hash === `#in=${kept.state}` ? kept : null; // only back from the very sign-in it was kept for
+const left = performance.getEntriesByType('navigation')[0]?.type === 'back_forward' ? history.state : null; // where they were when they went to another page, such as How to use archie, and now came back from
 history.replaceState(null, '', unasked ? '/#add' : change && !change[1] ? '/#people' : '/'); // the link's secret doesn't stay in the address bar or the history
 /** A link to one tool: someone who isn't signed in goes to do that first. True: they are already. */
 async function here() {
@@ -2853,8 +2878,13 @@ if (token && bot && !await here()) {
   if (again && (accountsFirst || came)) want = again;
   else if (accountsFirst) want = 'accounts';
   if (toolsFirst || (atTool && came) || next) want = 'tools';
+  const back = !want && !came && left?.at;
   await refresh();
   clearTimeout(slow);
+  if (back && state && placed) {
+    history.replaceState(left, '');
+    comeBack(left);
+  }
   const still = samePersonStill();
   if (came) {
     if (state && atTool) { // they may try again, or give a key instead
