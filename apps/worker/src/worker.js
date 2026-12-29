@@ -526,6 +526,12 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
           out = null;
           // Its session holds what it is told from now on, so whatever it says later is marked as with a tool (talk.js).
           await rows('UPDATE bots SET had_tools = true WHERE id = $1 AND user_id = $2 AND NOT had_tools', [run.bot_id, run.user_id]);
+          // On archie's page that session isn't for a later message either (see keep), also when this worker stops before it says so: let go of before anything is read.
+          if (reader.elsewhere && asked) {
+            await rows(`UPDATE threads SET session_id = NULL WHERE ${THREAD} AND bot_id = $6
+              AND EXISTS (SELECT 1 FROM runs WHERE id = $7 AND claim_id = $8 AND status = 'running' AND lease_until > now())`, [...key, run.bot_id, run.id, claim.id]);
+            await claim.check();
+          }
           const context = await reader.look(wants);
           const text = `${bare.text}${notes}`;
           round += 1;

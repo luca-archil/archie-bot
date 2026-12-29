@@ -1999,6 +1999,32 @@ test('asked on archie\'s page: after an answer from other channels the next mess
   assert.match(w.runs[4].context, /hi again/, 'what they said before is still there');
 });
 
+test('asked on archie\'s page: the worker stops while Claude has what was read: the next message has nothing of it', async (t) => {
+  let turn = 0;
+  let saved;
+  const { w, id, ask } = await readingFromPage(t, async ({ say }) => {
+    turn += 1;
+    if (turn === 3) {
+      saved = (await db.query("SELECT session_id FROM threads WHERE user_id = $1 AND surface = 'web'", [id])).rows;
+      await db.query("UPDATE runs SET claim_id = gen_random_uuid(), lease_until = now() - interval '1 second' WHERE user_id = $1 AND status = 'running'", [id]); // as a worker that is gone
+    }
+    const reply = turn === 2 ? '[read: C2]' : `Answer ${turn}.`;
+    say(reply);
+    return { reply };
+  });
+  await ask('hi');
+  assert.ok((await db.query("SELECT session_id FROM threads WHERE user_id = $1 AND surface = 'web'", [id])).rows[0].session_id);
+  await ask();
+  assert.ok(w.runs[2].context.includes('friday') && w.runs[2].resume, 'the same session, for this run only');
+  assert.deepEqual(saved, [{ session_id: null }], 'let go of before Claude has it');
+  await until(async () => !(await db.query("SELECT 1 FROM runs WHERE user_id = $1 AND status IN ('queued', 'running')", [id])).rows.length);
+  await db.query("DELETE FROM identities WHERE user_id = $1 AND surface = 'slack'", [id]);
+  const before = w.runs.length;
+  await ask('and what did they say?');
+  assert.equal(w.runs[before].resume, null);
+  assert.ok(!JSON.stringify(w.runs[before]).includes('friday'));
+});
+
 for (const [what, lose] of [['left the Slack channel', ({ w }) => { w.fake.members.C2 = ['UBOT']; }], ['unlinked Slack', ({ id }) => db.query("DELETE FROM identities WHERE user_id = $1 AND surface = 'slack'", [id])]]) {
   test(`asked on archie's page, its owner ${what} right before the answer is written: it is left out`, async (t) => {
     const r = await readingFromPage(t, byTurn('[read: C2]', 'It is on friday.'));
