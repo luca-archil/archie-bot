@@ -127,6 +127,21 @@ test('a channel left while the same service still looks at its others: that yes 
   await assert.rejects(reader.still(), /left the first/);
 });
 
+test('a channel left while the last checks of our own take long: that yes is old too', async () => {
+  const own = {};
+  const w = await start({ own });
+  await db.query("INSERT INTO bot_slack_apps (bot_id, user_id, app_id, team_id, bot_user_id, app_name, version, status, channels) VALUES ($1, $2, 'A10', 'T1', 'UB', 'Scout', 3, 'ok', true)", [w.botId, w.userId]);
+  const mine = app('slack', [channel('C1', 'launch', [w.sam])], { workspaceId: 'T1' });
+  own['slack:A10'] = mine;
+  const reader = await w.open({ fresh: 250 });
+  await reader.look({ list: false, read: ['C1'] });
+  await reader.still();
+  let sure = false;
+  mine.stillReads = async () => { if (sure) throw new Error('left it'); sure = true; };
+  mine.fence = async () => { if (sure) await new Promise((r) => { setTimeout(r, 400); }); }; // only once Slack has said yes
+  await assert.rejects(reader.still(), /left it/);
+});
+
 test('two services that are never sure at the same time: the answer is left out', async () => {
   const w = await start({ slack: slackApp(), discord: discordApp });
   const reader = await w.open({ fresh: -1 });

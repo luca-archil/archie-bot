@@ -159,14 +159,14 @@ export async function channelReader({ rows, surface, run, to, claim, log, source
         if (s.given.size) await s.surface.stillReads(s.to, [...s.given], how(s));
         at.set(s, asked);
       };
-      let old = told;
-      for (let i = 0; old.length; i++) {
+      for (let [i, old] = [0, told]; old.length; i++) {
         if (i === ASKS) throw new Error('the services answer too slowly to be sure of all of them at once');
         await Promise.all(old.map(ask));
-        old = told.filter((s) => Date.now() - at.get(s) > fresh); // one may have answered long before another, or been sure of its first channel long before its last
+        for (const s of told) await s.check?.(); // the services may have taken long to answer
+        await check();
+        // Last, with nothing waited for after it: one may have answered long before another, or been sure of its first channel long before its last.
+        old = told.filter((s) => Date.now() - at.get(s) > fresh);
       }
-      for (const s of told) await s.check?.(); // the services may have taken long to answer
-      await check();
     },
     /** For a start that has nothing of what was found, its session neither. */
     forget() { for (const s of from) { s.named.clear(); s.given.clear(); } },
