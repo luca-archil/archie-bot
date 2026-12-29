@@ -649,8 +649,9 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       }
     }
     // A session that led to an unexplained error may be what's broken. The next message starts a new one. So it does after
-    // an answer that was left out: that session holds what may not be read any more.
-    const keep = result && !gone && !recalled?.forgot && result.reason !== 'error' ? result.sessionId ?? null : null;
+    // an answer that was left out: that session holds what may not be read any more. And so it does on archie's page after any look: an account may be
+    // unlinked, or reading switched off, before the next message, which would go on with everything that was read.
+    const keep = result && !gone && !(reader?.looked && reader.elsewhere) && !recalled?.forgot && result.reason !== 'error' ? result.sessionId ?? null : null;
     const tokens = before.tokens + tokensOf(result);
     // All of it or nothing: once the run is someone else's, its thread and its owner's sign-in may have moved on.
     // Deletion locks the owner before cancelling runs. Save in the same order.

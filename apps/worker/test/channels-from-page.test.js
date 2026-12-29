@@ -85,6 +85,22 @@ test('access lost while the other service still answers is seen before the answe
   await assert.rejects(reader.still(), /not their account/);
 });
 
+for (const [what, id, change] of [['removed or replaced', 'A8', (own) => { own.fence = async () => { throw new Error('this app was changed or removed'); }; }], ['kept out of channels', 'A9', (own) => { own.inChannels = async () => false; }]]) {
+  test(`the bot's own app is ${what} while the other service still answers: seen before the answer goes out`, async () => {
+    const own = {};
+    const w = await start({ discord: discordApp, own });
+    await db.query("INSERT INTO bot_slack_apps (bot_id, user_id, app_id, team_id, bot_user_id, app_name, version, status, channels) VALUES ($1, $2, $3, 'T1', 'UB', 'Scout', 3, 'ok', true)", [w.botId, w.userId, id]);
+    const mine = app('slack', [channel('C1', 'launch', [w.sam])], { workspaceId: 'T1', fence: async () => {}, inChannels: async () => true });
+    own[`slack:${id}`] = mine;
+    const reader = await w.open();
+    await reader.look({ list: true, read: [] });
+    await reader.still();
+    const { channels } = w.discord;
+    w.discord.channels = async (...a) => { const got = await channels(...a); await new Promise((r) => { setTimeout(r, 30); }); change(mine); return got; };
+    await assert.rejects(reader.still(), /changed or removed|may not be in channels/);
+  });
+}
+
 test('an account unlinked while its channel was read: the bot gets none of it', async () => {
   const w = await start({ slack: slackApp(), discord: discordApp });
   const reader = await w.open();

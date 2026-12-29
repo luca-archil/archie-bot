@@ -19,7 +19,7 @@ const NAMES = { slack: 'Slack', discord: 'Discord' };
  * @property {object} surface
  * @property {object} to      as for surface.channels()
  * @property {string} service   its name, for the bot
- * @property {() => Promise<void>} check   throws once that account isn't this person's any more, or may not use archie
+ * @property {() => Promise<void>} check   throws once that account isn't this person's any more or may not use archie, or the bot's own app was changed
  */
 /**
  * For a chat that has no channels of its own and that only the owner reads: every account they have linked, each through the shared archie of that service and through
@@ -37,7 +37,11 @@ export async function linkedSources({ rows, surfaceOf, reaches, run, surface: he
       const to = { surface: name, workspaceId, externalUserId, private: true, ...app };
       const surface = await surfaceOf(to);
       if (!surface || (surface.workspaceId ?? '') !== workspaceId || !await reaches(run.user_id, to)) continue; // an id means somebody else in another workspace
-      sources.push({ surface, to, service: NAMES[name] ?? name, check: async () => { if (!await reaches(run.user_id, to)) throw Object.assign(new Error('not their account any more'), { tell: OFF }); } });
+      sources.push({ surface, to, service: NAMES[name] ?? name, check: async () => {
+        if (!await reaches(run.user_id, to)) throw Object.assign(new Error('not their account any more'), { tell: OFF });
+        if (await surface.inChannels?.() === false) throw Object.assign(new Error('this app may not be in channels any more'), { tell: OFF });
+        await surface.fence?.(); // an own app that was changed or removed
+      } });
     }
   }
   return sources;
@@ -116,6 +120,7 @@ export async function channelReader({ rows, surface, run, to, claim, log, source
 
   return {
     note: channelsNote(inChannel, sources ? [...new Set(from.map((s) => s.service))] : []),
+    elsewhere: !!sources, // asked in one service about others: no later message there asks them again, so its session isn't used for one
     looked: false, // was it told of a channel, or of what is said in one? Then its answer may hold some of that
     take: takeChannelRequests,
     /**

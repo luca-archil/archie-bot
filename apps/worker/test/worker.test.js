@@ -1960,11 +1960,12 @@ async function readingFromPage(t, bot) {
   await db.query("INSERT INTO identities (user_id, surface, workspace_id, external_user_id) VALUES ($1::uuid, 'web', '', $1::uuid::text), ($1::uuid, 'discord', '', $2)", [id, sue]);
   const said = async () => (await db.query('SELECT text FROM page_messages WHERE user_id = $1 ORDER BY id', [id])).rows.map((m) => m.text);
   const ask = async (text = 'when do we ship?') => {
+    const before = w.runs.length;
     const [bot] = (await db.query('SELECT id FROM bots WHERE user_id = $1', [id])).rows;
-    await db.query("INSERT INTO threads (surface, workspace_id, channel_id, thread_id, user_id, bot_id) VALUES ('web', '', $1::uuid::text, $2::uuid::text, $1::uuid, $2::uuid)", [id, bot.id]);
+    await db.query("INSERT INTO threads (surface, workspace_id, channel_id, thread_id, user_id, bot_id) VALUES ('web', '', $1::uuid::text, $2::uuid::text, $1::uuid, $2::uuid) ON CONFLICT DO NOTHING", [id, bot.id]);
     await db.query("INSERT INTO runs (user_id, bot_id, trigger_kind, event, reply_to) VALUES ($1, $2, 'message', $3, $4)",
       [id, bot.id, JSON.stringify({ kind: 'message', text }), JSON.stringify({ surface: 'web', workspaceId: '', channelId: id, threadId: bot.id, externalUserId: id, private: true })]);
-    await until(() => w.runs.length);
+    await until(() => w.runs.length > before);
     await idle();
     return said();
   };
@@ -1980,6 +1981,22 @@ test('asked on archie\'s page: the bot lists the channels of both linked account
   assert.ok(!w.runs[1].context.includes('C3'));
   assert.match(w.runs[2].context, /we ship on friday[^]*lunch at noon/);
   assert.ok(!JSON.stringify((await db.query('SELECT * FROM talk WHERE user_id = $1', [id])).rows).includes('friday'), 'not kept as said lately');
+});
+
+test('asked on archie\'s page: after an answer from other channels the next message, without a look of its own, starts with nothing of it; any other goes on', async (t) => {
+  const { w, id, ask } = await readingFromPage(t, byTurn('Hello.', 'Hello again.', '[read: C2]', 'It is on friday.', 'What do you mean?'));
+  await ask('hi');
+  await ask('hi again');
+  assert.ok(w.runs[1].resume, 'one conversation');
+  await ask();
+  assert.ok(w.runs[3].context.includes('friday'));
+  await db.query("DELETE FROM identities WHERE user_id = $1 AND surface = 'slack'", [id]);
+  await db.query('UPDATE bots SET read_channels = false WHERE user_id = $1', [id]);
+  await ask('and what did they say?');
+  assert.equal(w.runs.length, 5);
+  assert.equal(w.runs[4].resume, null);
+  assert.ok(!JSON.stringify(w.runs[4]).includes('friday'));
+  assert.match(w.runs[4].context, /hi again/, 'what they said before is still there');
 });
 
 for (const [what, lose] of [['left the Slack channel', ({ w }) => { w.fake.members.C2 = ['UBOT']; }], ['unlinked Slack', ({ id }) => db.query("DELETE FROM identities WHERE user_id = $1 AND surface = 'slack'", [id])]]) {
