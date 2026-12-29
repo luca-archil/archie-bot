@@ -14,7 +14,7 @@ import { createConnectLink, isInvited, isTheirs } from '@archie/web/access';
 import { createAskedMemory, memoryNote, previewWithoutMemory, takeMemory } from './asked-memory.js';
 import { createAskedWakes, previewWithoutWakes, takeWakes, wakesNote } from './asked-wakes.js';
 import { voiceNote } from './voice.js';
-import { channelReader, ROUND_MS, ROUNDS } from './channels.js';
+import { channelReader, linkedSources, ROUND_MS, ROUNDS } from './channels.js';
 import { createCheckIns } from './check-ins.js';
 import { createCleanTools } from './clean-tools.js';
 import { cantOpen, dropGone, fetchFiles, saidWith, tooMany, wordsOf } from './files.js';
@@ -472,7 +472,10 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     // Only what they typed can ask: files without any words can't, whatever is in them.
     const mayAsk = !!(asked && !run.trigger_id && run.event?.kind === 'message' && typeof run.event.text === 'string' && run.event.text.trim());
     if (asked && provisioner.takesContext && run.event?.kind === 'message' && typeof run.event.text === 'string') {
-      reader = await aside(() => channelReader({ rows, surface, run, to, claim, log: (err) => log('channels not read', { run: run.id, ...dbError(err) }) }));
+      reader = await aside(async () => channelReader({ rows, surface, run, to, claim,
+        // archie's own page has no channels: from there it reads those of the owner's linked accounts.
+        ...(!surface.channels && to.private === true && { sources: await linkedSources({ rows, surfaceOf, reaches, run, surface: to.surface }) }),
+        log: (err) => log('channels not read', { run: run.id, ...dbError(err) }) }));
     }
     let still = surface.current && (() => surface.current(to)); // may Claude be given the context?
     const notes = `${reactable ? reactionNote() : ''}${mayAsk ? `${wakesNote()}${memoryNote()}` : ''}`; // with every start: only the last reply counts for them

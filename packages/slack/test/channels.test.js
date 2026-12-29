@@ -89,3 +89,15 @@ test('slack: a card links the channels archie names on it, and nothing else in i
   const [, sent] = fake.calls.find(([m]) => m === 'chat.postMessage');
   assert.equal(sent.blocks[0].text.text, 'remind &lt;#C3&gt; &amp; &lt;@U8&gt;\nC1 is <#C1>\nG5 is <#G5>');
 });
+
+test('slack: asked from somewhere else where only that person reads the answer, as in a direct message; a channel is never made private by saying so', async () => {
+  const { fake, slack, ids } = start();
+  const alone = { externalUserId: 'U7', private: true };
+  assert.deepEqual(await ids(alone), await ids(dm));
+  fake.said.push({ channel: 'G5', ts: '1700000000.000100', user: 'U7', text: 'psst' });
+  assert.match(await slack.readChannel(alone, 'G5'), /psst/);
+  await assert.rejects(slack.readChannel(alone, 'C3'), (err) => err.refused && !/others would read/.test(err.tell));
+  for (const to of [{ externalUserId: 'U7' }, { private: true }, { externalUserId: 'U7', private: true, channelId: null }]) await assert.rejects(slack.channels(to), { refused: true }, JSON.stringify(to));
+  assert.deepEqual(await ids({ ...at('C1'), private: true }), ['C1', 'C2', 'C6']);
+  assert.equal(slack.workspaceId, fake.teamId);
+});

@@ -19,6 +19,7 @@ export function createPageChat({ db, log = () => {}, pollMs = 1000 }) {
   async function write(to, text, buttons, o, look = null) {
     if (text.length > PAGE_CHAT.text) throw refused('too long for one message');
     await o?.check?.();
+    await o?.last?.(); // nothing is waited for after it
     const channelId = String(to.channelId ?? to.externalUserId);
     const [made] = await rows(`INSERT INTO page_messages (user_id, bot_id, text, buttons, look)
       SELECT i.user_id, (SELECT b.id FROM bots b WHERE b.id::text = $2 AND b.user_id = i.user_id AND b.deleted_at IS NULL), $3, $4::jsonb, $5::jsonb
@@ -63,6 +64,7 @@ export function createPageChat({ db, log = () => {}, pollMs = 1000 }) {
       if (!/^\d{1,18}$/.test(messageId)) throw refused('no such message');
       if (text.length > PAGE_CHAT.text) throw refused('too long for one message');
       await o?.check?.();
+      await o?.last?.();
       const [done] = await rows(`UPDATE page_messages SET text = $3, buttons = '[]', changed_at = now()
         WHERE id = $1 AND user_id::text = $2 AND NOT mine RETURNING id`, [messageId, String(channelId), text.replaceAll('\0', '')]);
       if (!done) throw Object.assign(refused('no such message'), { gone: true }); // for who would try again: there is nothing left to change

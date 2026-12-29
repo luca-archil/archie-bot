@@ -17,6 +17,7 @@ import { createFakeDiscord } from '@archie/discord/fake';
 import { createSlack } from '@archie/slack';
 import { createFakeSlack } from '@archie/slack/fake';
 import { createOnboarding } from '@archie/web';
+import { createPageChat } from '@archie/web/page-chat';
 import { fetchFiles, tooMany } from '../src/files.js';
 import { createWorker } from '@archie/worker';
 import { STEPS } from '../src/steps/index.js';
@@ -1940,6 +1941,56 @@ for (const on of ['slack', 'discord']) {
       assert.equal(r.channel, `/var/lib/archie-channel/${r.botId}`);
       assert.ok(!JSON.stringify(r).includes('salary'));
     }
+  });
+}
+
+/** The same, asked on archie's own page by somebody who linked Discord too. */
+async function readingFromPage(t, bot) {
+  const got = await reading(t, bot);
+  const { w, id } = got;
+  const discord = await createFakeDiscord().start();
+  t.after(() => discord.stop());
+  const sue = w.newId().replace(/\D/g, '').padStart(6, '7');
+  discord.flags = 1 << 19; // Message Content
+  discord.guilds.set('400', { id: '400', name: 'Team', owner_id: '99', roles: [{ id: '400', permissions: String(1n << 10n | 1n << 16n) }], members: { [discord.self]: [], [sue]: [] } });
+  discord.channels.set('30200', { id: '30200', guild_id: '400', type: 0, name: 'plans', permission_overwrites: [] });
+  discord.history.set('30200', [{ id: '900', type: 0, author: { id: '8', username: 'sam' }, content: 'lunch at noon' }]);
+  w.surfaces.discord = createDiscord({ ...discord });
+  w.surfaces.web = createPageChat({ db: asService(db, 'worker') });
+  await db.query("INSERT INTO identities (user_id, surface, workspace_id, external_user_id) VALUES ($1::uuid, 'web', '', $1::uuid::text), ($1::uuid, 'discord', '', $2)", [id, sue]);
+  const said = async () => (await db.query('SELECT text FROM page_messages WHERE user_id = $1 ORDER BY id', [id])).rows.map((m) => m.text);
+  const ask = async (text = 'when do we ship?') => {
+    const [bot] = (await db.query('SELECT id FROM bots WHERE user_id = $1', [id])).rows;
+    await db.query("INSERT INTO threads (surface, workspace_id, channel_id, thread_id, user_id, bot_id) VALUES ('web', '', $1::uuid::text, $2::uuid::text, $1::uuid, $2::uuid)", [id, bot.id]);
+    await db.query("INSERT INTO runs (user_id, bot_id, trigger_kind, event, reply_to) VALUES ($1, $2, 'message', $3, $4)",
+      [id, bot.id, JSON.stringify({ kind: 'message', text }), JSON.stringify({ surface: 'web', workspaceId: '', channelId: id, threadId: bot.id, externalUserId: id, private: true })]);
+    await until(() => w.runs.length);
+    await idle();
+    return said();
+  };
+  return { ...got, ask, discord, sue };
+}
+
+test('asked on archie\'s page: the bot lists the channels of both linked accounts, reads one of each, and only the answer is on the page', async (t) => {
+  const { w, id, ask } = await readingFromPage(t, byTurn('[channels]', '[read: C2]\n[read: 30200]', 'On friday, after lunch.'));
+  assert.deepEqual((await ask()).filter((x) => !/On it/.test(x)), ['On friday, after lunch.']);
+  assert.equal(w.runs.length, 3);
+  assert.match(w.runs[0].raw, /on Slack and Discord, also from here/);
+  assert.match(w.runs[1].context, /in Slack, id C1\b[^]*in Slack, id C2\b[^]*plans in Team on Discord, id 30200/);
+  assert.ok(!w.runs[1].context.includes('C3'));
+  assert.match(w.runs[2].context, /we ship on friday[^]*lunch at noon/);
+  assert.ok(!JSON.stringify((await db.query('SELECT * FROM talk WHERE user_id = $1', [id])).rows).includes('friday'), 'not kept as said lately');
+});
+
+for (const [what, lose] of [['left the Slack channel', ({ w }) => { w.fake.members.C2 = ['UBOT']; }], ['unlinked Slack', ({ id }) => db.query("DELETE FROM identities WHERE user_id = $1 AND surface = 'slack'", [id])]]) {
+  test(`asked on archie's page, its owner ${what} right before the answer is written: it is left out`, async (t) => {
+    const r = await readingFromPage(t, byTurn('[read: C2]', 'It is on friday.'));
+    const { reply, edit } = r.w.surfaces.web;
+    for (const [how, real] of Object.entries({ reply, edit })) r.w.surfaces.web[how] = async (to, text, o) => { if (text.includes('friday')) await lose(r); return real(to, text, o); };
+    const said = await r.ask();
+    assert.match(said.at(-1), /can't read one of the channels/);
+    assert.ok(!said.join().includes('friday'));
+    assert.deepEqual((await db.query("SELECT session_id FROM threads WHERE user_id = $1 AND surface = 'web'", [r.id])).rows, [{ session_id: null }]);
   });
 }
 

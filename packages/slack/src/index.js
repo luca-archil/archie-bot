@@ -414,17 +414,20 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
   /**
    * The channels that both this app and whoever asks (externalUserId) are in. Asked in a channel, everybody there reads the answer, also one that somebody else's words there or in another
    * channel talked the bot into: so only that channel, and the public ones unless it is shared with another company. A group's direct messages are no channel: nothing.
+   * Asked somewhere else, where only that person reads the answer (private, and no channelId): as in a direct message.
    * Asked of Slack each time, nothing is kept.
    */
-  async function channels({ channelId, externalUserId }, o) {
-    if (!/^[UW][A-Z0-9]+$/.test(externalUserId ?? '') || !CONVERSATION.test(channelId ?? '')) throw Object.assign(new Error('Slack: nobody to list channels for'), { refused: true });
+  const alone = (to) => (to.channelId === undefined ? to.private === true : to.channelId?.startsWith('D') === true);
+  async function channels(to, o) {
+    const { channelId, externalUserId } = to;
+    if (!/^[UW][A-Z0-9]+$/.test(externalUserId ?? '') || !(CONVERSATION.test(channelId ?? '') || (channelId === undefined && alone(to)))) throw Object.assign(new Error('Slack: nobody to list channels for'), { refused: true });
     const r = reading(o);
     await mayRead();
     const mine = await channelsOf(null, r);
     const theirs = await channelsOf(externalUserId, r);
     await own?.fence();
     await mayRead();
-    const here = channelId.startsWith('D') ? null : mine.found.get(channelId) ?? {};
+    const here = alone(to) ? null : mine.found.get(channelId) ?? {};
     const open = here?.is_ext_shared === false && here.is_pending_ext_shared !== true;
     const shown = [...mine.found.values()].filter((c) => theirs.found.has(c.id) && (!here || c.id === channelId || (open && c.is_private === false)));
     return { channels: shown.map((c) => ({ id: c.id, name: nameOf(c.name), private: c.is_private !== false })), more: mine.more || theirs.more, lacks: [...new Set([...mine.lacks, ...theirs.lacks])] };
@@ -436,7 +439,7 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
   async function stillReads(to, ids, o) {
     const { channels: all, lacks } = await channels(to, o);
     if (ids.every((id) => all.some((c) => c.id === id))) return;
-    throw Object.assign(new Error('Slack: not a channel both can read'), { refused: true, tell: `You can't read that here: it isn't a channel you and the user are both in${to.channelId.startsWith('D') ? '' : ', or it is private and others would read your answer'}.${lacks.length ? ` This Slack app also lacks ${lacks.join(' and ')}.` : ''}` });
+    throw Object.assign(new Error('Slack: not a channel both can read'), { refused: true, tell: `You can't read that here: it isn't a channel you and the user are both in${alone(to) ? '' : ', or it is private and others would read your answer'}.${lacks.length ? ` This Slack app also lacks ${lacks.join(' and ')}.` : ''}` });
   }
   async function readChannel(to, id, { room = RECENT_ALL, ...o } = {}) {
     await stillReads(to, [id], o);
@@ -624,7 +627,7 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
     name: 'slack',
     recent, file, filesAt, channels, readChannel, stillReads,
     ...(own ? { current, listenIn, saidThere, linkTo, fence: own.fence } : {}),
-    appId,
+    appId, workspaceId: teamId,
     paths: own ? [] : ['/slack/events', '/slack/commands', '/slack/interactions'],
 
     /**

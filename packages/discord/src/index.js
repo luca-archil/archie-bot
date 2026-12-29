@@ -408,8 +408,9 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
     const both = c?.guild_id ? await serverOf(c.guild_id, externalUserId, o) : null;
     return !!both && mayReadChannel(both.server, both.person, c);
   }
-  /** Asked in a server: which one. null: a direct message. Throws for anything else. */
-  async function askedIn({ channelId, threadId }, o) {
+  /** Asked in a server: which one. null: a direct message, or somewhere else where only that person reads the answer (private, and no channelId). Throws for anything else. */
+  async function askedIn({ channelId, threadId, private: alone }, o) {
+    if (channelId === undefined && alone === true) return null;
     const c = await call('GET', `/channels/${id(channelId)}`, undefined, o);
     if (c?.type === 1 && channelId === threadId) return null;
     if (!c?.guild_id) throw Object.assign(new Error('Discord: neither a server nor a direct message'), { refused: true });

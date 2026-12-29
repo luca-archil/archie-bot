@@ -98,3 +98,13 @@ test('discord: whether somebody is still in a channel, or in a thread of one', a
   assert.deepEqual([await there('300'), await there('351'), await there('352')], [true, true, true]);
   assert.deepEqual([await there('352', '2'), await there('302'), await there('353'), await there('999'), await there('300', '7')], [false, false, false, false, false]);
 });
+
+test('discord: asked from somewhere else where only that person reads the answer, as in a direct message; a channel is never made private by saying so', async () => {
+  const { d, ids } = start();
+  const alone = { externalUserId: '1', private: true };
+  assert.deepEqual(await ids(alone), await ids(dm));
+  await d.stillReads(alone, ['304']);
+  await assert.rejects(d.stillReads(alone, ['303']), (err) => err.refused && !/others would read/.test(err.tell));
+  await assert.rejects(d.channels({ externalUserId: '1' }));
+  assert.deepEqual(await ids({ ...at('300'), private: true }), ['300', '301']);
+});
