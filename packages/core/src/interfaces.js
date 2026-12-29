@@ -98,6 +98,7 @@ export class NotFromSurface extends Error {}
  * @property {(to: object, o?: { check?: () => Promise<void> }) => Promise<{ channels: { id: string, name: string, place?: string, private: boolean }[], more: boolean, lacks: string[] }>} [channels]
  *   for a bot whose owner lets it read channels (bots.read_channels): the ones both the bot and to.externalUserId, whoever asks, can read. Asked in a channel, where others read the
  *   answer: only that one and those everybody there could read anyway. more: there are more than it looked at; lacks: permissions of the app without which some are missing.
+ *   Asked in another service, where nobody else reads the answer: `to` has private: true, no channelId, and their account of this surface; as in a direct message.
  *   This and the next two go together, and are the only way to them. What they throw may carry `tell`, a sentence for the bot about what is wrong
  * @property {(to: object, id: string, o?: { check?: () => Promise<void>, room?: number }) => Promise<string|null>} [readChannel]   the latest messages of one that channels()
  *   would give, looked up again, as background text of at most about `room` characters; null: nothing there
