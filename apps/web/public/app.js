@@ -2885,10 +2885,10 @@ if (token && bot && !await here()) {
     const there = () => { history.replaceState(left, ''); comeBack(left); };
     there();
     if (left.at.part?.startsWith('tool:')) { // Tools for now: whether they still have that one is known once the tools are there
-      const at = placed;
+      const [at, entry] = [placed, nth]; // Back again can lead to an entry that says the same
       const same = samePersonStill();
       const { list } = await loadTools();
-      if (same() && placed === at && !working && !closing && list?.some((t) => left.at.part === `tool:${t.name}`)) there(); else render();
+      if (same() && placed === at && nth === entry && !working && !closing && list?.some((t) => left.at.part === `tool:${t.name}`)) there(); else render();
     }
   }
   const still = samePersonStill();
