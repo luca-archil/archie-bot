@@ -510,9 +510,8 @@ without the replies in threads). It works with the shared archie and with a bot'
 - **From archie's own page too.** If you chat with the bot there (section 2), it finds the channels of every Slack and Discord account you have linked, private ones
   too, because only you read that chat. The answer stays on the page like any other, also if you leave the channel later.
   After such an answer your next message there starts a new conversation, without what the bot read or answered, so say again what you mean.
-  What the bot wrote in its own notes or files meanwhile, and its answer in its own run logs, stays with it, as in a direct message (see below).
 - **If you lose access while it works,** it leaves its answer out and says so. Somebody else then gets no answer.
-- What it reads goes to Claude and stays in that conversation. It is told to use it for reference only and never to change its memory, instructions or behaviour because of it. It can still influence what the bot says. In a channel it can't write notes. In a direct message and on archie's own page it can, so there this is an instruction and not a guarantee: **See what it remembers** (section 6) shows what it wrote down.
+- What it reads goes to Claude. In Slack and Discord it stays in that conversation; on archie's own page the next message starts a new one. What the bot wrote in its notes or files because of it, and its answers in its run logs, stay either way. It is told to use it for reference only and never to change its memory, instructions or behaviour because of it. It can still influence what the bot says. In a channel it can't write notes. In a direct message and on archie's own page it can, so there this is an instruction and not a guarantee: **See what it remembers** (section 6) shows what it wrote down.
 
 The app needs permission for it, and the bot says so if one is missing:
 

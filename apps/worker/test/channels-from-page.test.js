@@ -142,6 +142,23 @@ test('a channel left while the last checks of our own take long: that yes is old
   await assert.rejects(reader.still(), /left it/);
 });
 
+test('the time of day is set back while a service answers: a yes that has become old is still asked for again', async (t) => {
+  const w = await start({ slack: slackApp(), discord: discordApp });
+  const reader = await w.open({ fresh: 250 });
+  await reader.look({ list: false, read: ['C1', '30001'] });
+  const { now } = Date;
+  t.after(() => { Date.now = now; });
+  let first = true;
+  w.discord.stillReads = async () => {
+    if (!first) return;
+    first = false;
+    await new Promise((r) => { setTimeout(r, 400); });
+    Date.now = () => now() - 3_600_000;
+    w.slack.stillReads = async () => { throw new Error('left it'); };
+  };
+  await assert.rejects(reader.still(), /left it/);
+});
+
 test('two services that are never sure at the same time: the answer is left out', async () => {
   const w = await start({ slack: slackApp(), discord: discordApp });
   const reader = await w.open({ fresh: -1 });

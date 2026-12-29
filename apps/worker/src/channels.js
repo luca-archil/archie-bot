@@ -150,7 +150,7 @@ export async function channelReader({ rows, surface, run, to, claim, log, source
       if (!told.length) { await claim.check(); return; } // it was told of none, only why not
       const at = new Map(); // when each was last asked
       const ask = async (s) => {
-        const asked = Date.now();
+        const asked = performance.now(); // not the time of day, which can be set back
         await check(s);
         if (s.named.size) {
           const now = new Set((await s.surface.channels(s.to, how(s))).channels.map((c) => c.id));
@@ -165,7 +165,7 @@ export async function channelReader({ rows, surface, run, to, claim, log, source
         for (const s of told) await s.check?.(); // the services may have taken long to answer
         await check();
         // Last, with nothing waited for after it: one may have answered long before another, or been sure of its first channel long before its last.
-        old = told.filter((s) => Date.now() - at.get(s) > fresh);
+        old = told.filter((s) => performance.now() - at.get(s) > fresh);
       }
     },
     /** For a start that has nothing of what was found, its session neither. */
