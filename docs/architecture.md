@@ -278,6 +278,7 @@ interval (e.g. 15 min free, 1 min paid).
   only those words, and the worker keeps the newest in `runs.doing`, only for a surface that shows it (`Surface.steps`). The page gets it with the
   chat while the run is running, or `asks` while a card of that run waits for the owner. A sandbox image from before this says no steps: the page then shows "On it…".
   The quick answers are fixed words of the page (`QUICK` in `apps/web/public/chat.js`), sent like anything the owner types.
+  An empty chat still offers its starters, but under a bot's message none are offered while there is no saved conversation (`goesOn`), as after an answer from channels: the bot couldn't tell what they are about.
 - **The owner's sign-in without a link** (`ARCHIE_SIGN_IN`, `apps/web/src/owner.js`, migration 0050). Off by default. The signed-out page then has
   a button for Slack and one for Discord. Only the owner in `people_policy` gets in, with that chat account or another one of the same archie, and
   only to an account that exists: nothing is created. `people_owner(text)` tells web whose archie this is, and web can read no more of the policy. The

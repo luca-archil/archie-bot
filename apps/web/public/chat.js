@@ -114,6 +114,7 @@ export function createChat({ $, call, wait, over, touch, storage, document, setT
   let timer = 0;
   let sending = false;
   let waits = false; // something is still to be answered
+  let forgot = false; // the next message starts a new conversation: the bot no longer has what it said last
   let toEnd = true; // the newest message is to be in sight, wherever the person has scrolled
   let trouble = ''; // with what they did last
   let lost = false; // the last look failed
@@ -130,12 +131,12 @@ export function createChat({ $, call, wait, over, touch, storage, document, setT
     if ($('chat-waiting').textContent !== words) $('chat-waiting').textContent = words; // read out once
     $('chat-top').classList.toggle('works', on && doing !== 'asks');
   };
-  /** The quick answers that fit what was said last: none while the page may be behind, something is to be answered, a question with buttons is the last thing there, or something is typed. */
+  /** The quick answers that fit what was said last: none while the page may be behind, something is to be answered, a question with buttons is the last thing there, the bot no longer has what it said, or something is typed. */
   function quick() {
     const row = $('chat-quick');
     const last = shown.size ? shown.get([...shown.keys()].reduce((a, b) => (later(a, b) ? a : b))).m : null;
     const fits = !bot || since === undefined || lost || waits || sending || field.value.trim() ? null
-      : !last ? 'first' : last.mine || !last.bot || last.buttons.length ? null : /[?？؟][\s*_"”’)\p{Extended_Pictographic}\uFE0F]*$/u.test(last.text) ? 'question' : 'said';
+      : !last ? 'first' : last.mine || !last.bot || last.buttons.length || forgot ? null : /[?？؟][\s*_"”’)\p{Extended_Pictographic}\uFE0F]*$/u.test(last.text) ? 'question' : 'said';
     if ((row.dataset.fits || null) === fits) return;
     const low = atEnd();
     const had = row.contains(document.activeElement);
@@ -217,7 +218,7 @@ export function createChat({ $, call, wait, over, touch, storage, document, setT
     timer = setTimeout(look, next);
   }
 
-  function draw({ messages, whole, waiting, doing }) {
+  function draw({ messages, whole, waiting, doing, goesOn }) {
     const low = toEnd || atEnd();
     log.ariaLive = shown.size ? 'polite' : 'off'; // a chat that opens isn't read out from the start
     if (whole) {
@@ -252,6 +253,7 @@ export function createChat({ $, call, wait, over, touch, storage, document, setT
     for (const [id, { buttons, at }] of pressed) if (!waiting && Date.now() - at > PRESSED_MS) { wait(buttons, false); pressed.delete(id); }
     busy(waiting, doing);
     waits = waiting;
+    forgot = goesOn === false;
     $('chat-empty').hidden = shown.size > 0;
     if (low && (changed || waiting)) log.scrollTop = log.scrollHeight;
     const newest = [...shown.values()].at(-1);
