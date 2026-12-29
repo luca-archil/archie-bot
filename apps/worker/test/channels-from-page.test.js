@@ -38,7 +38,7 @@ async function start({ slack, discord, own = {} } = {}) {
   const reaches = async (id, to) => !w.refused.has(to.externalUserId) && isTheirs(worker, id, to);
   const surfaceOf = async (to) => (to.via ? own[to.via] : surfaces[to.surface]);
   const claim = { check: async () => { if (!w.held) throw new Error('claim lost'); } };
-  w.open = async () => channelReader({ rows, surface: {}, run, to: { surface: 'web', channelId: userId, threadId: botId, externalUserId: userId, private: true }, claim, log: (err) => w.logged.push(err.message), sources: await linkedSources({ rows, surfaceOf, reaches, run, surface: 'web' }) });
+  w.open = async (more) => channelReader({ ...more, rows, surface: {}, run, to: { surface: 'web', channelId: userId, threadId: botId, externalUserId: userId, private: true }, claim, log: (err) => w.logged.push(err.message), sources: await linkedSources({ rows, surfaceOf, reaches, run, surface: 'web' }) });
   return w;
 }
 const slackApp = (more) => (sam) => app('slack', [channel('C1', 'launch', [sam], { said: 'we ship on friday' }), channel('G2', 'board', [sam], { private: true }), channel('C3', 'theirs', ['U9'])], { workspaceId: 'T1', ...more });
@@ -100,6 +100,26 @@ for (const [what, id, change] of [['removed or replaced', 'A8', (own) => { own.f
     await assert.rejects(reader.still(), /changed or removed|may not be in channels/);
   });
 }
+
+test('a channel left while the other service still answers: a yes that has become old is asked for again', async () => {
+  const w = await start({ slack: slackApp(), discord: discordApp });
+  const reader = await w.open({ fresh: 20 });
+  await reader.look({ list: false, read: ['C1', '30001'] });
+  await reader.still();
+  const { stillReads } = w.slack;
+  let first = true;
+  w.discord.stillReads = async () => { if (first) { first = false; await new Promise((r) => { setTimeout(r, 60); }); w.slack.stillReads = async () => { throw new Error('left it'); }; } };
+  await assert.rejects(reader.still(), /left it/);
+  w.slack.stillReads = stillReads;
+  await reader.still();
+});
+
+test('two services that are never sure at the same time: the answer is left out', async () => {
+  const w = await start({ slack: slackApp(), discord: discordApp });
+  const reader = await w.open({ fresh: -1 });
+  await reader.look({ list: false, read: ['C1', '30001'] });
+  await assert.rejects(reader.still(), /too slowly/);
+});
 
 test('an account unlinked while its channel was read: the bot gets none of it', async () => {
   const w = await start({ slack: slackApp(), discord: discordApp });

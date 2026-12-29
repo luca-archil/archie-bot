@@ -644,7 +644,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       await tell([SAY.channels_over, changed, recalled?.says].filter(Boolean).join('\n\n')); // what was set or cancelled comes from the owner's message alone
       undelivered = 'channels not readable any more';
     }
-    if (recalled?.forgot && result) result = { ...result, suggestions: [] };
+    if ((recalled?.forgot || (reader?.looked && reader.elsewhere)) && result) result = { ...result, suggestions: [] };
     // Suggestions and the session are kept only if they may still read it now, whatever was said: archie's own words are sent without asking.
     if (reader?.looked && result && !gone) {
       try { await guarded.last(); } catch (err) {

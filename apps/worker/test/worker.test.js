@@ -1999,6 +1999,22 @@ test('asked on archie\'s page: after an answer from other channels the next mess
   assert.match(w.runs[4].context, /hi again/, 'what they said before is still there');
 });
 
+test('asked on archie\'s page: after a look nothing is suggested for the profile, from no start of that message', async (t) => {
+  let turn = 0;
+  const { id, ask } = await readingFromPage(t, async ({ say }) => {
+    turn += 1;
+    const reply = ['Hello.', '[read: C2]', 'On friday.'][turn - 1];
+    say(reply);
+    return { reply, suggestions: [`Fact ${turn}`] };
+  });
+  const kept = async () => (await createMemoryStore(db).list(id)).suggestions.map((x) => x.text);
+  await ask('hi');
+  assert.deepEqual(await kept(), ['Fact 1'], 'as always without a look');
+  await ask();
+  assert.equal(turn, 3);
+  assert.deepEqual(await kept(), ['Fact 1']);
+});
+
 test('asked on archie\'s page: the worker stops while Claude has what was read: the next message has nothing of it', async (t) => {
   let turn = 0;
   let saved;

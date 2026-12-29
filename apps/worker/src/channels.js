@@ -10,6 +10,9 @@ export const ROUNDS = 4;
 export const ROUND_MS = 5 * 60_000;
 const GUEST_ROUNDS = 3; // for somebody else, who waits in a channel: list, read, answer
 const ROOM = 12_000; // characters of background for one start
+/** How old one service's yes may be, in ms, once all have answered: an older one is asked for again, and after so many times the answer is left out. */
+const FRESH = 2_000;
+const ASKS = 4;
 const OFF = 'You may not read channels any more: the user turned it off, or you lost access.';
 
 const NAMES = { slack: 'Slack', discord: 'Discord' };
@@ -27,7 +30,7 @@ const NAMES = { slack: 'Slack', discord: 'Discord' };
  * @returns {Promise<Source[]>}
  */
 export async function linkedSources({ rows, surfaceOf, reaches, run, surface: here }) {
-  const accounts = await rows('SELECT surface, workspace_id, external_user_id FROM identities WHERE user_id = $1 AND surface <> $2 ORDER BY created_at, id', [run.user_id, here]);
+  const accounts = await rows('SELECT surface, workspace_id, external_user_id FROM identities WHERE user_id = $1 AND surface <> $2 ORDER BY created_at, surface DESC, id', [run.user_id, here]);
   const apps = await rows(`SELECT 'slack' AS surface, app_id, version FROM bot_slack_apps WHERE bot_id = $1 AND user_id = $2 AND status = 'ok'
     UNION ALL SELECT 'discord', app_id, version FROM bot_discord_apps WHERE bot_id = $1 AND user_id = $2 AND status = 'ok'`, [run.bot_id, run.user_id]);
   const sources = [];
@@ -58,7 +61,7 @@ export async function linkedSources({ rows, surfaceOf, reaches, run, surface: he
  * @param {Source[]} [o.sources]   where to look instead of where it is asked (linkedSources)
  * @returns {Promise<null|{ note: string, looked: boolean, take: Function, look: Function, still: Function, forget: Function, next: Function }>}   null: this bot may not, or can't there
  */
-export async function channelReader({ rows, surface, run, to, claim, log, sources = null }) {
+export async function channelReader({ rows, surface, run, to, claim, log, sources = null, fresh = FRESH }) {
   // named and given: everything the bot was told of there since the last forget(), channels by name and those it read.
   const from = (sources ?? (to.externalUserId && to.channelId ? [{ surface, to }] : [])).filter((s) => s.surface.channels && s.surface.readChannel && s.surface.stillReads)
     .map((s) => ({ ...s, named: new Set(), given: new Set() }));
@@ -145,14 +148,22 @@ export async function channelReader({ rows, surface, run, to, claim, log, source
     async still() {
       const told = from.filter((s) => s.named.size || s.given.size);
       if (!told.length) { await claim.check(); return; } // it was told of none, only why not
-      await Promise.all(told.map(async (s) => {
+      const at = new Map(); // when each last said yes
+      const ask = async (s) => {
         await check(s);
         if (s.named.size) {
           const now = new Set((await s.surface.channels(s.to, how(s))).channels.map((c) => c.id));
           if (![...s.named].every((id) => now.has(id))) throw new Error('a channel it was told of can\'t be read any more');
         }
         if (s.given.size) await s.surface.stillReads(s.to, [...s.given], how(s));
-      }));
+        at.set(s, Date.now());
+      };
+      let old = told;
+      for (let i = 0; old.length; i++) {
+        if (i === ASKS) throw new Error('the services answer too slowly to be sure of all of them at once');
+        await Promise.all(old.map(ask));
+        old = told.filter((s) => Date.now() - at.get(s) > fresh); // one may have answered long before another
+      }
       for (const s of told) await s.check?.(); // the services may have taken long to answer
       await check();
     },
