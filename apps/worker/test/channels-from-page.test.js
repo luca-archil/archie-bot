@@ -38,7 +38,12 @@ async function start({ slack, discord, own = {} } = {}) {
   const reaches = async (id, to) => !w.refused.has(to.externalUserId) && isTheirs(worker, id, to);
   const surfaceOf = async (to) => (to.via ? own[to.via] : surfaces[to.surface]);
   const claim = { check: async () => { if (!w.held) throw new Error('claim lost'); } };
-  w.open = async (more) => channelReader({ ...more, rows, surface: {}, run, to: { surface: 'web', channelId: userId, threadId: botId, externalUserId: userId, private: true }, claim, log: (err) => w.logged.push(err.message), sources: await linkedSources({ rows, surfaceOf, reaches, run, surface: 'web' }) });
+  w.open = async (more) => channelReader({ rows, surface: {}, run, to: { surface: 'web', channelId: userId, threadId: botId, externalUserId: userId, private: true }, claim, log: (err) => w.logged.push(err.message), others: () => linkedSources({ rows, surfaceOf, reaches, run, surface: {}, to: { surface: 'web' } }), ...more });
+  /** Asked in their direct messages in one of the two, as the worker does it. */
+  w.openIn = (name, more = {}) => {
+    const to = { surface: name, workspaceId: name === 'slack' ? 'T1' : '', externalUserId: name === 'slack' ? sam : sue, channelId: 'D1', threadId: '1.1', private: true };
+    return w.open({ surface: surfaces[name], to, others: () => linkedSources({ rows, surfaceOf, reaches, run, surface: surfaces[name], to }), ...more });
+  };
   return w;
 }
 const slackApp = (more) => (sam) => app('slack', [channel('C1', 'launch', [sam], { said: 'we ship on friday' }), channel('G2', 'board', [sam], { private: true }), channel('C3', 'theirs', ['U9'])], { workspaceId: 'T1', ...more });
@@ -202,6 +207,41 @@ test('the bot\'s own apps are asked too: a channel both apps are in is listed on
   assert.match(await (await w.open()).look({ list: false, read: ['C8'] }), /it works/);
   await db.query("UPDATE bot_slack_apps SET status = 'broken' WHERE bot_id = $1", [w.botId]);
   assert.ok(!(await (await w.open()).look({ list: true, read: [] })).includes('C8'));
+});
+
+for (const [asked, other, here, there] of [['slack', 'discord', 'C1', '30001'], ['discord', 'slack', '30001', 'C1']]) {
+  test(`asked in a direct message in ${asked}: it finds the channels there and those in ${other}, each asked as their account in it`, async () => {
+    const w = await start({ slack: slackApp(), discord: discordApp });
+    const reader = await w.openIn(asked);
+    assert.match(reader.note, /on (Slack and Discord|Discord and Slack), also from here/);
+    assert.deepEqual([reader.elsewhere, reader.apart], [true, false]);
+    assert.match(await reader.look({ list: false, read: [here] }), new RegExp(`in ${here},`));
+    assert.equal(reader.apart, false, `nothing of ${other} yet`);
+    const list = await reader.look({ list: true, read: [] });
+    for (const line of ['launch in Slack, id C1', 'board in Slack, id G2, private', 'plans in Team on Discord, id 30001']) assert.ok(list.includes(`- ${line}`), line);
+    assert.equal(reader.apart, true);
+    assert.match(await reader.look({ list: false, read: [there] }), new RegExp(`in ${there},`));
+    await reader.still();
+    for (const [, to] of w[asked].asked) assert.equal(to.channelId, 'D1');
+    for (const [, to] of w[other].asked) assert.deepEqual([to.externalUserId, to.private, 'channelId' in to], [other === 'slack' ? w.sam : w.sue, true, false]);
+    w.refused.add(asked === 'slack' ? w.sam : w.sue);
+    await assert.rejects(reader.still(), /not their account/, 'where it is asked counts too');
+  });
+}
+
+test('asked in a direct message: only the other service is away, so it says which and still reads here; with none linked nothing is different from before', async () => {
+  const w = await start({ slack: slackApp(), discord: discordApp });
+  w.discord.down = new Error('away');
+  const reader = await w.openIn('slack');
+  assert.match(await reader.look({ list: true, read: [] }), /launch in Slack[^]*Discord: That could not be read just now/);
+  await reader.look({ list: false, read: ['C1'] });
+  await reader.still();
+  assert.equal(reader.apart, false, 'it was told of nothing there');
+  await db.query("DELETE FROM identities WHERE user_id = $1 AND surface = 'discord'", [w.userId]);
+  const alone = await w.openIn('slack');
+  assert.ok(!alone.note.includes('also from here'));
+  assert.equal(alone.elsewhere, false);
+  assert.match(await alone.look({ list: true, read: [] }), /- launch, id C1/);
 });
 
 test('no source: an account of another workspace, one that may not use archie, and a bot that may not read', async () => {
