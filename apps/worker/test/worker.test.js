@@ -519,6 +519,7 @@ const told = (w, who, thread) => w.fake.texts(`D${who}`, thread).filter((x) => /
 const sent = (w, what) => w.archil.calls.findIndex(([m, , argv]) => m === 'run' && what(argv));
 
 const ends = async (id) => (await db.query('SELECT status, error FROM runs WHERE user_id = $1 ORDER BY created_at, id', [id])).rows;
+const kept = async (id) => (await db.query('SELECT said, answer FROM talk WHERE user_id = $1 ORDER BY id', [id])).rows;
 const STOPPED = 'Stopped. I may have done part of it already.';
 
 test('"stop" where they asked: what the bot does is ended first, then it says so, and goes on with the next message, knowing what was stopped', async (t) => {
@@ -643,6 +644,50 @@ test('a stopped run that may still be going is not called stopped until it is ce
   assert.deepEqual([told(w, who, '16.1'), w.fake.texts(`D${who}`, '16.1').filter((x) => x === STOPPED).length], [0, 1]);
   assert.equal((await ends(id))[0].error, 'stopped');
   assert.match(w.runs[1].event.context, /"text":"long"[^]*Stopped\. I may/, 'the bot knows, also when another worker was the one to end it');
+});
+
+test('stopped only while a lost run is being settled: it is called stopped, and the bot knows', async (t) => {
+  const w = await start(t, { bot: ({ text }) => (text === 'long' ? new Promise(() => {}) : {}) });
+  const { who, id } = await w.person('notes');
+  const p = cutOff('UPDATE runs');
+  await w.work({ db: p, leaseMs: 400, stopMs: 3_600_000 });
+  await w.send(w.fake.dmFrom(who, 'long', { ts: '18.1' }));
+  await until(() => w.runs.length === 1);
+  const { run } = w.archil;
+  let settling; let settled;
+  const held = new Promise((r) => { settled = r; });
+  w.archil.run = async (sid, argv, o) => { if (argv[1] === 'end') { settling = true; await held; } return run(sid, argv, o); };
+  p.cut = true;
+  await w.work({ stopMs: 3_600_000 });
+  const taken = async () => (await db.query("SELECT 1 FROM runs WHERE user_id = $1 AND status = 'running' AND lease_until > now() + interval '1 second'", [id])).rows.length === 1;
+  await until(async () => settling && await taken());
+  await w.command(who, 'stop notes');
+  settled();
+  await until(() => w.fake.texts(`D${who}`, '18.1').includes(STOPPED));
+  assert.equal(told(w, who, '18.1'), 0);
+  assert.deepEqual(await ends(id), [{ status: 'cancelled', error: 'stopped' }]);
+  assert.deepEqual(await kept(id), [{ said: 'long', answer: STOPPED }]);
+});
+
+test('a worker that is cut off as it closes a stopped run: another one closes it, and it is kept once; not at all if the bot was to forget everything', async (t) => {
+  for (const forget of [false, true]) {
+    const w = await start(t, { bot: () => new Promise(() => {}) });
+    const { who, id } = await w.person('notes');
+    const p = { cut: false, query: (sql, ...a) => {
+      if (sql.includes("'interrupted' ELSE 'stopped'")) p.cut = true;
+      return p.cut && sql.includes('UPDATE runs') ? Promise.reject(new Error('cut off')) : db.query(sql, ...a);
+    } };
+    await w.work({ db: p, stopMs: 20, leaseMs: 400 });
+    await w.send(w.fake.dmFrom(who, 'long', { ts: '19.1' }));
+    await until(() => w.runs.length === 1);
+    await w.command(who, 'stop notes');
+    await until(() => p.cut);
+    assert.deepEqual(await kept(id), [], 'only together with the end of the run');
+    if (forget) await db.query('UPDATE bots SET forgot_at = now() WHERE user_id = $1', [id]);
+    await w.work({ leaseMs: 400 });
+    await until(async () => (await ends(id))[0].status === 'cancelled');
+    assert.deepEqual(await kept(id), forget ? [] : [{ said: 'long', answer: STOPPED }]);
+  }
 });
 
 test('a worker that comes back after its run was closed as interrupted does not start the bot', async (t) => {

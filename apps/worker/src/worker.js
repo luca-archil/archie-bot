@@ -431,8 +431,8 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       log('run stopped', { run: run.id });
       const text = started ? SAY.stopped : SAY.not_begun;
       await tell(text);
-      await keepStopped(run, place, text, era);
-      await end(run, claim, { status: 'cancelled', reason: 'stopped' });
+      if (!await closeCut(run, claim, place, text)) throw new ClaimLost();
+      await each('afterRun', run, { status: 'cancelled', reason: 'stopped' });
     };
     if (stop.aborted) { await stopped(); return; }
     if (typeof decision?.reply === 'string') { await onlySay(decision.reply); return; }
@@ -712,12 +712,19 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     await each('afterRun', run, result ?? { status: 'failed', reason: 'no result' });
   }
 
-  /** What they had asked is kept with that it was stopped. The conversation's session stays, with what the bot had done of it as far as Claude Code wrote it down: this tells the bot that it isn't to go on with that. */
-  const keepStopped = async (run, place, text, era) => {
-    const said = run.reply_to && run.event?.kind === 'message' ? forTalk(saidWith(run.event)) : null;
-    if (said) await rows(`WITH since AS (${botSince('$2', '$6')}) INSERT INTO talk (user_id, bot_id, place, said, answer, tools) SELECT $1, since.id, $3, $4, $5, since.tooled FROM since WHERE $3::text IS NOT NULL`, [run.user_id, run.bot_id, place, said, text, era])
-      .catch((err) => log('stopped run not kept', { run: run.id, ...dbError(err) }));
-  };
+  /**
+   * Close a run that has no result: stopped, if that was asked by now, or else interrupted. → which, or undefined once it is someone else's.
+   * Of a stopped one, what they had asked is kept with `text`, unless the bot was to forget everything since. The conversation's session stays, with what the bot
+   * had done of it as far as Claude Code wrote it down: this tells the bot that it isn't to go on with that.
+   */
+  const closeCut = async (run, claim, place, text) => (await rows(`WITH mine AS (
+      UPDATE runs SET status = CASE WHEN stop_asked_at IS NULL THEN 'failed' ELSE 'cancelled' END, error = CASE WHEN stop_asked_at IS NULL THEN 'interrupted' ELSE 'stopped' END,
+        finished_at = now(), lease_until = NULL
+      WHERE id = $1 AND claim_id = $2 AND status = 'running' AND lease_until > now() RETURNING user_id, bot_id, started_at, error),
+    since AS (${botSince('(SELECT bot_id FROM mine)', '(SELECT CASE WHEN forgot_at < (SELECT started_at FROM mine) THEN forgot_at END FROM bots WHERE id = (SELECT bot_id FROM mine))')}),
+    k AS (INSERT INTO talk (user_id, bot_id, place, said, answer, tools) SELECT user_id, bot_id, $3, $4, $5, since.tooled
+        FROM mine JOIN since ON since.id = mine.bot_id WHERE mine.error = 'stopped' AND $3::text IS NOT NULL AND $4::text IS NOT NULL)
+    SELECT error FROM mine`, [run.id, claim.id, place, run.reply_to && run.event?.kind === 'message' ? forTalk(saidWith(run.event)) : null, text]))[0]?.error;
 
   /** Give a run up to lostRun, in ms from now. */
   const release = (id, claimId, ms) => rows("UPDATE runs SET claim_id = NULL, lease_until = now() + $3 * interval '1 millisecond' WHERE id = $1 AND claim_id = $2 AND status = 'running'", [id, claimId, ms]);
@@ -737,16 +744,11 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       await release(run.id, claim.id, retryMs);
       return;
     }
-    const [status, reason] = run.stopping ? ['cancelled', 'stopped'] : ['failed', 'interrupted'];
     run.to = await whereTo(run);
-    if (run.stopping && run.to) { // before the next message can start; unless the bot was to forget everything since
-      const [then] = await rows('SELECT b.forgot_at::text AS era FROM bots b JOIN runs r ON r.bot_id = b.id WHERE r.id = $1 AND (b.forgot_at IS NULL OR b.forgot_at < r.started_at)', [run.id]);
-      if (then) await keepStopped(run, placeOf(run.to), SAY.stopped, then.era);
-    }
-    const closed = await rows("UPDATE runs SET status = $3, error = $4, finished_at = now(), lease_until = NULL WHERE id = $1 AND claim_id = $2 AND status = 'running' AND lease_until > now() RETURNING 1", [run.id, claim.id, status, reason]);
-    if (!closed.length) return;
+    const reason = await closeCut(run, claim, run.to ? placeOf(run.to) : null, SAY.stopped);
+    if (!reason) return;
     if (await surfaceOf(run.to ?? {})) await sayTo(run, (o) => post(run.to, SAY[reason], o)).catch((err) => log('could not tell', { run: run.id, ...dbError(err) }));
-    await each('afterRun', run, { status, reason });
+    await each('afterRun', run, { status: reason === 'stopped' ? 'cancelled' : 'failed', reason });
   }
 
   /** Other work nobody is doing any more: a sign-in whose process died, or a bot that answered but didn't stop. */
