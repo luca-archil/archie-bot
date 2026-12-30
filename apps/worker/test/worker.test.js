@@ -736,8 +736,9 @@ test('stopped only while a lost run is being settled: it is called stopped, and 
   assert.deepEqual(await kept(id), [{ said: 'long', answer: STOPPED }]);
 });
 
-test('a worker that is cut off as it closes a stopped run: another one closes it, and it is kept once; not at all if the bot was to forget everything', async (t) => {
-  for (const forget of [false, true]) {
+// Each a test of its own: the workers of the one before would take its run.
+for (const forget of [false, true]) {
+  test(`a worker that is cut off as it closes a stopped run: another one closes it, and ${forget ? 'nothing is kept if the bot was to forget everything' : 'it is kept once'}`, async (t) => {
     const w = await start(t, { bot: () => new Promise(() => {}) });
     const { who, id } = await w.person('notes');
     const p = { cut: false, query: (sql, ...a) => {
@@ -755,8 +756,8 @@ test('a worker that is cut off as it closes a stopped run: another one closes it
     await w.work();
     await until(async () => (await ends(id))[0].status === 'cancelled');
     assert.deepEqual(await kept(id), forget ? [] : [{ said: 'long', answer: STOPPED }]);
-  }
-});
+  });
+}
 
 test('a worker that comes back after its run was closed as interrupted does not start the bot', async (t) => {
   const w = await start(t);

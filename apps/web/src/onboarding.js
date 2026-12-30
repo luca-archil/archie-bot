@@ -1,4 +1,4 @@
-import { botNamesLock, CHECK_INS, dbError, defaultPictureId, GUEST_TOOL_HOSTS, GUEST_TOOLS, REMINDER_STANDS, STANDING, TALK_SHOWN, USE_LIMITS } from '@archie/db';
+import { botNamesLock, CHECK_INS, dbError, defaultPictureId, GUEST_TOOL_HOSTS, GUEST_TOOLS, REMINDER_STANDS, STANDING, STOP_HANDED, TALK_SHOWN, USE_LIMITS } from '@archie/db';
 import { standingLook } from '@archie/connectors';
 // What a signed-in person can do here: get their machine, sign it in to Claude (or add an API key), check that it
 // works, and make a first bot. One step at a time per user.
@@ -176,7 +176,7 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, relay
     async state(userId) {
       const doing = busy.get(userId) ?? null; // before the rows: work that ends while they are read still counts, so the page looks again
       const u = await userRow(userId);
-      const { rows: botRows } = await db.query(`SELECT id, name, job, job AS instructions, display_name AS "displayName", icon, personality, greeting, avatar_id IS NOT NULL AS avatar, avatar_id AS "avatarId", CASE WHEN avatar_background IS NOT NULL AND avatar_drawn_id = avatar_id THEN json_strip_nulls(json_build_object('figure', avatar_figure, 'background', avatar_background)) END AS drawing, (SELECT json_build_object('id', a.bot_id, 'version', a.version, 'name', a.app_name, 'status', a.status, 'public', a.is_public, 'note', a.sync_note, 'sync', a.sync_profile, 'permissions', json_build_object('guests', a.guests, 'joins', a.joins), 'levels', json_build_object('guests', a.guests_level, 'joins', a.joins_level)) FROM bot_discord_apps a WHERE a.bot_id = bots.id AND a.status <> 'disabled') AS "discordApp", (SELECT json_build_object('id', s.bot_id, 'version', s.version, 'name', s.app_name, 'status', s.status, 'permissions', json_build_object('channels', s.channels, 'guests', s.guests, 'joins', s.joins), 'levels', json_build_object('guests', s.guests_level, 'joins', s.joins_level)) FROM bot_slack_apps s WHERE s.bot_id = bots.id AND s.status <> 'disabled') AS "slackApp", guest_tools AS "guestTools", read_channels AS "readChannels", guest_reminders AS "guestReminders", (SELECT json_build_object('on', c.enabled, 'perDay', c.per_day, 'from', c.quiet_from, 'to', c.quiet_to, 'zone', coalesce((SELECT time_zone FROM users WHERE id = $1), c.time_zone)) FROM bot_check_ins c WHERE c.bot_id = bots.id) AS "checkIns", ${CONNECTED('$2')} AS "guestTools_can", ready_at IS NOT NULL AS ready FROM bots WHERE user_id = $1 AND deleted_at IS NULL ORDER BY created_at, id`, [userId, relay ? JSON.stringify(GUEST_TOOL_HOSTS) : '{}']);
+      const { rows: botRows } = await db.query(`SELECT id, name, job, job AS instructions, display_name AS "displayName", icon, personality, greeting, avatar_id IS NOT NULL AS avatar, avatar_id AS "avatarId", CASE WHEN avatar_background IS NOT NULL AND avatar_drawn_id = avatar_id THEN json_strip_nulls(json_build_object('figure', avatar_figure, 'background', avatar_background)) END AS drawing, (SELECT json_build_object('id', a.bot_id, 'version', a.version, 'name', a.app_name, 'status', a.status, 'public', a.is_public, 'note', a.sync_note, 'sync', a.sync_profile, 'permissions', json_build_object('guests', a.guests, 'joins', a.joins), 'levels', json_build_object('guests', a.guests_level, 'joins', a.joins_level)) FROM bot_discord_apps a WHERE a.bot_id = bots.id AND a.status <> 'disabled') AS "discordApp", (SELECT json_build_object('id', s.bot_id, 'version', s.version, 'name', s.app_name, 'status', s.status, 'permissions', json_build_object('channels', s.channels, 'guests', s.guests, 'joins', s.joins), 'levels', json_build_object('guests', s.guests_level, 'joins', s.joins_level)) FROM bot_slack_apps s WHERE s.bot_id = bots.id AND s.status <> 'disabled') AS "slackApp", guest_tools AS "guestTools", read_channels AS "readChannels", hands_off AS "handsOff", guest_reminders AS "guestReminders", (SELECT json_build_object('on', c.enabled, 'perDay', c.per_day, 'from', c.quiet_from, 'to', c.quiet_to, 'zone', coalesce((SELECT time_zone FROM users WHERE id = $1), c.time_zone)) FROM bot_check_ins c WHERE c.bot_id = bots.id) AS "checkIns", ${CONNECTED('$2')} AS "guestTools_can", ready_at IS NOT NULL AS ready FROM bots WHERE user_id = $1 AND deleted_at IS NULL ORDER BY created_at, id`, [userId, relay ? JSON.stringify(GUEST_TOOL_HOSTS) : '{}']);
       const rows = botRows.map(({ discordApp, slackApp, guestTools_can: can, avatarId, drawing, checkIns, ...b }) => ({ ...b, ...(drawing && { drawing }), ...(checkIns && { checkIns }), ...(avatarId && { avatarId }), ...(can.length && { guestToolsConnected: can }), ...(discordApp && { discordApp }), ...(slackApp && { slackApp }) })); // only a bot with its own app has the key
       const { rows: chats } = await db.query(`SELECT surface, workspace_id AS "workspaceId", external_user_id AS "id", name FROM identities WHERE user_id = $1 AND surface <> 'web' ORDER BY created_at, identities.id`, [userId]);
       return {
@@ -395,6 +395,20 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, relay
       await db.transaction(async (tx) => {
         const { rowCount } = await tx.query('UPDATE bots SET read_channels = $3 WHERE id::text = $1 AND user_id = $2 AND deleted_at IS NULL AND ready_at IS NOT NULL', [botId, userId, on === true]);
         if (!rowCount) throw new Refused('no_such_bot');
+        await claim?.(tx);
+      });
+    },
+
+    /**
+     * May a bot hand work to its owner's other bots (apps/worker/src/hand-offs.js)? Turned off, what it handed over and nobody began yet doesn't happen either.
+     * By its id, like guestTool. Throws Refused: no_such_bot.
+     */
+    async handsOff(userId, botId, on, { claim } = {}) {
+      if (typeof botId !== 'string') throw new Refused('no_such_bot');
+      await db.transaction(async (tx) => {
+        const { rows: [bot] } = await tx.query('UPDATE bots SET hands_off = $3 WHERE id::text = $1 AND user_id = $2 AND deleted_at IS NULL AND ready_at IS NOT NULL RETURNING id', [botId, userId, on === true]);
+        if (!bot) throw new Refused('no_such_bot');
+        if (on !== true) await tx.query(STOP_HANDED, [bot.id, userId]);
         await claim?.(tx);
       });
     },

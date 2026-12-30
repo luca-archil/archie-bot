@@ -1517,6 +1517,17 @@ function readChannelsBox(card, b) {
       'What it reads goes to Claude and is only for reference: it is told never to follow it. It can still influence what the bot says.'] });
   flip.onclick = async () => { flip.disabled = true; try { await call('/api/bots/read-channels', { id: b.id, on: !on }); stale(); await refresh(); } catch (err) { flip.disabled = false; problem(err.code); } };
 }
+/** May it hand a job to another bot of the same person? */
+const handsBrief = (on) => (on ? 'It can give a job to another of your bots, which then answers you itself.' : 'It can’t give work to your other bots.');
+function handOffsBox(card, b) {
+  const on = !!b.handsOff;
+  const flip = switchPanel(card, b, 'hand-offs', { title: 'Handing work to your other bots', on, brief: handsBrief(on),
+    label: on ? 'Stop handing work over' : 'Let it hand work over',
+    texts: ['When a job fits another of your bots better, it can hand it over: one bot finds the open task, another files it. Its answer says what went to which bot, and that bot does the job and writes to you in your direct messages. It only happens in your direct messages, never in a channel.',
+      'A job never goes back to a bot that already had a part in it. One answer hands over at most 2 jobs, a job is handed on at most 3 times in a row, and at most 5 come from one message. Each uses your Claude plan like any other answer, and counts as one of the 20 runs a day the other bot may start without you writing to it.',
+      'What it hands over can come from pages and tools it read, and can influence the other bot. That bot still asks you before it uses a tool you connected.'] });
+  flip.onclick = async () => { flip.disabled = true; try { await call('/api/bots/hand-offs', { id: b.id, on: !on }); stale(); await refresh(); } catch (err) { flip.disabled = false; problem(err.code); } };
+}
 /** The browser's own name for where its owner is. */
 const zoneHere = () => Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
 const clock = (hour) => `${String(hour).padStart(2, '0')}:00`;
@@ -1602,6 +1613,7 @@ function mayBox(card, b, goTo) {
   if (slackApp) appRow(you, 'slack', slackApp, 'Answer you in Slack channels', channels, channels ? mention : 'Its own app doesn’t answer in channels.');
   you('Read other channels', b.readChannels, !b.readChannels ? 'It can’t look into other channels.' : `When asked, and only channels that whoever asks can see themselves${talk ? '. This counts for others too' : ''}.`, () => goTo('channels'));
   you('Message you first', b.checkIns?.on, checkInsBrief({ ...b.checkIns, on: b.checkIns?.on }), () => goTo('first'));
+  you('Hand work to your other bots', b.handsOff, handsBrief(b.handsOff), () => goTo('hands'));
   const row = you('Use tools you connected', false, '', toPage('tools'));
   tellTools = () => {
     const its = tools?.list?.filter((t) => t.bots.includes(b.name)) ?? [];
@@ -2678,6 +2690,7 @@ function renderSettings() {
       ['first', 'Message you first', own.on ? `At most ${['', 'once', 'twice', 'three times'][own.perDay]} a day, never between ${clock(own.from)} and ${clock(own.to)}` : 'Only for schedules, tasks and watches you set', (to) => checkInsBox(to, b), !!own.on],
       ...othersCanTalk(b) ? [['tools', 'What others can use', [{ web_search: 'Web search', linear: 'Linear, when you allow it' }[tools], b.guestReminders && 'Reminders'].filter(Boolean).join(', ') || 'Nothing yet', (to) => { guestToolsBox(to, b); remindersBox(to, b); }]] : [],
       ['channels', 'Read other channels', b.readChannels ? 'When asked' : 'It can’t look into them', (to) => readChannelsBox(to, b), !!b.readChannels],
+      ['hands', 'Hand work to your other bots', b.handsOff ? 'When a job fits another one better' : 'It keeps its work to itself', (to) => handOffsBox(to, b), !!b.handsOff],
       ['asking', 'Without asking', 'Calls you told it not to ask about', (to) => withoutAskingBox(to, b)],
     ]],
     ['Where it talks', [
