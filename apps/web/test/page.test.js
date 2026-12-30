@@ -6,6 +6,7 @@ import { GUEST_LEVELS, JOIN_LEVELS, WHY } from '@archie/db';
 import { readFile } from 'node:fs/promises';
 import { PERSONALITIES, SAMPLES } from '../public/personalities.js';
 import { createChat, written } from '../public/chat.js';
+import { unpack } from '../src/api/chat.js';
 import { createFeed } from '../public/feed.js';
 import { readShared, shareLink, tidy } from '../public/share.js';
 
@@ -35,7 +36,7 @@ async function open(answers, browser = new Set()) {
   const AbortSignal = { timeout: () => ({ ended: new Promise((_, no) => { giveUp = () => no(new Error('timed out')); }) }) };
   const fetch = async (path, { signal, body: sent } = {}) => {
     signal?.ended.catch(() => {}); // only the wait that is raced below may fail
-    const { status = 200, body = {} } = path === '/api/bots' ? await answers.bots(sent && JSON.parse(sent)) : path === '/api/adding' ? await answers.adding() : path.startsWith('/api/people') ? await answers.people(path) : path === '/api/logout' ? await answers.logout?.() ?? {} : path === '/api/state' ? await Promise.race([answers.state(), ...(signal ? [signal.ended] : [])])  : path === '/api/connections/list' ? await answers.tools?.() ?? { body: { open: false, tools: [] } } : path.startsWith('/api/connections') ? await answers.change(path, sent && JSON.parse(sent)) : await Promise.race([answers.other?.(path, sent && JSON.parse(sent)), ...(signal ? [signal.ended] : [])]) ?? {};
+    const { status = 200, body = {} } = path === '/api/bots' ? await answers.bots(sent && JSON.parse(sent)) : path === '/api/adding' ? await answers.adding() : path.startsWith('/api/people') ? await answers.people(path) : path === '/api/logout' ? await answers.logout?.() ?? {} : path === '/api/state' ? await Promise.race([answers.state(), ...(signal ? [signal.ended] : [])])  : path === '/api/connections/list' ? await answers.tools?.() ?? { body: { open: false, tools: [] } } : path.startsWith('/api/connections') ? await answers.change(path, sent && JSON.parse(sent)) : await Promise.race([answers.other?.(path, sent && (sent instanceof Blob ? sent : JSON.parse(sent))), ...(signal ? [signal.ended] : [])]) ?? {};
     return { ok: status === 200, status, json: async () => body };
   };
   const on = {};
@@ -3034,6 +3035,101 @@ test('what was typed goes only once it is sent, belongs to its bot, and Enter se
   assert.deepEqual(chat.asked.filter(([path]) => path === '/send').at(-1)[1], { bot: 'b1', text: 'add milk' });
   assert.equal(page.$('chat-text').value, '');
   assert.equal(page.$('chat-problem').textContent, '');
+});
+
+const pick = (page, ...list) => { page.$('chat-pick').files = list; page.$('chat-pick').onchange(); };
+const chips = (page) => page.$('chat-files').children.map((li) => li.children[0].textContent);
+
+test('files in the chat: picked, pasted or dropped, shown until they are sent, and each bot has its own', async () => {
+  let answer = () => ({ status: 409, body: { error: 'files_waiting' } });
+  const chat = chatty({ '/api/chat/send': (sent) => answer(sent) });
+  const page = await open(chat.answers);
+  await chatWith(page);
+  const sends = () => chat.asked.filter(([path]) => path === '/send').map(([, body]) => body);
+  const [cat, list] = [new File(['CAT'], 'cat.png', { type: 'image/png' }), new File(['a,b'], 'list.csv', { type: 'text/csv' })];
+  pick(page, cat, list);
+  assert.deepEqual([chips(page), page.$('chat-files').hidden, page.$('chat-quick').hidden], [['cat.png', 'list.csv'], false, true]);
+  page.$('chat-files').children[1].children[1].onclick();
+  assert.deepEqual(chips(page), ['cat.png']);
+
+  const big = (name, mb) => Object.defineProperty(new File([], name), 'size', { value: mb * 1024 * 1024 });
+  for (const [files, words] of [[[big('film.mov', 11)], /“film.mov” is too big/], [[big('a', 9), big('b', 7)], /“b” wasn’t added: together/], [[new File([], 'none')], /“none” is empty/], [Array.from({ length: 9 }, () => list), /up to 8 files/]]) {
+    pick(page, ...files);
+    assert.match(page.$('chat-problem').textContent, words);
+    while (chips(page).length > 1) page.$('chat-files').children[1].children[1].onclick();
+  }
+  assert.equal(page.$('chat-problem').textContent, '');
+
+  let stopped = 0;
+  const e = (more) => ({ preventDefault() { stopped++; }, ...more });
+  page.$('chat-text').onpaste(e({ clipboardData: { files: [cat], getData: () => 'words' } }));
+  assert.deepEqual([stopped, chips(page).length], [0, 1], 'words from a document stay words');
+  page.$('chat-text').onpaste(e({ clipboardData: { files: [list], getData: () => '' } }));
+  page.$('chat').ondragover(e({ dataTransfer: { types: ['text/plain'] } }));
+  assert.equal(stopped, 1);
+  page.$('chat').ondrop(e({ dataTransfer: { types: ['Files'], items: [{ webkitGetAsEntry: () => ({ isDirectory: true }) }], files: [list] } }));
+  assert.match(page.$('chat-problem').textContent, /folder/);
+  page.$('chat').ondrop(e({ dataTransfer: { types: ['Files'], items: [], files: [cat] } }));
+  assert.deepEqual(chips(page), ['cat.png', 'list.csv', 'cat.png']);
+
+  page.$('rail-bots').children[1].onclick();
+  await settle();
+  assert.deepEqual(chips(page), [], 'they are for the other bot');
+  page.walk(-1);
+  await settle();
+  assert.equal(chips(page).length, 3);
+
+  await sendIt(page);
+  assert.match(page.$('chat-problem').textContent, /still being read/);
+  assert.equal(chips(page).length, 3, 'nothing is lost when it was not sent');
+  let done;
+  answer = () => new Promise((r) => { done = () => r({ body: { id: '7' } }); });
+  await sendIt(page);
+  assert.match(page.$('chat-problem').textContent, /Sending your files/);
+  assert.ok(page.$('chat-files').children[0].children[1].disabled);
+  pick(page, list);
+  assert.equal(chips(page).length, 3, 'what is on its way stays as it is');
+  done();
+  await settle();
+  assert.deepEqual([chips(page), page.$('chat-files').hidden, page.$('chat-problem').textContent], [[], true, '']);
+  const said = Buffer.from(await sends().at(-1).arrayBuffer());
+  const { files, ...rest } = unpack(said);
+  assert.deepEqual([rest, files.map((f) => [f.name, f.type, f.bytes.toString()])], [{ bot: 'b1', text: '' }, [['cat.png', 'image/png', 'CAT'], ['list.csv', 'text/csv', 'a,b'], ['cat.png', 'image/png', 'CAT']]], 'the server reads it as it was sent');
+  chat.said = { ...chat.said, messages: [message('7', '', { mine: true, files: [{ id: 'f', name: 'cat.png' }] })] };
+  page.clock();
+  await settle();
+  assert.match(textOf(page.$('chat-log')), /You: +File: +cat\.png/);
+});
+
+test('a send that failed out of sight is said when they are back, once, and a file that was changed since is named', async () => {
+  const late = [];
+  const chat = chatty({ '/api/chat/send': () => new Promise((r) => { late.push(r); }) });
+  const page = await open(chat.answers);
+  await chatWith(page);
+  const moved = Object.assign(new File(['a'], 'plan.txt'), { slice: () => ({ arrayBuffer: async () => { throw new Error('NotReadableError'); } }) });
+  const failed = { status: 500, body: { error: 'failed' } };
+  const other = async () => { page.$('rail-bots').children[1].onclick(); await settle(); };
+  const back = async () => { page.walk(-1); await settle(); };
+  for (const [file, words] of [[new File(['CAT'], 'cat.png'), /couldn’t tell if that was sent/], [moved, /“plan.txt” was changed or moved after you added it, so nothing was sent/]]) {
+    pick(page, file);
+    await sendIt(page);
+    await other();
+    late.pop()(failed);
+    await settle();
+    assert.equal(page.$('chat-problem').textContent, '', 'not said of the other bot');
+    await back();
+    assert.match(page.$('chat-problem').textContent, words);
+    assert.deepEqual(chips(page), [file.name]);
+    await other();
+    await back();
+    assert.equal(page.$('chat-problem').textContent, '');
+    page.$('chat-files').children[0].children[1].onclick();
+  }
+  pick(page, moved);
+  await sendIt(page);
+  late.pop()(failed);
+  await settle();
+  assert.match(page.$('chat-problem').textContent, /“plan.txt” was changed/);
 });
 
 test('a chat leaves the page with the person: out of sight, signed out, or somebody else; what is on its way is not shown', async () => {

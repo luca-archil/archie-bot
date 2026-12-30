@@ -79,7 +79,7 @@ Talk to a bot:
   several posts, and the progress preview is optional. People only ever reach their
   own bots, also in someone else's thread.
 
-**Send it pictures and files.** Attach them to your message, in Slack or Discord: the bot opens pictures, PDFs, text and tables, and says so
+**Send it pictures and files.** Attach them to your message, in Slack, Discord or the chat on your page: the bot opens pictures, PDFs, text and tables, and says so
 if it can't read a kind. A message with only a file works too. In a channel it also gets files that came with the earlier messages it
 reads there. At most 8 files for one message, 10 MB each and 15 MB together; the bot is told which ones it didn't get.
 
@@ -126,7 +126,10 @@ Each bot has one conversation here that goes on, and the page keeps its newest 3
   approved only on the page, and what you ask for in Slack or Discord only there.
 - **Your sign-in counts for more.** Whoever has a device that is signed in to the page can read these chats, write as you and press those buttons, for up
   to 30 days. So sign in only on your own devices, keep them locked, and if you lose one, sign in on another and press **Sign out everywhere** under **Settings**.
-- **What it doesn't do yet.** You can't send pictures or files here, and no notification tells you about an ordinary answer: it waits on the page.
+- **Pictures and files.** Press the paperclip to add them, or on a computer paste them or drop them on the chat. The limits are those of Slack and Discord:
+  8 for one message, 10 MB each and 15 MB together. archie keeps what is in them only until the bot has answered, never longer than a day, and not in its backups; after that the chat shows just their names.
+  What the bot wrote about them, and its conversation with Claude, stay as they do for files from Slack and Discord.
+- **What it doesn't do yet.** No notification tells you about an ordinary answer: it waits on the page.
 
 To have this as an app on your phone, put the page on your home screen (section 1).
 
