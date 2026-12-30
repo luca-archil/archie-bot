@@ -30,23 +30,21 @@ function endOfTag(html, at) {
   return html.length;
 }
 
-/** The words of a page, a line for each paragraph, heading, item or row. It goes through the page once, however broken that is.
+/** Goes through a page once, however broken it is, past comments and what nobody reads: text(from, to) for what is between tags, tag(name, from, to, closing) for each tag. tag may say true: enough.
  * xml: every element can close itself, as in "<script/>"; in HTML only a drawing can. */
-export function wordsOfHtml(html, { xml = false } = {}) {
-  const out = [];
+function walk(html, xml, { text = () => {}, tag }) {
   const open = /<(?:!--|[!?]|(\/?)([a-z][^\s/>]*))/gi;
   const never = new Set(); // elements that aren't closed anywhere further down, so that they are looked for once
   let at = 0;
-  const upTo = (end) => { out.push(decoded(html.slice(at, end).replace(/\s+/g, ' '))); };
   for (let m = open.exec(html); m; m = open.exec(html)) {
-    upTo(m.index);
+    text(at, m.index);
     if (m[0] === '<!--') {
       const end = html.indexOf('-->', open.lastIndex);
       at = end < 0 ? html.length : end + 3;
     } else {
       at = endOfTag(html, open.lastIndex);
       const name = m[2]?.toLowerCase();
-      if (name && !INLINE.has(name)) out.push(name === 'td' || name === 'th' ? ' ' : '\n');
+      if (name && tag(name, m.index, at, Boolean(m[1]))) return;
       const closed = (xml || name === 'svg') && html.endsWith('/>', at);
       if (!m[1] && !closed && UNREAD.has(name) && !never.has(name)) {
         const close = new RegExp(`</${name}(?=[\\s/>])`, 'gi');
@@ -59,8 +57,43 @@ export function wordsOfHtml(html, { xml = false } = {}) {
     }
     open.lastIndex = at;
   }
-  upTo(html.length);
+  text(at, html.length);
+}
+
+/** The words of a page, a line for each paragraph, heading, item or row. xml: as for walk. */
+export function wordsOfHtml(html, { xml = false } = {}) {
+  const out = [];
+  walk(html, xml, {
+    text: (from, to) => { out.push(decoded(html.slice(from, to).replace(/\s+/g, ' '))); },
+    tag: (name) => { if (!INLINE.has(name)) out.push(name === 'td' || name === 'th' ? ' ' : '\n'); },
+  });
   return tidyLines(out.join(''));
+}
+
+/** What the href of a tag says, read attribute by attribute, so that nothing within another one's quotes counts. The first one counts. */
+function hrefOf(tag) {
+  for (const [, name, a, b, c] of tag.matchAll(/([^\s"'>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?/g)) {
+    if (name.toLowerCase() === 'href') return a ?? b ?? c ?? null;
+  }
+  return null;
+}
+
+const MOST_LINKS = 1000;
+/** Where a page leads: each https address once, with the words of its link. */
+export function linksOfHtml(html, base, { xml = false } = {}) {
+  const found = new Map();
+  walk(html, xml, { tag(name, from, end, closing) {
+    if (name !== 'a' || closing) return false;
+    const href = hrefOf(html.slice(from + 2, Math.min(end, from + 4000)));
+    const url = href && URL.parse(decoded(href).trim(), base);
+    if (!url || url.protocol !== 'https:' || url.username || url.password || url.href.length > 2048) return false;
+    url.hash = '';
+    if (url.href === base.href || found.get(url.href)) return false;
+    const words = wordsOfHtml(html.slice(end, end + 2000).split(/<\/?a(?=[\s>])/i, 1)[0]).replaceAll('\n', ' ');
+    found.set(url.href, words.length > 150 ? `${words.slice(0, 150).toWellFormed()}…` : words);
+    return found.size >= MOST_LINKS;
+  } });
+  return [...found].map(([url, words]) => ({ url, words }));
 }
 
 const LIST_MOST = 8000;

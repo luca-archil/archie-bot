@@ -126,6 +126,92 @@ test('the HTTPS transport keeps the checked address and TLS identity through a b
   assert.equal(fake.mock.callCount(), 1);
 });
 
+const PAGE = 'https://pages.foo.com/a/';
+const html = (body, headers) => response([body], { 'content-type': 'text/html', ...headers });
+const reader = (getResponse, o = {}) => createPageFetcher({ reading: true, lookupAll, getResponse, ...o });
+
+test('a page for a bot: its words, where it went, and its links, each once and only to https', async () => {
+  const fetch = reader(async (url, _to, _signal, agent) => {
+    assert.equal(agent, 'archie-pages/1.0');
+    return url.pathname === '/a/' ? response([], { location: '/b/?x=1' }, 302)
+      : html(`<title>News</title><script>no()</script><p>Hello <a class="x>y" href="../c?a=1&amp;b=2#top">the <b>rest</b></a></p><a href='http://foo.com/'>old</a>
+        <a href="javascript:no()">run</a><a href="/c?a=1&b=2">again</a><a href=https://other.foo.com/>Other</a><a href="https://u:p@foo.com/">login</a><a href="#here">here</a><a name=z>z</a>`);
+  });
+  const page = await fetch(PAGE);
+  assert.deepEqual([page.url, page.cut, page.text.split('\n')[0]], ['https://pages.foo.com/b/?x=1', false, 'News']);
+  assert.ok(page.text.includes('Hello the rest') && !page.text.includes('no()'));
+  assert.deepEqual(page.links, [{ url: 'https://pages.foo.com/c?a=1&b=2', words: 'the rest' }, { url: 'https://other.foo.com/', words: 'Other' }]);
+});
+
+test('a page for a bot: only real links count, not what a comment, a script or another attribute says', async () => {
+  const page = await reader(async () => html(`<!-- <a href="/comment">c</a> --><script>x = '<a href="/script">s</a>'</script><style><a href="/style">s</a></style><svg><a href="/svg">s</a></svg>
+    <a title=' href="/title" ' href="/real">Real</a><a data-href="/data">d</a><a title="href=/none">n</a><abbr href="/abbr">a</abbr><a\nHREF = /upper href="/second">Upper</a><a/href="/slash">Slash</a>`))(PAGE);
+  assert.deepEqual(page.links, [{ url: 'https://pages.foo.com/real', words: 'Real' }, { url: 'https://pages.foo.com/upper', words: 'Upper' }, { url: 'https://pages.foo.com/slash', words: 'Slash' }]);
+});
+
+test('a page for a bot: a redirect that may not be followed is not even looked up, and leaving is asked once, after the look-up of the name', async () => {
+  const did = [];
+  const o = { lookupAll: async (name) => { did.push(`dns ${name}`); return [PUBLIC]; } };
+  const fetch = reader(async (url) => { did.push(`get ${url.href}`); return url.pathname === '/a/' ? response([], { location: 'https://other.foo.com/?q=1' }, 302) : html('there'); }, o);
+  const leaving = async () => { did.push('leaving'); return true; };
+  await assert.rejects(fetch(PAGE, { leaving, onward: () => false }), (err) => err.ofPage && !err.lost && err.message.endsWith('not opened: https://other.foo.com/?q=1'));
+  assert.deepEqual(did, ['dns pages.foo.com.', 'leaving', `get ${PAGE}`]);
+  did.length = 0;
+  assert.equal((await fetch(PAGE, { leaving })).text, 'there');
+  assert.equal(did.filter((x) => x === 'leaving').length, 1);
+  did.length = 0;
+  await assert.rejects(fetch(PAGE, { leaving: async () => false }), /no longer/);
+  assert.deepEqual(did, ['dns pages.foo.com.']);
+  await assert.rejects(reader(async () => { throw new Error('reset'); })(PAGE), (err) => err.lost === true);
+});
+
+test('a page for a bot: an answer to leaving that comes after the deadline sends nothing, and nothing counts as sent', async () => {
+  const did = [];
+  const late = setTimeout(120, true); // also keeps the test going: the deadline alone doesn't
+  const sending = () => did.push('sending');
+  const o = { timeoutMs: 40 };
+  await assert.rejects(reader(async () => { did.push('get'); return html('x'); }, o)(PAGE, { leaving: () => late, sending }), /timed out/);
+  assert.equal(await late, true);
+  await new Promise((r) => { setImmediate(r); });
+  assert.deepEqual(did, []);
+  // Right at the deadline: the answer is in, but the time is up.
+  await assert.rejects(reader(async () => { did.push('get'); return html('x'); }, o)(PAGE, { leaving: async () => { const end = Date.now() + 80; while (Date.now() < end); await new Promise((r) => { setImmediate(r); }); return true; }, sending }), /timed out/);
+  assert.deepEqual(did, []);
+  await reader(async (url) => { did.push(`get ${url.pathname}`); return url.pathname === '/a/' ? response([], { location: '/b' }, 302) : html('x'); })(PAGE, { sending });
+  assert.deepEqual(did, ['sending', 'get /a/', 'get /b'], 'told once, as the first request goes out');
+});
+
+test('a page for a bot: a long one is cut, its own letters are used, and files, errors and compressed answers say what is wrong', async () => {
+  const long = await reader(async () => response(Array(40).fill(Buffer.alloc(64 * 1024, 'a')), { 'content-length': '99999999' }))(PAGE);
+  assert.deepEqual([long.text.length, long.cut], [2 * 1024 * 1024, true]);
+  for (const [body, type] of [[Buffer.from([0x63, 0x61, 0x66, 0xe9]), 'text/html; charset=iso-8859-1'], [Buffer.concat([Buffer.from('<meta charset="windows-1252">caf'), Buffer.from([0xe9])]), 'text/html'],
+    ['caf\u00e9', 'text/html; charset=nonsense'], ['"caf\u00e9"', 'application/ld+json']]) {
+    assert.match((await reader(async () => response([Buffer.from(body)], { 'content-type': type }))(PAGE)).text, /^"?caf\u00e9"?$/, type);
+  }
+  await assert.rejects(reader(async () => response(['x'], { 'content-type': 'application/pdf' }))(PAGE), /PDFs/);
+  await assert.rejects(reader(async () => response(['x'], {}, 404))(PAGE), /answered with 404/);
+  await assert.rejects(reader(async () => html('x', { 'content-encoding': 'gzip' }))(PAGE), /compressed/);
+});
+
+test('a page for a bot can be no private address and none of archie itself, at the start, after a redirect or by its name', async () => {
+  const never = async () => assert.fail('nothing may be asked');
+  for (const own of ['archie.foo.com', 'archie.foo.com.', 'Archie.foo.com']) for (const bad of ['http://foo.com/', 'https://127.0.0.1/', 'https://169.254.169.254/latest', 'https://[::1]/', 'https://db.internal/', 'https://foo.com:5432/', 'https://archie.foo.com/', 'https://x.archie.foo.com./']) {
+    await assert.rejects(reader(never, { notHosts: [own] })(bad), /public/, bad);
+    let asked = 0;
+    await assert.rejects(reader(async () => { asked += 1; return response([], { location: bad }, 302); }, { notHosts: [own] })(PAGE), /public/, bad);
+    assert.equal(asked, 1);
+  }
+  await assert.rejects(reader(never, { lookupAll: async () => [PUBLIC, { address: '10.0.0.5', family: 4 }] })(PAGE), /public IP/);
+});
+
+test('broken pages are gone through in little time', async () => {
+  for (const bad of ['<a href="', '<a ', '<a href=x>', '<a href="/x">', '<!--', '<svg>', '<a \'', '<script']) {
+    const from = performance.now();
+    await reader(async () => html(bad.repeat(Math.ceil(2 ** 21 / bad.length))))(PAGE);
+    assert.ok(performance.now() - from < 5000, `${bad}: ${Math.round(performance.now() - from)} ms`);
+  }
+});
+
 test('a revoked watch makes no further requests after a redirect', async () => {
   let allowed = true;
   let lookups = 0;
