@@ -88,21 +88,19 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
   /** Only the state is held on to: what it stands for has secrets, and may be dropped before. */
   const forget = (state) => { setTimeout(() => pending.delete(state), PENDING_MS).unref(); };
 
-  /** What they have by that name when a sign-in starts: its id and vault entry, which is new with each sign-in and never used again. Nothing yet: no id.
-   * What comes of the sign-in can only take the place of that, so it never undoes a disconnect or a newer sign-in. */
-  async function placeOf(userId, name) {
-    const { rows: [r] } = await db.query("SELECT id, secret_ref AS ref FROM connections WHERE user_id = $1 AND provider = 'mcp:' || $2 AND status <> 'revoked'", [userId, name]);
-    return { id: r?.id ?? null, ref: r?.ref ?? null };
-  }
+  /** What they have by a name: its id and vault entry, which is new with each sign-in and never used again. Nothing: no id. What comes of a sign-in
+   * can only take the place of what was there when it began, so it never undoes a disconnect or a newer sign-in. */
+  const placeOf = (row) => ({ id: row?.id ?? null, ref: row?.secret_ref ?? null });
 
-  /** Room for it, and not clashing. The database has the last word; this is for a clear answer before any sign-in. */
+  /** Room for it, and not clashing. The database has the last word; this is for a clear answer before any sign-in. Returns its place, from this very look. */
   async function check(userId, name, url) {
-    const { rows } = await db.query("SELECT name, url, host, auth, status FROM connections WHERE user_id = $1 AND provider LIKE 'mcp:%'", [userId]);
+    const { rows } = await db.query("SELECT id, name, url, host, auth, status, secret_ref FROM connections WHERE user_id = $1 AND provider LIKE 'mcp:%'", [userId]);
     const mine = rows.find((r) => r.name === name);
     if (mine?.status === 'revoked') throw new ToolError('being_removed', 'The tool with that name is still being removed. Try again in a minute.');
     if (mine && (mine.url !== url.href || (lookUpAt(url.href) && !lookUpOf(mine)))) throw new ToolError('name_taken', `You already have a tool called ${name}. Disconnect it first or pick another name.`);
     if (!mine && rows.some((r) => r.host === url.hostname)) throw new ToolError('address_taken', 'You already have a tool at that address.');
     if (!mine && !lookUpUrls.includes(url.href) && rows.filter((r) => !lookUpUrls.includes(r.url)).length >= MAX_TOOLS) throw new ToolError('too_many', `You can connect ${MAX_TOOLS} tools at most.`);
+    return placeOf(mine);
   }
 
   /**
@@ -254,14 +252,13 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
       const app = ownAppOf(url.hostname);
       if (app ? url.href !== app.url : clientId || clientSecret) throw new ToolError('bad_address', "That address can't be used for that.");
       if (app && key) throw new ToolError('needs_app', 'That tool takes a client ID and secret, not a key.');
-      await check(userId, name, url);
+      const place = await check(userId, name, url);
       if (own) return save(userId, { name, url, auth: 'none', bot, was }, claim); // no server to ask, and it takes no key
       if (key) {
         const access = toolKey(key);
         notInAddress(access, { name, url });
         return save(userId, { name, url, auth: 'key', secret: { access }, bot, was }, claim);
       }
-      const place = await placeOf(userId, name); // before the app in it is read
       const theirs = app && await ownApp(userId, app, { name, url, clientId, clientSecret });
       const seen = app ? { signIn: app } : await signIn.look(url.href);
       await claim?.();
@@ -282,7 +279,7 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
       if (!p || p.userId !== userId || p.until < now() || !code) throw new ToolError('sign_in_expired', 'That sign-in has expired. Start it again.');
       pending.delete(state);
       if (!signIn.from(p, { redirectUri, iss })) throw new ToolError('sign_in_expired', 'That sign-in came back from somewhere else. Start it again.');
-      const there = await placeOf(userId, p.name);
+      const there = await check(userId, p.name, p.url);
       if (there.id !== p.place.id || there.ref !== p.place.ref) throw new ToolError('changed', 'Something changed in the meantime. Try again.');
       const { secret, expiresAt } = await signIn.finish(p, code).catch((err) => {
         throw p.own && err.app ? new ToolError('app_refused', "That client ID and secret weren't accepted.") : err;

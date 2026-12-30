@@ -920,6 +920,24 @@ test('Google Calendar: a sign-in brings nothing back once it was disconnected, a
     }
   }
 
+  // Removed for good right after it was looked at, before the sign-in is under way: it doesn't pass for a new one.
+  await w.db.query('DELETE FROM connections WHERE user_id = $1', [w.sam.id]);
+  await w.db.query("DELETE FROM connection_secrets WHERE ref = 'newer'");
+  await w.come(await w.start());
+  const { query } = w.db;
+  let looks = 0;
+  w.db.query = async (text, params) => {
+    const found = await query.call(w.db, text, params);
+    if (/FROM connections WHERE user_id = \$1 AND provider LIKE 'mcp:%'/.test(text) && !looks++) await query.call(w.db, 'DELETE FROM connections WHERE user_id = $1', [w.sam.id]);
+    return found;
+  };
+  again = await w.start(w.app);
+  w.db.query = query;
+  assert.ok(looks);
+  sent = w.google.sent.length;
+  await assert.rejects(w.come(again), { code: 'changed' });
+  assert.deepEqual([w.google.sent.length, await rows()], [sent, []]);
+
   // The first sign-in, while another one connects it.
   await w.db.query('DELETE FROM connections WHERE user_id = $1', [w.sam.id]);
   await w.db.query("DELETE FROM connection_secrets WHERE ref = 'newer'");
