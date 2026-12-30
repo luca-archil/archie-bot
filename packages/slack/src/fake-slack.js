@@ -76,7 +76,7 @@ export function createFakeSlack({ scopes = ['channels:history', 'chat:write', 'c
     command: (user, text, channel = `D${user}`) => (known(user), sign(new URLSearchParams({ api_app_id: appId, team_id: teamId, command: '/archie', user_id: user, channel_id: channel, text, trigger_id: slack.trigger() }).toString(), 'application/x-www-form-urlencoded')),
     /** A press of a button. `card`: a message in `messages`. */
     press: (user, action, card, more) => (known(user), sign(new URLSearchParams({ payload: JSON.stringify({ type: 'block_actions', api_app_id: appId, team: { id: teamId }, user: { id: user, team_id: teamId },
-      trigger_id: randomBytes(6).toString('hex'), container: { type: 'message', channel_id: card.channel, message_ts: card.ts, ...(card.thread ? { thread_ts: card.thread } : {}) },
+      trigger_id: slack.trigger(), container: { type: 'message', channel_id: card.channel, message_ts: card.ts, ...(card.thread ? { thread_ts: card.thread } : {}) },
       actions: [{ type: 'button', action_id: action }], ...more }) }).toString(), 'application/x-www-form-urlencoded')),
     async fetch(url, init) {
       if (url.startsWith('https://files.slack.com/')) {
