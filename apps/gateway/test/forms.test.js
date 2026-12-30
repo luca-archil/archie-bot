@@ -305,9 +305,9 @@ test('Slack and Discord: "Don\'t ask again" says what will not be asked; only se
     const user = await person(surface, who);
     const { id: asked, channel } = await asks(user, surface, who, { title: 'Old', n: 1 });
     await db.query(`WITH c AS (SELECT * FROM connections WHERE user_id = $1), bc AS (INSERT INTO bot_connections (bot_id, connection_id, user_id) SELECT (SELECT id FROM bots WHERE user_id = $1), id, user_id FROM c RETURNING *),
-      g AS (INSERT INTO relay_grants (user_id, bot_id, run_id, connection_id, token_hash, url, access_gen, conn_gen, expires_at) SELECT $1, bc.bot_id, a.run_id, c.id, gen_random_uuid(), c.url, bc.access_gen, c.conn_gen, now() + interval '1 hour' FROM bc, c, tool_approvals a WHERE a.id = $2 RETURNING id)
+      g AS (INSERT INTO relay_grants (user_id, bot_id, run_id, connection_id, token_hash, url, access_gen, conn_gen, expires_at, secret_ref, claim_id) SELECT $1, bc.bot_id, a.run_id, c.id, gen_random_uuid(), c.url, bc.access_gen, c.conn_gen, now() + interval '1 hour', c.secret_ref, $1 FROM bc, c, tool_approvals a WHERE a.id = $2 RETURNING id)
       UPDATE tool_approvals SET grant_id = (SELECT id FROM g) WHERE id = $2`, [user, asked]);
-    await db.query('UPDATE runs SET reply_to = $2 WHERE user_id = $1', [user, JSON.stringify({ surface, channelId: channel, private: true })]);
+    await db.query("UPDATE runs SET reply_to = $2, status = 'running', claim_id = $1, lease_until = now() + interval '1 hour' WHERE user_id = $1", [user, JSON.stringify({ surface, channelId: channel, private: true })]);
     const action = `tool:always:${asked}`;
     const rules = async () => (await db.query('SELECT covers, expires_at FROM standing_approvals WHERE user_id = $1', [user])).rows;
     if (surface === 'discord') {

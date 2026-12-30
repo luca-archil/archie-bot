@@ -641,7 +641,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     const words = [spoken, recalled?.says].filter(Boolean).join('\n\n') || (reactable && result?.status === 'succeeded' && taken.names.length ? taken.names.map((n) => REACTIONS[n]).join(' ') : '');
     let undelivered;
     let gone = false;
-    try { 
+    try {
       const said = await withSent(run, short ? (asked ? short : '') : words || (reader && ok && result.reply ? SAY.no_answer : SAY.failed));
       undelivered = said ? await tell(said, words && !short ? guarded : undefined) : null;
     } catch (err) {

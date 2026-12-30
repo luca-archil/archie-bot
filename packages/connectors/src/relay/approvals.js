@@ -268,6 +268,7 @@ export function createApprovals({ db, eligible = async () => true, lists = [], s
       // What was asked is not kept once it is over; the rest, who and what happened, goes after a week.
       await rows("UPDATE tool_approvals SET args_json = '' WHERE args_json <> '' AND (status IN ('declined', 'expired', 'cancelled') OR (status = 'consumed' AND outcome IS NOT NULL))");
       await rows("DELETE FROM tool_approvals WHERE created_at < now() - interval '7 days'");
+      await rows('DELETE FROM standing_approvals WHERE expires_at < now()');
     },
   };
 }

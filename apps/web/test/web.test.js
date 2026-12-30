@@ -2609,10 +2609,10 @@ test('on the page the owner says not to ask again, on that card only; the bot\'s
   const { owner, ann } = w;
   await owner.open();
   const one = async (sql, params) => (await db.query(sql, params)).rows[0];
-  const run = await one("INSERT INTO runs (user_id, bot_id, trigger_kind, status, reply_to) VALUES ($1, $2, 'message', 'queued', '{\"surface\":\"web\",\"private\":true}') RETURNING id", [owner.id, owner.bot]);
+  const run = await one("INSERT INTO runs (user_id, bot_id, trigger_kind, status, reply_to, claim_id, lease_until) VALUES ($1, $2, 'message', 'running', '{\"surface\":\"web\",\"private\":true}', gen_random_uuid(), now() + interval '1 hour') RETURNING id, claim_id", [owner.id, owner.bot]);
   const tool = await one("INSERT INTO connections (user_id, name, provider, url, host, auth, status) VALUES ($1, 'x', 'mcp:x', 'https://mcp.linear.app/mcp', 'mcp.linear.app', 'none', 'active') RETURNING id, conn_gen, url", [owner.id]);
   const access = await one('INSERT INTO bot_connections (bot_id, connection_id, user_id) VALUES ($1, $2, $3) RETURNING access_gen', [owner.bot, tool.id, owner.id]);
-  const grant = await one("INSERT INTO relay_grants (user_id, bot_id, run_id, connection_id, token_hash, url, access_gen, conn_gen, expires_at) VALUES ($1, $2, $3, $4, gen_random_uuid(), $5, $6, $7, now() + interval '1 hour') RETURNING id", [owner.id, owner.bot, run.id, tool.id, tool.url, access.access_gen, tool.conn_gen]);
+  const grant = await one("INSERT INTO relay_grants (user_id, bot_id, run_id, connection_id, token_hash, url, access_gen, conn_gen, expires_at, claim_id) VALUES ($1, $2, $3, $4, gen_random_uuid(), $5, $6, $7, now() + interval '1 hour', $8) RETURNING id", [owner.id, owner.bot, run.id, tool.id, tool.url, access.access_gen, tool.conn_gen, run.claim_id]);
   const dm = await one("INSERT INTO owner_dms (user_id, surface, workspace_id, external_user_id, channel_id, app) VALUES ($1::uuid, 'web', '', $1::text, $1::text, '') RETURNING verif", [owner.id]);
   const { id } = await one(`INSERT INTO tool_approvals (user_id, bot_id, run_id, connection_id, grant_id, tool, args_json, digest, expires_at, shown, card_surface, card_workspace, card_actor, card_dm)
     VALUES ($1::uuid, $2, $3, $4, $6, 'save_issue', '{"title":"Old","n":1}', 'd', now() + interval '5 minutes', '{"name":"x","host":"mcp.linear.app","url":"https://mcp.linear.app/mcp"}', 'web', '', $1::text, $5) RETURNING id`, [owner.id, owner.bot, run.id, tool.id, dm.verif, grant.id]);

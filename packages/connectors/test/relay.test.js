@@ -504,6 +504,44 @@ test('a rule that is stopped while a call is on its way stops that call; one tha
   assert.equal((await ruleRows(w))[0].used_total, before);
 });
 
+test('a call counted on one day is not sent on the next, so no day has more than its share; of many at once only so many go; old rules are swept', async (t) => {
+  const w = await asked(t);
+  await toolAt(w, LINEAR);
+  await answersIn(w, DM);
+  const call = (title) => callOf(w, { title }, 'save_issue');
+  const first = call('a');
+  await standing(w, (await w.waitFor(), await w.deliver()).id);
+  await first;
+  const { consume, dispatch } = w.approvals;
+  const yesterday = (id) => w.db.query("UPDATE tool_approvals SET created_at = created_at - interval '1 day' WHERE id = $1", [id]);
+  w.approvals.consume = async (id) => { await yesterday(id); return consume.call(w.approvals, id); };
+  await call('before midnight');
+  w.approvals.consume = consume;
+  w.approvals.dispatch = async (id) => { await yesterday(id); return dispatch.call(w.approvals, id); };
+  await call('midnight at the last look');
+  w.approvals.dispatch = dispatch;
+  assert.equal(sent(w).length, 1, 'neither went');
+  await call('today');
+  assert.equal(sent(w).length, 2, 'the rule itself still stands');
+
+  const [rule] = await ruleRows(w);
+  assert.equal(rule.used_today, 3);
+  await w.db.query('UPDATE standing_approvals SET used_today = 18');
+  const rest = Promise.all(['b', 'c', 'd'].map(call));
+  await w.approvals.cancel((await w.waitFor()).id);
+  await rest;
+  assert.equal(sent(w).length, 4, 'two were left for today, the third asks');
+  await w.db.query("UPDATE standing_approvals SET used_on = used_on - 1");
+  await call('a new day');
+  assert.deepEqual([sent(w).length, (await ruleRows(w))[0].used_today], [5, 1]);
+
+  await w.approvals.sweep();
+  assert.equal((await ruleRows(w)).length, 1);
+  await w.db.query("UPDATE standing_approvals SET expires_at = now() - interval '1 second'");
+  await w.approvals.sweep();
+  assert.deepEqual(await ruleRows(w), []);
+});
+
 test('what a rule covers: every call archie holds to reading and no other; the text that Edit knows; or only the same call', () => {
   for (const [host, calls] of Object.entries(READING)) assert.deepEqual(calls, [...limitOf(host).calls], host);
   const at = (host, tool, args) => covered({ host, url: `https://${host}/mcp`, tool, args });

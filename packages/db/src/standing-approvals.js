@@ -33,10 +33,13 @@ export function covered({ host, url, tool, args }) {
 export const mayStand = (a) => `(${a}.guest_id IS NULL AND EXISTS (SELECT 1 FROM runs r WHERE r.id = ${a}.run_id AND r.user_id = ${a}.user_id
       AND r.trigger_kind IN ('message', 'schedule', 'task', 'watch') AND to_jsonb(r)->>'handed_from' IS NULL
       AND (r.reply_to->'private' = 'true'::jsonb OR (coalesce(r.reply_to->>'externalUserId', '') <> '' AND coalesce(r.reply_to->>'channelId', '') = ''))))`;
-/** A call that went by a rule: is that rule still there and in time? */
-export const ruleStands = (a) => `EXISTS (SELECT 1 FROM standing_approvals s WHERE s.id = ${a}.rule_id AND s.user_id = ${a}.user_id AND s.bot_id = ${a}.bot_id AND s.connection_id = ${a}.connection_id AND s.tool = ${a}.tool AND s.expires_at > now())`;
-
 const TODAY = "(now() AT TIME ZONE 'UTC')::date";
+/** A call that went by a rule: is that rule still there and in time, and is it still the day (UTC) the call was counted on? One counted just before midnight is not sent after it, or a day could have more than its share. */
+export const ruleStands = (a) => `((${a}.created_at AT TIME ZONE 'UTC')::date = ${TODAY} AND EXISTS (SELECT 1 FROM standing_approvals s WHERE s.id = ${a}.rule_id AND s.user_id = ${a}.user_id AND s.bot_id = ${a}.bot_id AND s.connection_id = ${a}.connection_id AND s.tool = ${a}.tool AND s.expires_at > now()))`;
+/** What the grant (g) is for still goes on, as the relay looks at it right before sending (LIVE and GOING in packages/connectors/src/relay). By the clock: the lock may have made it wait. */
+const GOES_ON = `g.guest_id IS NULL AND g.revoked_at IS NULL AND g.expires_at > clock_timestamp()
+      AND EXISTS (SELECT 1 FROM runs r WHERE r.id = g.run_id AND r.user_id = g.user_id AND r.bot_id = g.bot_id AND r.status = 'running' AND r.claim_id = g.claim_id AND r.lease_until > clock_timestamp())`;
+
 export const STANDING_ROUTINES = Object.freeze(['standing_shape(jsonb, text[])', 'tool_approval_always(uuid, uuid, text, text, text, text, integer)',
   'use_standing_approval(uuid, uuid, uuid, uuid, uuid, text, text, text, text)']);
 
@@ -82,7 +85,7 @@ $f$;
 
 -- Its owner's "don't ask again", on the card that waits: allows that request and makes the rule, both or neither. What it covers is worked out here, from the stored
 -- request and the tool's own address. p_covers is what its owner was told: with anything else nothing happens. 'made'; 'many': this bot has too many already;
--- null: it doesn't wait any more, or no rule may stand for it.
+-- null: it doesn't wait any more, its run or its access is over, or no rule may stand for it.
 CREATE FUNCTION tool_approval_always(p_user uuid, p_approval uuid, p_surface text, p_workspace text, p_actor text, p_covers text, p_days integer)
 RETURNS text LANGUAGE plpgsql SECURITY DEFINER AS $f$
 DECLARE old tool_approvals; v_at record; v_args jsonb; v_free text[]; v_covers text; v_rule uuid;
@@ -97,8 +100,9 @@ BEGIN
   SELECT c.url, c.host, c.conn_gen, bc.access_gen INTO v_at FROM relay_grants g
     JOIN bots b ON b.id = g.bot_id AND b.deleted_at IS NULL
     JOIN bot_connections bc ON bc.bot_id = g.bot_id AND bc.connection_id = g.connection_id AND bc.user_id = g.user_id AND bc.access_gen = g.access_gen
-    JOIN connections c ON c.id = g.connection_id AND c.user_id = g.user_id AND c.status = 'active' AND c.taken_off_at IS NULL AND c.url = g.url AND c.conn_gen = g.conn_gen
-    WHERE g.id = old.grant_id AND g.user_id = old.user_id AND g.bot_id = old.bot_id AND g.connection_id = old.connection_id AND g.revoked_at IS NULL;
+    JOIN connections c ON c.id = g.connection_id AND c.user_id = g.user_id AND c.status = 'active' AND c.taken_off_at IS NULL AND c.secret_ref IS NOT DISTINCT FROM g.secret_ref AND c.url = g.url AND c.conn_gen = g.conn_gen
+    WHERE g.id = old.grant_id AND g.user_id = old.user_id AND g.bot_id = old.bot_id AND g.connection_id = old.connection_id AND g.run_id = old.run_id
+      AND ${GOES_ON};
   IF NOT FOUND THEN RETURN NULL; END IF;
   v_args := old.args_json::jsonb;
   IF jsonb_typeof(v_args) IS DISTINCT FROM 'object' THEN RETURN NULL; END IF;
@@ -137,10 +141,11 @@ BEGIN
   IF jsonb_typeof(v_args) IS DISTINCT FROM 'object' THEN RETURN NULL; END IF;
   PERFORM pg_advisory_xact_lock(hashtextextended('tool_approvals:' || p_user::text, 0)); -- as ask_tool_approval: two calls never take the same last use
   SELECT s.id INTO v_rule FROM standing_approvals s
-    JOIN relay_grants g ON g.id = p_grant AND g.user_id = s.user_id AND g.bot_id = s.bot_id AND g.run_id = p_run AND g.guest_id IS NULL AND g.connection_id = s.connection_id AND g.revoked_at IS NULL AND g.expires_at > now()
+    JOIN relay_grants g ON g.id = p_grant AND g.user_id = s.user_id AND g.bot_id = s.bot_id AND g.run_id = p_run AND g.connection_id = s.connection_id
+      AND ${GOES_ON}
     JOIN bots b ON b.id = s.bot_id AND b.deleted_at IS NULL
     JOIN bot_connections bc ON bc.bot_id = s.bot_id AND bc.connection_id = s.connection_id AND bc.user_id = s.user_id AND bc.access_gen = s.access_gen AND g.access_gen = s.access_gen
-    JOIN connections c ON c.id = s.connection_id AND c.user_id = s.user_id AND c.status = 'active' AND c.taken_off_at IS NULL AND c.conn_gen = s.conn_gen AND c.url = s.url AND g.conn_gen = s.conn_gen
+    JOIN connections c ON c.id = s.connection_id AND c.user_id = s.user_id AND c.status = 'active' AND c.taken_off_at IS NULL AND c.conn_gen = s.conn_gen AND c.url = s.url AND c.secret_ref IS NOT DISTINCT FROM g.secret_ref AND g.conn_gen = s.conn_gen
     WHERE s.user_id = p_user AND s.bot_id = p_bot AND s.connection_id = p_conn AND s.tool = p_tool AND s.expires_at > clock_timestamp()
       AND (s.covers = 'reading' OR standing_shape(v_args, s.free) = s.args)
       AND (s.used_on IS DISTINCT FROM ${TODAY} OR s.used_today < ${STANDING.day})

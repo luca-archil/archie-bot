@@ -370,10 +370,11 @@ test('only its owner, on the card that waits, says not to ask again; the rule co
     const conn = await one("INSERT INTO connections (user_id, provider, secret_ref, url, name, host, auth) VALUES ($1, 'mcp:x', 'r', 'https://mcp.linear.app/mcp', 'x', 'mcp.linear.app', 'none') RETURNING id, conn_gen", [user]);
     const access = await one('INSERT INTO bot_connections (bot_id, connection_id, user_id) VALUES ($1, $2, $3) RETURNING access_gen', [bot, conn.id, user]);
     const TO = { surface: 'slack', workspaceId: 'T1', channelId: 'D1', private: true };
+    await db.query('DROP INDEX runs_one_running_per_bot_idx'); // here several go on side by side
     const newRun = async (to = TO, kind = 'message') => {
-      const run = await one("INSERT INTO runs (user_id, bot_id, trigger_kind, event, reply_to) VALUES ($1, $2, $3, '{}', $4) RETURNING id", [user, bot, kind, JSON.stringify(to)]);
-      const grant = await one(`INSERT INTO relay_grants (user_id, bot_id, run_id, connection_id, token_hash, url, access_gen, conn_gen, expires_at) VALUES ($1, $2, $3, $4, $5, 'https://mcp.linear.app/mcp', $6, $7, now() + interval '1 hour') RETURNING id`,
-        [user, bot, run.id, conn.id, crypto.randomUUID(), access.access_gen, conn.conn_gen]);
+      const run = await one("INSERT INTO runs (user_id, bot_id, trigger_kind, event, reply_to, status, claim_id, lease_until) VALUES ($1, $2, $3, '{}', $4, 'running', gen_random_uuid(), now() + interval '1 hour') RETURNING id, claim_id", [user, bot, kind, JSON.stringify(to)]);
+      const grant = await one(`INSERT INTO relay_grants (user_id, bot_id, run_id, connection_id, token_hash, url, access_gen, conn_gen, expires_at, secret_ref, claim_id) VALUES ($1, $2, $3, $4, $5, 'https://mcp.linear.app/mcp', $6, $7, now() + interval '1 hour', 'r', $8) RETURNING id`,
+        [user, bot, run.id, conn.id, crypto.randomUUID(), access.access_gen, conn.conn_gen, run.claim_id]);
       return { run: run.id, grant: grant.id };
     };
     const args = { title: 'Old', team: 'T', description: 'x' };
@@ -400,6 +401,17 @@ test('only its owner, on the card that waits, says not to ask again; the rule co
       if (there) assert.equal(await standFor(gateway, { ...who, id: await card(there) }, yes), null, what);
     }
     await denied(standFor(asService(db, 'worker'), who, yes));
+    // The card still waits, but what it is for is over: the relay would not send it, so no rule comes of it either.
+    const OVER = { 'the grant ran out': ['UPDATE relay_grants SET expires_at = $2 WHERE id = $1', 'grant'], 'the lease ran out': ['UPDATE runs SET lease_until = $2 WHERE id = $1', 'run'],
+      'another worker took the run': ['UPDATE runs SET claim_id = gen_random_uuid(), lease_until = $2 WHERE id = $1', 'run', 1], 'the run is over': ["UPDATE runs SET status = 'succeeded', finished_at = $2 WHERE id = $1", 'run'],
+      'the grant was taken back': ['UPDATE relay_grants SET revoked_at = $2 WHERE id = $1', 'grant'], 'another sign-in': ["UPDATE relay_grants SET secret_ref = 'other', expires_at = $2 WHERE id = $1", 'grant', 1] };
+    for (const [what, [sql, which, hours = 0]] of Object.entries(OVER)) {
+      const gone = await newRun();
+      const waits = await card(gone);
+      await db.query(sql, [gone[which], new Date(Date.now() + (hours ? 3600_000 : -1000))]);
+      assert.equal(await standFor(gateway, { ...who, id: waits }, yes), null, what);
+      assert.equal(await status(waits), 'pending', what);
+    }
     assert.deepEqual([await rules(), await status(id)], [[], 'pending']);
 
     assert.equal(await standFor(gateway, who, yes), 'made');
