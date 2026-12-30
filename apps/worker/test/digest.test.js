@@ -82,9 +82,13 @@ test('one message with a part for each bot, and more only when it doesn\'t fit',
 /** One look of a fresh step, and what it sent. */
 async function look({ dm = async () => {}, allowed = () => true, most = 4000, on = ['slack', 'discord'], as = asService(db, 'worker') } = {}) {
   const [sent, logged] = [[], []];
-  const surfaces = Object.fromEntries(on.map((name) => [name, { parts: split(most), dm: async (to, text, o) => { await o.check(); await o.last({ opening: true }); await o.last(); await dm(text, sent.length); sent.push({ to: to.surface, text }); } }]));
-  await createDigestStep({ db: as, surfaces, allowed, log: (event, fields) => logged.push(`${event} ${JSON.stringify(fields)}`) }).tick();
-  for (let i = 0, was; i < 200; i += 1) { await sleep(10); const now = JSON.stringify((await db.query('SELECT claim_id FROM digests')).rows) + sent.length; if (i > 15 && now === was) break; was = now; }
+  // The step goes on by itself after tick(). It is done once nothing it asked for is still on its way: it starts the next thing as soon as the last one is there.
+  let open = 0;
+  const counted = (f) => async (...a) => { open += 1; try { return await f(...a); } finally { open -= 1; } };
+  const send = async (to, text, o) => { await o.check(); await o.last({ opening: true }); await o.last(); await dm(text, sent.length); sent.push({ to: to.surface, text }); };
+  const surfaces = Object.fromEntries(on.map((name) => [name, { parts: split(most), dm: counted(send) }]));
+  await createDigestStep({ db: { query: counted((...a) => as.query(...a)) }, surfaces, allowed: counted(allowed), log: (event, fields) => logged.push(`${event} ${JSON.stringify(fields)}`) }).tick();
+  do await sleep(1); while (open);
   return { sent, logged };
 }
 
