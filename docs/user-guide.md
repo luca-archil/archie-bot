@@ -302,6 +302,12 @@ your operator has turned approvals on. Other people can't have your bots use it 
 and nothing from apps connected to Notion, such as Slack. Notion's own sign-in page may ask for more than that, because it has no read-only choice. Like GitHub, it is offered only once your
 operator has turned approvals on, and your bots can't use it for other people.
 
+**Google Calendar is read-only too.** Your bots can list your calendars and events, open or search for one, and find a free time, and nothing else: they can't add, change or delete an event. Google lets only apps it knows read a
+calendar, so the first time you make a small app that is just yours. Pick Google Calendar on the Tools page: it has the link to Google's setup page and the address to paste there. Then paste the client ID and client secret Google
+shows into archie's page, never into a chat, and sign in. Only the Google account that made the app can use it, and a work account may need its admin. If
+you make a new secret at Google later, press **Use a new client ID or secret** at the tool. Like GitHub, it is offered only once your operator has turned approvals on, each
+look at your calendar waits for your Allow, and your bots can't use it for other people. Then ask, for example, "What's on my calendar tomorrow?"
+
 **Everyday look-ups.** The Tools page also lists things archie can look up itself, with no account and no key: books, TV shows and exchange rates, and also
 weather, Wikipedia and films if your operator has given a contact for them. They are there once your operator has turned approvals on. Press **Add**, then
 choose which of your bots may use it: each one is off for every bot until you do. Then just ask, for example:

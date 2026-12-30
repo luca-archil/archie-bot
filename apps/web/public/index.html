@@ -332,12 +332,29 @@
       <div id="tool-new" hidden>
         <form id="tool-form">
           <p id="tool-about">A tool is a service your bots can use for you. It needs the address of its MCP server, which the service’s help pages give if it has one.</p>
+          <div id="tool-app" hidden>
+            <p>Google only lets apps it knows read a calendar, so you make a small one that is just yours. It takes a few minutes, once.</p>
+            <ol>
+              <li><a id="tool-app-make" target="_blank" rel="noopener noreferrer">Open Google’s setup page</a> with the Google account whose calendar you want, and set up personal mode there. Make a new project if it asks for one.</li>
+              <li><label for="tool-app-back">Under Authorized redirect URIs, press Add URI and paste this:</label>
+                <input id="tool-app-back" readonly spellcheck="false"></li>
+              <li>Leave “Use this client for an AI-powered agent” ticked, agree to Google’s policy and press Continue.</li>
+              <li>Google shows a client ID and a client secret. Copy both into here and press Connect. Then Google asks if it may read your calendar.</li>
+            </ol>
+            <p class="hint">Your bots can only read: see your calendars and events, search them and find a free time. They can’t add, change or delete anything.</p>
+          </div>
+          <div id="tool-where">
           <label for="tool-name">Name</label>
           <input id="tool-name" maxlength="20" pattern="[a-z][a-z0-9\-]*" autocomplete="off" autocapitalize="none" spellcheck="false" required aria-describedby="tool-name-hint">
           <p id="tool-name-hint" class="hint">One short word, like docs. Lowercase letters, numbers and dashes.</p>
           <label for="tool-url">Address</label>
           <input id="tool-url" type="url" maxlength="500" autocomplete="off" spellcheck="false" placeholder="https://…/mcp" required>
-          <label for="tool-key">Key, if the tool gives you one</label>
+          </div>
+          <div id="tool-app-id" hidden>
+            <label for="tool-client">Client ID</label>
+            <input id="tool-client" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="300" placeholder="….apps.googleusercontent.com">
+          </div>
+          <label id="tool-key-label" for="tool-key">Key, if the tool gives you one</label>
           <input id="tool-key" type="password" autocomplete="off" spellcheck="false" maxlength="4000" aria-describedby="tool-key-hint tool-key-where">
           <p id="tool-key-hint" class="hint">Leave it empty to sign in on the tool’s own page, or if it needs neither.</p>
           <p id="tool-key-where" class="hint" hidden></p>

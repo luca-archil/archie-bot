@@ -659,7 +659,7 @@ test('connecting a tool again that now needs a key says so, with its name filled
 
 test('typed keys go when the server says it is someone else, without word from another tab', async () => {
   const { page, answers } = await openTools({ tools: [] });
-  for (const id of ['key', 'tool-name', 'tool-url', 'tool-key']) page.$(id).value = 'sams';
+  for (const id of ['key', 'tool-name', 'tool-url', 'tool-client', 'tool-key']) page.$(id).value = 'sams';
   page.clock();
   await settle();
   assert.equal(page.$('tool-key').value, 'sams', 'the same person keeps what they type');
@@ -674,7 +674,7 @@ test('typed keys go when the server says it is someone else, without word from a
   answers.state = () => next;
   page.clock();
   await settle();
-  for (const id of ['key', 'tool-name', 'tool-url', 'tool-key']) assert.equal(page.$(id).value, '', id);
+  for (const id of ['key', 'tool-name', 'tool-url', 'tool-client', 'tool-key']) assert.equal(page.$(id).value, '', id);
 });
 
 test('nothing of an earlier person’s tool stays in the window, the search or the history', async () => {
@@ -3329,6 +3329,76 @@ test('before the first bot Back closes the chat accounts and leaves the page abo
   bots = stateOf('Sam').body.bots;
   await refresh(page);
   assert.deepEqual(now(), ['home', false, 0], 'the first bot takes the place of the steps');
+});
+
+const CALENDAR = { name: 'google-calendar', label: 'Google Calendar (your events)', url: 'https://calendarmcp.googleapis.com/mcp/v1', how: 'app', personal: true,
+  make: 'https://console.cloud.google.com/auth/overview/personal', back: 'https://archie.example/tools/callback/abc' };
+
+test('a tool that needs an app of theirs shows the steps, sends the ID and secret once, and a wrong ID can be typed again', async () => {
+  const { page, answers } = await openTools({ tools: [] });
+  answers.tools = () => ({ body: { open: true, tools: [], presets: [...PICKS, CALENDAR] } });
+  page.$('tools-retry').onclick();
+  await settle();
+  const sent = [];
+  answers.change = (path, body) => { sent.push(body); return { status: 409, body: { error: 'bad_app_id' } }; };
+  pickTool(page, 'Google Calendar');
+  const seen = () => ['tool-app', 'tool-app-id', 'tool-where'].map((id) => !page.$(id).hidden);
+  assert.deepEqual([seen(), page.$('tool-key-label').textContent, page.$('tool-app-back').value, page.$('tool-app-make').href], [[true, true, false], 'Client secret', CALENDAR.back, CALENDAR.make]);
+  page.$('tool-client').value = ' my-id ';
+  page.$('tool-key').value = 'google-secret';
+  page.$('tool-form').onsubmit({ preventDefault() {} });
+  await settle();
+  assert.deepEqual(sent, [{ name: CALENDAR.name, url: CALENDAR.url, clientId: 'my-id', clientSecret: 'google-secret' }]);
+  assert.match(page.$('notice').textContent, /doesn't look like a client ID/);
+  assert.deepEqual([seen(), page.$('tool-client').value, page.$('tool-key').value], [[true, true, false], ' my-id ', ''], 'the secret is typed again, the ID corrected');
+  pickTool(page, 'GitHub');
+  assert.deepEqual([seen(), page.$('tool-client').value, page.$('tool-key-label').textContent, page.$('tool-client').required], [[false, false, true], '', 'Key, if the tool gives you one', false]);
+});
+
+test('from the chat to a tool that needs an app of theirs: its steps are there, and what is connected is on for that bot', async () => {
+  const w = await fromChat({ connect: { here: true, surface: 'slack' }, picked: () => ({ body: { name: CALENDAR.name, url: CALENDAR.url, key: true } }) },
+    { hash: '#connect=tok&tool=google-calendar&was=&bot=b-notes', tools: () => ({ body: { open: true, tools: [], presets: [...PICKS, CALENDAR] } }) });
+  assert.deepEqual([w.changes(), w.page.went, w.page.$('tool-app').hidden, w.page.$('tool-app-back').value], [[], [], false, CALENDAR.back]);
+  w.page.$('tool-client').value = 'my-id';
+  w.page.$('tool-key').value = 'google-secret';
+  w.page.$('tool-form').onsubmit({ preventDefault() {} });
+  await settle();
+  assert.deepEqual(w.changes().map(([, b]) => [b.name, b.clientId, b.bot]), [[CALENDAR.name, 'my-id', 'b-notes']]);
+});
+
+test('a connected tool with an app of theirs can get a new client ID and secret: by its button, and at once when Google refused them', async () => {
+  const had = { name: 'my-calendar', url: CALENDAR.url, auth: 'sign_in', state: 'sign_in_again', bots: [] };
+  const list = (state) => () => ({ body: { open: true, tools: [{ ...had, state }, { name: 'wiki', url: 'https://wiki.example/mcp', auth: 'sign_in', state, bots: [] }], presets: [...PICKS, CALENDAR] } });
+  const LABEL = 'Use a new client ID or secret';
+  const form = (page) => [page.$('sheet-title').textContent, page.$('tool-app').hidden, page.$('tool-client').value, page.$('tool-key').value];
+  const sends = async (page, answers) => {
+    const sent = [];
+    answers.change = (path, body) => { sent.push(body); return { status: 409, body: { error: 'app_refused' } }; };
+    page.$('tool-client').value = 'new-id';
+    page.$('tool-key').value = 'new-secret';
+    page.$('tool-form').onsubmit({ preventDefault() {} });
+    await settle();
+    assert.deepEqual(sent, [{ name: had.name, url: had.url, clientId: 'new-id', clientSecret: 'new-secret' }], 'for the one they have');
+  };
+  for (const state of ['ready', 'sign_in_again']) {
+    const { page, answers } = await openTools({ tools: [] });
+    answers.tools = list(state);
+    page.$('tools-retry').onclick();
+    await settle();
+    const buttons = within(page.$('tool-parts')).filter((el) => el.textContent === LABEL);
+    assert.deepEqual(buttons.map((el) => el.ariaLabel), [`${LABEL}: my-calendar`], 'only where one is needed');
+    buttons[0].onclick();
+    assert.deepEqual(form(page), ['Connect Google Calendar', false, '', '']);
+    await sends(page, answers);
+  }
+  for (const [problem, asks] of [['tool_app_refused', true], ['tool_denied', false]]) {
+    const answers = { state: () => stateOf('Sam'), tools: list('sign_in_again'), hash: '#tools', search: `?problem=${problem}`, kept: { 'at-tool': 'my-calendar' } };
+    const page = await open(answers);
+    await settle();
+    assert.equal(page.$('sheet-title').textContent, asks ? 'Connect Google Calendar' : 'my-calendar', problem);
+    assert.equal(page.$('notice').hidden, false);
+    if (asks) await sends(page, answers);
+  }
 });
 
 test('Settings has a switch for notifications in this browser, which says how it is, and pressing one opens that bot\'s chat', async () => {
