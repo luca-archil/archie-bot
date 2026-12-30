@@ -4,15 +4,17 @@ import { createPageFetcher } from './page.js';
 import { localDay, nextRun, parseWhen } from './time.js';
 import { QUIET, whatChanged } from './words.js';
 
-/** What a bot may start by itself in a day, for its owner's schedules, tasks and watches and for what it thinks of itself. */
+/** What a bot may start by itself in a day, for its owner's schedules, tasks and watches, for what arrives at its links (hooks.js) and for what it thinks of itself. */
 export const RUNS_PER_DAY = 20;
+/** What may come in at a bot's links in a day, and start, out of those: the rest stays for its owner's schedules, tasks and watches. */
+export const HOOKS_PER_DAY = 10;
 const PER_DAY = RUNS_PER_DAY;
 const MIN_CHECK_MS = 15 * 60_000;
 const LAST_DATE_MS = 8.64e15;
 const DUE_BATCH = 32;
 const FAILED_LOOKS = 3; // in a row, before its owner hears that a page can't be read
 const PAGE_TEXT = 12_000; // of the page as it is now, for the bot
-const READY = `b.deleted_at IS NULL AND b.ready_at IS NOT NULL AND b.home_channel IS NOT NULL
+export const READY = `b.deleted_at IS NULL AND b.ready_at IS NOT NULL AND b.home_channel IS NOT NULL
   AND EXISTS (SELECT 1 FROM users ready_user WHERE ready_user.id = b.user_id AND ready_user.deleting_at IS NULL AND ready_user.paused_at IS NULL)`;
 
 function nextCheck(spec, now) {
@@ -210,14 +212,15 @@ export function createDuePicker({ db, allowed = () => false, watchAllowed = allo
       const { date, reset } = localDay(user.timezone, now);
       const { rows: [result] } = await db.query(
         `WITH mine AS (
-           SELECT id, bot_id, background_budget_day FROM runs
+           SELECT id, bot_id, background_budget_day, (trigger_kind = 'hook')::int AS hook FROM runs
            WHERE id = $1 AND claim_id = $2 AND status = 'running' AND lease_until > $3
-             AND trigger_kind IN ('schedule', 'task', 'watch') AND reply_to IS NULL
+             AND trigger_kind IN ('schedule', 'task', 'watch', 'hook') AND reply_to IS NULL
            FOR UPDATE
          ), slot AS (
-           INSERT INTO background_run_days AS d (bot_id, day, started)
-           SELECT bot_id, $4::date, 1 FROM mine WHERE background_budget_day IS DISTINCT FROM $4::date
-           ON CONFLICT (bot_id, day) DO UPDATE SET started = d.started + 1 WHERE d.started < $5
+           INSERT INTO background_run_days AS d (bot_id, day, started, hooks_started)
+           SELECT bot_id, $4::date, 1, hook FROM mine WHERE background_budget_day IS DISTINCT FROM $4::date
+           ON CONFLICT (bot_id, day) DO UPDATE SET started = d.started + 1, hooks_started = d.hooks_started + excluded.hooks_started
+             WHERE d.started < $5 AND (excluded.hooks_started = 0 OR d.hooks_started < $6)
            RETURNING bot_id
          ), reserved AS (
            UPDATE runs r SET background_budget_day = $4 FROM mine JOIN slot USING (bot_id)
@@ -225,7 +228,7 @@ export function createDuePicker({ db, allowed = () => false, watchAllowed = allo
          )
          SELECT EXISTS (SELECT 1 FROM mine) AS claimed,
            EXISTS (SELECT 1 FROM reserved) OR EXISTS (SELECT 1 FROM mine WHERE background_budget_day = $4) AS allowed`,
-        [run.id, run.claim_id, new Date(now), date, PER_DAY]);
+        [run.id, run.claim_id, new Date(now), date, PER_DAY, HOOKS_PER_DAY]);
       // A job from yesterday can have waited in the queue. Check again at
       // dispatch so accumulated work cannot escape today's start limit.
       return { allowed: result.allowed, ...(result.claimed && !result.allowed ? { retryAt: new Date(reset) } : {}) };

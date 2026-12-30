@@ -99,6 +99,10 @@ export const setup = {
   // What the bot has written down for itself. Forgetting takes a file, a line of its index or all, and answers with what is left.
   'POST /api/bots/memory': async (user, { id }, { onboarding, claim }) => onboarding.botMemory(user.id, id, null, { claim }),
   'POST /api/bots/memory/forget': async (user, { id, file, line, all }, { onboarding, claim }) => onboarding.botMemory(user.id, id, { file, line, all }, { claim }),
+  // Its earlier points; what going back to one changes; going back to it.
+  'POST /api/bots/undo': async (user, { id }, { onboarding, claim }) => onboarding.botUndo(user.id, id, {}, { claim }),
+  'POST /api/bots/undo/look': async (user, { id, point }, { onboarding, claim }) => onboarding.botUndo(user.id, id, { look: point ?? null }, { claim }),
+  'POST /api/bots/undo/go': async (user, { id, point, seen }, { onboarding, claim }) => onboarding.botUndo(user.id, id, { undo: point ?? null, seen }, { claim }),
   // What was said with the bot lately, by its owner; id: one exchange; all: everything of that place.
   'POST /api/bots/talk': async (user, { id }, { onboarding, claim }) => onboarding.botTalk(user.id, id, null, { claim }),
   'POST /api/bots/talk/forget': async (user, { bot, place, id, all }, { onboarding, claim }) => onboarding.botTalk(user.id, bot, { place, id, all }, { claim }),
