@@ -62,7 +62,13 @@ async function start(t, replies, { on = ['scout'], names = ['scout', 'minutes'],
     await until(async () => !(await db.query("SELECT 1 FROM runs WHERE user_id = $1 AND status IN ('queued', 'running')", [user])).rowCount, 'every run is over');
   };
   const handed = async () => (await db.query('SELECT b.name, r.status FROM runs r JOIN bots b ON b.id = r.bot_id WHERE r.user_id = $1 AND r.handed_from IS NOT NULL ORDER BY r.created_at', [user])).rows;
-  return { say, posted, given, shown, handed, who };
+  /** One look of a watch, which nobody asked for just now. */
+  const look = async (name) => {
+    await db.query("INSERT INTO runs (user_id, bot_id, trigger_kind, event) VALUES ($1, $2, 'watch', $3)", [user, ids[name], JSON.stringify({ kind: 'watch', text: 'look at the page' })]);
+    await worker.start();
+    await until(async () => !(await db.query("SELECT 1 FROM runs WHERE user_id = $1 AND status IN ('queued', 'running')", [user])).rowCount, 'every run is over');
+  };
+  return { say, look, posted, given, shown, handed, who };
 }
 const HAND = 'Found one.\n[hand to Minutes] File the changelog task.';
 
@@ -89,6 +95,13 @@ for (const [where, o, place] of [['without the switch', { on: ['minutes'] }], ['
     assert.deepEqual(await w.handed(), []);
   });
 }
+
+test('a watch with nothing to tell that hands something over: its owner is told of that alone', async (t) => {
+  const w = await start(t, { scout: '[quiet]\n[hand to Minutes] File the changelog task.', minutes: 'Filed.' });
+  await w.look('scout');
+  assert.deepEqual(w.posted.map((p) => p.text).filter((x) => !x.includes('Filed.')), ['Handed to minutes: “File the changelog task.”. minutes will write to you when it\'s done.']);
+  assert.deepEqual(await w.handed(), [{ name: 'minutes', status: 'succeeded' }]);
+});
 
 test('two bots that hand everything on don\'t go round in circles, and it says why', async (t) => {
   const w = await start(t, { scout: '[hand to minutes] you do it', minutes: 'No.\n[hand to scout] no, you' }, { on: ['scout', 'minutes'], names: ['scout', 'minutes', 'third'] });
