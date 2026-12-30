@@ -47,7 +47,7 @@ const errorNames = new Set(['Error', 'TypeError', 'RangeError', 'AbortError', 'T
 // Only names from our schema are logged, including common constraints and indexes.
 const schema = new Map(Object.entries({
   asked_changes: 'pkey bot_id_user_id_fkey run_id_key run_id_user_id_fkey status_check',
-  background_run_days: 'pkey bot_id_fkey enqueued_check started_check',
+  background_run_days: 'pkey bot_id_fkey enqueued_check hooks_check hooks_started_check started_check',
   bot_connections: 'pkey bot_id_user_id_fkey connection_id_user_id_fkey',
   bot_discord_apps: 'pkey app_id_check app_id_key app_name_check bot_id_fkey bot_user_id_check bot_user_key status_check sync_note_check user_id_fkey',
   bot_slack_apps: 'pkey app_id_check app_id_key app_name_check bot_id_fkey bot_user_id_check status_check team_id_check user_id_fkey',
@@ -61,6 +61,7 @@ const schema = new Map(Object.entries({
   digest_bots: 'pkey bot_id_user_id_fkey user_id_fkey',
   digests: 'pkey minute_check user_id_fkey',
   discord_unlinks: 'pkey bot_id_fkey',
+  hooks: 'pkey secret_hash_check secret_hash_key trigger_id_fkey',
   identities: 'pkey one_per_service_idx owner_key surface_check surface_workspace_id_external_user_id_key user_id_fkey web_check',
   live_sessions: 'pkey',
   machine_slots: 'pkey slot_check user_id_fkey user_id_key',
