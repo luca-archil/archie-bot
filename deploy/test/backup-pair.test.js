@@ -99,6 +99,8 @@ test('matching vault and SQL capture restores atomically and rejects vault chang
     await toolsDb.exec(`ALTER TABLE connections ADD COLUMN auth text;
       CREATE TABLE connection_secrets (ref text PRIMARY KEY);
       INSERT INTO connection_secrets VALUES ('tools/retired');
+      CREATE TABLE page_files (id int, bytes text);
+      INSERT INTO page_files VALUES (1, 'what-is-in-a-file');
       INSERT INTO connections VALUES ('mcp:open', 'active', NULL, 'none'),
         ('mcp:removed', 'revoked', 'tools/removed', 'key'),
         ('mcp:pending', 'error', 'tools/pending', 'sign_in'),
@@ -118,6 +120,8 @@ test('matching vault and SQL capture restores atomically and rejects vault chang
     output: createWriteStream(decodedSql, { flags: 'wx', mode: 0o600 }),
   });
   assert.equal((await readFile(decodedSql, 'utf8')).includes(toolKey), false);
+  assert.match(await readFile(decodedSql, 'utf8'), /CREATE TABLE public\.page_files/);
+  assert.equal((await readFile(decodedSql, 'utf8')).includes('what-is-in-a-file'), false, 'the files sent on the page stay out of every backup');
   assert.equal(Buffer.from(toolsVault).includes(toolKey), false);
   const archivedVault = join(workspace, 'tools-vault.json');
   await writeFile(archivedVault, toolsVault, { mode: 0o600 });

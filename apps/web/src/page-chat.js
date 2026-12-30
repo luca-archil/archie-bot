@@ -1,6 +1,6 @@
 // archie's own page as a place to chat: a Surface like Slack and Discord (packages/core/src/interfaces.js), whose service is two tables
 // (packages/db/src/page-chat.js). The page writes what the owner says there (api/chat.js); listen() takes it in, in the gateway.
-import { ACTION_MAX, split } from '@archie/core';
+import { ACTION_MAX, GONE, noFile, split } from '@archie/core';
 import { dbError, PAGE_CHAT } from '@archie/db';
 
 const refused = (message) => Object.assign(new Error(message), { refused: true });
@@ -33,7 +33,7 @@ export function createPageChat({ db, log = () => {}, pollMs = 1000 }) {
 
   const take = async () => (await rows('SELECT * FROM page_inbox_take()'))[0];
   /** @returns {import('@archie/core').Incoming | null} */
-  const incomingOf = ({ id, action, message, user, bot, text }) => {
+  const incomingOf = ({ id, action, message, user, bot, text, files }) => {
     const who = { dedupeKey: `web:${id}`, surface: 'web', workspaceId: '', externalUserId: user };
     const at = { channelId: user, messageId: message };
     if (action === '' || action?.length > ACTION_MAX) return null;
@@ -42,7 +42,7 @@ export function createPageChat({ db, log = () => {}, pollMs = 1000 }) {
     const place = { channelId: user, threadId: bot ?? message, private: true };
     const command = COMMAND.exec(text);
     if (command) return { kind: 'command', ...who, ...place, text: (command[1] ?? '').trim() };
-    return { kind: 'message', ...who, ...place, text, ...(bot ? { bot } : {}), react: at };
+    return { kind: 'message', ...who, ...place, text, ...(bot ? { bot } : {}), ...(files?.length ? { files } : {}), react: at };
   };
 
   return {
@@ -70,6 +70,21 @@ export function createPageChat({ db, log = () => {}, pollMs = 1000 }) {
       const [done] = await rows(`UPDATE page_messages SET text = $3, buttons = '[]', changed_at = now()
         WHERE id = $1 AND user_id::text = $2 AND NOT mine RETURNING id`, [messageId, String(channelId), text.replaceAll('\0', '')]);
       if (!done) throw Object.assign(refused('no such message'), { gone: true }); // for who would try again: there is nothing left to change
+    },
+
+    // Only what the owner sent with that very message, and as long as it is kept (page_files_sweep).
+    async file({ channelId, react }, { id, at = react?.messageId }, o) {
+      await o?.check?.();
+      const [found] = await rows('SELECT f.bytes FROM page_files f JOIN page_messages m ON m.id = f.message_id WHERE f.id::text = $1 AND m.id::text = $2 AND m.user_id::text = $3 AND m.mine',
+        [id, String(at), String(channelId)]);
+      if (!found) throw noFile(GONE);
+      return Buffer.from(found.bytes);
+    },
+    async filesAt({ channelId }, at, o) {
+      await o?.check?.();
+      const [found] = await rows(`SELECT m.files, ARRAY(SELECT f.id::text FROM page_files f WHERE f.message_id = m.id) AS kept FROM page_messages m
+        WHERE m.id::text = $1 AND m.user_id::text = $2 AND m.mine`, [String(at), String(channelId)]);
+      return found ? found.files.filter((f) => found.kept.includes(f.id)) : [];
     },
 
     listen(onIncoming) {
