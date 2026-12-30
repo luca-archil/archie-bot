@@ -268,7 +268,7 @@ test('release settings: the links that wake a bot are said in every file, on or 
   delete without.ARCHIE_HOOKS;
   assert.equal(liveSettingsProblem(doc(without)), 'ARCHIE_HOOKS', 'a file must say');
   for (const value of ['', 'yes', 'ON', ' on']) assert.equal(liveSettingsProblem(doc({ ...good, ARCHIE_HOOKS: value })), 'ARCHIE_HOOKS', value);
-  for (const relay of ['off', 'clean']) assert.equal(liveSettingsProblem(doc({ ...good, ARCHIE_HOOKS: 'on', ARCHIE_RELAY: relay })), 'ARCHIE_HOOKS', 'only where connected tools ask');
+  for (const relay of ['off', 'clean']) assert.equal(liveSettingsProblem(doc({ ...good, ARCHIE_HOOKS: 'on', ARCHIE_RELAY: relay })), 'ARCHIE_HOOKS', 'only where a run can be kept from connected tools');
   assert.equal(liveSettingsProblem(doc({ ...good, ARCHIE_HOOKS: 'on', ARCHIE_RELAY: 'on' })), null);
   assert.equal(withLiveSettings({ ARCHIE_HOOKS: 'on' }, { read: read(good) }).ARCHIE_HOOKS, 'off', 'the environment\'s old copy counts for nothing');
   assert.throws(() => withReleaseSettings(cfgOf({ ARCHIE_HOOKS: 'on' }), file(good)), { reason: 'RELEASE_SETTINGS_MISMATCH' });

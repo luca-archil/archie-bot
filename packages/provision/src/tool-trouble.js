@@ -17,6 +17,9 @@ const OPENLY = "\n\n(archie: an outside tool of the user's can't be used in this
 /** Where an image keeps no log from later runs in a channel: this text is in the log, so nothing of how the tools are. */
 const LOGGED = `\n\n(archie: only if the message needs an outside tool you can't use, say so, and that the user can see under ${PLACE} what is wrong.)`;
 
+/** For a run that gets none on purpose (runBot's noTools). */
+export const NO_TOOLS = "\n\n(archie: you have none of the user's outside tools in this run, on purpose. If what you were asked needs one, say what you would do with it, and that the user can ask you for it in a message.)";
+
 /**
  * @param {{ name: string, why: string }[]} down
  * @param {{ othersRead?: boolean, logged?: boolean, idle?: { name: string, why: string|null }[] }} o  idle: the person's tools that aren't on for this bot. logged: a later run in a channel can read this

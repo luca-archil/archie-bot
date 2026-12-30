@@ -1718,8 +1718,8 @@ const cameIn = (id) => db.query("INSERT INTO runs (user_id, bot_id, trigger_kind
 test('what came in at a private link is worked on without the notes, answered to the owner alone, and asks for nothing', async (t) => {
   const w = await start(t);
   const { who, id } = await w.person('notes');
-  const read = [];
-  await w.work({ grants: relayOn, provisioner: Object.assign(Object.create(w.provisioner), { takesContext: true, runBot: (user, bot, o) => { read.push([o.event.kind, o.inChannel, o.othersRead, o.event.text, o.event.context]); return w.provisioner.runBot(user, bot, o); } }) });
+  const [read, given] = [[], []];
+  await w.work({ grants: relayOn, provisioner: Object.assign(Object.create(w.provisioner), { takesContext: true, runBot: (user, bot, o) => { read.push([o.event.kind, o.inChannel, o.othersRead, o.event.text, o.event.context]); given.push([o.noTools, !!o.grants]); return w.provisioner.runBot(user, bot, o); } }) });
   await w.send(w.fake.dmFrom(who, 'just us', { ts: '61.1' }));
   await until(() => w.runs.length === 1);
   await cameIn(id);
@@ -1729,11 +1729,12 @@ test('what came in at a private link is worked on without the notes, answered to
   await until(async () => (await db.query("SELECT 1 FROM runs WHERE user_id = $1 AND trigger_kind = 'hook' AND status = 'succeeded'", [id])).rows.length === 1);
   await w.send(w.fake.dmFrom(who, 'and now me', { ts: '62.1' }));
   await until(() => w.runs.length === 3);
+  assert.deepEqual(given, [[undefined, true], [true, false], [undefined, true]], 'and none of the owner\'s tools, for that run only');
   assert.match(read[2][4], /just us/, 'the owner\'s own words go along');
   assert.ok(!read[2].join().includes('a form came in'), 'what came in, and what the bot said of it, never do where its notes are open');
 });
 
-for (const [why, closesNotes, grants] of [['on an approved image that can\'t close the notes', false, relayOn], ['while connected tools don\'t ask', true, null]]) test(`${why}, nothing that came in at a link starts the bot`, async (t) => {
+for (const [why, closesNotes, grants] of [['on an approved image that can\'t close the notes', false, relayOn], ['while a run can\'t be kept from connected tools', true, null]]) test(`${why}, nothing that came in at a link starts the bot`, async (t) => {
   const w = await start(t, { closesNotes });
   const { id } = await w.person('notes');
   await w.work({ grants });

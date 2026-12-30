@@ -488,6 +488,25 @@ test('at the relay: no grant, no tool; a refused or failed one is never replaced
   assert.ok(!JSON.stringify([w.api.calls, [...w.api.sandboxes.values()]]).includes('of-sam'));
 });
 
+test('a run without tools gets none, on the way in or out, and the next has them again', async (t) => {
+  const w = await atRelay(t);
+  await w.go('scout');
+  const before = w.minted.length;
+  w.during = async () => { w.seen = [...w.mounts]; };
+  const { out, start, mounting } = await w.go('scout', { noTools: true, inChannel: true });
+  assert.equal(out.result.status, 'succeeded');
+  assert.deepEqual([w.seen, w.minted.length, JSON.parse(mounting[0].input)], [[], before, {}], 'no mount, no grant, though it brought a way to get one');
+  assert.match(start.join(' '), /none of the user's outside tools in this run/);
+  assert.doesNotMatch(start.join(' '), /linear|notes\.dev|didn't answer/);
+  await w.go('scout');
+  assert.equal(w.seen.length, 2);
+  const direct = await setup(t);
+  await direct.tools.add(direct.user, { name: 'linear', url: LINEAR, key: 'key-of-sam' }, back);
+  await direct.tools.allow(direct.user, 'linear', 'scout', true);
+  await assert.rejects(direct.make().runBot(direct.user, direct.bot.scout, { event, noTools: true }), /needs the relay/, 'there the way out adds the key by itself');
+  assert.ok(!direct.api.calls.some(([m, , a]) => m === 'run' && a[1] === 'start'));
+});
+
 test('at the relay: an image from before it, or no https address for it, means no tools rather than keys', async (t) => {
   const none = await atRelay(t, { relay: { url: null } });
   const { start } = await none.go('scout');

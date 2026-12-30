@@ -23,7 +23,7 @@ export function createHookIn({ hooks, bodyMs = BODY_MS }) {
     } finally { clearTimeout(slow); }
     return new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(parts));
   }
-  /** Answers [status, code]. Everything that isn't a link that works now, the switch being off too, is the same 404. */
+  /** Answers [status, code]. Everything that isn't a link that works now, the switch being off too, is the same 404; when too many come at once, every address of the right shape is the same 429. */
   return async function hookIn(req, path) {
     const secret = path.slice('/hook/'.length);
     if (!hooks || req.method !== 'POST' || !HOOK_SECRET.test(secret)) return [404, 'not_found'];

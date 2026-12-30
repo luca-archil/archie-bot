@@ -510,10 +510,11 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     const launch = () => {
       refused = null;
       doing?.(null);
-      return provisioner.runBot(run.user_id, run.bot_id, { event, ...(typeof run.event?.text === 'string' && { last: voiceNote() }), ...(files.length ? { files } : {}), runId: run.id, approvedOnly: true, inChannel, othersRead: place !== PRIVATE, waited, onText: show, ...(doing && { onStep: doing }), claim: claim.check, ready, signal: claim.signal, ...(own ? { grants: own } : {}), ...(session ? { resumeSessionId: session } : {}), ...again });
+      return provisioner.runBot(run.user_id, run.bot_id, { event, ...(typeof run.event?.text === 'string' && { last: voiceNote() }), ...(files.length ? { files } : {}), runId: run.id, approvedOnly: true, inChannel, othersRead: place !== PRIVATE, ...(cameIn && { noTools: true }), waited, onText: show, ...(doing && { onStep: doing }), claim: claim.check, ready, signal: claim.signal, ...(own ? { grants: own } : {}), ...(session ? { resumeSessionId: session } : {}), ...again });
     };
     // For tools at the relay (grants: it is on): good for this run, this bot and one tool, only while we hold this claim.
-    const own = grants && {
+    // None for what came in at a link: even looking up which tools there are asks the service, and the everyday ones never ask the owner.
+    const own = !cameIn && grants && {
       mint: async (connectionId) => (await grants.mint({ userId: run.user_id, botId: run.bot_id, runId: run.id, connectionId, claimId: claim.id }))?.token ?? null,
       revoke: () => grants.revokeRun(run.id, claim.id),
     };

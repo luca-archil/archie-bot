@@ -298,7 +298,7 @@ export function parseHostingSettings(raw) {
         || (cfg.env.ARCHIE_RELAY !== undefined && relayProblem(cfg.env))
         || (cfg.env.ARCHIE_SIGN_IN !== undefined && !['on', 'off'].includes(cfg.env.ARCHIE_SIGN_IN))
         || (cfg.env.ARCHIE_PAGE_CHAT !== undefined && !['on', 'off'].includes(cfg.env.ARCHIE_PAGE_CHAT))
-        || (cfg.env.ARCHIE_HOOKS !== undefined && !['on', 'off'].includes(cfg.env.ARCHIE_HOOKS))
+        || (cfg.env.ARCHIE_HOOKS !== undefined && (!['on', 'off'].includes(cfg.env.ARCHIE_HOOKS) || (cfg.env.ARCHIE_HOOKS === 'on' && cfg.env.ARCHIE_RELAY !== 'on')))
         || (cfg.env.ARCHIE_CONTACT !== undefined && !validContact(cfg.env.ARCHIE_CONTACT))
         // ARCHIE_SETTINGS=env tells a test rehearsal to take its settings from the environment, not the image's file: never live.
         || (cfg.env?.ARCHIE_SETTINGS !== undefined && (cfg.mode !== 'test' || cfg.env.ARCHIE_SETTINGS !== 'env'))

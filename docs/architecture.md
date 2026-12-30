@@ -266,10 +266,11 @@ interval (e.g. 15 min free, 1 min paid).
   only way in without a session. The database keeps a hash of the address, so it is shown once; "New link" ends the old one at once. Only text up
   to 64 KB within 10 seconds is taken, of which the bot reads the first 12,000 characters; the caller's headers and address are not kept and nothing
   of it is logged. An address that is unknown, paused, or of a deleted bot always gets the same 404, and one over its limits 429 (10 a day for each bot, inside the
-  20 a bot may start by itself, and 5 waiting). The caller learns only that it was taken, never what the bot says. What came in may be written by
+  20 a bot may start by itself, and 5 waiting). While 32 are being taken at once, every address of the right shape gets 429, known or not. The caller learns only that it was taken, never what the bot says. What came in may be written by
   anyone, so it reaches the bot marked as not from its owner, and the run is held like one in a channel: the bot's private notes stay closed (if that
-  can't be done the run doesn't start), it can't ask for changes to schedules, settings or what archie remembers, and connected tools ask on a card as
-  always, which takes the relay: without `ARCHIE_RELAY=on` no link works and no such run starts. The answer goes to the owner's direct messages, and is
+  can't be done the run doesn't start), it can't ask for changes to schedules, settings or what archie remembers, and it gets no connected tools
+  at all (`runBot`'s `noTools`), as listing them already asks the service and the everyday ones never ask the owner. That takes the relay: without
+  `ARCHIE_RELAY=on` no link works and no such run starts. The answer goes to the owner's direct messages, and is
   left out of what the bot is told of earlier conversations, as later answers there have its notes open.
 - **Chatting on that page** (`ARCHIE_PAGE_CHAT`, `apps/web/src/page-chat.js`, `apps/web/src/api/chat.js`, migration 0055). Off by default, for the owner
   only, and only once the list of people is in the database. The page writes what the owner says to `page_messages` and tells the gateway through

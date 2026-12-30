@@ -59,7 +59,7 @@ export function createLinks({ $, call, document, navigator, problems, over }) {
       make('p', { className: 'job', textContent: 'You only see it now, so copy it to the other service, as the address it sends to (a POST). Whoever has it can wake this bot, so keep it private.' }), buttons, copied);
     const status = make('p', { className: 'job', role: 'alert' });
     box.append(make('h2', { textContent: 'Wake it from another service' }),
-      make('p', { textContent: 'Get a private link for a form, GitHub or anything that can send a webhook. When something arrives, your bot does what you write here and tells you in your direct messages. It doesn’t use its notes for that, and up to 10 a day get through.' }),
+      make('p', { textContent: 'Get a private link for a form, GitHub or anything that can send a webhook. When something arrives, your bot does what you write here and tells you in your direct messages. It doesn’t use its notes or your connected tools for that, and up to 10 a day get through.' }),
       form, status, shown);
     parts = { prompt, button, shown, link, copied, status };
   }
