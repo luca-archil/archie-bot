@@ -91,11 +91,12 @@ export function createTriggerStore(db, { clock = Date.now } = {}) {
       return change(userId, kind, botId, 'add', requestId, { next: new Date(next), spec, created: new Date(now) });
     },
 
-    async list(userId, kind, botId) {
+    /** looks: also how the looks at a watched page go. The gateway may not read that. */
+    async list(userId, kind, botId, { looks = false } = {}) {
       const kinds = kind === undefined ? KINDS : [kind];
       for (const type of kinds) validate(type, botId);
       const { rows } = await db.query(
-        `SELECT ${fields}, b.name AS "botName" FROM triggers t JOIN bots b ON b.id = t.bot_id
+        `SELECT ${fields}, b.name AS "botName"${looks ? ', t.looked_at AS "lookedAt", t.failed_looks AS "failedLooks"' : ''} FROM triggers t JOIN bots b ON b.id = t.bot_id
          WHERE b.user_id = $1 AND t.kind = ANY($2::text[]) AND b.deleted_at IS NULL AND ($3::uuid IS NULL OR b.id = $3)
          ORDER BY t.created_at, t.id`, [userId, kinds, botId ?? null]);
       return rows;
