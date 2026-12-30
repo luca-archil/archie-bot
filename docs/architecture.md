@@ -277,13 +277,6 @@ bot too, since what is waited for may be so already. After three looks in a row 
   at all (`runBot`'s `noTools`), as listing them already asks the service and the everyday ones never ask the owner. That takes the relay: without
   `ARCHIE_RELAY=on` no link works and no such run starts. The answer goes to the owner's direct messages, and is
   left out of what the bot is told of earlier conversations, as later answers there have its notes open.
-- **Waking on mail, reviews and meetings** (`ARCHIE_EVENTS`, `packages/connectors/src/look.js`, `packages/triggers/src/events.js`, migration 0077). Off by default.
-  A trigger of kind `event`, made only from what the owner asked for in a direct message and allowed on a card. The worker makes one fixed read every 5 minutes with
-  the owner's own key: a search of the Gmail inbox, GitHub's open pull requests that ask for their review, or the Google Calendar events that start soon. No bot and no text from
-  outside picks the call. The trigger names the connection and the version of the bot's access it was allowed for: disconnected, connected anew, turned off or changed, it
-  stops and says so once; signing in again to the same connection keeps it. All of that is asked again before the key is taken and after each answer. `last_text` keeps the ids seen so far, never what they say.
-  The bot is told a few facts, marked as not from its owner, and the run is held like one from a private link: no private notes, no connected tools, no
-  changes to plans or settings, nothing remembered, and the answer goes to the owner's direct messages only.
 - **Chatting on that page** (`ARCHIE_PAGE_CHAT`, `apps/web/src/page-chat.js`, `apps/web/src/api/chat.js`, migration 0055). Off by default, for the owner
   only, and only once the list of people is in the database. The page writes what the owner says to `page_messages` and tells the gateway through
   `page_inbox`; the gateway takes it in through the `web` surface like a message from Slack or Discord, and the worker answers into `page_messages`,

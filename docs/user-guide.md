@@ -253,26 +253,6 @@ the link. Copy it into the other service, where it is often called a webhook. Th
 - For the same reason it doesn't remember what it told you about one. If you want to talk about it, copy the part you mean into your message.
 - A bot takes up to 10 of these a day, which count toward the 20 things it may start by itself. A bot can have 5 links.
 
-### Wake a bot on new mail, a review or a meeting
-
-If whoever runs your archie has switched it on (`ARCHIE_EVENTS`), a bot can also start by itself when something comes up in a tool of yours. Say it in a direct message to the bot:
-
-- "tell me when mail from ana@example.com comes in", or "when a mail with the word invoice comes in" (Gmail)
-- "tell me when somebody asks for my review" (GitHub)
-- "10 minutes before each meeting, remind me who is coming" (Google Calendar; 5 to 240 minutes)
-
-Connect the tool and turn it on for that bot first (**Tools** on the web page). You then get one card that says what is looked for and what the bot gets to see. After your **Allow**, archie
-looks for it itself every 5 minutes and doesn't ask each time. That Allow is for this one search only: anything else the bot does with the tool still asks you as before.
-
-- It can take up to about 5 minutes until the bot writes, longer when it is busy.
-- The bot is told only who a mail is from and its subject, a pull request's title, link and who opened it, or a meeting's title, time and who is invited. Never what is in a mail.
-- What is there already when you set it is only noted: you hear of what comes after. A review also counts when it is asked of a team you are in. Meetings that take all day, that you declined or that were cancelled are left out.
-- What others wrote may say anything, so the bot treats it as something to read and not as your orders. While it works on one it doesn't use its private notes or your connected tools, and it doesn't remember what it told you about it.
-- It always arrives in your direct messages. If you only want to hear of some of them, say which: the bot stays quiet about the others. Each time it looks at new ones counts toward the 20 things it may start by itself in a day; when those are used up, the rest waits for the next day.
-- **Plans** on the web page shows when it last looked, and you can cancel it there. If you disconnect the tool or turn it off for the bot, it stops and the bot tells you once.
-- If your own Google app is still in "Testing", Google ends the sign-in after 7 days. The bot then tells you once to sign in again, and it goes on after that.
-- A bot can have 5 of these. They aren't in a bot's saved file.
-
 ### Pause all your bots
 
 **Pause all bots** in the menu of the web page stops all of them with one press, and **Turn bots back on** in the same place undoes it. While they are paused
