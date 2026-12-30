@@ -14,13 +14,19 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Download the public images
+        run: |
+          # The one the Dockerfile starts from, and the databases used below. Each is what its tag stands for right now, or this fails.
+          base=$(sed -n 's/^FROM //p' Dockerfile)
+          bash scripts/pull-images.sh "$base" public.ecr.aws/docker/library/postgres:{17,18,19}
       - name: Build image
         run: |
+          # Without --pull: the step above has just downloaded what the Dockerfile starts from, and asking the registry again could be refused.
           # The image carries the sha256 of its release settings file as a label: the operator reads it from the registry,
           # by digest, and refuses unless it equals the plan's file hash. Main has no file, so its label says none.
           label=none
           [ -f deploy/live-settings.json ] && label=$(sha256sum deploy/live-settings.json | cut -d' ' -f1)
-          docker build --pull --label "org.archie.release-settings=$label" --tag archie-host:check .
+          docker build --label "org.archie.release-settings=$label" --tag archie-host:check .
           # The label must be the hash of the file the image really holds.
           if [ "$label" != none ]; then
             inside=$(docker run --rm archie-host:check sha256sum deploy/live-settings.json | cut -d' ' -f1)
