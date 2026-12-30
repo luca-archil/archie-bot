@@ -8,7 +8,7 @@
 //    goes the rest of the way like any other.
 //  - Anything that can't be shown whole and safely is not asked: the call is refused instead.
 import { createHash } from 'node:crypto';
-import { countedToday, dmFits, DM_ORDER, mayStand, ruleStands } from '@archie/db';
+import { dmFits, DM_ORDER, mayStand, ruleStands } from '@archie/db';
 import { editable } from './edit.js';
 import { GOING, listedSql, listParams } from './grants.js';
 
@@ -197,9 +197,11 @@ export function createApprovals({ db, eligible = async () => true, lists = [], s
     async dispatch(id) {
       const [owner] = await rows('SELECT a.user_id FROM tool_approvals a JOIN users u ON u.id = a.user_id AND u.deleting_at IS NULL WHERE a.id = $1', [id]);
       if (!owner || (!lists.length && !await eligible(owner.user_id))) return false;
-      // This may wait for somebody changing the lists, and midnight may pass meanwhile: the day is looked at again when all of that is over.
+      // This may wait, for somebody changing the lists for one. What it returns is worked out after that: still in time by the clock, and a rule still there (standing_goes).
+      // False there leaves it marked, and the caller writes down that it was not sent.
       const [r] = await rows(`UPDATE tool_approvals SET dispatched_at = now() WHERE id = $1 AND status = 'consumed' AND outcome IS NULL AND dispatched_at IS NULL AND expires_at > now()
-      AND EXISTS (SELECT 1 FROM users u WHERE u.id = tool_approvals.user_id AND u.deleting_at IS NULL) AND ${LIVE('tool_approvals')} AND ${ALLOWED('tool_approvals')}${listedSql('tool_approvals.user_id', 2, lists)} RETURNING rule_id IS NULL OR ${countedToday('tool_approvals')} AS goes`, [id, ...listParams(lists)]); // the identities are looked at in this same statement
+      AND EXISTS (SELECT 1 FROM users u WHERE u.id = tool_approvals.user_id AND u.deleting_at IS NULL) AND ${LIVE('tool_approvals')} AND ${ALLOWED('tool_approvals')}${listedSql('tool_approvals.user_id', 2, lists)} RETURNING CASE WHEN rule_id IS NULL THEN expires_at > clock_timestamp()
+        ELSE standing_goes(rule_id, user_id, bot_id, connection_id, tool, created_at, expires_at) END AS goes`, [id, ...listParams(lists)]); // the identities are looked at in this same statement
       return r?.goes === true;
     },
     /** A restarted service has no one waiting: what was pending or approved but unused ends, and a call that was sent without a receipt is unknown. Presses after it fail closed. */
@@ -270,7 +272,7 @@ export function createApprovals({ db, eligible = async () => true, lists = [], s
       // What was asked is not kept once it is over; the rest, who and what happened, goes after a week.
       await rows("UPDATE tool_approvals SET args_json = '' WHERE args_json <> '' AND (status IN ('declined', 'expired', 'cancelled') OR (status = 'consumed' AND outcome IS NOT NULL))");
       await rows("DELETE FROM tool_approvals WHERE created_at < now() - interval '7 days'");
-      await rows('DELETE FROM standing_approvals WHERE expires_at < now()');
+      await rows('SELECT sweep_standing_approvals()');
     },
   };
 }

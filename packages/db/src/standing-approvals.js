@@ -34,7 +34,7 @@ export const mayStand = (a) => `(${a}.guest_id IS NULL AND EXISTS (SELECT 1 FROM
       AND r.trigger_kind IN ('message', 'schedule', 'task', 'watch') AND to_jsonb(r)->>'handed_from' IS NULL
       AND (r.reply_to->'private' = 'true'::jsonb OR (coalesce(r.reply_to->>'externalUserId', '') <> '' AND coalesce(r.reply_to->>'channelId', '') = ''))))`;
 /** Still the day (UTC) this call was counted on, by the clock: now() is when the transaction began, and it may have waited past midnight since. */
-export const countedToday = (a) => `(${a}.created_at AT TIME ZONE 'UTC')::date = (clock_timestamp() AT TIME ZONE 'UTC')::date`;
+const countedToday = (a) => `(${a}.created_at AT TIME ZONE 'UTC')::date = (clock_timestamp() AT TIME ZONE 'UTC')::date`;
 /** A call that went by a rule: is that rule still there and in time, and is it still the day (UTC) the call was counted on? One counted just before midnight is not sent after it, or a day could have more than its share. */
 export const ruleStands = (a) => `(${countedToday(a)} AND EXISTS (SELECT 1 FROM standing_approvals s WHERE s.id = ${a}.rule_id AND s.user_id = ${a}.user_id AND s.bot_id = ${a}.bot_id AND s.connection_id = ${a}.connection_id AND s.tool = ${a}.tool AND s.expires_at > clock_timestamp()))`;
 /** What the grant (g) is for still goes on, as the relay looks at it right before sending (LIVE and GOING in packages/connectors/src/relay). By the clock: the lock may have made it wait. */
@@ -42,7 +42,7 @@ const GOES_ON = `g.guest_id IS NULL AND g.revoked_at IS NULL AND g.expires_at > 
       AND EXISTS (SELECT 1 FROM runs r WHERE r.id = g.run_id AND r.user_id = g.user_id AND r.bot_id = g.bot_id AND r.status = 'running' AND r.claim_id = g.claim_id AND r.lease_until > clock_timestamp())`;
 
 export const STANDING_ROUTINES = Object.freeze(['standing_shape(jsonb, text[])', 'tool_approval_always(uuid, uuid, text, text, text, text, integer)',
-  'use_standing_approval(uuid, uuid, uuid, uuid, uuid, text, text, text, text)']);
+  'use_standing_approval(uuid, uuid, uuid, uuid, uuid, text, text, text, text)', 'standing_goes(uuid, uuid, uuid, uuid, text, timestamp with time zone, timestamp with time zone)', 'sweep_standing_approvals()']);
 
 export const standingSql = () => `-- What a bot may do without asking: one call, on one tool, for a while. Made only by tool_approval_always.
 CREATE TABLE standing_approvals (
@@ -163,5 +163,22 @@ BEGIN
   RETURN v_made;
 EXCEPTION WHEN data_exception THEN RETURN NULL;
 END
+$f$;
+
+-- The end of the last look before such a call is sent, after everything else that look had to wait for. It reads the rule as it is now and holds it until the call is
+-- marked as going out: a rule that was stopped first is not found here, and one that is being stopped goes after this call. By the clock, once the rule is held.
+CREATE FUNCTION standing_goes(p_rule uuid, p_user uuid, p_bot uuid, p_conn uuid, p_tool text, p_counted timestamptz, p_until timestamptz)
+RETURNS boolean LANGUAGE plpgsql VOLATILE SECURITY DEFINER AS $f$
+DECLARE v_ends timestamptz;
+BEGIN
+  SELECT s.expires_at INTO v_ends FROM standing_approvals s WHERE s.id = p_rule AND s.user_id = p_user AND s.bot_id = p_bot AND s.connection_id = p_conn AND s.tool = p_tool FOR SHARE;
+  RETURN FOUND AND v_ends > clock_timestamp() AND p_until > clock_timestamp()
+    AND (p_counted AT TIME ZONE 'UTC')::date = (clock_timestamp() AT TIME ZONE 'UTC')::date;
+END
+$f$;
+
+-- Rules whose days are over go, with what they say. For the worker, which can't read them.
+CREATE FUNCTION sweep_standing_approvals() RETURNS void LANGUAGE sql SECURITY DEFINER AS $f$
+  DELETE FROM standing_approvals WHERE expires_at <= now();
 $f$;
 `;

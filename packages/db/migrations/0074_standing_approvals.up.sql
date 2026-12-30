@@ -129,6 +129,23 @@ EXCEPTION WHEN data_exception THEN RETURN NULL;
 END
 $f$;
 
+-- The end of the last look before such a call is sent, after everything else that look had to wait for. It reads the rule as it is now and holds it until the call is
+-- marked as going out: a rule that was stopped first is not found here, and one that is being stopped goes after this call. By the clock, once the rule is held.
+CREATE FUNCTION standing_goes(p_rule uuid, p_user uuid, p_bot uuid, p_conn uuid, p_tool text, p_counted timestamptz, p_until timestamptz)
+RETURNS boolean LANGUAGE plpgsql VOLATILE SECURITY DEFINER AS $f$
+DECLARE v_ends timestamptz;
+BEGIN
+  SELECT s.expires_at INTO v_ends FROM standing_approvals s WHERE s.id = p_rule AND s.user_id = p_user AND s.bot_id = p_bot AND s.connection_id = p_conn AND s.tool = p_tool FOR SHARE;
+  RETURN FOUND AND v_ends > clock_timestamp() AND p_until > clock_timestamp()
+    AND (p_counted AT TIME ZONE 'UTC')::date = (clock_timestamp() AT TIME ZONE 'UTC')::date;
+END
+$f$;
+
+-- Rules whose days are over go, with what they say. For the worker, which can't read them.
+CREATE FUNCTION sweep_standing_approvals() RETURNS void LANGUAGE sql SECURITY DEFINER AS $f$
+  DELETE FROM standing_approvals WHERE expires_at <= now();
+$f$;
+
 DO $grants$
 DECLARE
   s text := current_schema();
@@ -142,5 +159,11 @@ BEGIN
   EXECUTE format('ALTER FUNCTION %I.use_standing_approval(uuid, uuid, uuid, uuid, uuid, text, text, text, text) SET search_path = pg_catalog, %I, pg_temp', s, s);
   EXECUTE format('REVOKE ALL ON FUNCTION %I.use_standing_approval(uuid, uuid, uuid, uuid, uuid, text, text, text, text) FROM PUBLIC, %I, %I, %I', s, 'archie_gateway', 'archie_web', 'archie_worker');
   EXECUTE format('GRANT EXECUTE ON FUNCTION %I.use_standing_approval(uuid, uuid, uuid, uuid, uuid, text, text, text, text) TO %I', s, 'archie_web');
+  EXECUTE format('ALTER FUNCTION %I.standing_goes(uuid, uuid, uuid, uuid, text, timestamp with time zone, timestamp with time zone) SET search_path = pg_catalog, %I, pg_temp', s, s);
+  EXECUTE format('REVOKE ALL ON FUNCTION %I.standing_goes(uuid, uuid, uuid, uuid, text, timestamp with time zone, timestamp with time zone) FROM PUBLIC, %I, %I, %I', s, 'archie_gateway', 'archie_web', 'archie_worker');
+  EXECUTE format('GRANT EXECUTE ON FUNCTION %I.standing_goes(uuid, uuid, uuid, uuid, text, timestamp with time zone, timestamp with time zone) TO %I', s, 'archie_web');
+  EXECUTE format('ALTER FUNCTION %I.sweep_standing_approvals() SET search_path = pg_catalog, %I, pg_temp', s, s);
+  EXECUTE format('REVOKE ALL ON FUNCTION %I.sweep_standing_approvals() FROM PUBLIC, %I, %I, %I', s, 'archie_gateway', 'archie_web', 'archie_worker');
+  EXECUTE format('GRANT EXECUTE ON FUNCTION %I.sweep_standing_approvals() TO %I', s, 'archie_worker');
 END
 $grants$;

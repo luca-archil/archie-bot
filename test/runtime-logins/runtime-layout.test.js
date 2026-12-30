@@ -13,7 +13,7 @@ import { asService, openTestDb } from '../../packages/db/test/helpers.js';
 const migrated = async () => { const db = await openTestDb(); await migrateUp(db); return db; };
 
 const routines = async (db) => Object.fromEntries((await db.query(`SELECT p.oid::regprocedure::text AS name, pg_get_functiondef(p.oid) AS def, p.proacl::text AS acl
-  FROM pg_proc p WHERE p.pronamespace = current_schema()::regnamespace AND (p.proname IN ('tool_approval_open', 'tool_approval_change', 'standing_shape', 'tool_approval_always', 'use_standing_approval') OR p.proname LIKE 'discord\\_%' OR p.proname LIKE 'account\\_deletion\\_%' OR p.proname IN ('tool_approval_press', 'account_disconnect', 'account_move', 'web_session_lives', 'web_session_sure', 'push_targets', 'push_gone', 'bot_quiet', 'guest_grant_live', 'bot_talk_forget', 'bot_talk_list', 'bot_talk_remove', 'asked_changes_propose', 'asked_changes_press', 'guest_reminder_set', 'bot_switches', 'bot_switches_set', 'bot_tools', 'bot_tools_set', 'page_inbox_take', 'page_messages_sweep') OR p.proname LIKE 'people\\_%' OR (p.proname LIKE 'slack\\_%' AND p.proname NOT LIKE 'slack\\_managed\\_%')) ORDER BY 1`)).rows.map((r) => [r.name, [r.def, r.acl]]));
+  FROM pg_proc p WHERE p.pronamespace = current_schema()::regnamespace AND (p.proname IN ('tool_approval_open', 'tool_approval_change', 'standing_shape', 'tool_approval_always', 'use_standing_approval', 'standing_goes', 'sweep_standing_approvals') OR p.proname LIKE 'discord\\_%' OR p.proname LIKE 'account\\_deletion\\_%' OR p.proname IN ('tool_approval_press', 'account_disconnect', 'account_move', 'web_session_lives', 'web_session_sure', 'push_targets', 'push_gone', 'bot_quiet', 'guest_grant_live', 'bot_talk_forget', 'bot_talk_list', 'bot_talk_remove', 'asked_changes_propose', 'asked_changes_press', 'guest_reminder_set', 'bot_switches', 'bot_switches_set', 'bot_tools', 'bot_tools_set', 'page_inbox_take', 'page_messages_sweep') OR p.proname LIKE 'people\\_%' OR (p.proname LIKE 'slack\\_%' AND p.proname NOT LIKE 'slack\\_managed\\_%')) ORDER BY 1`)).rows.map((r) => [r.name, [r.def, r.acl]]));
 
 /** What each program may do: every table, column and routine right in this schema. */
 const rights = async (db) => (await db.query(`SELECT r.rolname, c.relname AS name, a.privilege_type AS may FROM pg_class c, aclexplode(c.relacl) a JOIN pg_roles r ON r.oid = a.grantee
@@ -79,10 +79,11 @@ test('the migrations leave exactly the routines and the layout that runtime.js b
     assert.deepEqual([await routines(db), await rights(db)], [at74, rights74], 'the rights the migrations give are those of the whole layout');
     assert.equal(Object.keys(at74).length, Object.keys(RUNTIME_ROUTINES).filter((name) => name !== 'users_deletion_names()').length, 'the trigger routine is with the guards');
     const MAY = 'people_may(text,boolean)';
-    await migrateDown(db, { steps: 1 }); // 0074: what a bot may do without asking, its three routines and rights
-    const { 'standing_shape(jsonb,text[])': shape, 'tool_approval_always(uuid,uuid,text,text,text,text,integer)': always, 'use_standing_approval(uuid,uuid,uuid,uuid,uuid,text,text,text,text)': use, ...at62 } = at74;
+    await migrateDown(db, { steps: 1 }); // 0074: what a bot may do without asking, its five routines and rights
+    const { 'standing_shape(jsonb,text[])': shape, 'tool_approval_always(uuid,uuid,text,text,text,text,integer)': always, 'use_standing_approval(uuid,uuid,uuid,uuid,uuid,text,text,text,text)': use,
+      'standing_goes(uuid,uuid,uuid,uuid,text,timestamp with time zone,timestamp with time zone)': goes, 'sweep_standing_approvals()': sweeps, ...at62 } = at74;
     const rights60 = await rights(db);
-    assert.ok(shape && always && use);
+    assert.ok(shape && always && use && goes && sweeps);
     assert.deepEqual([await routines(db), rights60], [at62, rights74.filter((r) => !r.name.startsWith('standing_approvals'))], 'undoing 0074 takes only what it gave');
     assert.ok(rights74.length > rights60.length);
     await migrateDown(db, { steps: 1 }); // 0063 is two columns of usage_events: no routine and no right of its own
@@ -472,6 +473,14 @@ test('only its owner, on the card that waits, says not to ask again; the rule co
     // It ends by itself.
     await db.query("UPDATE standing_approvals SET expires_at = now() - interval '1 second'");
     assert.equal(await use(at, args), null, 'its days are over');
+    // The worker clears those away as itself, and only those; it is what the tool cards step runs.
+    const kept = await rules();
+    await db.query("INSERT INTO standing_approvals (user_id, bot_id, connection_id, access_gen, conn_gen, url, tool, covers, args, expires_at) SELECT user_id, bot_id, connection_id, access_gen, conn_gen, url, 'other', 'same', '{}', now() + interval '1 day' FROM standing_approvals");
+    for (const service of ['web', 'gateway']) await denied(asService(db, service).query('SELECT sweep_standing_approvals()'));
+    await createApprovals({ db: asService(db, 'worker') }).sweep();
+    assert.deepEqual((await rules()).map((r) => r.tool), ['other']);
+    await db.query('DELETE FROM standing_approvals');
+    await db.query('INSERT INTO standing_approvals SELECT * FROM jsonb_populate_record(NULL::standing_approvals, $1)', [JSON.stringify(kept[0])]);
     await db.query("UPDATE standing_approvals SET expires_at = now() + interval '1 day'");
     await db.exec('ALTER TABLE connections DISABLE TRIGGER connections_gen'); // each on its own
     for (const [what, set] of [['signed in to again', 'conn_gen = conn_gen + 1'], ['another address', "url = 'https://mcp.linear.app/other'"], ['taken off', 'taken_off_at = now()']]) {
