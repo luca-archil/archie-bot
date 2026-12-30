@@ -3245,7 +3245,7 @@ test('Settings has a switch for notifications in this browser, which says how it
   await refresh(page);
   page.$('phone').onclick(); await settle();
   assert.equal(did.length, 2, 'only the browser\'s own settings change that');
-  assert.match(textOf(page.$('notice')), /browser blocks them/);
+  assert.match(textOf(page.$('notice')), /blocks notifications from this page/);
   is = 'home_screen';
   await refresh(page);
   page.$('phone').onclick();

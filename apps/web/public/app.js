@@ -2734,7 +2734,7 @@ $('to-accounts').onclick = $('to-chats').onclick = () => {
 };
 $('phone').onclick = () => {
   if (phoneIs === 'home_screen') { location.assign('/how-to#phone'); return; }
-  if (!['on', 'off'].includes(phoneIs)) { notice(PHONE[phoneIs]); return; }
+  if (!['on', 'off'].includes(phoneIs)) { notice(phoneIs === 'blocked' ? 'Your browser blocks notifications from this page. Allow them in the browser’s settings, then come back here.' : PHONE[phoneIs]); return; }
   const on = phoneIs === 'off';
   act(async () => { await (on ? phone.on(state.phone) : phone.off()); notice(on ? 'Notifications are on for this device.' : 'Notifications are off for this device.', true); });
 };
