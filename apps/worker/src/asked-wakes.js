@@ -262,7 +262,7 @@ export function createAskedWakes({ rows, provisioner, log, events = null, clock 
       const says = [
         ...(moved ? [cardLine('Time zone', `${zone}, for all your bots`)] : []),
         ...news.map((w) => cardLine('Set', `${inWords(w, zone, Infinity)}${w.kind === 'schedule' ? ` (first on ${dayAndTime(w.next, zone)})` : ''}${!['watch', 'event'].includes(w.kind) && zone ? ` (${zone})` : ''}.${w.kind === 'event' ? ` ${eventAllows(w.spec)}.` : ''} It arrives ${arrives(w)}.`)),
-        ...(news.some((w) => w.kind === 'event') ? [cardLine('Note', `each time something new comes up, that is one of the ${RUNS_PER_DAY} times a day I start by myself. After that the rest waits for the next day, reminders too.`)] : []),
+        ...(news.some((w) => w.kind === 'event') ? [cardLine('Note', `each time something new comes up, that is one of the ${RUNS_PER_DAY} times a day I start by myself. After that nothing starts until the next day: reminders wait, and you can miss something new, such as a meeting.`)] : []),
         ...gone.map((w) => cardLine('Cancel', `${inWords(w, zone, Infinity)}${w.spec.to ? `, ${whereOf(w.spec)} (${idOf(w.spec.to)})` : ''}`)),
         ...settingLines(switched, settings, owner.bot),
       ].join('\n');

@@ -199,7 +199,7 @@ test('undone, 0077 cancels what waits and takes only these', async (t) => {
 
 test('the card shows a mail address as it is, and any other @ so that it calls nobody', () => {
   const shown = (words) => cardLine('Set', words).slice(5);
-  for (const plain of ['ana@example.com', 'from a.b+c1@mail.example.co.uk, daily', '“ana@example.com”.']) assert.equal(shown(plain), plain);
+  for (const plain of ['ana@example.com', 'from a.b+c1@mail.example.co.uk, daily', '“ana@example.com”.', 'a@hereford.gov.uk', 'a@channel4.com']) assert.equal(shown(plain), plain);
   for (const [words, says] of [['@here', '\\u{40}here'], ['<@U1>', '\\u{3c}\\u{40}U1\\u{3e}'], ['x@everyone.com', 'x\\u{40}everyone.com'], ['a@here.com', 'a\\u{40}here.com'], ['a @example.com', 'a \\u{40}example.com'],
     ['ana@example', 'ana\\u{40}example'], ['a@b.com@here', 'a\\u{40}b.com\\u{40}here'], ['а@example.com', 'а\\u{40}example.com'], ['a@example.com\u202e', 'a@example.com\\u{202e}']]) assert.equal(shown(words), says);
 });
