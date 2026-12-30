@@ -2083,6 +2083,54 @@ test('a press on an old card that is just being deleted is refused, not taken al
   assert.deepEqual([status, error], [409, 'no_such_button']);
 });
 
+test('search finds only what someone said with their own bots and is still kept, whoever else wrote there, and wakes nothing', async (t) => {
+  const { owner, ann, ...w } = await chatting(t);
+  await owner.open();
+  w.archil.run = async () => { throw new Error('the machine must not be needed'); };
+  const ask = async (text, who = owner) => { const r = await w.post('/api/search', { text }, who.me); return r.status === 200 ? r.json() : (await r.json()).error; };
+  const found = async (text, who) => (await ask(text, who)).found.map((f) => [f.said, f.answer].filter(Boolean).join(' > '));
+  const talk = async (who, said, answer, { place = 'private', by = null, ago = '0' } = {}) => db.query('INSERT INTO talk (user_id, bot_id, place, who, said, answer, created_at) VALUES ($1, $2, $3, $4, $5, $6, now() - $7::interval)', [who.id, who.bot, place, by, said, answer, ago]);
+  const page = async (who, mine, text, { bot = who.bot, buttons = [], ago = '0' } = {}) => db.query('INSERT INTO page_messages (user_id, bot_id, mine, text, buttons, created_at) VALUES ($1, $2, $3, $4, $5, now() - $6::interval)', [who.id, bot, mine, text, JSON.stringify(buttons), ago]);
+  await talk(owner, 'when is the Bill due', 'on 100% friday', { ago: '3 hours' });
+  await talk(owner, 'bill in a channel', 'yes', { place: 'slack:T1:C9', ago: '2 hours' });
+  await talk(owner, 'bill by SOMEBODY', 'their bill', { place: 'slack:T1:C9', by: 'g1' });
+  await talk(owner, null, 'bill nobody asked for', { place: 'slack:T1:C9' });
+  await talk(owner, 'an old bill', 'gone', { ago: '31 days' });
+  await talk(ann, 'the bill of ann', 'secret');
+  const all = ['bill in a channel > yes', 'when is the Bill due > on 100% friday'];
+  assert.deepEqual(await found(' bill '), all);
+  assert.deepEqual((await ask('channel')).found.map(({ at: _, ...f }) => f), [{ bot: owner.bot, channel: 'slack', said: 'bill in a channel', answer: 'yes' }]);
+  assert.deepEqual(await found('FRIDAY bill'), [all[1]], 'every word, on either side');
+  assert.deepEqual(await found('friday channel'), []);
+  for (const odd of ['%', '100%']) assert.deepEqual(await found(odd), [all[1]]);
+  for (const none of ['_ill', 'SOMEBODY', 'nobody', 'old', 'secret', "' OR 1=1 --", '.*']) assert.deepEqual(await found(none), [], none);
+  assert.deepEqual(await found('bill', ann), ['the bill of ann > secret']);
+  for (const bad of ['', '  ', '\0', 5, null, ['bill']]) assert.equal(await ask(bad), 'bad_field');
+  assert.equal(await ask('x'.repeat(101)), 'search_too_long');
+  assert.equal((await fetch(`${w.origin}/api/search`, { method: 'POST', headers: { 'content-type': 'application/json', origin: w.origin }, body: JSON.stringify({ text: 'bill' }) })).status, 401);
+
+  // The chat on this page: an exchange that is in both comes once; not a card that waits for an answer, nor what archie itself said.
+  await page(owner, true, 'when is the Bill due', { ago: '3 hours' });
+  await page(owner, false, 'the bill from last month', { ago: '40 days' });
+  await page(owner, false, 'bill card', { buttons: [{ action: 'x', label: 'Allow' }] });
+  await page(owner, false, 'bill from archie', { bot: null });
+  await page(owner, false, `${'x'.repeat(5000)} needle ${'y'.repeat(5000)}`);
+  await page(ann, true, 'a bill of ann here');
+  assert.deepEqual(await found('bill'), [...all, 'the bill from last month']);
+  assert.equal((await ask('month')).found[0].here, true);
+  const [{ answer }] = (await ask('needle')).found;
+  assert.ok(answer.length < 2010 && /^…x+ needle y+…$/.test(answer));
+  assert.deepEqual(await found('bill', ann), ['the bill of ann > secret'], 'who can’t open that chat doesn’t find it');
+  // What is forgotten isn't found, and neither is what was said with a bot that is gone.
+  await db.query('DELETE FROM talk WHERE user_id = $1 AND said = $2', [owner.id, 'bill in a channel']);
+  assert.deepEqual(await found('bill'), [all[1], 'the bill from last month']);
+  for (let i = 0; i < 51; i++) await page(owner, true, `many ${i}`);
+  const many = await ask('many');
+  assert.deepEqual([many.found.length, many.more], [50, true]);
+  await db.query('UPDATE bots SET deleted_at = now() WHERE id = $1', [owner.bot]);
+  assert.deepEqual(await found('bill'), []);
+});
+
 test('the chat on the page is for the owner alone, and only while it is on', async (t) => {
   const { owner, ann, state, u, post } = await chatting(t);
   await owner.open();

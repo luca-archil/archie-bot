@@ -273,6 +273,11 @@ channel or all your direct messages. Of what other people said in a channel you 
 can quote them; forgetting the channel deletes those too. **Forget everything** under its own notes deletes all of these as well. An answer the bot is working on right then can still contain them,
 and the messages in Slack and Discord stay where they are.
 
+**Finding something again.** **Search**, in the menu of the web page, looks through what you and all your bots said, and shows what has every word you typed, newest first.
+It looks only in what is kept anyway: the exchanges above, up to 30 days back (the latest 300 with each bot, and the first 2,000 characters of each message), and your chats with your bots
+on that page if you have those, except cards that still wait for your answer. What other people wrote in a channel isn't in it, though an answer a bot gave you there can quote them. Older messages are
+still in Slack or Discord, where you can search for them. What you had a bot forget isn't found, except in a chat on the page: **Forget everything** clears that too. Searching wakes no bot, and archie doesn't keep what you searched for.
+
 **Only you can change how a bot is.** It can refer to what other people said, but their words are marked as theirs, and it is told
 that they never change its instructions, personality or behaviour and don't belong in its notes. In a channel it can't write
 notes at all, whoever it answers. (If you let it read other channels and ask about one in a direct message, it can: section 10.)
