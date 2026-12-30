@@ -120,8 +120,8 @@ async function start(t, { gatePassed = true, withVault = true, configured = true
     server.closeAllConnections();
   }));
 
-  const post = (p, body, { cookie, from = origin, type = 'application/json' } = {}) => fetch(origin + p, {
-    method: 'POST', body: JSON.stringify(body), headers: { 'content-type': type, ...(from ? { origin: from } : {}), ...(cookie ? { cookie } : {}) } });
+  const post = (p, body, { cookie, from = origin, type = 'application/json', raw = false } = {}) => fetch(origin + p, {
+    method: 'POST', body: raw ? body : JSON.stringify(body), headers: { 'content-type': type, ...(from ? { origin: from } : {}), ...(cookie ? { cookie } : {}) } });
   const link = (who) => createConnectLink(db, { origin, ...who });
   const begin = async (url) => {
     const res = await post('/api/connect', { token: url.split('#connect=')[1] });
@@ -2066,6 +2066,64 @@ test('the owner chats with a bot on the page; what they write waits for the gate
   await db.query("INSERT INTO page_messages (user_id, bot_id, text) SELECT $1, $2, 'n' || n FROM generate_series(1, 100) n", [owner.id, owner.bot]);
   const fifth = await owner.open(fourth.since);
   assert.deepEqual([fifth.whole, fifth.messages.length, fifth.messages.at(-1).text], [true, 100, 'n100']);
+});
+
+/** A message with files, as the page sends it. */
+const packed = (about, ...parts) => Buffer.concat([Buffer.from(`${JSON.stringify(about)}\n`), ...parts.map((p) => Buffer.from(p))]);
+
+test('the owner sends files with a message: the bot\'s run can read them, the page only shows their names', async (t) => {
+  const { owner, ann, post } = await chatting(t);
+  await owner.open();
+  const send = async (body, me = owner.me, type = 'application/octet-stream') => { const res = await post('/api/chat/send', body, { ...me, type, raw: true }); return { status: res.status, ...await res.json() }; };
+  const about = (files, more) => ({ bot: owner.bot, text: '', files, ...more });
+  const sent = await send(packed(about([{ name: 'my\ncat.png', type: 'image/png', size: 3 }, { name: 'list.csv', type: 'odd', size: 4 }]), 'CAT', 'a,b\n'));
+  assert.equal(sent.status, 200, JSON.stringify(sent));
+  const [m] = (await owner.open()).messages;
+  assert.deepEqual([m.text, m.files.map(({ id: _, ...f }) => f)], ['', [{ name: 'my cat.png', type: 'image/png', size: 3 }, { name: 'list.csv', size: 4 }]]);
+
+  const page = createPageChat({ db: asService(db, 'gateway'), pollMs: 5 });
+  const heard = Promise.withResolvers();
+  const stop = page.listen(async (x) => { heard.resolve(x); return null; });
+  const got = await heard.promise;
+  await stop();
+  assert.deepEqual([got.kind, got.text, got.files], ['message', '', m.files]);
+  const reads = createPageChat({ db: asService(db, 'worker') });
+  assert.deepEqual((await reads.filesAt(got, sent.id)).map((f) => f.id), m.files.map((f) => f.id));
+  assert.deepEqual(await Promise.all(got.files.map(async (f) => (await reads.file(got, f)).toString())), ['CAT', 'a,b\n']);
+  for (const to of [{ ...got, channelId: ann.id }, { ...got, react: { messageId: '1' } }]) await assert.rejects(reads.file(to, got.files[0]), { refused: true }, 'only with its own message, and for whose it is');
+  assert.deepEqual(await reads.filesAt({ ...got, channelId: ann.id }, sent.id), []);
+  await assert.rejects(reads.file(got, got.files[0], { check: async () => { throw new Error('over'); } }), /over/);
+  await reads.file(got, got.files[0]);
+  await asService(db, 'worker').query('SELECT page_files_sweep()');
+  assert.deepEqual(await reads.filesAt(got, sent.id), []);
+  await assert.rejects(reads.file(got, got.files[0]), { refused: true });
+
+  const one = (size, name = 'a') => ({ name, type: 'text/plain', size });
+  const MB = 1024 * 1024;
+  for (const [what, body, error] of [
+    ['less than it says', packed(about([one(3)]), 'ab'), 'bad_request'], ['more than it says', packed(about([one(1)]), 'ab'), 'bad_request'], ['no line', Buffer.from('abc'), 'bad_request'],
+    ['a size that is none', packed(about([one(-1), one(3)]), 'ab'), 'bad_request'], ['no list', packed({ bot: owner.bot, text: 'x' }), 'bad_request'], ['nothing at all', packed(about([])), 'bad_field'],
+    ['nine', packed(about(Array.from({ length: 9 }, () => one(1))), 'abcdefghi'), 'too_many_files'], ['one too large', packed(about([one(10 * MB + 1)]), Buffer.alloc(10 * MB + 1)), 'files_too_big'],
+    ['too large together', packed(about([one(8 * MB), one(8 * MB)]), Buffer.alloc(16 * MB)), 'files_too_big'], ["somebody else's bot", packed(about([one(1)], { bot: ann.bot }), 'a'), 'no_such_bot'],
+  ]) {
+    // One that is refused before all of it arrived may only see the connection end.
+    const r = await send(body).catch(() => ({ error }));
+    assert.equal(r.error, error, what);
+  }
+  assert.equal((await send(packed(about([one(1)]), 'a'), ann.me)).error, 'owner_only');
+  assert.equal((await send(packed(about([one(1)]), 'a'), {})).status, 401);
+  assert.equal((await send(JSON.stringify(about([one(1)], { text: 'x' })), owner.me, 'application/json')).error, 'bad_field', 'not as JSON');
+  assert.equal((await db.query('SELECT count(*)::int AS n FROM page_files')).rows[0].n, 0, 'nothing of those is kept');
+
+  const big = () => send(packed(about([one(9 * MB), one(6 * MB)]), Buffer.alloc(15 * MB)));
+  for (let i = 0; i < 3; i++) assert.equal((await big()).status, 200);
+  assert.equal((await send(packed(about([one(1)]), 'a'))).error, 'files_waiting');
+  assert.equal((await owner.say('words still go')).status, 200);
+  await db.query('DELETE FROM page_messages');
+  const several = await Promise.all([1, 2, 3, 4].map(big));
+  assert.ok(several.every((r) => r.status === 200 || r.error === 'files_waiting'), JSON.stringify(several));
+  assert.ok(several.some((r) => r.status === 200));
+  await db.query('DELETE FROM page_messages');
 });
 
 test('a press on an old card that is just being deleted is refused, not taken along unseen', { skip: !process.env.TEST_DATABASE_URL && 'needs two connections (TEST_DATABASE_URL)' }, async (t) => {

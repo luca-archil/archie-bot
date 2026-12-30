@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
 import { SIGN_IN_SURFACES } from '@archie/core';
 import { createMemoryStore } from '@archie/memory';
+import { FILES_BODY_MAX, unpack } from './api/chat.js';
 import { API } from './api/index.js';
 import { accountPlace, addAccount, closeSession, closeSessions, disconnectAccount, dropOffer, findSession, isInvited, linkOf, moveAccount, nameAccount, offerAccount, offeredAccount, openSession, redeemLink, renewSession, startSignIn, takeState, SESSION_TTL_MS, STATE_TTL_MS } from './access.js';
 import { createAccounts } from './accounts.js';
@@ -27,6 +28,7 @@ const ADDING = '__Host-archie_adding'; // an account that waits for the person's
 const PEOPLE = '__Host-archie_people'; // the owner's sign-in for one change of who may use archie
 const BODY_MAX = 16 * 1024;
 const TEXTS_BODY_MAX = 32 * 1024; // a bot's texts, each as long as it may be, in a script whose letters take three bytes
+const UPLOADS_AT_ONCE = 2;
 const AVATAR_BODY_MAX = 1536 * 1024; // a 1 MB picture as base64, plus its envelope
 const FRAME_MAX = 16 * 1024;
 const TYPED_MAX = 256 * 1024; // far more than a sign-in needs
@@ -84,6 +86,7 @@ const RELAY_STREAM = { afterMs: 10_000, everyMs: 15_000 };
 
 export function createWeb({ db, origin, oauth, onboarding, connections = null, discordApps = null, slackApps = null, relay = null, people = null, owner = null, slackTeam = null, pageChat = false, allowed = () => false, api = API, log = () => {}, recheckMs = RECHECK_MS, relayStream = RELAY_STREAM }) {
   const accounts = createAccounts(db, { slackTeam, people: !!people });
+  let uploads = 0; // messages with files being read
   let relaying = 0; // relay requests being read or answered
   const terminals = new Set(); // every terminal connection, from its upgrade on: { session, end }
   const headers = {
@@ -118,8 +121,7 @@ export function createWeb({ db, origin, oauth, onboarding, connections = null, d
   const ownsArchie = async (user) => (await db.query("SELECT 1 FROM people_owner('') WHERE id = $1", [user])).rows.length > 0;
   const userOf = async (req) => (await sessionOf(req))?.user ?? null;
 
-  async function json(req, max = BODY_MAX, tooBig = 'bad_request') {
-    if (!/^application\/json\b/.test(req.headers['content-type'] ?? '')) throw new Refused('bad_request');
+  async function read(req, max, tooBig) {
     const chunks = [];
     let size = 0;
     for await (const c of req) {
@@ -127,10 +129,28 @@ export function createWeb({ db, origin, oauth, onboarding, connections = null, d
       if (size > max) throw new Refused(tooBig);
       chunks.push(c);
     }
+    return Buffer.concat(chunks);
+  }
+  async function json(req, max = BODY_MAX, tooBig = 'bad_request') {
+    if (!/^application\/json\b/.test(req.headers['content-type'] ?? '')) throw new Refused('bad_request');
+    const bytes = await read(req, max, tooBig);
     let body = null;
-    try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { /* refused below; the error would quote it */ }
+    try { body = JSON.parse(bytes.toString('utf8')); } catch { /* refused below; the error would quote it */ }
     if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Refused('bad_request');
     return body;
+  }
+
+  /** A chat message with files: read for nobody but the owner, and only a few at once, because it is held in memory. */
+  async function withFiles(req, user) {
+    if (!pageChat) throw new Refused('chat_off');
+    if (!await ownsArchie(user)) throw new Refused('owner_only');
+    if (uploads >= UPLOADS_AT_ONCE) throw new Refused('files_waiting');
+    uploads += 1;
+    try {
+      const body = unpack(await read(req, FILES_BODY_MAX, 'files_too_big'));
+      if (!body) throw new Refused('bad_request');
+      return body;
+    } finally { uploads -= 1; }
   }
 
   /** A visit makes the sign-in last another 30 days, in the browser too. */
@@ -435,7 +455,7 @@ export function createWeb({ db, origin, oauth, onboarding, connections = null, d
     }
     const run = Object.hasOwn(api, at) && api[at];
     if (!run) return send(res, 404, { error: 'not_found' });
-    const body = at === 'POST /api/bots/avatar' ? await json(req, AVATAR_BODY_MAX, 'image_too_big') : await json(req, ['POST /api/bots', 'POST /api/bots/persona'].includes(at) ? TEXTS_BODY_MAX : BODY_MAX);
+    const body = at === 'POST /api/chat/send' && req.headers['content-type'] === 'application/octet-stream' ? await withFiles(req, user) : at === 'POST /api/bots/avatar' ? await json(req, AVATAR_BODY_MAX, 'image_too_big') : await json(req, ['POST /api/bots', 'POST /api/bots/persona'].includes(at) ? TEXTS_BODY_MAX : BODY_MAX);
     const claim = (tx) => still(id, tx);
     await claim(); // the body can take its time
     return send(res, 200, await run({ id: user }, body, { db, onboarding, connections, discordApps, slackApps, origin, claim, pageChat, allowed }));

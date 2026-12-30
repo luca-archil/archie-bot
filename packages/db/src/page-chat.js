@@ -1,5 +1,6 @@
 // The owner's chat with their bots on archie's own page. The page writes what they say, the gateway takes it in like a message from Slack or Discord,
 // and the gateway and the worker write the answers. apps/web/src/page-chat.js is the surface.
+import { FILE_LIMITS } from '@archie/core';
 import { routineGrantsSql } from './runtime.js';
 
 /**
@@ -7,6 +8,14 @@ import { routineGrantsSql } from './runtime.js';
  * keep: how many messages with one bot are kept, the newest ones (page_messages_sweep).
  */
 export const PAGE_CHAT = Object.freeze({ said: 4000, part: 4000, text: 40_000, keep: 300 });
+
+/** files: also what came with the message (migration 0060). */
+const takeSql = (files = false) => `CREATE FUNCTION page_inbox_take() RETURNS TABLE (id text, action text, late boolean, message text, "user" uuid, bot uuid, text text${files ? ', files jsonb' : ''})
+LANGUAGE sql SECURITY DEFINER AS $f$
+  UPDATE page_inbox i SET taken_at = now() FROM page_messages m WHERE m.id = i.message_id AND i.id = (
+      SELECT n.id FROM page_inbox n WHERE n.taken_at IS NULL OR n.taken_at < now() - interval '1 minute' ORDER BY n.id LIMIT 1 FOR UPDATE SKIP LOCKED)
+    RETURNING i.id::text, CASE WHEN m.buttons <> '[]' THEN i.action END, i.created_at < now() - interval '10 minutes', m.id::text, m.user_id, m.bot_id, CASE WHEN m.mine AND i.action IS NULL THEN m.text END${files ? ",\n      CASE WHEN m.mine AND i.action IS NULL THEN m.files ELSE '[]' END" : ''};
+$f$;`;
 
 /** Migration 0055. */
 export function pageChatSql() {
@@ -53,12 +62,7 @@ $rights$;
 -- What the gateway takes in next: the oldest that nobody has begun, or whose gateway was gone before it was done. This is all it can read of what was
 -- said: the text only of the owner's own message while it is being taken in, never an answer or a card, also not when a button on it was pressed.
 -- A press has no action any more once its card has ended, which is when it lost its buttons: it counts for nothing.
-CREATE FUNCTION page_inbox_take() RETURNS TABLE (id text, action text, late boolean, message text, "user" uuid, bot uuid, text text)
-LANGUAGE sql SECURITY DEFINER AS $f$
-  UPDATE page_inbox i SET taken_at = now() FROM page_messages m WHERE m.id = i.message_id AND i.id = (
-      SELECT n.id FROM page_inbox n WHERE n.taken_at IS NULL OR n.taken_at < now() - interval '1 minute' ORDER BY n.id LIMIT 1 FOR UPDATE SKIP LOCKED)
-    RETURNING i.id::text, CASE WHEN m.buttons <> '[]' THEN i.action END, i.created_at < now() - interval '10 minutes', m.id::text, m.user_id, m.bot_id, CASE WHEN m.mine AND i.action IS NULL THEN m.text END;
-$f$;
+${takeSql()}
 
 -- For the worker, now and then: only the newest messages with each bot are kept, and of what archie itself said. What the gateway has yet to take in
 -- stays, and so does a card that can still be pressed (for 30 days: none is good for longer). They are locked first, and what waits is looked at after
@@ -74,6 +78,50 @@ $f$;
 
 ${routineGrantsSql(['page_inbox_take()', 'page_messages_sweep()'])}`;
 }
+
+/** Migration 0060. */
+export function pageFilesSql() {
+  return `-- Files the owner sends with a message on the page. files: what they are, [{ id, name, type, size }], which stays with the message.
+ALTER TABLE page_messages ADD COLUMN files jsonb NOT NULL DEFAULT '[]' CHECK (jsonb_typeof(files) = 'array');
+-- What is in them. No other service has it, so it is kept here until the message is answered (page_files_sweep).
+CREATE TABLE page_files (
+  id         uuid PRIMARY KEY,
+  message_id bigint NOT NULL REFERENCES page_messages (id) ON DELETE CASCADE,
+  bytes      bytea NOT NULL CHECK (octet_length(bytes) <= ${FILE_LIMITS.bytes})
+);
+CREATE INDEX page_files_message_idx ON page_files (message_id);
+
+-- The rights runtime.js gives: the page puts them there and can't read them back, the worker reads them, the gateway neither.
+DO $rights$
+DECLARE s text := current_schema();
+BEGIN
+  EXECUTE format('GRANT INSERT ON %I.page_files TO archie_web', s);
+  EXECUTE format('GRANT SELECT ON %I.page_files TO archie_worker', s);
+END
+$rights$;
+
+-- As in 0055, and what the owner's own message came with.
+DROP FUNCTION page_inbox_take();
+${takeSql(true)}
+
+-- For the worker, every few seconds: what is in a file goes once nothing is to be done with its message any more. The gateway writes the run before it takes
+-- the message out of the inbox, so there is no moment without either. After ten minutes in the inbox a message is not acted on (listen in apps/web/src/page-chat.js).
+CREATE FUNCTION page_files_sweep() RETURNS void LANGUAGE sql SECURITY DEFINER AS $f$
+  DELETE FROM page_files f USING page_messages m WHERE m.id = f.message_id
+    AND NOT EXISTS (SELECT 1 FROM page_inbox i WHERE i.message_id = m.id AND i.created_at > now() - interval '15 minutes')
+    AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.user_id = m.user_id AND r.status IN ('queued', 'running') AND r.reply_to->>'surface' = 'web' AND r.reply_to->'react'->>'messageId' = m.id::text);
+$f$;
+
+${routineGrantsSql(['page_inbox_take()', 'page_files_sweep()'])}`;
+}
+/** And back: what is in them goes, and that they were sent. */
+export const pageFilesUndoSql = () => `DROP FUNCTION page_files_sweep();
+DROP TABLE page_files;
+DROP FUNCTION page_inbox_take();
+ALTER TABLE page_messages DROP COLUMN files;
+${takeSql()}
+
+${routineGrantsSql(['page_inbox_take()'])}`;
 
 /**
  * Where a card for the owner may go, for a WHERE over owner_dms d: what a bot asks about something said on the page is asked there and nowhere else, also when
