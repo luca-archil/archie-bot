@@ -37,7 +37,7 @@ const GRANTS = {
 // on a database set up elsewhere, look first for defaults without a schema or of another creator (pg_default_acl).
 const READS = {
   gateway: {
-    users: ['id', 'claude_signed_in', 'login_expired_at', 'sandbox_id', 'deleting_at', 'time_zone'],
+    users: ['id', 'claude_signed_in', 'login_expired_at', 'sandbox_id', 'deleting_at', 'time_zone', 'paused_at'],
     identities: ['user_id', 'surface', 'workspace_id', 'external_user_id', 'created_at'],
     bots: ['id', 'user_id', 'name', 'job', 'display_name', 'personality', 'greeting', 'avatar_id', 'avatar_png', 'ready_at', 'created_at', 'deleted_at'],
     bot_discord_apps: ['bot_id', 'user_id', 'app_id', 'bot_user_id', 'version', 'status', 'sync_profile', 'synced_name', 'synced_avatar', 'guests', 'guests_rev', 'joins', 'joins_rev'],

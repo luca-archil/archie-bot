@@ -6,6 +6,7 @@ import { dbError, PAGE_CHAT } from '@archie/db';
 const refused = (message) => Object.assign(new Error(message), { refused: true });
 /** A command, as in Slack: "/archie list". Everything else is a message, also "/list" (the router knows its own words in a private message). */
 const COMMAND = /^\s*\/archie(?:\s+([\s\S]*))?$/i;
+export const isCommand = (text) => COMMAND.test(text);
 /** How much of a page sent along a bot is given, in bytes of the command that starts it: Linux takes 128 KB in one piece, and what was said lately is in there too. */
 const PAGE_BYTES = 36_000;
 /** On one line, as JSON, so that nothing in the page can pass for the end of it. Without a single @: Claude Code puts a file named as @path into the request. */

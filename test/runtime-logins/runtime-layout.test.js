@@ -78,22 +78,26 @@ test('the migrations leave exactly the routines and the layout that runtime.js b
     assert.deepEqual([await routines(db), await rights(db)], [at67, rights60], 'the rights the migrations give are those of the whole layout');
     assert.equal(Object.keys(at67).length, Object.keys(RUNTIME_ROUTINES).filter((name) => name !== 'users_deletion_names()').length, 'the trigger routine is with the guards');
     const MAY = 'people_may(text,boolean)';
+    await migrateDown(db, { steps: 1 }); // 0071 is a column of users, which the gateway may read
+    const rights63 = rights60.filter((r) => r.name !== 'users.paused_at');
+    assert.equal(rights63.length, rights60.length - 1);
+    assert.deepEqual([await routines(db), await rights(db)], [at67, rights63], 'undoing 0071 takes only that');
     await migrateDown(db, { steps: 1 }); // 0067 is a column of page_messages, and the routine that takes its text away
     const { 'page_texts_sweep()': texts, ...at62 } = at67;
     assert.ok(texts);
-    assert.deepEqual([await routines(db), await rights(db)], [at62, rights60], 'undoing 0067 takes only that');
+    assert.deepEqual([await routines(db), await rights(db)], [at62, rights63], 'undoing 0067 takes only that');
     await migrateDown(db, { steps: 1 }); // 0063 is two columns of usage_events: no routine and no right of its own
-    assert.deepEqual([await routines(db), await rights(db)], [at62, rights60], 'undoing 0063 leaves both');
+    assert.deepEqual([await routines(db), await rights(db)], [at62, rights63], 'undoing 0063 leaves both');
     await migrateDown(db, { steps: 1 });
     const { 'tool_approval_open(uuid,uuid,text,text,text,text,text)': editing, 'tool_approval_change(uuid,uuid,text,text,text,text,jsonb)': edited, ...newest } = at62;
     assert.ok(editing && edited);
-    assert.deepEqual([await routines(db), await rights(db)], [newest, rights60], 'undoing 0062 takes only its two routines');
+    assert.deepEqual([await routines(db), await rights(db)], [newest, rights63], 'undoing 0062 takes only its two routines');
     await migrateDown(db, { steps: 1 }); // 0060: the phones, their two routines and rights
     const { 'push_targets(uuid)': targets, 'push_gone(uuid)': gone, ...at59 } = newest;
     const rights59 = await rights(db);
     assert.ok(targets && gone);
-    assert.deepEqual([await routines(db), rights59], [at59, rights60.filter((r) => !/^push_/.test(r.name))], 'undoing 0060 takes only what it gave');
-    assert.ok(rights60.length > rights59.length);
+    assert.deepEqual([await routines(db), rights59], [at59, rights63.filter((r) => !/^push_/.test(r.name))], 'undoing 0060 takes only what it gave');
+    assert.ok(rights63.length > rights59.length);
     await migrateDown(db, { steps: 1 }); // 0059 is a column of page_messages and its trigger: no routine a service calls and no right of its own
     assert.deepEqual([await routines(db), await rights(db)], [at59, rights59], 'undoing 0059 leaves both');
     await migrateDown(db, { steps: 1 }); // 0058 is a column of runs: no routine and no right of its own
@@ -124,7 +128,7 @@ test('the migrations leave exactly the routines and the layout that runtime.js b
     assert.ok(tools && toolsSet && shown && set && owner50);
     const rebuild = async (sql) => { await db.exec(`DROP FUNCTION ${Object.keys(await routines(db)).join(', ')}`); await db.exec(sql); return routines(db); };
     assert.deepEqual(await rebuild(`${runtimeRoutinesSql()}\n${toolApprovalPressSql()}\n${peopleSql().slice(peopleSql().indexOf('CREATE FUNCTION'))}\n${guestsSql().slice(guestsSql().indexOf('-- p_gen: the installation'))}\n${joinsSql().slice(joinsSql().indexOf('-- p_on: joining in'))}\n${slackAppRoutinesSql()}\n${slackChannelsSql().slice(slackChannelsSql().indexOf('-- p_on: answering'))}\n${slackGuestsSql().slice(slackGuestsSql().indexOf('-- p_gen: the installation'))}\n${slackJoinsSql().slice(slackJoinsSql().indexOf('-- p_on: joining in'))}\n${levelsSql().slice(levelsSql().indexOf('-- p_permission'))}\n${quietSql().slice(quietSql().indexOf('CREATE FUNCTION'))}\n${guestLinearSql().slice(guestLinearSql().indexOf('CREATE FUNCTION guest_grant_live'))}\n${talkSql().slice(talkSql().indexOf('CREATE FUNCTION'))}\n${talkPageSql()}\n${askedWakesSql().slice(askedWakesSql().indexOf('-- Put changes on record'))}\n${askedSettingsSql()}\n${askedPersonaSql()}\n${guestRemindersSql().slice(guestRemindersSql().indexOf('CREATE FUNCTION guest_reminder_set'), guestRemindersSql().indexOf('-- The rights'))}\n${peopleOwnerSql()}\n${botSwitchesSql()}\n${botToolsSql()}\n${placesSql().slice(placesSql().indexOf('-- May this person'))}\n${pageChatSql().slice(pageChatSql().indexOf('CREATE FUNCTION'), pageChatSql().indexOf('DO $grants$'))}\n${sentPagesSql().slice(sentPagesSql().indexOf('CREATE FUNCTION'), sentPagesSql().indexOf('DO $grants$'))}\n${accountsSql().slice(accountsSql().indexOf('-- Is this session'))}\n${editApprovalsSql().slice(editApprovalsSql().indexOf('-- What a request that still waits'))}\n${pushSql().slice(pushSql().indexOf('-- Where to send'), pushSql().indexOf('DO $grants$'))}\n${runtimeLayoutSql()}`), at67);
-    await migrateDown(db, { steps: 7 });
+    await migrateDown(db, { steps: 8 });
     assert.deepEqual(await routines(db), all);
     const latestRights = await rights(db);
     await migrateDown(db, { steps: 1 });
@@ -233,7 +237,7 @@ test('the migrations leave exactly the routines and the layout that runtime.js b
     assert.ok(!Object.keys(at29).some((name) => name.includes('guest')) && !rights29.some((r) => r.name.includes('guest')), 'nothing of 0030 is left');
     await db.exec(file29.slice(file29.indexOf('DO $layout$')));
     assert.deepEqual([await routines(db), await rights(db)], [at29, rights29], 'undoing 0030 leaves the rights of 0029');
-    await migrateDown(db, { steps: later - 35 });
+    await migrateDown(db, { steps: later - 36 });
     const [at27, rights27] = [await routines(db), await rights(db)];
     assert.ok(rights27.some((r) => r.rolname === RUNTIME_ROLES.gateway && r.name === 'relay_grants' && r.may === 'SELECT'), 'the image before gets back the reads it had');
     await db.exec(file27.slice(file27.indexOf('DO $layout$')));
