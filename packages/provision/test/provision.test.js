@@ -180,7 +180,7 @@ test('deleteUser removes the sandbox and every disk, clears the records, and is 
   assert.equal(out.home, 'deleted');
   assert.equal(api.disks.size, 0);
   assert.equal(api.sandboxes.size, 0);
-  assert.deepEqual(await store.getUser(userId), { id: userId, homeDiskId: null, profileDiskId: null, sandboxId: null, sandboxImageId: null });
+  assert.deepEqual(await store.getUser(userId), { id: userId, homeDiskId: null, profileDiskId: null, sharedDiskId: null, sandboxId: null, sandboxImageId: null });
   for (const b of botIds) assert.equal((await store.getBot(b)).diskId, null);
   assert.deepEqual(await prov.deleteUser(userId), { sandbox: 'none', bots: {}, profile: 'none', home: 'none' });
 });
@@ -218,6 +218,85 @@ test('removeBot unmounts the bot disk with a cold start and deletes it; other bo
   const s = api.sandboxes.get((await store.getUser(userId)).sandboxId);
   assert.deepEqual(s.mounts.map((m) => m.path), [GUEST.home, GUEST.user, `${GUEST.bots}/${botIds[1]}`]);
   assert.equal((await store.getBot(botIds[0])).diskId, null);
+});
+
+const FOLDER = { id: '00000000-0000-4000-8000-00000000000a', name: 'plans' };
+const isAttach = (argv) => argv[0] === 'node' && argv[2].includes('--bind');
+
+test('shared folders: one disk per person, mounted next to the bots\' disks; a bot with one gets it attached before its run and is told', async () => {
+  const seen = [];
+  let failed = [];
+  const { api, store, userId, botIds: [a, b], prov } = await setup({ onRun: async ({ argv }) => {
+    seen.push(argv);
+    return { stdout: isAttach(argv) ? JSON.stringify({ failed }) : lines({ type: 'result', status: 'succeeded' }) };
+  } });
+  await prov.provisionUser(userId);
+  for (const x of [a, b]) await prov.addBot(userId, x);
+  const run = async (bot, o) => {
+    seen.length = 0;
+    await prov.runBot(userId, bot, { event: { kind: 'message', text: 'hi' }, ...o });
+    const start = seen.find((x) => x[1] === 'start');
+    return { attached: seen.filter(isAttach).map((x) => [x[3], x[4], JSON.parse(x[5])]), text: JSON.parse(start[start.indexOf('--event') + 1]).text, first: isAttach(seen[0]) };
+  };
+  assert.deepEqual(await run(a), { attached: [], text: 'hi', first: false }, 'nothing of this for a person without any');
+
+  await prov.addShared(userId);
+  await prov.addShared(userId);
+  const user = await store.getUser(userId);
+  assert.equal(api.disks.get(user.sharedDiskId).name, `archie-f-${userId}`);
+  assert.equal(ops(api).filter((o) => o === 'createDisk').length, 5, 'made once');
+  assert.deepEqual(api.sandboxes.get(user.sandboxId).mounts.filter((m) => m.path === GUEST.shared), [{ diskId: user.sharedDiskId, path: GUEST.shared, readOnly: false }]);
+
+  store.folders.set(a, [FOLDER]);
+  const had = await run(a);
+  assert.deepEqual([had.attached, had.first], [[[`${GUEST.bots}/${a}`, GUEST.shared, [FOLDER]]], true]);
+  assert.match(had.text, /^hi\n\n\[.*shared\/plans\//);
+  assert.deepEqual(await run(b), { attached: [[`${GUEST.bots}/${b}`, GUEST.shared, []]], text: 'hi', first: true }, 'what it had before is taken away');
+  assert.equal((await run(a, { inChannel: true })).text, 'hi', 'where others read along it has no files, and isn\'t told of any');
+  failed = ['plans'];
+  assert.match((await run(a)).text, /can't be opened right now: plans/);
+});
+
+test('shared folders: what a bot may no longer use can\'t be taken away: it doesn\'t start', async () => {
+  const seen = [];
+  const { userId, botIds: [a], prov } = await setup({ onRun: async ({ argv }) => { seen.push(argv); return isAttach(argv) ? { exitCode: 1 } : {}; } });
+  await prov.provisionUser(userId);
+  await prov.addBot(userId, a);
+  await prov.addShared(userId);
+  await assert.rejects(prov.runBot(userId, a, { event: { kind: 'message', text: 'hi' } }), /attaching shared folders exited 1/);
+  assert.equal(seen.some((x) => x[1] === 'start'), false);
+});
+
+test('shared folders: making the disk is finished by the next try if it broke off before it was mounted', async () => {
+  const { api, store, userId, botIds: [a], prov } = await setup();
+  await prov.provisionUser(userId);
+  await prov.addBot(userId, a);
+  const { startSandbox } = api;
+  api.startSandbox = async () => { throw Object.assign(new Error('no'), { status: 400 }); };
+  await assert.rejects(prov.addShared(userId));
+  api.startSandbox = startSandbox;
+  await prov.addShared(userId);
+  const user = await store.getUser(userId);
+  assert.equal([...api.disks.values()].filter((d) => d.name.startsWith('archie-f-')).length, 1);
+  assert.ok(api.sandboxes.get(user.sandboxId).mounts.some((m) => m.diskId === user.sharedDiskId));
+});
+
+test('shared folders: deleting one erases that folder only, as the bots\' user; a failure is said; the account\'s deletion takes the disk', async () => {
+  const seen = [];
+  let gone = true;
+  const { api, userId, botIds: [a], prov } = await setup({ onRun: async ({ argv }) => { seen.push(argv); return { stdout: JSON.stringify({ gone }) }; } });
+  await prov.provisionUser(userId);
+  await prov.addBot(userId, a);
+  await prov.eraseShared(userId, FOLDER.id);
+  assert.equal(seen.length, 0, 'there is no disk yet');
+  await prov.addShared(userId);
+  await prov.eraseShared(userId, FOLDER.id);
+  assert.deepEqual([seen[0].slice(0, 3), seen[0].slice(-2)], [['setpriv', '--reuid', '1001'], [GUEST.shared, FOLDER.id]]);
+  gone = false;
+  await assert.rejects(prov.eraseShared(userId, FOLDER.id), /deleting a shared folder/);
+  await assert.rejects(prov.eraseShared(userId, '../x'), TypeError);
+  assert.equal((await prov.deleteUser(userId)).shared, 'deleted');
+  assert.equal(api.disks.size, 0);
 });
 
 test('runs of two bots share one wake-up; a mount change waits for running runs to finish', async () => {
