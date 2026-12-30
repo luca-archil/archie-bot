@@ -71,8 +71,7 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
     return was ? { name, url: t.url, key: t.auth === 'key', again: true } : { name, url: p.url, key: ['key', 'app'].includes(p.how) };
   }
 
-  /** Their own app at a service that takes no other: the one they give now, or the one they signed in with before. from: the vault entry that one is in,
-   * which is new with each sign-in and never used again: what comes of it can only take that entry's place. */
+  /** Their own app at a service that takes no other: the one they give now, or the one they signed in with before. */
   async function ownApp(userId, app, { name, url, clientId, clientSecret }) {
     if (clientId || clientSecret) {
       const id = appId(app, clientId);
@@ -83,13 +82,17 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
     const { rows: [had] } = await db.query("SELECT secret_ref FROM connections WHERE user_id = $1 AND provider = 'mcp:' || $2 AND url = $3 AND auth = 'sign_in' AND secret_ref IS NOT NULL AND status <> 'revoked'", [userId, name, url.href]);
     const kept = had && await vault.get(had.secret_ref).then(JSON.parse).catch(() => null); // one that can't be read is asked for again
     if (!kept?.clientId || !kept.clientSecret) throw new ToolError('needs_app', 'That tool needs a client ID and secret you make there first.');
-    return { id: kept.clientId, secret: kept.clientSecret, from: had.secret_ref };
+    return { id: kept.clientId, secret: kept.clientSecret };
   }
 
-  /** The connection whose app is used again is still there with that very entry. */
-  async function stillFrom(userId, ref) {
-    const { rows } = await db.query("SELECT 1 FROM connections WHERE user_id = $1 AND secret_ref = $2 AND status <> 'revoked'", [userId, ref]);
-    if (!rows.length) throw new ToolError('changed', 'Something changed in the meantime. Try again.');
+  /** Only the state is held on to: what it stands for has secrets, and may be dropped before. */
+  const forget = (state) => { setTimeout(() => pending.delete(state), PENDING_MS).unref(); };
+
+  /** What they have by that name when a sign-in starts: its id and vault entry, which is new with each sign-in and never used again. Nothing yet: no id.
+   * What comes of the sign-in can only take the place of that, so it never undoes a disconnect or a newer sign-in. */
+  async function placeOf(userId, name) {
+    const { rows: [r] } = await db.query("SELECT id, secret_ref AS ref FROM connections WHERE user_id = $1 AND provider = 'mcp:' || $2 AND status <> 'revoked'", [userId, name]);
+    return { id: r?.id ?? null, ref: r?.ref ?? null };
   }
 
   /** Room for it, and not clashing. The database has the last word; this is for a clear answer before any sign-in. */
@@ -107,7 +110,7 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
    * a list, or signed out, while the tool was waited for: asked in the transaction that puts it on record (which takes the place of
    * the tool they had), under the vault's lock, and in the transaction that switches it on.
    */
-  async function save(userId, { name, url, auth, secret = null, expiresAt = null, bot = null, was = null, from = null }, claim) {
+  async function save(userId, { name, url, auth, secret = null, expiresAt = null, bot = null, was = null, place = null }, claim) {
     let lost; // what may() said, as against a write whose answer never came: that one stays on record
     const may = async (tx) => { try { await claim?.(tx); await onlyIfOpen(userId, tx); } catch (err) { lost = err; throw err; } };
     const ref = secret ? `tools/${userId}/${randomUUID()}` : null;
@@ -119,21 +122,21 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
       ({ rows: [row] } = await db.transaction(async (tx) => {
         await may(tx);
         const fits = 'connections.url = $3 AND ($3 <> ALL($8::text[]) OR connections.auth = $5)';
-        // One picked in the chat to connect again (was), or signed in to again with the app kept in it (from), is only ever updated: if it is removed at this very moment, it doesn't come back.
-        const only = was || from;
+        // One picked in the chat to connect again (was), or signed in to again (place), is only ever updated: if it is removed at this very moment, it doesn't come back.
+        const only = was || place?.id;
         return tx.query(`WITH c AS (${only ? `UPDATE connections SET auth = $5, secret_ref = $6, status = 'error', expires_at = $7
           FROM (SELECT id AS owner FROM users WHERE id = $1 AND deleting_at IS NULL FOR SHARE) u
           WHERE connections.user_id = u.owner AND connections.provider = 'mcp:' || $2 AND connections.host = $4 AND connections.status <> 'revoked' AND ${fits}
-            AND ($9::text IS NULL OR (connections.status = 'error' AND ${MARK('connections')} = $9)) AND ($10::text IS NULL OR connections.secret_ref = $10)
+            AND ($9::text IS NULL OR (connections.status = 'error' AND ${MARK('connections')} = $9)) AND ($10::text IS NULL OR (connections.id::text = $10 AND connections.secret_ref IS NOT DISTINCT FROM $11))
           RETURNING connections.id, connections.user_id, connections.secret_ref`
     : `INSERT INTO connections (user_id, provider, name, url, host, auth, secret_ref, status, expires_at)
         SELECT id, 'mcp:' || $2, $2, $3, $4, $5, $6, 'error', $7 FROM users WHERE id = $1 AND deleting_at IS NULL
           AND ($3 = ANY($8::text[]) OR (SELECT count(*) FROM connections WHERE user_id = $1 AND provider LIKE 'mcp:%' AND provider <> 'mcp:' || $2 AND url <> ALL($8::text[])) < ${MAX_TOOLS})
         FOR SHARE OF users
         ON CONFLICT (user_id, provider) DO UPDATE SET auth = EXCLUDED.auth, secret_ref = EXCLUDED.secret_ref, status = 'error', expires_at = EXCLUDED.expires_at
-          WHERE $9::text IS NULL AND ${fits} AND connections.status <> 'revoked' RETURNING id, user_id, secret_ref`}),
+          WHERE $9::text IS NULL AND ${!place} AND ${fits} AND connections.status <> 'revoked' RETURNING id, user_id, secret_ref`}),
         s AS (INSERT INTO connection_secrets (ref, user_id) SELECT secret_ref, user_id FROM c WHERE secret_ref IS NOT NULL)
-        SELECT id FROM c`, [userId, name, url.href, url.hostname, auth, ref, expiresAt, lookUpUrls, was, ...(only ? [from] : [])]);
+        SELECT id FROM c`, [userId, name, url.href, url.hostname, auth, ref, expiresAt, lookUpUrls, was, ...(only ? [place?.id ?? null, place?.ref ?? null] : [])]);
       }));
     } catch (err) {
       if (err.code === '23505') throw new ToolError('address_taken', 'You already have a tool at that address.');
@@ -258,6 +261,7 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
         notInAddress(access, { name, url });
         return save(userId, { name, url, auth: 'key', secret: { access }, bot, was }, claim);
       }
+      const place = await placeOf(userId, name); // before the app in it is read
       const theirs = app && await ownApp(userId, app, { name, url, clientId, clientSecret });
       const seen = app ? { signIn: app } : await signIn.look(url.href);
       await claim?.();
@@ -266,8 +270,8 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
       const s = await signIn.start(seen.signIn, { redirectUri, app: theirs });
       await claim?.();
       for (const [k, p] of pending) if (p.until < now() || p.userId === userId) pending.delete(k);
-      pending.set(s.state, { userId, name, url, bot, was, own: !!app, from: theirs?.from ?? null, until: now() + PENDING_MS, ...s.pending });
-      setTimeout(() => pending.delete(s.state), PENDING_MS).unref(); // it has secrets
+      pending.set(s.state, { userId, name, url, bot, was, own: !!app, place, until: now() + PENDING_MS, ...s.pending });
+      forget(s.state);
       return { signIn: s.url, state: s.state };
     },
 
@@ -278,12 +282,13 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
       if (!p || p.userId !== userId || p.until < now() || !code) throw new ToolError('sign_in_expired', 'That sign-in has expired. Start it again.');
       pending.delete(state);
       if (!signIn.from(p, { redirectUri, iss })) throw new ToolError('sign_in_expired', 'That sign-in came back from somewhere else. Start it again.');
-      if (p.from) await stillFrom(userId, p.from);
+      const there = await placeOf(userId, p.name);
+      if (there.id !== p.place.id || there.ref !== p.place.ref) throw new ToolError('changed', 'Something changed in the meantime. Try again.');
       const { secret, expiresAt } = await signIn.finish(p, code).catch((err) => {
         throw p.own && err.app ? new ToolError('app_refused', "That client ID and secret weren't accepted.") : err;
       });
       await claim?.();
-      return save(userId, { name: p.name, url: p.url, auth: 'sign_in', secret, expiresAt, bot: p.bot, was: p.was, from: p.from }, claim);
+      return save(userId, { name: p.name, url: p.url, auth: 'sign_in', secret, expiresAt, bot: p.bot, was: p.was, place: p.place }, claim);
     },
 
     /** The tool's key, for the relay to add to its own requests. A row as the relay checked it. */

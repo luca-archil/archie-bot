@@ -879,7 +879,7 @@ test('Google Calendar works only at the relay: without it, it can\'t be connecte
   }
 });
 
-test('Google Calendar: a sign-in begun with the kept app brings nothing back once it was disconnected, and never replaces a newer one', async (t) => {
+test('Google Calendar: a sign-in brings nothing back once it was disconnected, and never replaces a newer one', async (t) => {
   const w = await withCalendar(t);
   const rows = async () => (await w.db.query("SELECT secret_ref FROM connections WHERE status <> 'revoked'")).rows.map((r) => r.secret_ref);
   await w.come(await w.start());
@@ -904,19 +904,35 @@ test('Google Calendar: a sign-in begun with the kept app brings nothing back onc
   await assert.rejects(w.come(again), { code: 'changed' });
   assert.deepEqual([w.google.sent.length, w.sealed.get('newer'), await rows()], [sent, '{"access":"newer"}', ['newer']]);
 
-  // And in the moment Google is answering, removed or replaced.
-  for (const change of [replace, () => w.db.query('DELETE FROM connections WHERE user_id = $1', [w.sam.id])]) {
-    await w.db.query('DELETE FROM connections WHERE user_id = $1', [w.sam.id]);
-    await w.db.query("DELETE FROM connection_secrets WHERE ref = 'newer'");
-    await w.come(await w.start());
-    again = await w.start(w.tool);
-    w.google.during = change;
-    await assert.rejects(w.come(again), { code: 'changed' });
-    w.google.during = null;
-    const left = await rows();
-    assert.deepEqual(left, change === replace ? ['newer'] : []);
-    if (left.length) assert.equal(w.sealed.get('newer'), '{"access":"newer"}');
+  // And in the moment Google is answering, removed or replaced: with the kept app, or one typed again.
+  for (const how of [w.tool, w.app]) {
+    for (const change of [replace, () => w.db.query('DELETE FROM connections WHERE user_id = $1', [w.sam.id])]) {
+      await w.db.query('DELETE FROM connections WHERE user_id = $1', [w.sam.id]);
+      await w.db.query("DELETE FROM connection_secrets WHERE ref = 'newer'");
+      await w.come(await w.start());
+      again = await w.start(how);
+      w.google.during = change;
+      await assert.rejects(w.come(again), { code: 'changed' });
+      w.google.during = null;
+      const left = await rows();
+      assert.deepEqual(left, change === replace ? ['newer'] : []);
+      if (left.length) assert.equal(w.sealed.get('newer'), '{"access":"newer"}');
+    }
   }
+
+  // The first sign-in, while another one connects it.
+  await w.db.query('DELETE FROM connections WHERE user_id = $1', [w.sam.id]);
+  await w.db.query("DELETE FROM connection_secrets WHERE ref = 'newer'");
+  again = await w.start();
+  w.google.during = replace;
+  await assert.rejects(w.come(again), { code: 'changed' });
+  w.google.during = null;
+  assert.deepEqual([await rows(), w.sealed.get('newer')], [['newer'], '{"access":"newer"}']);
+
+  // A new app for the one that is there takes its place.
+  await w.come(await w.start());
+  assert.equal((await rows()).length, 1);
+  assert.notDeepEqual(await rows(), ['newer']);
 });
 
 test('a client secret is only taken at Google Calendar\'s own address, and a key never there', async (t) => {
