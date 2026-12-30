@@ -2880,6 +2880,12 @@ test('the page is told whether the next message goes on with the conversation: o
   assert.equal(await goesOn(), false, 'as after an answer from channels');
   await db.query("UPDATE threads SET session_id = $1 WHERE surface = 'web'", [randomUUID()]);
   assert.equal(await goesOn(), true);
+  const run = (surface, kind) => db.query("INSERT INTO runs (user_id, bot_id, trigger_kind, event, reply_to, status, created_at) VALUES ($1, $2, 'schedule', $3, $4, 'succeeded', clock_timestamp())", [owner.id, owner.bot, { kind }, { surface }]);
+  await run('web', 'practice');
+  await run('slack', 'message');
+  assert.equal(await goesOn(), false, 'the result of a practice run is not in the conversation');
+  await run('web', 'message');
+  assert.equal(await goesOn(), true);
 });
 
 test('the page is told what a bot is doing: of a run of this chat that is running, and that a question waits', async (t) => {
