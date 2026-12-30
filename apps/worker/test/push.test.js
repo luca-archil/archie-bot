@@ -148,6 +148,16 @@ test('a sign-in with a chat account that may not use archie any more gets none, 
   assert.deepEqual((await look({ allowed: ({ surface }) => surface === 'slack' })).sent.map((s) => s.to), [p.at[1]]);
 });
 
+test('signed out while the list is asked about them: nothing is sent', async () => {
+  const p = await person();
+  await p.change();
+  const [{ external_user_id: mine }] = (await db.query('SELECT external_user_id FROM identities WHERE user_id = $1', [p.user])).rows;
+  await db.query('UPDATE web_sessions SET opened_by = $2 WHERE user_id = $1', [p.user, `slack:${mine}`]);
+  let asked = 0;
+  const { sent } = await look({ allowed: async () => { asked += 1; if (asked === 3) await db.query('DELETE FROM web_sessions WHERE user_id = $1', [p.user]); return true; } });
+  assert.deepEqual([asked, sent], [3, []], 'once to choose, then for the account they signed in with and for them');
+});
+
 test('no answer in time may mean that it was taken: it is not sent again', async () => {
   const p = await person();
   await p.change();

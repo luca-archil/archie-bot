@@ -34,9 +34,11 @@ export default function createPushStep({ db, surfaceOf, origin, log, allowed, pu
   async function send(user, id, notice, o) {
     for (const last of [false, true]) {
       try {
-        const [device] = await isInvited(db, user, allowed) ? await rows('SELECT * FROM push_targets($1) WHERE id = $2', [user, id]) : [];
-        const [surface, externalUserId] = device?.opened_by?.split(':') ?? [];
-        if (!device || (surface && !await allowed({ surface, externalUserId }, db))) return;
+        const there = async () => (await rows('SELECT * FROM push_targets($1) WHERE id = $2', [user, id]))[0];
+        const [surface, externalUserId] = (await there())?.opened_by?.split(':') ?? [];
+        if ((surface && !await allowed({ surface, externalUserId }, db)) || !await isInvited(db, user, allowed)) return;
+        const device = await there(); // last, with nothing to wait for after it: the list may have taken its time
+        if (!device) return;
         const how = await push(device, { ...notice, to: id }, o);
         if (how === 'gone') await rows('SELECT push_gone($1)', [id]);
         if (how === 'refused') log('notification refused', { service: new URL(device.endpoint).hostname });
