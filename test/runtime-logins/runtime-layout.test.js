@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { REMINDER_PRESS_ROUTINES, reminderPressSql, EDIT_APPROVALS_ROUTINES, editApprovalsSql, ACCOUNTS_ROUTINES, accountsSql, accountsUndoSql, pageChatSql, pageFilesSql, pageFilesUndoSql, pushSql, placesSql, placesUndoSql, BOT_TOOLS_ROUTINES, botToolsSql, checkInsSql, peopleOwnerSql, BOT_SWITCHES_ROUTINES, botSwitchesSql, askedPersonaSql, askedPersonaUndoSql, askedSettingsSql, RUNTIME_ROLES, RUNTIME_WRITES, RUNTIME_ROUTINES, GATEWAY_READS, runtimeLayoutSql, runtimeRoutinesSql, accountDeletionGuardSql, toolApprovalPressSql, peopleSql, guestsSql, joinsSql, slackJoinsSql, slackAppTablesSql, slackAppRoutinesSql, slackChannelsSql, slackGuestsSql, guestRemindersSql, levelsSql, quietSql, guestLinearSql, talkSql, askedWakesSql, talkPageSql, routineGrantsSql, TALK_PAGE_ROUTINES, listMigrations, migrateUp, migrateDown, applyRuntimeLayout, connectRuntime, requireRuntimeLogin } from '@archie/db';
+import { REMINDER_PRESS_ROUTINES, reminderPressSql, EDIT_APPROVALS_ROUTINES, editApprovalsSql, ACCOUNTS_ROUTINES, accountsSql, accountsUndoSql, pageChatSql, pageFilesSql, pageFilesUndoSql, sharedDeletionSql, pushSql, placesSql, placesUndoSql, BOT_TOOLS_ROUTINES, botToolsSql, checkInsSql, peopleOwnerSql, BOT_SWITCHES_ROUTINES, botSwitchesSql, askedPersonaSql, askedPersonaUndoSql, askedSettingsSql, RUNTIME_ROLES, RUNTIME_WRITES, RUNTIME_ROUTINES, GATEWAY_READS, runtimeLayoutSql, runtimeRoutinesSql, accountDeletionGuardSql, toolApprovalPressSql, peopleSql, guestsSql, joinsSql, slackJoinsSql, slackAppTablesSql, slackAppRoutinesSql, slackChannelsSql, slackGuestsSql, guestRemindersSql, levelsSql, quietSql, guestLinearSql, talkSql, askedWakesSql, talkPageSql, routineGrantsSql, TALK_PAGE_ROUTINES, listMigrations, migrateUp, migrateDown, applyRuntimeLayout, connectRuntime, requireRuntimeLogin } from '@archie/db';
 import { tokenName } from '@archie/discord';
 import { createConnectLink } from '../../apps/web/src/access.js';
 import { changeCall, createApprovals, openCall } from '@archie/connectors';
@@ -63,6 +63,8 @@ test('the migrations leave exactly the routines and the layout that runtime.js b
   assert.ok(file30.includes(guestsSql()), 'and so are the routines of 0030');
   const file29 = readFileSync('packages/db/migrations/0029_people.up.sql', 'utf8');
   assert.ok(file29.includes(peopleSql()), 'and so are the routines of 0029');
+  const file65 = (way) => readFileSync(`packages/db/migrations/0065_shared_folders.${way}.sql`, 'utf8');
+  assert.ok(file65('up').endsWith(sharedDeletionSql()) && file65('down').endsWith(sharedDeletionSql({ before: true })), 'and so is the routine 0065 replaces');
   const file27 = readFileSync('packages/db/migrations/0027_account_deletion_authority.up.sql', 'utf8');
   assert.ok(file27.includes(accountDeletionGuardSql()), 'and so are the guards of 0027');
   const db = await openTestDb();
@@ -97,13 +99,21 @@ test('the migrations leave exactly the routines and the layout that runtime.js b
     await migrateDown(db, { steps: 1 }); // 0068: a table and a routine
     const { 'reminder_press(text,text,text,uuid,text)': reminded, ...newest } = at68;
     assert.ok(reminded);
-    const rights63 = rights68.filter((r) => !r.name.startsWith('reminder_cards'));
-    assert.deepEqual([await routines(db), await rights(db)], [newest, rights63], 'undoing 0068 takes only what it gave');
-    assert.ok(rights68.length > rights63.length);
+    const rights65 = rights68.filter((r) => !r.name.startsWith('reminder_cards'));
+    assert.deepEqual([await routines(db), await rights(db)], [newest, rights65], 'undoing 0068 takes only what it gave');
+    assert.ok(rights68.length > rights65.length);
+    await migrateDown(db, { steps: 1 }); // 0065: the shared folders: two tables, a column of users, and the end of a deletion looks at that too
+    const rights63 = await rights(db);
+    const at63 = await routines(db);
+    const FINISH = 'account_deletion_finish(uuid,uuid,uuid)';
+    assert.ok(newest[FINISH][0].includes('shared_disk_id') && !at63[FINISH][0].includes('shared_disk_id'));
+    assert.equal(at63[FINISH][1], newest[FINISH][1]);
+    assert.deepEqual([{ ...at63, [FINISH]: null }, rights63], [{ ...newest, [FINISH]: null }, rights65.filter((r) => !/^shared_folder|^users\.shared_disk_id/.test(r.name))], 'undoing 0065 takes only what it gave');
+    assert.ok(rights65.length > rights63.length);
     await migrateDown(db, { steps: 1 }); // 0063 is two columns of usage_events: no routine and no right of its own
-    assert.deepEqual([await routines(db), await rights(db)], [newest, rights63], 'undoing 0063 leaves both');
+    assert.deepEqual([await routines(db), await rights(db)], [at63, rights63], 'undoing 0063 leaves both');
     await migrateDown(db, { steps: 1 });
-    const { 'tool_approval_open(uuid,uuid,text,text,text,text,text)': editing, 'tool_approval_change(uuid,uuid,text,text,text,text,jsonb)': edited, ...at61 } = newest;
+    const { 'tool_approval_open(uuid,uuid,text,text,text,text,text)': editing, 'tool_approval_change(uuid,uuid,text,text,text,text,jsonb)': edited, ...at61 } = at63;
     assert.ok(editing && edited);
     assert.deepEqual([await routines(db), await rights(db)], [at61, rights63], 'undoing 0062 takes only its two routines');
     await migrateDown(db, { steps: 1 });
@@ -147,8 +157,8 @@ test('the migrations leave exactly the routines and the layout that runtime.js b
     const { 'people_owner(text)': owner50, ...latest } = latest50;
     assert.ok(tools && toolsSet && shown && set && owner50);
     const rebuild = async (sql) => { await db.exec(`DROP FUNCTION ${Object.keys(await routines(db)).join(', ')}`); await db.exec(sql); return routines(db); };
-    assert.deepEqual(await rebuild(`${runtimeRoutinesSql()}\n${toolApprovalPressSql()}\n${peopleSql().slice(peopleSql().indexOf('CREATE FUNCTION'))}\n${guestsSql().slice(guestsSql().indexOf('-- p_gen: the installation'))}\n${joinsSql().slice(joinsSql().indexOf('-- p_on: joining in'))}\n${slackAppRoutinesSql()}\n${slackChannelsSql().slice(slackChannelsSql().indexOf('-- p_on: answering'))}\n${slackGuestsSql().slice(slackGuestsSql().indexOf('-- p_gen: the installation'))}\n${slackJoinsSql().slice(slackJoinsSql().indexOf('-- p_on: joining in'))}\n${levelsSql().slice(levelsSql().indexOf('-- p_permission'))}\n${quietSql().slice(quietSql().indexOf('CREATE FUNCTION'))}\n${guestLinearSql().slice(guestLinearSql().indexOf('CREATE FUNCTION guest_grant_live'))}\n${talkSql().slice(talkSql().indexOf('CREATE FUNCTION'))}\n${talkPageSql()}\n${askedWakesSql().slice(askedWakesSql().indexOf('-- Put changes on record'))}\n${askedSettingsSql()}\n${askedPersonaSql()}\n${guestRemindersSql().slice(guestRemindersSql().indexOf('CREATE FUNCTION guest_reminder_set'), guestRemindersSql().indexOf('-- The rights'))}\n${peopleOwnerSql()}\n${botSwitchesSql()}\n${botToolsSql()}\n${placesSql().slice(placesSql().indexOf('-- May this person'))}\n${pageChatSql().slice(pageChatSql().indexOf('CREATE FUNCTION'), pageChatSql().indexOf('DO $grants$'))}\n${pageFilesSql().slice(pageFilesSql().indexOf('DROP FUNCTION'), pageFilesSql().indexOf('DO $grants$'))}\n${accountsSql().slice(accountsSql().indexOf('-- Is this session'))}\n${editApprovalsSql().slice(editApprovalsSql().indexOf('-- What a request that still waits'))}\n${pushSql().slice(pushSql().indexOf('-- Where to send'), pushSql().indexOf('DO $grants$'))}\n${reminderPressSql().slice(reminderPressSql().indexOf('-- A press'))}\n${runtimeLayoutSql()}`), at68);
-    await migrateDown(db, { steps: 12 });
+    assert.deepEqual(await rebuild(`${runtimeRoutinesSql()}\n${toolApprovalPressSql()}\n${peopleSql().slice(peopleSql().indexOf('CREATE FUNCTION'))}\n${guestsSql().slice(guestsSql().indexOf('-- p_gen: the installation'))}\n${joinsSql().slice(joinsSql().indexOf('-- p_on: joining in'))}\n${slackAppRoutinesSql()}\n${slackChannelsSql().slice(slackChannelsSql().indexOf('-- p_on: answering'))}\n${slackGuestsSql().slice(slackGuestsSql().indexOf('-- p_gen: the installation'))}\n${slackJoinsSql().slice(slackJoinsSql().indexOf('-- p_on: joining in'))}\n${levelsSql().slice(levelsSql().indexOf('-- p_permission'))}\n${quietSql().slice(quietSql().indexOf('CREATE FUNCTION'))}\n${guestLinearSql().slice(guestLinearSql().indexOf('CREATE FUNCTION guest_grant_live'))}\n${talkSql().slice(talkSql().indexOf('CREATE FUNCTION'))}\n${talkPageSql()}\n${askedWakesSql().slice(askedWakesSql().indexOf('-- Put changes on record'))}\n${askedSettingsSql()}\n${askedPersonaSql()}\n${guestRemindersSql().slice(guestRemindersSql().indexOf('CREATE FUNCTION guest_reminder_set'), guestRemindersSql().indexOf('-- The rights'))}\n${peopleOwnerSql()}\n${botSwitchesSql()}\n${botToolsSql()}\n${placesSql().slice(placesSql().indexOf('-- May this person'))}\n${pageChatSql().slice(pageChatSql().indexOf('CREATE FUNCTION'), pageChatSql().indexOf('DO $grants$'))}\n${pageFilesSql().slice(pageFilesSql().indexOf('DROP FUNCTION'), pageFilesSql().indexOf('DO $grants$'))}\n${accountsSql().slice(accountsSql().indexOf('-- Is this session'))}\n${editApprovalsSql().slice(editApprovalsSql().indexOf('-- What a request that still waits'))}\n${pushSql().slice(pushSql().indexOf('-- Where to send'), pushSql().indexOf('DO $grants$'))}\n${reminderPressSql().slice(reminderPressSql().indexOf('-- A press'))}\n${runtimeLayoutSql()}\n${sharedDeletionSql()}`), at68);
+    await migrateDown(db, { steps: 13 });
     assert.deepEqual(await routines(db), all);
     const latestRights = await rights(db);
     await migrateDown(db, { steps: 1 });
@@ -257,7 +267,7 @@ test('the migrations leave exactly the routines and the layout that runtime.js b
     assert.ok(!Object.keys(at29).some((name) => name.includes('guest')) && !rights29.some((r) => r.name.includes('guest')), 'nothing of 0030 is left');
     await db.exec(file29.slice(file29.indexOf('DO $layout$')));
     assert.deepEqual([await routines(db), await rights(db)], [at29, rights29], 'undoing 0030 leaves the rights of 0029');
-    await migrateDown(db, { steps: later - 40 });
+    await migrateDown(db, { steps: later - 41 });
     const [at27, rights27] = [await routines(db), await rights(db)];
     assert.ok(rights27.some((r) => r.rolname === RUNTIME_ROLES.gateway && r.name === 'relay_grants' && r.may === 'SELECT'), 'the image before gets back the reads it had');
     await db.exec(file27.slice(file27.indexOf('DO $layout$')));

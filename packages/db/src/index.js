@@ -4,7 +4,7 @@ export { sslMode, pgConnectionString, isLocalDatabase } from './tls.js';
 export { dbError } from './error.js';
 export { defaultPictureId, isDefaultPicture } from './default-picture.js';
 export { requireSlackManagedLogin } from './slack-managed.js';
-export { RUNTIME_ROLES, RUNTIME_RIGHTS, RUNTIME_WRITES, RUNTIME_ROUTINES, requireRuntimeLogin, applyRuntimeLayout, routineGrantsSql, runtimeLayoutSql, runtimeRoutinesSql, accountDeletionGuardSql, toolApprovalPressSql, GATEWAY_READS } from './runtime.js';
+export { RUNTIME_ROLES, RUNTIME_RIGHTS, RUNTIME_WRITES, RUNTIME_ROUTINES, requireRuntimeLogin, applyRuntimeLayout, routineGrantsSql, runtimeLayoutSql, runtimeRoutinesSql, accountDeletionGuardSql, sharedDeletionSql, toolApprovalPressSql, GATEWAY_READS } from './runtime.js';
 export { guestDaysSql, USE_LIMITS } from './guest-days.js';
 export { keepUse, planUseSql, tokensOf, USED_FOR, weightOf } from './plan-use.js';
 export { CHECK_INS, checkInsSql } from './check-ins.js';

@@ -21,10 +21,11 @@ test('pg store: records disk and sandbox ids on users and bots, lists bot disks 
     await db.query("INSERT INTO bots (id, user_id, name, created_at) VALUES ($1, $2, 'one', now() - interval '1 minute'), ($3, $2, 'two', now())", [b1, u, b2]);
     const store = createPgStore(db);
 
-    assert.deepEqual(await store.getUser(u), { id: u, homeDiskId: null, profileDiskId: null, sandboxId: null, sandboxImageId: null });
+    assert.deepEqual(await store.getUser(u), { id: u, homeDiskId: null, profileDiskId: null, sharedDiskId: null, sandboxId: null, sandboxImageId: null });
     await store.updateUser(u, { homeDiskId: 'dsk-h', profileDiskId: 'dsk-u' });
-    await store.updateUser(u, { sandboxId: 'sbx-1', sandboxImageId: 'img-1' });
-    assert.deepEqual(await store.getUser(u), { id: u, homeDiskId: 'dsk-h', profileDiskId: 'dsk-u', sandboxId: 'sbx-1', sandboxImageId: 'img-1' });
+    await store.updateUser(u, { sandboxId: 'sbx-1', sandboxImageId: 'img-1', sharedDiskId: 'dsk-f' });
+    assert.deepEqual(await store.getUser(u), { id: u, homeDiskId: 'dsk-h', profileDiskId: 'dsk-u', sharedDiskId: 'dsk-f', sandboxId: 'sbx-1', sandboxImageId: 'img-1' });
+    await store.updateUser(u, { sharedDiskId: null }); // migration 0065 isn't undone while there is one
     await store.updateBot(b2, { diskId: 'dsk-b2' });
     await store.updateBot(b1, { diskId: 'dsk-b1' });
     assert.deepEqual(await store.listBotDisks(u), [{ id: b1, diskId: 'dsk-b1' }, { id: b2, diskId: 'dsk-b2' }]);
