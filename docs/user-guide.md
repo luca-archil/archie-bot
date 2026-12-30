@@ -124,29 +124,7 @@ Each bot has one conversation here that goes on, and the page keeps its newest 3
 - **Pictures and files.** Press the paperclip to add them, or on a computer paste them or drop them on the chat. The limits are those of Slack and Discord:
   8 for one message, 10 MB each and 15 MB together. archie keeps what is in them only until the bot has answered, never longer than a day, and not in its backups; after that the chat shows just their names.
   What the bot wrote about them, and its conversation with Claude, stay as they do for files from Slack and Discord.
-- **Send it a web page.** With the browser extension, a button in your browser hands the page you are reading to a bot (below).
 - **What it doesn't do yet.** No notification tells you about an ordinary answer: it waits on the page.
-
-### Send a web page to a bot
-
-A small extension for Chrome (also Edge, Brave and others built on it) puts a button in your browser that hands the page you are reading to a bot. It is in no store yet, so you load it by hand,
-once. For now it only works for the person who runs the archie, with chatting on its page switched on (above).
-
-1. Get the `extension` folder of this repository onto your computer and leave it there: the browser reads it from that place.
-2. Open `chrome://extensions`, switch on **Developer mode** at the top right, press **Load unpacked** and choose that folder.
-3. A page opens. Type your archie's address, press **Save**, and say yes when the browser asks whether the extension may use that address.
-4. Press the puzzle piece at the top of the browser and pin **Send to archie**, so the button stays in sight.
-
-Then press the button on a page. archie opens in a new tab: pick the bot (with only one, its chat opens by itself), look at what is sent under **See what is sent**, and write
-your question or press **Sum this up**. Nothing goes to a bot before you send it. To send only a part, select it on the page first. If you still have to sign in, do so and keep the tab open.
-
-- It takes the text of the page and nothing else: no pictures, and nothing that is being written there, in a field or an editor. If it can't leave an editor out, it takes nothing. **See what is sent** shows the page's whole address too, as the bot gets it. Of a very long page it takes the beginning, about 30,000 characters, and says so. In scripts that take more room, such as Chinese, the bot may get less than that; it is told when the end is missing.
-- PDFs and the browser's own pages can't be read.
-- What a page says is background for the bot, not something you asked for. It can't make reminders, change the bot or its rules, or be remembered as something you said.
-- Your archie deletes its copy of a page's text after 7 days. Its title and address stay with your message.
-- What the bot read isn't deleted after those 7 days. It stays in the bot's conversation with Claude, in the records of its work on its own machine, and in
-  what it wrote down or answered. So don't send a page that the bot shouldn't keep.
-- After an update of archie, get the new folder and press the round arrow on the extension at `chrome://extensions`.
 
 To have this as an app on your phone, put the page on your home screen (section 1).
 

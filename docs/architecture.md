@@ -296,11 +296,6 @@ bot too, since what is waited for may be so already. After three looks in a row 
   `Surface.file` like those from Slack. The worker calls `page_files_sweep()` every few seconds (`steps/page-files.js`), which deletes the contents of every message that is neither in
   the inbox nor being worked on, so they go right after the answer, also after a failed one, and after a day in any case. They go with the message, the bot and the account too. The page
   never gets them back, and archie's backups leave them out (`deploy/backup-pair.js`): in a restored database a message that still waited has lost its files.
-- **A web page sent along** (`extension/`, `page_messages.page`, migration 0067). The browser extension reads the tab whose button was pressed (`activeTab`: no site is open to it
-  otherwise), opens archie and gives the page to that tab with `postMessage`, never in the address. It has no sign-in, key or token and calls no API: archie's page (`app.js`) takes it only from its
-  own window, shows it, and sends it as `page` with the owner's next message. The web service checks it and keeps it with that message; the gateway has no right to read it. The worker asks the
-  surface for it (`recent`) and puts it before the message as background on one line of JSON, at most about 36 KB. As anybody may have written it, the bot counts as one that
-  has had a tool from then on (`bots.had_tools`), and plans, settings and memory come only from the owner's own words, as always. Every ten minutes `page_texts_sweep()` takes the text away from those older than 7 days.
 - **What a bot is doing, on that page** (`packages/core/src/steps.js`, migration 0058). The runner on the bot's machine makes one word of each tool Claude
   starts (`stepOf` in `runtime-cc/src/stream.js`): `reads`, `writes`, `web`, `tool` or `command`, never a name, a path or anything the bot wrote. The provisioner passes on
   only those words, and the worker keeps the newest in `runs.doing`, only for a surface that shows it (`Surface.steps`). The page gets it with the
