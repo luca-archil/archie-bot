@@ -15,4 +15,5 @@ export default [
     },
   },
   { files: ['apps/web/public/**'], languageOptions: { globals: { ...globals.browser } } },
+  { files: ['extension/**'], languageOptions: { globals: { ...globals.browser, chrome: 'readonly' } } },
 ];

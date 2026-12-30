@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
 import { SIGN_IN_SURFACES } from '@archie/core';
 import { createMemoryStore } from '@archie/memory';
-import { FILES_BODY_MAX, unpack } from './api/chat.js';
+import { FILES_BODY_MAX, LINE_MAX, unpack } from './api/chat.js';
 import { API } from './api/index.js';
 import { accountPlace, addAccount, closeSession, closeSessions, disconnectAccount, dropOffer, findSession, isInvited, linkOf, moveAccount, nameAccount, offerAccount, offeredAccount, openSession, redeemLink, renewSession, startSignIn, takeState, SESSION_TTL_MS, STATE_TTL_MS } from './access.js';
 import { movePhone, phoneOf, signInName } from './phone.js';
@@ -483,7 +483,7 @@ export function createWeb({ db, origin, oauth, onboarding, connections = null, d
       return run({ id: user }, body, { db, onboarding, connections, discordApps, slackApps, origin, claim, pageChat, phoneKey, allowed, hooks: !!hooks });
     };
     if (at === 'POST /api/chat/send' && req.headers['content-type'] === 'application/octet-stream') return send(res, 200, await withFiles(req, user, answer));
-    const body = at === 'POST /api/bots/avatar' ? await json(req, AVATAR_BODY_MAX, 'image_too_big') : at === 'POST /api/bots/import' ? await json(req, FILE_BODY_MAX, 'bad_file') : await json(req, ['POST /api/bots', 'POST /api/bots/persona'].includes(at) ? TEXTS_BODY_MAX : BODY_MAX);
+    const body = at === 'POST /api/bots/avatar' ? await json(req, AVATAR_BODY_MAX, 'image_too_big') : at === 'POST /api/bots/import' ? await json(req, FILE_BODY_MAX, 'bad_file') : await json(req, ['POST /api/bots', 'POST /api/bots/persona'].includes(at) ? TEXTS_BODY_MAX : at === 'POST /api/chat/send' ? LINE_MAX : BODY_MAX);
     return send(res, 200, await answer(body));
   }
 

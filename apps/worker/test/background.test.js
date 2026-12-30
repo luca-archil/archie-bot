@@ -1,9 +1,12 @@
 // Runs nobody asked for, and the worker's steps: the real queue, database and worker, with a fake chat service and
 // a stand-in for the machines.
+import { createDiscord } from '@archie/discord';
+import { createSlack } from '@archie/slack';
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { allowList } from '@archie/core';
+import { PRESSES } from '../../gateway/src/presses/index.js';
 import { createRouter } from '@archie/gateway/router';
 import { connect, migrateUp } from '@archie/db';
 import { createWorker } from '@archie/worker';
@@ -297,6 +300,123 @@ test('a plain reminder is only its words, where it was asked for: no Claude, and
   assert.deepEqual((await placesOf(w)).map((k) => k.answer), ['You asked me to remind you: water the plants', 'You asked me to remind you: pills']);
   assert.deepEqual((await db.query('SELECT 1 FROM runs r JOIN talk k ON k.bot_id = r.bot_id AND k.created_at = r.finished_at WHERE k.user_id = $1', [w.user])).rows.length, 2, 'each ended by the statement that kept it, which is how the page pairs them');
   assert.deepEqual((await db.query('SELECT status, wake_state FROM runs WHERE id = ANY($1)', [ids])).rows, Array(2).fill({ status: 'succeeded', wake_state: 'dispatched' }));
+});
+
+test('a reminder in its owner\'s own messages has buttons: once more in an hour or tomorrow, or done; only they can press, and only once', async (t) => {
+  const w = await start(t);
+  w.surface.parts = (x) => (x.length > 300 ? [x.slice(0, 300), x.slice(300)] : [x]);
+  const cards = [];
+  w.surface.card = async (to, text, buttons, o) => { await o.check(); cards.push({ to: to.externalUserId, text, buttons, single: o.single }); return {}; };
+  const remind = async (text, spec = {}, next = null) => {
+    const id = await woken(w, { say: true, ...spec }, text);
+    if (next) await db.query("UPDATE triggers t SET kind = 'schedule', enabled = true, next_run_at = now() + $2::interval FROM runs r WHERE r.id = $1 AND t.id = r.trigger_id", [id, next]);
+    await w.over(id);
+    return id;
+  };
+  await w.worker.start();
+  const gateway = asService(db, 'gateway');
+  const press = async (action, actor = w.who) => PRESSES.find((p) => p.handles(action)).run({ action, surface: 'discord', workspaceId: '', actor, db: gateway });
+  const planned = async () => (await db.query("SELECT kind, spec, enabled, next_run_at AS next FROM triggers WHERE bot_id = $1 AND enabled ORDER BY created_at", [w.bot])).rows;
+  const labels = () => cards.at(-1).buttons.map((b) => b.label);
+
+  const tea = await remind('tea');
+  assert.deepEqual(cards, [{ to: w.who, text: 'You asked me to remind you: tea', single: true, buttons: [
+    { action: `remind:hour:${tea}`, label: 'In 1 hour' }, { action: `remind:tomorrow:${tea}`, label: 'Tomorrow' }, { action: `remind:done:${tea}`, label: 'Done' }] }]);
+  const other = `${w.who}1`;
+  assert.equal(await press(`remind:hour:${tea}`, other), null, 'nobody here');
+  const { id: them } = await one('INSERT INTO users DEFAULT VALUES RETURNING id');
+  await db.query("INSERT INTO identities (user_id, surface, external_user_id) VALUES ($1, 'discord', $2)", [them, other]);
+  assert.equal(await press(`remind:hour:${tea}`, other), null, 'somebody else');
+  assert.equal(await press(`remind:hour:${await w.queue('no reminder')}`), null, 'a run that was none');
+  assert.deepEqual(await planned(), []);
+
+  // Two quick clicks on different buttons: the first decides, and the second is told the same.
+  const said = await press(`remind:hour:${tea}`);
+  assert.match(said, /^You asked me to remind you: tea\n\nI'll remind you again on \w{3}, \w{3} \d+, \d{4} at \d\d:\d\d \(UTC\)\.$/);
+  assert.equal(await press(`remind:tomorrow:${tea}`), said);
+  const [again, ...none] = await planned();
+  assert.deepEqual([none, again.kind, again.spec], [[], 'task', { due: again.next.toISOString(), prompt: 'tea', say: true }]);
+  assert.ok(Math.abs(again.next - Date.now() - 60 * 60_000) <= 61_000);
+  // It comes again as a reminder with buttons of its own.
+  const twice = await one("INSERT INTO runs (user_id, bot_id, trigger_id, trigger_kind, event) SELECT $1, $2, id, 'task', $3 FROM triggers WHERE bot_id = $2 AND enabled RETURNING id", [w.user, w.bot, { kind: 'task', text: 'tea' }]);
+  await db.query('UPDATE triggers SET enabled = false WHERE bot_id = $1', [w.bot]);
+  await w.over(twice.id);
+  assert.deepEqual([cards.at(-1).text, labels()], ['You asked me to remind you: tea', ['In 1 hour', 'Tomorrow', 'Done']]);
+  assert.equal(await press(`remind:done:${twice.id}`), 'You asked me to remind you: tea\n\nDone.');
+  assert.equal(await press(`remind:hour:${twice.id}`), 'You asked me to remind you: tea\n\nDone.');
+  assert.deepEqual(await planned(), []);
+
+  // Tomorrow, by their own clock, at the time of day it was sent: not when it was due, if it had to wait.
+  await db.query("UPDATE users SET time_zone = 'Asia/Tokyo' WHERE id = $1", [w.user]);
+  const pills = await remind('pills');
+  await db.query("UPDATE runs SET created_at = created_at - interval '3 hours' WHERE id = $1", [pills]);
+  await db.query("UPDATE reminder_cards SET sent_at = (date_trunc('day', now() AT TIME ZONE 'Asia/Tokyo') + interval '8 hours 5 minutes 7 seconds') AT TIME ZONE 'Asia/Tokyo' WHERE run_id = $1", [pills]);
+  assert.match(await press(`remind:tomorrow:${pills}`), /at 08:05\.$/);
+  assert.equal((await one("SELECT (next_run_at AT TIME ZONE 'Asia/Tokyo')::text = (((now() AT TIME ZONE 'Asia/Tokyo')::date + 1)::text || ' 08:05:00') AS ok FROM triggers WHERE bot_id = $1 AND enabled", [w.bot])).ok, true);
+  await db.query('UPDATE triggers SET enabled = false WHERE bot_id = $1', [w.bot]);
+
+  // One that repeats offers only what comes before its next time.
+  for (const [next, has] of [['50 minutes', ['Done']], ['1 day', ['In 1 hour', 'Done']], ['3 days', ['In 1 hour', 'Tomorrow', 'Done']]]) {
+    await remind('stretch', {}, next);
+    assert.deepEqual(labels(), has, next);
+  }
+  // Pressed late, when it would come after its next time by itself, nothing is set. Not either when it was given an earlier time since.
+  const LATE = 'You asked me to remind you: stretch\n\nI set nothing more: it comes by itself before that.';
+  const late1 = await remind('stretch', {}, '2 hours');
+  await db.query("UPDATE reminder_cards SET next_at = now() + interval '30 minutes' WHERE run_id = $1", [late1]); // 90 minutes later
+  await db.query("UPDATE triggers t SET next_run_at = now() + interval '1 day' FROM runs r WHERE r.id = $1 AND t.id = r.trigger_id", [late1]); // and it has moved on
+  assert.equal(await press(`remind:hour:${late1}`), LATE);
+  assert.equal(await press(`remind:done:${late1}`), LATE);
+  const moved = await remind('stretch', {}, '3 days');
+  await db.query("UPDATE triggers t SET next_run_at = now() + interval '20 minutes' FROM runs r WHERE r.id = $1 AND t.id = r.trigger_id", [moved]);
+  assert.equal(await press(`remind:tomorrow:${moved}`), LATE);
+  assert.equal((await planned()).filter((t) => t.kind === 'task').length, 0);
+  // One that was cancelled since doesn't come by itself.
+  const ended = await remind('stretch', {}, '2 hours');
+  await db.query('UPDATE reminder_cards SET next_at = now() WHERE run_id = $1', [ended]);
+  await db.query('DELETE FROM triggers t USING runs r WHERE r.id = $1 AND t.id = r.trigger_id', [ended]);
+  assert.match(await press(`remind:hour:${ended}`), /I'll remind you again on/);
+  // No buttons where they wouldn't be on all of it, or where others are.
+  const n = cards.length;
+  await remind('x'.repeat(250));
+  await remind('here', { to: { surface: 'discord', workspaceId: '', channelId: 'c9', externalUserId: w.who } });
+  assert.deepEqual([cards.length, w.posted.map((p) => p.how)], [n, ['dm', 'dm', 'post']]);
+  // A bot that was deleted since.
+  const late = await remind('late');
+  await db.query('UPDATE bots SET deleted_at = now() WHERE id = $1', [w.bot]);
+  assert.match(await press(`remind:hour:${late}`), /That bot isn't there any more, so this won't come again\.$/);
+  // The gateway can neither make a reminder of another run nor open one again, nor read any.
+  for (const sql of ["UPDATE reminder_cards SET pressed = NULL", 'UPDATE reminder_cards SET sent_at = now()', 'SELECT words FROM reminder_cards', 'DELETE FROM reminder_cards',
+    `INSERT INTO reminder_cards (run_id, user_id, bot_id, words, surface, workspace_id, external_user_id) VALUES ('${tea}', '${w.user}', '${w.bot}', 'x', 'discord', '', '${w.who}')`]) await assert.rejects(gateway.query(sql), /permission denied/, sql);
+  // The worker only writes down when it was sent.
+  for (const set of ['pressed = NULL', "words = 'x'", "external_user_id = 'x'", 'next_at = NULL']) await assert.rejects(asService(db, 'worker').query(`UPDATE reminder_cards SET ${set}`), /permission denied/);
+  for (const service of ['web', 'worker']) await assert.rejects(asService(db, service).query("SELECT reminder_press('discord', '', $1, $2, 'done')", [w.who, tea]), /permission denied/);
+});
+
+test('"Tomorrow" goes by when a reminder was really sent: after its messages were opened, and at the try that went through', async (t) => {
+  const json = (body, status = 200, headers = {}) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', ...headers } });
+  const slow = { discord: () => json({ retry_after: 0.4, global: false }, 429), slack: () => json({ ok: false }, 429, { 'retry-after': '0.4' }) };
+  for (const kind of ['discord', 'slack']) {
+    const w = await start(t);
+    const tries = [];
+    const fetch = async (url) => {
+      if (/users\/@me\/channels|conversations\.open/.test(url)) { await pause(400); return json({ id: '77', ok: true, channel: { id: 'D77' } }); }
+      if (!/\/messages$|chat\.postMessage/.test(url)) return json({ ok: true });
+      tries.push({ at: Date.now(), sent: (await one('SELECT sent_at FROM reminder_cards WHERE user_id = $1', [w.user])).sent_at.getTime() });
+      return tries.length === 1 ? slow[kind]() : json({ id: '88', ok: true, ts: '1.2', channel: 'D77' });
+    };
+    const real = kind === 'discord' ? createDiscord({ appId: '1', botToken: 'x', fetch }) : createSlack({ appId: 'A1', teamId: 'T1', botToken: 'x', signingSecret: 'x', fetch, allowed: () => true });
+    w.surface.parts = (x) => [x];
+    w.surface.card = (to, ...more) => real.card({ externalUserId: kind === 'discord' ? to.externalUserId : 'U1' }, ...more);
+    await w.worker.start();
+    const id = await woken(w, { say: true }, 'tea');
+    await w.over(id);
+    assert.equal((await w.status(id)).status, 'succeeded', kind);
+    assert.equal(tries.length, 2, kind);
+    assert.ok(tries[1].at - tries[0].at >= 390, `${kind}: it was told to wait`);
+    for (const { at, sent } of tries) assert.ok(at - sent < 200, `${kind}: written ${at - sent} ms before it was sent`);
+    await w.worker.stop({ graceMs: 500 });
+  }
 });
 
 test('a background run whose worker died is closed, its home is told, and steps hear of it', async (t) => {
