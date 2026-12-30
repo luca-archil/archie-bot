@@ -66,6 +66,10 @@ test('only the owner makes, renews and resumes a link, and one that is off, over
   await f.db.query('UPDATE users SET deleting_at = now() WHERE id = $1', [f.user]);
   await closed(next, 'the account is being deleted');
   await f.db.query('UPDATE users SET deleting_at = NULL WHERE id = $1', [f.user]);
+  await f.db.query('UPDATE users SET paused_at = now() WHERE id = $1', [f.user]);
+  await closed(next, 'all their bots are paused');
+  await f.db.query('UPDATE users SET paused_at = NULL WHERE id = $1', [f.user]);
+  assert.equal(await f.hooks.admit(next), true, 'and it works again afterwards');
   assert.equal(await f.store.remove(f.user, 'hook', id), true);
   await closed(next, 'deleted');
   assert.equal((await f.db.query('SELECT 1 FROM hooks')).rows.length, 0);

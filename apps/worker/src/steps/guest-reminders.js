@@ -10,7 +10,7 @@ const AT_ONCE = 20;
 const HELD = "now() + interval '10 minutes'";
 /** What can't be sent for this long is dropped: the app doesn't work, and nobody expects it any more. */
 const LATE = "interval '1 day'";
-const MAY = `r.due_at > now() - ${LATE} AND EXISTS (SELECT 1 FROM bots b JOIN users u ON u.id = b.user_id AND u.deleting_at IS NULL WHERE b.id = r.bot_id AND b.deleted_at IS NULL AND b.guest_reminders)
+const MAY = `r.due_at > now() - ${LATE} AND EXISTS (SELECT 1 FROM bots b JOIN users u ON u.id = b.user_id AND u.deleting_at IS NULL AND u.paused_at IS NULL WHERE b.id = r.bot_id AND b.deleted_at IS NULL AND b.guest_reminders)
   AND (${app('discord', " AND a.status = 'ok'")} OR ${app('slack', " AND a.channels AND a.status = 'ok'")})`;
 
 /** @type {import('@archie/core').CreateStep} */

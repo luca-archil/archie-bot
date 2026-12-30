@@ -1853,6 +1853,27 @@ test('the starting point fills in a new bot, and its picture is sent after it is
   assert.equal(page.$('notice').textContent, 'chef is made, but its picture wasn’t saved. Pick it again in About, under Look and personality.');
 });
 
+test('all bots are paused with one press in the side list, and the page says so until they are back on', async () => {
+  let paused = null;
+  const asked = [];
+  const state = () => { const s = stateOf('Sam'); s.body.bots = [{ id: 'b1', name: 'owl', job: 'x', ready: true }]; s.body.paused = paused; return s; };
+  const page = await open({ state, other: (path, body) => { if (path !== '/api/bots/pause') return {}; asked.push(body); paused = body.on ? '2026-12-24T10:00:00Z' : null; return { body: { ok: true } }; } });
+  await settle();
+  assert.deepEqual([page.$('to-pause').hidden, page.$('pause-text').textContent, page.$('home-alert').hidden], [false, 'Pause all bots', true]);
+  page.$('to-pause').onclick();
+  await settle();
+  assert.deepEqual(asked, [{ on: true }]);
+  assert.match(page.$('notice').textContent, /^Paused\./);
+  assert.equal(page.$('pause-text').textContent, 'Turn bots back on');
+  assert.match(page.$('home-alert-text').textContent, /All your bots are paused/);
+  assert.match(textOf(page.$('rail-bots')), /Paused/);
+  page.$('home-alert-do').onclick();
+  await settle();
+  assert.deepEqual(asked, [{ on: true }, { on: false }]);
+  assert.deepEqual([page.$('pause-text').textContent, page.$('home-alert').hidden], ['Pause all bots', true]);
+  assert.doesNotMatch(textOf(page.$('rail-bots')), /Paused/);
+});
+
 test('a card says why its bot has been quiet, when its owner asks', async () => {
   const state = () => { const s = stateOf('Sam'); s.body.bots = [{ name: 'owl', job: 'x', ready: true }]; return s; };
   const calm = { claude: { signedIn: true, expiredAt: null, limitedUntil: null }, apps: [{ service: 'discord', works: true, joins: true, guests: true }], reached: [], lookedAt: null, last: [] };
@@ -3133,13 +3154,15 @@ test('the line under the name says what the bot is doing, in fixed words only', 
   const chat = chatty();
   const page = await open(chat.answers);
   await chatWith(page);
-  const says = async (waiting, doing) => { chat.said = { messages: [], whole: false, since: 's2', waiting, doing }; page.clock(); await settle(); return page.$('chat-waiting').textContent; };
+  const says = async (waiting, doing, paused = false) => { chat.said = { messages: [], whole: false, since: 's2', waiting, doing, paused }; page.clock(); await settle(); return page.$('chat-waiting').textContent; };
   const seen = [];
   for (const step of [...STEPS, 'asks']) seen.push(await says(true, step));
   assert.equal(new Set(seen).size, STEPS.length + 1, 'each has its own words');
   assert.ok(!seen.includes('On it…'));
   for (const other of [null, undefined, 'later', 'constructor']) assert.equal(await says(true, other), 'On it…');
   assert.equal(await says(false, 'reads'), 'Here when you need me');
+  assert.equal(await says(false, null, true), 'Paused');
+  assert.equal(await says(true, null, true), 'On it…', 'what was going when they were paused still finishes');
 });
 
 test('quick answers fit what was said last, send at once, and stay away while something is open, typed or being answered', async () => {

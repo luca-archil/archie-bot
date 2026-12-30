@@ -240,6 +240,13 @@ the link. Copy it into the other service, where it is often called a webhook. Th
 - For the same reason it doesn't remember what it told you about one. If you want to talk about it, copy the part you mean into your message.
 - A bot takes up to 10 of these a day, which count toward the 20 things it may start by itself. A bot can have 5 links.
 
+### Pause all your bots
+
+**Pause all bots** in the menu of the web page stops all of them with one press, and **Turn bots back on** in the same place undoes it. While they are paused
+no bot answers: write to one and you are only told that it is paused; others get no answer. Schedules are skipped, and go on with their next time afterwards. A
+task or reminder that comes due waits and arrives when you turn them back on, and so does a message you sent before you paused them, if its turn hadn't come.
+What arrives at a private link of a bot meanwhile is turned away and not kept. Watched pages are looked at again from then on. A reminder somebody else asked for is dropped if it is more than a day late. What a bot is in the middle of when you press it still finishes.
+
 ### Let it check in with you
 
 A bot can also message you first when it thinks it has something for you: a thing you were waiting for, a question that was left open, a date that is close. This is
