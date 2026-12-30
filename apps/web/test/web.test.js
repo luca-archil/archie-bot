@@ -1186,6 +1186,32 @@ test('bots: reading other channels is off until its owner turns it on, for that 
   assert.deepEqual((await db.query('SELECT read_channels FROM bots WHERE id = $1', [id])).rows, [{ read_channels: false }]);
 });
 
+test('the morning digest is off until its person turns it on, with their own bots and chats only', async (t) => {
+  const w = await start(t);
+  const me = await w.signIn();
+  await w.machine(me);
+  for (const name of ['a', 'b']) assert.equal((await w.post('/api/bots', { name, job: 'Keep lists.' }, me)).status, 200);
+  const now = async () => (await w.state(me)).digest;
+  const { bots: [a, b], chats: [{ surface }] } = await w.state(me);
+  const good = { on: true, minute: 510, weekdays: false, surface, bots: [a.id, b.id], zone: 'Europe/Amsterdam' };
+  const set = async (change, who = me) => { const r = await w.post('/api/digest', { ...good, ...change }, who); return r.status === 200 ? 200 : (await r.json()).error; };
+  assert.equal(await now(), null);
+  const other = await w.signIn();
+  for (const [error, change, who] of [['no_such_bot', {}, other], ['no_such_bot', { bots: ['a'] }], ['no_such_bot', { bots: [[a.id]] }], ['no_such_bot', { bots: 'a' }], ['no_digest_bot', { bots: [] }],
+    ['bad_field', { on: 'yes' }], ['bad_field', { minute: 0 }], ['bad_field', { minute: 1440 }], ['bad_field', { minute: '510' }], ['bad_field', { weekdays: 1 }], ['bad_field', { zone: 'Nowhere' }], ['bad_field', { surface: 'web' }], ['bad_field', { surface: 'irc' }], ['bad_field', { surface: null }]]) {
+    assert.equal(await set(change, who), error, JSON.stringify(change));
+  }
+  assert.equal(await now(), null);
+  assert.equal(await set({}), 200);
+  assert.deepEqual(await now(), { on: true, minute: 510, weekdays: false, surface, bots: [a.id, b.id], zone: 'Europe/Amsterdam' });
+  assert.equal(await set({ minute: 600, weekdays: true, bots: [b.id] }), 200);
+  assert.deepEqual(await now(), { on: true, minute: 600, weekdays: true, surface, bots: [b.id], zone: 'Europe/Amsterdam' });
+  const { transaction } = db;
+  db.transaction = async (...x) => { db.transaction = transaction; await w.post('/api/logout', {}, me); return transaction.apply(db, x); };
+  try { assert.equal(await set({ on: false, bots: [] }), 'signed_out'); } finally { db.transaction = transaction; }
+  assert.deepEqual((await db.query('SELECT d.enabled, count(*)::int AS bots FROM digests d JOIN digest_bots x USING (user_id) WHERE x.bot_id = $1 GROUP BY 1', [b.id])).rows, [{ enabled: true, bots: 1 }], 'signed out before it was written');
+});
+
 test('bots: checking in is off until its owner turns it on, with their hours, for that bot only', async (t) => {
   const w = await start(t);
   const me = await w.signIn();

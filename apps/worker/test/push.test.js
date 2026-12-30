@@ -43,13 +43,17 @@ async function person({ home = { surface: 'slack', workspaceId: 'T1', externalUs
 async function look({ answer = () => 'sent', allowed = () => true, ...more } = {}) {
   const [sent, logged] = [[], []];
   const chats = { slack: { chatUrl: ({ workspaceId }) => `https://slack.example/${workspaceId}` }, web: { chatUrl: ({ bot }) => `/#chat=${bot}` }, discord: {} };
+  // A step says when it began, not when it is through: it is once nothing it asked for is open and nothing new came for a moment.
+  const [real, open] = [asService(db, 'worker'), { now: 0, last: Date.now() }];
+  const seen = (f) => async (...a) => { open.now += 1; try { return await f(...a); } finally { open.now -= 1; open.last = Date.now(); } };
+  const { push = async (device, notice, o) => { sent.push({ to: device.endpoint, notice, ...o }); return answer(device, sent.length); }, ...rest } = more;
   const step = createPushStep({
-    db: asService(db, 'worker'), surfaceOf: async (to) => chats[to.surface], origin: 'https://archie.example', allowed, againMs: 1,
+    db: { ...real, query: seen((...a) => real.query(...a)) }, surfaceOf: async (to) => chats[to.surface], origin: 'https://archie.example', allowed: seen(allowed), againMs: 1,
     log: (event, fields) => logged.push(`${event} ${JSON.stringify(fields)}`),
-    push: async (device, notice, o) => { sent.push({ to: device.endpoint, notice, ...o }); return answer(device, sent.length); }, ...more,
+    push: push && seen(push), ...rest,
   });
   await step.tick();
-  await sleep(150);
+  for (const end = Date.now() + 20_000; open.now || Date.now() - open.last < 100;) { assert.ok(Date.now() < end, 'the step came to no end'); await sleep(10); }
   return { sent, logged };
 }
 
