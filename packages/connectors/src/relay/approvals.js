@@ -91,22 +91,25 @@ export const bare = (s) => {
 /** "in the next 4 minutes": until when a card can be answered. leftMs: for one that has less than the whole time, as after an edit. */
 const inTime = (where, leftMs) => { const n = Math.ceil(Math.min(where ? GUEST_WAIT_MS : WAIT_MS, leftMs ?? Infinity) / 60_000); return n > 1 ? `in the next ${n} minutes` : 'in the next minute'; };
 
-/** @param {{ tool: string, args: object, bot?: string, connection: { name: string, host: string }, where?: string|null, leftMs?: number }} o   where: for somebody else's question, the link to it. The arguments are in a code block, so nothing in them is formatted (quote writes every ` as an escape) */
+/** @param {{ tool: string, args: object, bot?: string, connection: { name: string, host: string, about?: string }, where?: string|null, leftMs?: number }} o   where: for somebody else's question, the link to it. The arguments are in a code block, so nothing in them is formatted (quote writes every ` as an escape) */
 export function cardText({ tool, args, bot, connection, where = null, leftMs }) {
   const body = show(args);
   if (body === null) return null;
   let name;
   try { name = quote(tool); } catch { return null; }
-  const text = `${where ? `Somebody else asked this bot something in a channel: ${where}\n` : ''}${plain(bot ?? 'One of your bots')} wants to use \`${name}\` on ${plain(connection.name)} (${plain(connection.url ?? connection.host)}). It will send:\n\`\`\`\n${body}\n\`\`\`\n${where ? 'If you press Allow, it can tell everybody in that channel what comes back. ' : ''}This is not sent unless you press Allow, and then only once, ${inTime(where, leftMs)}.`;
+  const text = `${where ? `Somebody else asked this bot something in a channel: ${where}\n` : ''}${plain(bot ?? 'One of your bots')} wants to use \`${name}\` on ${plain(connection.name)} (${plain(connection.url ?? connection.host)}). It will send:\n\`\`\`\n${body}\n\`\`\`\n${connection.about ? `${OPENS}: \`${plain(connection.about)}\`\n` : ''}${where ? 'If you press Allow, it can tell everybody in that channel what comes back. ' : ''}This is not sent unless you press Allow, and then only once, ${inTime(where, leftMs)}.`;
   return text.replaceAll('](', ']\\(').length <= MAX_CARD ? text : null; // as the chat service writes it
 }
+/** Said before the words of `about`: they are from a search, and more can have come since. */
+const OPENS = 'This opens the whole conversation as it is now, also mail that came later. The search last showed';
 /** The same card in parts (CardLook in @archie/core), for a place that draws one itself. Only of what cardText() shows whole. */
 export function cardLook({ tool, args, bot, connection, where = null, leftMs }) {
   return {
     title: `Can ${plain(bot ?? 'one of your bots')} use ${bare(tool)} on ${plain(connection.name)}?`,
     ...(where && { before: `Somebody else asked this bot something in a channel: ${where}` }),
     box: walked(args).map(({ deep, key, at, value, inside }) => ({ name: key === undefined ? `${at + 1}.` : bare(key), value: inside ?? (typeof value === 'string' ? bare(value) : String(value)), ...(deep && { deep }) })),
-    after: [`It goes to ${connection.url ?? connection.host}`, // the address itself, to the letter (URL has written it, so it is plain ASCII): nothing here is formatted
+    after: [...(connection.about ? [`${OPENS}: ${connection.about}`] : []),
+      `It goes to ${connection.url ?? connection.host}`, // the address itself, to the letter (URL has written it, so it is plain ASCII): nothing here is formatted
        ...(where ? ['If you press Allow, it can tell everybody in that channel what comes back.'] : []),
       `This is not sent unless you press Allow, and then only once, ${inTime(where, leftMs)}.`],
   };
@@ -126,21 +129,22 @@ export function createApprovals({ db, eligible = async () => true, lists = [], s
   return {
     /**
      * Put a call to the owner. Refused (with plain words) when it can't be shown whole, or too many are waiting.
+     * about: what is behind an id in the arguments, in words (limits.js: finds). It goes on the card, and goes with the arguments once it is over.
      * guestId instead of runId: for a message from somebody else, which the card then says.
      * @returns {Promise<{ id: string }|{ refused: string }>}
      */
-    async request({ userId, botId, runId = null, guestId = null, connectionId, grantId, tool, args, connection }) {
+    async request({ userId, botId, runId = null, guestId = null, connectionId, grantId, tool, args, connection, about }) {
       const argsJson = JSON.stringify(args);
       // The endpoint as approved: where it goes, whole (no address that carries a password or a query, which can't be shown safely).
       let url;
       try { const u = new URL(connection?.url); url = u.username || u.password || u.search || u.hash || !/^https:$/.test(u.protocol) ? null : `${u.origin}${u.pathname}`; } catch { url = null; }
       if (!url) return { refused: 'That tool\'s address can\'t be shown in full, so the call was not asked. Nothing was sent.' };
-      connection = { ...connection, url };
+      connection = { ...connection, url, ...(about && { about }) };
       if (!fitsCard({ tool, args: JSON.parse(argsJson), connection, guest: Boolean(guestId) })) return { refused: "That call is too long, too complicated or too sensitive to show the person in full, so it was not asked. Nothing was sent." };
       // Never to a conversation that was not the person's own: only to a direct message they started with archie (owner_dms).
       if (!(await rows(`SELECT 1 FROM owner_dms d, (SELECT $2::uuid AS run_id) a WHERE d.user_id = $1 AND ${dmFits('a')} LIMIT 1`, [userId, runId])).length) return { refused: 'There is nowhere safe to ask the person yet. Ask them to send archie a direct message once (any message), then try again. Nothing was sent.' };
       const [row] = await rows('SELECT ask_tool_approval($1, $2, $3, $4, $5, $6, $7, $9, $8, $10, $11, $12) AS id',
-        [userId, botId, runId, connectionId, grantId, tool, argsJson, guestId ? guestWaitMs : waitMs, hashOf(tool, argsJson), JSON.stringify({ name: String(connection?.name ?? '?'), host: String(connection?.host ?? '?'), url }), MAX_PENDING, MAX_PENDING_BOT]);
+        [userId, botId, runId, connectionId, grantId, tool, argsJson, guestId ? guestWaitMs : waitMs, hashOf(tool, argsJson), JSON.stringify({ name: String(connection?.name ?? '?'), host: String(connection?.host ?? '?'), url, ...(about && { about }) }), MAX_PENDING, MAX_PENDING_BOT]);
       return row?.id ? { id: row.id } : { refused: 'Too many calls are waiting for your answer already, or this run already has one waiting. Answer or decline it first.' };
     },
 
@@ -181,7 +185,7 @@ export function createApprovals({ db, eligible = async () => true, lists = [], s
 
     /** The call was sent (or not). Until this is written an approval that was used counts as unknown. */
     // The text of the call is dropped with it: what stays is only what is needed to say what happened.
-    finish: (id, outcome) => rows("UPDATE tool_approvals SET outcome = $2, args_json = '' WHERE id = $1 AND status = 'consumed' AND outcome IS NULL", [id, outcome]),
+    finish: (id, outcome) => rows("UPDATE tool_approvals SET outcome = $2, args_json = '', shown = shown - 'about' WHERE id = $1 AND status = 'consumed' AND outcome IS NULL", [id, outcome]),
     /** The last gate before the call is sent: the owner is not being deleted and is still on the lists, as of now. Still consumed, still in time, and only once. False: do not send. */
     async dispatch(id) {
       const [owner] = await rows('SELECT a.user_id FROM tool_approvals a JOIN users u ON u.id = a.user_id AND u.deleting_at IS NULL WHERE a.id = $1', [id]);
@@ -246,7 +250,7 @@ export function createApprovals({ db, eligible = async () => true, lists = [], s
     /** Old rows go. */
     async sweep() {
       // What was asked is not kept once it is over; the rest, who and what happened, goes after a week.
-      await rows("UPDATE tool_approvals SET args_json = '' WHERE args_json <> '' AND (status IN ('declined', 'expired', 'cancelled') OR (status = 'consumed' AND outcome IS NOT NULL))");
+      await rows("UPDATE tool_approvals SET args_json = '', shown = shown - 'about' WHERE args_json <> '' AND (status IN ('declined', 'expired', 'cancelled') OR (status = 'consumed' AND outcome IS NOT NULL))");
       await rows("DELETE FROM tool_approvals WHERE created_at < now() - interval '7 days'");
     },
   };
@@ -277,8 +281,8 @@ export const closedText = ({ status, outcome, changed }) => ENDED[changed ? 'cha
  */
 export function approveHook({ approvals, log = () => {} }) {
   const SAID = { declined: 'The person declined. Nothing was sent.', expired: 'The person did not answer in time. Nothing was sent.', cancelled: 'The request ended before it was answered. Nothing was sent.' };
-  return async ({ userId, botId, runId, guestId, grantId, connection, tool, args, live }) => {
-    const asked = await approvals.request({ userId, botId, runId, guestId, grantId, connectionId: connection.id, tool, args, connection });
+  return async ({ userId, botId, runId, guestId, grantId, connection, tool, args, about, live }) => {
+    const asked = await approvals.request({ userId, botId, runId, guestId, grantId, connectionId: connection.id, tool, args, connection, about });
     if (asked.refused) return { ok: false, message: asked.refused };
     let { id } = asked;
     const status = await approvals.wait(id, live, (next) => { id = next; });

@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createFakeArchil } from '../src/fake-archil.js';
 import { createMemoryStore, createProvisioner, UnresolvedRunError } from '../src/index.js';
-import { forgetting, memoryArgv, memoryInput, readMemory } from '../src/memory-files.js';
+import { forgetting, memoryArgv, memoryInput, readMemory, writing } from '../src/memory-files.js';
 
 function disk(t, files = {}) {
   const top = mkdtempSync(path.join(os.tmpdir(), 'archie-memory-'));
@@ -17,9 +17,9 @@ function disk(t, files = {}) {
   mkdirSync(root);
   const put = (name, text) => { const f = path.join(root, name); mkdirSync(path.dirname(f), { recursive: true }); writeFileSync(f, text); };
   for (const [name, text] of Object.entries(files)) put(name, text);
-  const run = (forget) => {
+  const run = (forget, how) => {
     const [, , ...node] = memoryArgv(root); // without the user and env
-    const r = spawnSync(process.execPath, node.slice(1), { input: memoryInput(forget), encoding: 'utf8', maxBuffer: 8e6 });
+    const r = spawnSync(process.execPath, node.slice(1), { input: memoryInput(forget, how), encoding: 'utf8', maxBuffer: 8e6 });
     if (r.status !== 0) assert.match(r.stderr, /ENOTDIR|ELOOP/); // the only failures these tests are about
     return readMemory({ stdout: r.stdout, exitCode: r.status });
   };
@@ -237,4 +237,43 @@ test('botMemory: a lost claim, somebody else\'s bot and one being deleted start 
   w.api.run = run;
   assert.equal((await w.prov.botMemory(w.userId, w.botId)).more, false);
   assert.deepEqual(await w.store.listLaunches(w.userId), []);
+});
+
+test('all of a bot’s notes can be read, and written to another bot as they were', (t) => {
+  const from = disk(t, { ...FILES, 'memory/facts/long.md': 'é'.repeat(60_000) });
+  symlinkSync(path.join(from.root, 'AGENTS.md'), path.join(from.root, 'memory/link.md'));
+  const { files, lines, more } = from.run(null, { whole: true });
+  assert.deepEqual([lines, more, files.some((f) => f.cut)], [[], false, false]);
+  assert.deepEqual(files.filter((f) => f.text !== null).map((f) => f.path).sort(), ['facts/long.md', 'facts/pets-food.md', 'facts/pets.md', 'facts/tone.md', 'index.md'], 'the index is one of them');
+  assert.equal(files.find((f) => f.path === 'facts/long.md').text.length, 60_000);
+  assert.doesNotMatch(JSON.stringify(files), /"job"/, 'nothing through a link');
+
+  const write = writing(files.filter((f) => f.text !== null).map((f) => ({ file: f.path, text: f.text })));
+  for (const to of [disk(t), disk(t, { 'memory/old.md': 'from before', 'memory/facts/tone.md': 'old', 'AGENTS.md': 'job', 'workspace/x': 'y' })]) {
+    to.run(write);
+    assert.deepEqual([to.text('memory/index.md'), to.text('memory/facts/long.md').length, to.text('memory/facts/tone.md')], [INDEX, 60_000, 'Likes short answers.']);
+    assert.equal(to.has('memory/old.md'), false, 'what was there is gone');
+    assert.equal(statSync(path.join(to.root, 'memory/index.md')).mode & 0o777, 0o600);
+    if (to.has('AGENTS.md')) assert.deepEqual([to.text('AGENTS.md'), to.text('workspace/x')], ['job', 'y']);
+  }
+});
+
+test('too many notes for a file are said to be more, and none is cut without a word', (t) => {
+  const d = disk(t, Object.fromEntries(Array.from({ length: 6 }, (_, i) => [`memory/${i}.md`, 'x'.repeat(300_000)])));
+  const { files, more } = d.run(null, { whole: true });
+  assert.ok(files.reduce((n, f) => n + (f.text?.length ?? 0), 0) <= 1_000_000);
+  assert.ok(more || files.some((f) => f.cut || f.text === null));
+});
+
+test('notes are written only inside the bot’s memory', (t) => {
+  const d = disk(t);
+  mkdirSync(path.join(d.top, 'other'));
+  symlinkSync(path.join(d.top, 'other'), path.join(d.root, 'memory'));
+  assert.throws(() => d.run({ write: [{ file: 'a.md', text: 'x' }] }));
+  assert.deepEqual(readdirSync(path.join(d.top, 'other')), []);
+  const note = (file, text = 'x') => ({ file, text });
+  for (const bad of [null, 'x', [null], [note('../a')], [note('/a')], [note('a/../../b')], [note('')], [note('a//b')], [note('.')], [note('a\nb')], [note('a\u202eb')], [note('x'.repeat(201))], [note('a', 5)], [note('a', 'x\0')],
+    [note('a'), note('a')], [note('a'), note('a/b')], [note('a/b'), note('a')], [note('a', 'é'.repeat(500_001))], Array.from({ length: 201 }, (_, i) => note(`${i}`))]) assert.equal(writing(bad), null, JSON.stringify(bad)?.slice(0, 60));
+  assert.deepEqual(writing([{ ...note('a/b.md'), more: 1 }]), { write: [note('a/b.md')] });
+  assert.deepEqual(writing([]), { write: [] });
 });
