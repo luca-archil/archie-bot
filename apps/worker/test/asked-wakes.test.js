@@ -2,6 +2,9 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { TRIGGER_KINDS } from '@archie/core';
+import { createPageChat } from '@archie/web/page-chat';
 import { connect, dmFits, DM_ORDER, endLeftCards, migrateUp } from '@archie/db';
 import { EXAMPLES } from '../src/examples.js';
 import { sharedExamples } from '../../../packages/provision/src/examples.js';
@@ -20,7 +23,7 @@ const ASKED = /^I'm sending you a card in your direct message with archie.*Nothi
 const LA = 'America/Los_Angeles';
 const NOW = Date.parse('2027-01-14T18:00:00Z'); // Thursday, 10:00 in Los Angeles
 
-async function world({ zone = LA, home = true, dm = true } = {}) {
+async function world({ zone = LA, home = true, dm = true, practises = true } = {}) {
   const { rows: [{ id: userId }] } = await db.query('INSERT INTO users (time_zone) VALUES ($1) RETURNING id', [zone]);
   const bot = async (name) => (await db.query('INSERT INTO bots (user_id, name, ready_at, home_channel) VALUES ($1, $2, now(), $3) RETURNING id', [userId, name, home ? { surface: 'slack', workspaceId: 'T1', channelId: 'D1' } : null])).rows[0].id;
   const botId = await bot('scout');
@@ -46,11 +49,11 @@ async function world({ zone = LA, home = true, dm = true } = {}) {
   const tick = (surfaces = { slack: surface }) => new Promise((resolve, reject) => {
     const late = setTimeout(() => reject(new Error('the card step is not through after 20 s')), 20_000);
     const through = () => { clearTimeout(late); resolve(); };
-    createWakeCards({ surfaces, allowed: async (who) => [actor, userId].includes(who.externalUserId),
+    createWakeCards({ surfaces, practises, allowed: async (who) => [actor, userId].includes(who.externalUserId),
       log: (...a) => { logged.push(a); if (a[0] === 'wake cards failed') through(); },
       db: { async query(sql, params) { const r = await worker.query(sql, params); if (sql.startsWith('DELETE FROM asked_changes')) through(); return r; } } }).tick();
   });
-  const press = (yes, { card = cards.at(-1), n: at = cards.indexOf(card) + 1, user = userId, who = actor, channel = `D${actor}`, workspace = 'T1' } = {}) => wakesPress.run({ user: { id: user }, action: card.buttons[yes ? 0 : 1].action,
+  const press = (yes, { card = cards.at(-1), n: at = cards.indexOf(card) + 1, user = userId, who = actor, channel = `D${actor}`, workspace = 'T1' } = {}) => wakesPress.run({ user: { id: user }, action: card.buttons[yes === 'try' ? 2 : yes ? 0 : 1].action,
     message: { channelId: channel, messageId: `m${at}` }, surface: 'slack', workspaceId: workspace, actor: who, db: asService(db, 'gateway') });
   /** One message and the owner's Allow. Returns what the card says then. */
   const allow = async (...a) => { assert.match(await say(...a), ASKED); await tick(); return press(true); };
@@ -81,9 +84,10 @@ test('"remind me every weekday at 9": a card says exactly what would be set, not
   assert.match(said, ASKED);
   await w.tick();
   const line = `Set: every weekday at 09:00: “Remind the user to stretch.” (first on Fri, Jan 15, 2027 at 09:00) (${LA}). It arrives in your direct messages.`;
-  assert.deepEqual([w.cards.length, w.cards[0].to.channelId, w.cards[0].buttons.map((b) => b.label)], [1, `D${w.actor}`, ['Allow', 'Decline']]);
-  assert.equal(w.cards[0].text, `scout understood that you want this:\n\`\`\`\n${line}\n\`\`\`\nNothing is saved unless you press Allow.`);
-  assert.deepEqual(w.cards[0].look, { title: 'Is this what you want?', before: 'scout understood that you want this:', box: [{ value: line }], after: ['Nothing is saved unless you press Allow.'] }, 'and in parts, for the page');
+  assert.deepEqual([w.cards.length, w.cards[0].to.channelId, w.cards[0].buttons.map((b) => b.label)], [1, `D${w.actor}`, ['Allow', 'Decline', 'Try it now']]);
+  const after = ["Try it now does it once, right away, without the bot's notes and connected tools, and shows you the result here.", 'Nothing is saved unless you press Allow.'];
+  assert.equal(w.cards[0].text, `scout understood that you want this:\n\`\`\`\n${line}\n\`\`\`\n${after.join('\n')}`);
+  assert.deepEqual(w.cards[0].look, { title: 'Is this what you want?', before: 'scout understood that you want this:', box: [{ value: line }], after }, 'and in parts, for the page');
   assert.equal((await w.set()).length, 0);
   assert.equal(await w.press(true), `Done, scout has saved it:\n\`\`\`\n${line}\n\`\`\``);
   const [one] = await w.set();
@@ -93,6 +97,128 @@ test('"remind me every weekday at 9": a card says exactly what would be set, not
   await w.tick();
   assert.match(w.cards[0].shown, /^Done/, 'closed also when the gateway could not');
   assert.equal(w.cards.length, 1);
+});
+
+test('Try it now: the schedule is done once, for its owner alone, and the card can still be answered', async () => {
+  const w = await world();
+  const stranger = await world();
+  const runs = async () => (await db.query("SELECT id, bot_id, trigger_kind, trigger_id, event, reply_to, status FROM runs WHERE user_id = $1 AND trigger_kind = 'schedule' ORDER BY created_at", [w.userId])).rows;
+  await w.say('every day at 9 tell the team what is new', { ...none, do: [{ add: 'schedule', when: 'daily 09:00', prompt: 'Say what is new.' }] }, { to: { surface: 'slack', workspaceId: 'T1', channelId: 'C1', threadId: '1' } });
+  await w.tick();
+  for (const o of [{ user: stranger.userId }, { user: stranger.userId, who: stranger.actor }, { who: stranger.actor }, { n: 7 }, { channel: 'C1' }, { workspace: 'T2' }]) assert.equal(await w.press('try', o), undefined, JSON.stringify(Object.keys(o)));
+  assert.deepEqual(await runs(), [], "nobody else's press starts anything");
+  assert.equal(await w.press('try'), null, 'the card stays');
+  assert.equal(await w.press('try'), null);
+  const [one, ...more] = await runs();
+  assert.equal(more.length, 0, 'pressed again while it waits is once');
+  assert.deepEqual([one.bot_id, one.trigger_id, one.status, one.event], [w.botId, null, 'queued', { kind: 'practice', prompt: 'Say what is new.' }]);
+  assert.deepEqual(one.reply_to, { surface: 'slack', workspaceId: 'T1', channelId: `D${w.actor}`, threadId: 'm1', externalUserId: w.actor, private: true }, 'under the card, never in the channel it is for');
+  assert.equal((await db.query("SELECT bot_id FROM threads WHERE channel_id = $1 AND thread_id = 'm1'", [`D${w.actor}`])).rows[0].bot_id, w.botId);
+  assert.deepEqual([(await w.set()).length, (await w.waiting())[0].status], [0, 'pending'], 'nothing is saved');
+  await db.query("UPDATE runs SET status = 'succeeded' WHERE id = $1", [one.id]);
+  assert.equal(await w.press('try'), null);
+  assert.equal((await runs()).length, 2, 'and again once it is through');
+  assert.match(await w.press(true), /^Done/);
+  assert.equal((await w.set()).length, 1);
+  assert.match(await w.press('try'), /^Done/, 'a card that is over says how it ended');
+  assert.equal((await runs()).length, 2);
+});
+
+test('Try it now does nothing for a card that ran out of time, a bot that is gone or an account that is going', async () => {
+  for (const [what, sql, says, status] of [
+    ['time', "UPDATE asked_changes SET expires_at = now() - interval '1 second' WHERE user_id = $1", /^It ran out of time/, 'expired'],
+    ['bot', 'UPDATE bots SET deleted_at = now() WHERE user_id = $1', /./, 'stale'],
+    ['account', 'UPDATE users SET deleting_at = now() WHERE id = $1', undefined, 'pending'],
+  ]) {
+    const w = await world();
+    await w.say('daily at 9', { ...none, do: [{ add: 'schedule', when: 'daily 09:00', prompt: 'Say what is new.' }] });
+    await w.tick();
+    await db.query(sql, [w.userId]);
+    const said = await w.press('try');
+    if (says) assert.match(said, says, what); else assert.equal(said, undefined, what);
+    assert.equal((await w.waiting())[0].status, status, what);
+    assert.equal((await db.query("SELECT 1 FROM runs WHERE user_id = $1 AND trigger_kind = 'schedule'", [w.userId])).rows.length, 0, what);
+  }
+});
+
+test('Try it now and Allow wait for the owner before they take the card: neither can lock the other, or a deletion of the account, out', { skip: !process.env.TEST_DATABASE_URL && 'needs several connections (TEST_DATABASE_URL)' }, async () => {
+  const w = await world({ zone: null });
+  await w.say('daily at 9', { ...none, time_zone: LA, do: [{ add: 'schedule', when: 'daily 09:00', prompt: 'Say what is new.' }] });
+  await w.tick();
+  let presses;
+  await db.transaction(async (tx) => {
+    await tx.query('SELECT 1 FROM users WHERE id = $1 FOR UPDATE', [w.userId]);
+    presses = Promise.all([w.press('try'), w.press(true)]);
+    presses.catch(() => {});
+    for (let i = 0; ; i++) {
+      const { rows } = await db.query("SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query ~ 'FROM asked_changes_(practice|press)'");
+      if (rows.length === 2) break;
+      assert.ok(i < 500, 'both presses wait');
+      await new Promise((r) => { setTimeout(r, 10); });
+    }
+    assert.equal((await tx.query('SELECT 1 FROM asked_changes WHERE user_id = $1 FOR UPDATE NOWAIT', [w.userId])).rows.length, 1, 'neither has the card');
+  });
+  assert.match((await presses)[1], /^Done/);
+  assert.equal((await w.set()).length, 1);
+});
+
+test('Try it now leaves nothing an older worker would do for real: what waits is no schedule to it, and going back cancels it', async () => {
+  const w = await world();
+  await w.say('daily at 9', { ...none, do: [{ add: 'schedule', when: 'daily 09:00', prompt: 'Say what is new.' }] });
+  await w.tick();
+  assert.equal(await w.press('try'), null);
+  const runs = async (tx) => (await tx.query("SELECT status, event FROM runs WHERE user_id = $1 AND trigger_kind = 'schedule'", [w.userId])).rows;
+  const [{ event }] = await runs(db);
+  assert.equal(TRIGGER_KINDS.includes(event.kind), false, 'the runner refuses it unless the worker knows what it is');
+  assert.equal(event.text, undefined);
+  const down = readFileSync(new URL('../../../packages/db/migrations/0073_asked_practice.down.sql', import.meta.url), 'utf8');
+  await assert.rejects(db.transaction(async (tx) => {
+    await tx.query(down.slice(0, down.indexOf(';'))); // the rest of it: test/runtime-logins/runtime-layout.test.js
+    assert.deepEqual((await runs(tx)).map((r) => r.status), ['cancelled']);
+    throw new Error('as it was');
+  }), /as it was/);
+});
+
+test('the card is in the chat of the bot it is about, where Try it now answers', async () => {
+  const w = await world();
+  await w.say('daily at 9', { ...none, do: [{ add: 'schedule', when: 'daily 09:00', prompt: 'Say what is new.' }] });
+  await w.tick();
+  assert.equal(w.cards[0].to.bot, w.botId);
+  await w.bot('other');
+  await db.query("INSERT INTO identities (user_id, surface, workspace_id, external_user_id) VALUES ($1::uuid, 'web', '', $1::uuid::text)", [w.userId]);
+  const { messageId } = await createPageChat({ db: w.worker }).card({ channelId: w.userId, bot: w.botId }, w.cards[0].text, w.cards[0].buttons);
+  assert.equal((await db.query('SELECT bot_id FROM page_messages WHERE id = $1', [messageId])).rows[0].bot_id, w.botId, "on archie's page it isn't in the other bot's chat");
+});
+
+test('Try it now is not on the card where the worker does no practice runs', async () => {
+  const w = await world({ practises: false });
+  assert.match(await w.say('do that', { ...none, do: [{ add: 'schedule', when: 'daily 09:00', prompt: 'Say what is new.' }] }), ASKED);
+  await w.tick();
+  assert.deepEqual(w.cards[0].buttons.map((b) => b.label), ['Allow', 'Decline']);
+  assert.doesNotMatch(w.cards[0].text, /Try it now/);
+});
+
+test('Try it now is only on the card for one schedule that the bot does something for', async () => {
+  const schedule = { add: 'schedule', when: 'daily 09:00', prompt: 'Say what is new.' };
+  for (const [what, plan, there, zone] of [
+    ['two', [schedule, { ...schedule, when: 'daily 10:00' }], false],
+    ['a reminder', [{ add: 'schedule', when: 'daily 09:00', say: 'Stretch.' }], false],
+    ['a watch', [{ add: 'watch', url: 'https://example.com/', prompt: 'x' }], false],
+    ['one and a watch', [schedule, { add: 'watch', url: 'https://example.com/', prompt: 'x' }], false],
+    ['one in place of another', [{ cancel: 1 }, schedule], false],
+    ['one', [schedule], true],
+    ['one, with the time zone', [schedule], true, LA],
+  ]) {
+    const w = await world(zone ? { zone: null } : {});
+    if (plan[0].cancel) await w.add('schedule', { when: 'daily 12:00', prompt: 'Lunch.' }, new Date('2027-01-15T12:00:00Z'));
+    assert.match(await w.say('do that', { ...none, time_zone: zone ?? null, do: plan }), ASKED, what);
+    await w.tick();
+    assert.equal(w.cards[0].buttons.length, there ? 3 : 2, what);
+    if (there) continue;
+    const [{ id }] = await w.waiting();
+    assert.equal(await w.press(true, { card: { buttons: [{ action: `wake:try:${id}` }] }, n: 1 }), undefined, `${what}, pressed anyway`);
+    assert.equal((await db.query("SELECT 1 FROM runs WHERE user_id = $1 AND trigger_kind = 'schedule'", [w.userId])).rows.length, 0, what);
+  }
 });
 
 test('a proposal changes nothing by itself, whatever the message was: not on Decline, not when it ran out of time', async () => {
