@@ -3610,6 +3610,27 @@ test('Search: what was found is shown as text with its words marked, a long one 
   within(list()[0]).find((el) => el.textContent === 'Open fox').onclick();
   assert.deepEqual([page.$('settings').hidden, list()], [false, []]);
 
+  // While it isn't known whose session this is, a press looks for nothing; it does once it is known. A bot that is gone takes its finds along.
+  page.$('to-find').onclick();
+  await settle();
+  const state = answers.state;
+  answers.state = async () => ({ status: 500, body: { error: 'failed' } });
+  page.show(false);
+  page.show(true);
+  await settle();
+  const before = asked.length;
+  await press('bill');
+  assert.deepEqual([page.$('find').hidden, asked.length, list()], [false, before, []]);
+  reply = { body: { found, more: false } };
+  answers.state = state;
+  page.show(false);
+  page.show(true);
+  await settle();
+  assert.deepEqual([asked.length, list().length], [before + 1, 3]);
+  bots.pop();
+  page.clock();
+  await settle();
+
   // An answer that comes after the page was left isn't shown, and the next person doesn't find what was typed.
   let give;
   reply = new Promise((done) => { give = done; });

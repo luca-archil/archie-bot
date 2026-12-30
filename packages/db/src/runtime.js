@@ -130,6 +130,7 @@ export const RUNTIME_ROUTINES = Object.freeze({
   'bot_talk_forget(uuid, uuid)': ['web'], // migration 0040: deletes, and tells nothing
   'bot_talk_list(uuid, uuid)': ['web'], // migration 0046: the owner's own exchanges, and of others' only where and when
   'bot_talk_remove(uuid, uuid, text, bigint)': ['web'],
+  'bot_talk_search(uuid, text[])': ['web'], // migration 0075: only the owner's own exchanges
   'asked_changes_propose(uuid, uuid, jsonb, text, integer)': ['worker'], // what the owner asked a bot in chat to set or cancel
   'asked_changes_press(uuid, uuid, boolean, text, text, text, text, text)': ['gateway'], // and their Allow, which does it
   'bot_switches(uuid, uuid)': ['gateway'], // migration 0051: the form with a bot's switches, for its owner in chat

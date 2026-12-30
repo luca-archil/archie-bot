@@ -86,20 +86,21 @@ export function createSearch({ $, call, face, open, document, AbortSignal, probl
   $('find-form').onsubmit = (e) => {
     e.preventDefault();
     asked = field.value.trim();
+    if (!shown) return; // not known whose session this is: show looks once it is
     if (asked) look(); else { clear(); field.focus(); }
   };
   return {
     /** It is on the screen, with these bots. What was looked for before is looked for again: some of it may be forgotten since. */
     show(now) {
       if (document.hidden) return; // it looks when it is back in sight
+      const gone = bots.some((b) => !now.some((x) => x.id === b.id));
       bots = now;
-      if (shown) return;
+      if (shown && !gone) return;
       shown = true;
       if (asked) { field.value ||= asked; look(); }
     },
     /** It left the screen, or it isn't known any more whose session this is: nothing that was found stays on the page. */
     hide() {
-      if (!shown) return;
       shown = false;
       clear();
     },
