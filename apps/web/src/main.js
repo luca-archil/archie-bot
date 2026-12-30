@@ -1,5 +1,6 @@
 import { accessChecks, loadConfig, ownAppsOn, pushKeys, stopWithLauncher, cgroupFields, memoryView } from '@archie/core';
 import { connectRuntime, createPeople, dbError, requireRuntimeLogin } from '@archie/db';
+import { createHooks } from '@archie/triggers';
 import { closeWithoutLink } from './access.js';
 import { createMachines } from './machines.js';
 import { createOAuth } from './oauth.js';
@@ -48,6 +49,7 @@ if (!owner && db) await closeWithoutLink(db).catch((err) => {
   process.exit(1);
 });
 
+const { allowed } = accessChecks(config, people);
 const server = createWeb({
   db, origin, log,
   oauth: createOAuth({
@@ -56,11 +58,12 @@ const server = createWeb({
     discord: { clientId: config.discord.appId, clientSecret: env.DISCORD_CLIENT_SECRET },
   }),
   onboarding, connections, discordApps, slackApps, relay,
-  allowed: accessChecks(config, people).allowed,
+  allowed,
   people: people && createPeopleChange(db),
   owner,
   slackTeam: config.slack.teamId,
   pageChat: config.pageChat && !!people,
+  hooks: config.hooks && env.ARCHIE_RELAY === 'on' ? createHooks({ db, allowed }) : null,
   phoneKey: origin.startsWith('https://') ? pushKeys(env.ARCHIE_VAULT_KEY)?.publicKey : null, // as in createPush(), with which the worker sends them
 });
 // Tokens of unlinked or replaced apps are deleted when that happens; this finishes what a crash left, and on a schedule.

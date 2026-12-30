@@ -14,7 +14,7 @@ const doc = (env, revision = 1) => ({ version: 1, revision, env });
 const file = (env) => JSON.stringify(doc(env));
 const read = (env) => () => file(env);
 const good = { SLACK_APP_ID: 'A01ABCDEFGH', SLACK_TEAM_ID: 'T01ABCDEFGH',
-  SLACK_CLIENT_ID: '1234567890.1234567890', DISCORD_APP_ID: '', DISCORD_PUBLIC_KEY: '', ARCHIE_SANDBOX_IMAGE_ID: IMAGE, ARCHIE_GATE_PASSED_IMAGE_ID: IMAGE, ARCHIE_DB_POOL_MAX: '10', ARCHIE_SEPARATE_USERS: 'off', ARCHIE_OWN_APPS: 'off', ARCHIE_MACHINE_MB: '', ARCHIE_RELAY: 'off', ARCHIE_SIGN_IN: 'off', ARCHIE_PAGE_CHAT: 'off', ARCHIE_CONTACT: '' };
+  SLACK_CLIENT_ID: '1234567890.1234567890', DISCORD_APP_ID: '', DISCORD_PUBLIC_KEY: '', ARCHIE_SANDBOX_IMAGE_ID: IMAGE, ARCHIE_GATE_PASSED_IMAGE_ID: IMAGE, ARCHIE_DB_POOL_MAX: '10', ARCHIE_SEPARATE_USERS: 'off', ARCHIE_OWN_APPS: 'off', ARCHIE_MACHINE_MB: '', ARCHIE_RELAY: 'off', ARCHIE_SIGN_IN: 'off', ARCHIE_PAGE_CHAT: 'off', ARCHIE_CONTACT: '', ARCHIE_HOOKS: 'off' };
 
 test('the example release settings file is complete and valid; main ships no live file of its own', () => {
   const settings = JSON.parse(readFileSync(new URL('../live-settings.example.json', import.meta.url), 'utf8'));
@@ -260,6 +260,21 @@ test('release settings: the owner\'s sign-in is said in every file, on or off, a
   for (const separate of [true, false]) {
     assert.equal(forApp('web', { ARCHIE_SIGN_IN: 'on' }, [], separate).ARCHIE_SIGN_IN, 'on');
     assert.equal('ARCHIE_SIGN_IN' in forApp('gateway', { ARCHIE_SIGN_IN: 'on' }, [], separate), false);
+  }
+});
+
+test('release settings: the links that wake a bot are said in every file, on or off, and the gateway hears nothing of them', () => {
+  const without = { ...good };
+  delete without.ARCHIE_HOOKS;
+  assert.equal(liveSettingsProblem(doc(without)), 'ARCHIE_HOOKS', 'a file must say');
+  for (const value of ['', 'yes', 'ON', ' on']) assert.equal(liveSettingsProblem(doc({ ...good, ARCHIE_HOOKS: value })), 'ARCHIE_HOOKS', value);
+  for (const relay of ['off', 'clean']) assert.equal(liveSettingsProblem(doc({ ...good, ARCHIE_HOOKS: 'on', ARCHIE_RELAY: relay })), 'ARCHIE_HOOKS', 'only where a run can be kept from connected tools');
+  assert.equal(liveSettingsProblem(doc({ ...good, ARCHIE_HOOKS: 'on', ARCHIE_RELAY: 'on' })), null);
+  assert.equal(withLiveSettings({ ARCHIE_HOOKS: 'on' }, { read: read(good) }).ARCHIE_HOOKS, 'off', 'the environment\'s old copy counts for nothing');
+  assert.throws(() => withReleaseSettings(cfgOf({ ARCHIE_HOOKS: 'on' }), file(good)), { reason: 'RELEASE_SETTINGS_MISMATCH' });
+  for (const separate of [true, false]) {
+    assert.equal(forApp('web', { ARCHIE_HOOKS: 'on' }, [], separate).ARCHIE_HOOKS, 'on');
+    assert.equal('ARCHIE_HOOKS' in forApp('gateway', { ARCHIE_HOOKS: 'on' }, [], separate), false);
   }
 });
 
