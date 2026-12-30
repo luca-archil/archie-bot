@@ -109,12 +109,20 @@ export function createGrants({ db, ttlMs = GRANT_MS, eligible = async () => true
     },
 
     /**
-     * Has this bot the person's mail: is Gmail on for it, or did this run get it, and may have read some before it was turned off or disconnected?
+     * Can this bot have words of the person's mail? Gmail is on for it, or this run got it, and may have read some before it was turned off or
+     * disconnected. The same for each run the job was handed on from, and for a bot one of these shares a folder with: its files can say what it read.
      * Whether Gmail works just now makes no difference. Then the owner is asked before the bot opens a page (relay.js).
      */
     async readsMail({ userId, botId, runId }) {
-      const { rows: [r] } = await db.query(`SELECT EXISTS (SELECT 1 FROM bot_connections bc JOIN connections c ON c.id = bc.connection_id WHERE bc.bot_id = $1 AND bc.user_id = $2 AND c.host = $4)
-        OR EXISTS (SELECT 1 FROM runs r WHERE r.id = $3 AND r.had_mail) AS yes`, [botId, userId, runId, MAIL_HOST]);
+      const { rows: [r] } = await db.query(`WITH RECURSIVE line AS (
+          SELECT id, bot_id, had_mail, handed_from FROM runs WHERE id = $3 AND user_id = $2
+          UNION SELECT r.id, r.bot_id, r.had_mail, r.handed_from FROM runs r JOIN line l ON r.id = l.handed_from WHERE r.user_id = $2),
+        part AS (SELECT $1::uuid AS bot_id UNION SELECT bot_id FROM line),
+        near AS (SELECT bot_id FROM part UNION SELECT other.bot_id FROM part JOIN shared_folder_bots mine ON mine.bot_id = part.bot_id
+          JOIN shared_folders f ON f.id = mine.folder_id AND f.deleted_at IS NULL JOIN shared_folder_bots other ON other.folder_id = f.id)
+        SELECT EXISTS (SELECT 1 FROM line WHERE had_mail)
+          OR EXISTS (SELECT 1 FROM near JOIN bot_connections bc ON bc.bot_id = near.bot_id AND bc.user_id = $2 JOIN connections c ON c.id = bc.connection_id AND c.host = $4) AS yes`,
+      [botId, userId, runId, MAIL_HOST]);
       return r.yes === true;
     },
 
