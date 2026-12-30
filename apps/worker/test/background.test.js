@@ -770,7 +770,8 @@ test('all bots of a person are being paused just as a queued run is taken: it is
     await other.query('UPDATE users SET paused_at = now() WHERE id = $1', [w.user]); // not to be seen yet
     await w.worker.start();
     await pause(200);
-    assert.equal((await w.status(id)).status, 'queued');
+    // Asked here: a worker that had taken it would be waiting for this lock by now, and hold up its own connection.
+    assert.deepEqual((await other.query('SELECT status FROM runs WHERE id = $1', [id])).rows, [{ status: 'queued' }]);
   } finally { await other.exec('COMMIT'); }
   await pause(200);
   assert.deepEqual([w.ran, (await w.status(id)).status], [[], 'queued']);
