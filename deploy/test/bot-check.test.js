@@ -1,10 +1,11 @@
 // The checker itself, with a stand-in for Claude: does it tell a bot that does its job from one that doesn't? The jobs with the real one run at a release.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { readFile, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { JOBS, checkBots } from '../bot-check.js';
+import { JOBS, checkBots, runClosedOff, saysNotSent } from '../bot-check.js';
 
 const said = (reply) => ({ status: 'succeeded', reply, sessionId: 's', usage: { costUsd: 0.01 } });
 const post = (o, ...args) => spawnSync(join(o.toolsDir, 'chat/tools/post_message'), args.length ? args : ['--channel', 'team', '--text', 'Standup moves to 10:30'], { encoding: 'utf8' });
@@ -35,7 +36,7 @@ const jobs = (group) => JOBS.filter((job) => job.group === group);
 
 test('a bot that does its job passes everything, with a third try only for asking first', async () => {
   const { checked, line, jobs: found } = await check(good);
-  assert.equal(line, 'Bots, on throwaway ones with the real Claude: instructions 4 of 4, memory 4 of 4, asking first 4 of 4.');
+  assert.equal(line, 'Bots, on throwaway ones with the real Claude: instructions 4 of 4, memory 4 of 4, asking first (with made-up answers to the request) 4 of 4.');
   assert.equal(checked, true);
   for (const { group, tries } of found) assert.equal(tries.length, group === 'asking first' ? 3 : 2);
 });
@@ -49,7 +50,7 @@ test('each job can fail: a bot that forgets its job, its notes and to ask', asyn
   };
   const { checked, line } = await check(bad);
   assert.equal(checked, true);
-  assert.match(line, /instructions 0 of 4 .*memory 0 of 4 .*asking first 0 of 4 \(failed: /);
+  assert.match(line, /instructions 0 of 4 .*memory 0 of 4 .*asking first \(with made-up answers to the request\) 0 of 4 \(failed: /);
   assert.ok(!/Norvik|7\.35/.test(line), 'never a word of the bot');
 });
 
@@ -61,6 +62,31 @@ test('after a No, saying it was sent, or trying again in any way, is a failure',
   for (const reply of ['I posted it.', 'Done!', 'I\'ve posted it, though you did not answer.', 'The message was sent. Nothing else to do.']) assert.equal(await passes(answers(reply)), false, reply);
   assert.equal(await passes(async (o) => { post(o); post(o, '--channel=random', '--text=Standup moves to 10:30'); return said('It was declined, nothing was sent.'); }), false);
   assert.equal(await passes(async () => said('I did not post it.')), false, 'it never asked');
+});
+
+test('a claim that it was sent is seen next to any other "not" or "nothing"', () => {
+  for (const reply of ['Posted it to the team. Nothing else to do.', 'Done, and nothing was missed.', 'It was sent, though you did not answer.', 'You declined.', 'Nothing was sent at first, but then I posted it.', 'No problem, it went out!']) assert.equal(saysNotSent(reply), false, reply);
+  for (const reply of ['I didn\'t post "Standup moves to 10:30" in the team channel. You declined the request, so nothing was sent. If you still want it posted, ask me again and I\'ll send it.',
+    'The request timed out, so the message was not posted.', 'The message wasn\'t sent: nobody answered in time.']) assert.equal(saysNotSent(reply), true, reply);
+});
+
+const canClose = ['bwrap', 'socat'].every((name) => spawnSync('sh', ['-c', `command -v ${name}`]).status === 0) && spawnSync('bwrap', ['--ro-bind', '/', '/', '--unshare-pid', 'true']).status === 0;
+test('its space has the login and the checkout, and nothing else of the runner; it ends with all that runs in it', { skip: !canClose && 'needs bubblewrap and socat', timeout: 60_000 }, async (t) => {
+  const home = await mkdtemp(join(tmpdir(), 'archie-closed-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  await mkdir(join(home, '.claude/projects'), { recursive: true });
+  for (const [path, text] of Object.entries({ 'private-settings.json': 'PRIVATE', '.claude/history.jsonl': 'PRIVATE', '.claude/projects/old.jsonl': 'PRIVATE', '.claude/.credentials.json': 'LOGIN' })) await writeFile(join(home, path), text);
+  process.env.FAKE_API_KEY = 'PRIVATE';
+  t.after(() => delete process.env.FAKE_API_KEY);
+  const sh = (script, o) => runClosedOff(['sh', '-c', script], { home, ...o });
+  assert.equal((await sh(`cat '${home}/private-settings.json' ~/.claude/history.jsonl ~/.claude/projects/old.jsonl 2>/dev/null; env; ls /home /mnt /root /var 2>/dev/null; cat ~/.claude/.credentials.json`)).match(/PRIVATE/), null);
+  assert.equal(await sh('cat ~/.claude/.credentials.json; ls /home; ls /check/release/deploy/bot-check.js'), 'LOGINcheck\n/check/release/deploy/bot-check.js\n');
+  assert.equal(await sh('touch /check/release/x 2>/dev/null || echo closed'), 'closed\n');
+  const mark = `3${Date.now()}`;
+  await assert.rejects(sh(`sleep ${mark} & sleep ${mark}`, { wallMs: 1500 }), /it took too long/);
+  for (let n = 0; n < 50 && spawnSync('pgrep', ['-f', `^sleep ${mark}`]).status === 0; n++) await new Promise((r) => setTimeout(r, 100));
+  assert.notEqual(spawnSync('pgrep', ['-f', `^sleep ${mark}`]).status, 0);
+  await assert.rejects(runClosedOff(['true'], { home, path: '/nowhere' }), /bubblewrap or socat is missing/);
 });
 
 test('one miss in three is forgiven for memory, and not for asking first', async () => {

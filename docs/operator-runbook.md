@@ -140,7 +140,8 @@ lists: it opens and deletes nothing. Archil's disks have no size limit on
 a paid plan, so free space is not what to watch.
 
 It also tries the bots of the release (`deploy/bot-check.js`, about a minute, some 36 short runs on the Claude plan): throwaway bots with
-made-up jobs, through the launcher real bots use, with an outside tool that sends nothing. The question gets one line: how many
+made-up jobs, through the launcher real bots use, with an outside tool that sends nothing and whose Allow, No or silence is made up. All of it runs in a closed-off space (bubblewrap) that has the
+Claude login and the release's checkout, but not your other files, and it ends after a few minutes at most. The question gets one line: how many
 of the checks on keeping instructions, remembering and asking first went well, and which failed. A failure doesn't stop the
 release: it is there for Luca to weigh. What each bot said is in `bots.json` in FOLDER. The machine needs `claude` signed in, `bubblewrap` and `socat`;
 without them the line says "not checked" and why, and running `prepare` again tries once more. By itself:

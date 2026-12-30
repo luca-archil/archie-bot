@@ -10,7 +10,7 @@
 // SETTINGS: the private settings of the last release. FOLDER: this release's own private folder; its settings.json is that file with the new
 // image in it, as private as the first.
 import { createHash, randomBytes } from 'node:crypto';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { lstat, mkdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, relative, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -23,13 +23,25 @@ const SETTINGS_PATH = 'deploy/live-settings.json';
 const SOURCE = /^ghcr\.io\/([a-z0-9-]+\/[a-z0-9._-]+)\/archie-host@sha256:[a-f0-9]{64}$/;
 const CHECKS = ['test', 'e2e', 'image', 'publish']; // .github/workflows: all of them must have passed on the release commit
 const WAIT_MS = 45 * 60_000;
+const BOTS_MS = 7 * 60_000; // longer than bot-check.js gives itself
 
 /** A program's output. Its own error text is not repeated: it can hold an address. */
-function program(file, args, { cwd, env = process.env } = {}) {
+export function program(file, args, { cwd, env = process.env, limitMs } = {}) {
+  if (limitMs) return limited(file, args, { cwd, env, limitMs });
   return new Promise((done, failed) => {
     execFile(file, args, { cwd, env, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 }, (error, stdout) => {
       if (error) failed(Object.assign(new ReleaseStop(`${file} ${args[0] === '-C' ? args[2] : args[0]} failed`), { stdout })); else done(stdout.trim());
     });
+  });
+}
+/** For what may never hold up the release: no output, and at the limit it ends with everything it started. */
+function limited(file, args, { cwd, env, limitMs }) {
+  return new Promise((done, failed) => {
+    const child = spawn(file, args, { cwd, env, stdio: 'ignore', detached: true });
+    const stop = (why) => { clearTimeout(timer); failed(new ReleaseStop(`${file} ${why}`)); };
+    const timer = setTimeout(() => { try { process.kill(-child.pid, 'SIGKILL'); } catch { /* gone */ } child.unref(); stop('took too long'); }, limitMs);
+    child.on('error', () => stop('did not start'));
+    child.on('exit', (code) => { if (code === 0) { clearTimeout(timer); done(''); } else stop('failed'); });
   });
 }
 // npm needs none of the operator's keys.
@@ -237,27 +249,35 @@ export function createDailyRelease({ root = fileURLToPath(new URL('..', import.m
 
   /**
    * What the bots of this release do (bot-check.js), in one line. It is there to be read: whatever comes of it, the release goes on. Not asked again
-   * for the same release once it is known. It gets none of the operator's keys.
+   * for the same commit once it is known. It gets none of the operator's keys. Only for a checkout that asMade() has just looked at.
    */
-  async function tryBots(folder, { checkout }) {
+  async function tryBots(folder, { checkout, commit }) {
     const file = join(folder, 'bots.json');
     const known = async () => { try { return JSON.parse(await read(file)); } catch { return null; } };
     const before = await known();
-    if (before?.checked) return before.line;
+    if (before?.checked && before.commit === commit) return before.line;
     say('Trying the bots of this release (about a minute)');
     const still = setInterval(() => say('Still trying the bots'), 60_000);
     try {
       await rm(file, { force: true });
-      await run(process.execPath, [join(checkout, 'deploy/bot-check.js'), file], { cwd: checkout, env: withoutKeys(process.env) });
-      return (await known()).line;
+      await run(process.execPath, [join(checkout, 'deploy/bot-check.js'), file], { cwd: checkout, env: withoutKeys(process.env), limitMs: BOTS_MS });
+      const result = await known();
+      await save(file, json({ commit, ...result }));
+      return result.line;
     } catch { return 'Bots: not checked (the check did not finish).'; } finally { clearInterval(still); }
   }
 
-  // Run by the release's own code, from its own checkout: that is what the update will be, and the plan names its commit.
-  // It gets the operator's keys, so it must still be exactly the commit that was tested.
-  async function look(folder, { checkout, commit }) {
+  /** Is the checkout still exactly the commit that was tested? */
+  async function asMade({ checkout, commit }) {
     await onlyOurs(checkout);
     if (await git('-C', checkout, 'rev-parse', 'HEAD') !== commit || await git('-C', checkout, 'status', '--porcelain') !== '') throw new ReleaseStop('The release\'s checkout is not as it was made');
+  }
+
+  // Run by the release's own code, from its own checkout: that is what the update will be, and the plan names its commit.
+  // It gets the operator's keys, so it is looked at again right before.
+  async function look(folder, release) {
+    const { checkout } = release;
+    await asMade(release);
     let out;
     try { out = await run(process.execPath, ['--use-system-ca', join(checkout, 'deploy/daily-release.js'), 'check', folder], { cwd: checkout }); } catch (error) {
       throw new ReleaseStop(/^REFUSED (.*)$/m.exec(error.stdout ?? '')?.[1] ?? 'The look at live did not finish', { cause: error });
@@ -286,6 +306,7 @@ export function createDailyRelease({ root = fileURLToPath(new URL('..', import.m
       const source = await imageOf(release.repository, release.commit, fetchImpl);
       if (!source) throw new ReleaseStop('The checks passed, but the registry has no image of the release commit');
 
+      await asMade(release);
       const bots = await tryBots(folder, release);
 
       // Everything in the private settings stays as it was, but for the image and what --set changed.
