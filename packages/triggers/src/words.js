@@ -63,7 +63,7 @@ export function wordsOfHtml(html, { xml = false } = {}) {
   return tidyLines(out.join(''));
 }
 
-const LIST_MOST = 4000;
+const LIST_MOST = 8000;
 /** The lines of a that b doesn't have, each as often as it is missing there. */
 function missing(a, b) {
   const has = new Map();
@@ -84,26 +84,69 @@ function cut(lines) {
   }
   return found;
 }
-const LONG = 1000;
-const AROUND = 200;
-/** Of two versions of a long line only where they differ, with some words around it: cut from the start, they could look the same. */
-function difference(a, b) {
-  const most = Math.min(a.length, b.length);
-  let start = 0;
-  while (start < most && a[start] === b[start]) start++;
-  let end = 0;
-  while (end < most - start && a.at(-1 - end) === b.at(-1 - end)) end++;
-  const from = Math.max(0, start - AROUND);
-  const rest = Math.max(0, end - AROUND);
-  return [a, b].map((line) => `${from ? '…' : ''}${line.slice(from, line.length - rest)}${rest ? '…' : ''}`.toWellFormed());
+const LONG = 1000; // a line of more is shown in pieces
+const AROUND = 100; // letters before and after a change in one
+const PIECE = 1500; // most of one change, its start and its end
+const SAME = 3; // words in a row that make it the same place again
+/** The words of a text and where they are, then an end that both texts have. A script without spaces goes letter by letter. */
+function wordsIn(text) {
+  const words = [...text.matchAll(/[\p{Script=Latin}\p{N}.,$€£%-]{1,60}|\S/gu)].map((m) => ({ word: m[0], from: m.index, to: m.index + m[0].length }));
+  for (let i = 0; i < SAME; i++) words.push({ word: '\n', from: text.length, to: text.length });
+  return words;
+}
+/** Where two texts differ, as pairs of [from, to] in words. After a difference it goes on at the nearest place that is the same in both, so the work grows with the
+ * length of the texts and not with how much they differ. */
+function differences(a, b) {
+  const key = (words, i) => words.slice(i, i + SAME).map((w) => w.word).join(' ');
+  const places = new Map();
+  for (let i = 0; i + SAME <= b.length; i++) {
+    const k = key(b, i);
+    if (places.has(k)) places.get(k).push(i); else places.set(k, [i]);
+  }
+  const nextPlace = (k, from) => {
+    const all = places.get(k) ?? [];
+    let [low, high] = [0, all.length];
+    while (low < high) { const mid = (low + high) >> 1; if (all[mid] < from) low = mid + 1; else high = mid; }
+    return all[low];
+  };
+  const found = [];
+  let [x, y] = [0, 0];
+  while (x < a.length && y < b.length) {
+    if (a[x].word === b[y].word) { x++; y++; continue; }
+    let best = Infinity;
+    let to = [a.length, b.length];
+    for (let i = x; i + SAME <= a.length && i - x < best; i++) {
+      const place = nextPlace(key(a, i), y);
+      if (place !== undefined && i - x + place - y < best) { best = i - x + place - y; to = [i, place]; }
+    }
+    found.push([[x, to[0]], [y, to[1]]]);
+    [x, y] = to;
+  }
+  return found;
+}
+/** The changed places of a text, each with some of what stands around it. */
+function pieces(text, words, ranges) {
+  const parts = [];
+  const add = (from, to) => { const last = parts.at(-1); if (last && from <= last[1]) last[1] = Math.max(last[1], to); else parts.push([from, to]); };
+  for (const [first, end] of ranges) {
+    if (first === end) continue;
+    const from = Math.max(0, words[first].from - AROUND);
+    const to = Math.min(text.length, words[end - 1].to + AROUND);
+    if (to - from > PIECE) { add(from, from + PIECE / 2); add(to - PIECE / 2, to); } else add(from, to);
+  }
+  return parts.map(([from, to]) => `${from ? '…' : ''}${text.slice(from, to)}${to < text.length ? '…' : ''}`.toWellFormed());
 }
 /** What is on a page now and wasn't before, and the other way round. Both are empty when only the order changed. */
 export function whatChanged(before, now) {
   const [a, b] = [before, now].map((text) => text.split('\n').filter(Boolean));
   const [fresh, gone] = [missing(b, a), missing(a, b)];
-  const long = (lines) => lines.flatMap((line, i) => (line.length > LONG ? [i] : []));
-  const was = long(gone);
-  long(fresh).slice(0, was.length).forEach((i, n) => { [fresh[i], gone[was[n]]] = difference(fresh[i], gone[was[n]]); });
+  if (fresh.length && gone.length && [...fresh, ...gone].some((line) => line.length > LONG)) {
+    const texts = [fresh.join('\n'), gone.join('\n')];
+    const words = texts.map(wordsIn);
+    const found = differences(...words);
+    const shown = texts.map((text, i) => pieces(text, words[i], found.map((pair) => pair[i])));
+    if (shown.some((list) => list.length)) return { new: cut(shown[0]), gone: cut(shown[1]) };
+  }
   return { new: cut(fresh), gone: cut(gone) };
 }
 

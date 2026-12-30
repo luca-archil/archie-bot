@@ -211,6 +211,20 @@ test('a page that can\'t be read any more: its owner hears after three looks, on
   assert.equal(await look(1, null), 3, 'so it is said later');
 });
 
+test('Plans hears of a page without words also on a day with no runs left, and its owner is told on the next', async (t) => {
+  const f = await fixture(t);
+  await f.store.create(f.user, f.bot, 'watch', { url: 'https://pages.foo.com/' });
+  await f.db.query("INSERT INTO background_run_days (bot_id, day, enqueued) VALUES ($1, '2027-03-12', 20)", [f.bot]);
+  const fetchPage = async () => ({ hash: 'words:', raw: 'r', text: '' });
+  const seen = async () => { const [{ lookedAt, failedLooks }] = await f.store.list(f.user, 'watch', undefined, { looks: true }); return [(await f.runs()).length, lookedAt, failedLooks]; };
+  await f.picker({ fetchPage }).tick();
+  assert.deepEqual(await seen(), [0, null, 1]);
+  f.move('2027-03-14T17:00:00Z');
+  await f.picker({ fetchPage }).tick();
+  assert.deepEqual(await seen(), [1, null, 2]);
+  assert.match((await f.runs())[0].event.text, /no words that archie can read/);
+});
+
 test('a change that the daily limit holds back is shown against the page its bot saw last', async (t) => {
   const f = await fixture(t);
   await f.store.create(f.user, f.bot, 'watch', { url: 'https://pages.foo.com/' });

@@ -30,12 +30,35 @@ test('what is new and what is gone, line by line and not without end', () => {
   assert.deepEqual(whatChanged('Lamp\n60 dollars\nBuy\nBuy', 'Lamp\n49 dollars\nBuy'), { new: ['49 dollars'], gone: ['60 dollars', 'Buy'] });
   assert.deepEqual(whatChanged('a\nb', 'b\na'), { new: [], gone: [] });
   assert.deepEqual(whatChanged('', 'a'), { new: ['a'], gone: [] });
-  const [start, end] = ['start '.repeat(2000), ' end'.repeat(2000)];
-  const inLong = whatChanged(`${start}60 dollars${end}`, `${start}49 dollars${end}`);
-  assert.match(inLong.new[0], /^….{200}49 dollars.{190,200}…$/);
-  assert.match(inLong.gone[0], /^….{200}60 dollars.{190,200}…$/);
-  const long = whatChanged('', `${'x'.repeat(3000)}\n${'y'.repeat(3000)}\nz`);
-  assert.deepEqual(long.new.map((l) => l.length), [3000, 1001]);
+  const long = whatChanged('', `${'x'.repeat(6000)}\n${'y'.repeat(6000)}\nz`);
+  assert.deepEqual(long.new.map((l) => l.length), [6000, 2001]);
+});
+
+test('a long line is shown where it changed, at every place', () => {
+  const [some, more] = ['some words '.repeat(2500), 'more of them '.repeat(400)];
+  const line = (views, price, extra = '') => `${views} views ${some}Lamp $${price} now ${more}Bulb $199 now ${more}${extra}`;
+  const both = whatChanged(line(10, 201), line(12, 199));
+  assert.equal(both.new.length, 2);
+  assert.match(both.new[0], /^12 views some/);
+  assert.match(both.new[1], /^….*Lamp \$199 now.*…$/);
+  assert.match(both.gone[1], /^….*Lamp \$201 now.*…$/);
+  assert.ok(JSON.stringify(both).length < 1500);
+  const added = whatChanged(line(10, 201), `${'An advertisement. '.repeat(90)}\n${line(10, 199, 'Ends soon')}`);
+  assert.match(added.new.join('|'), /advertisement.*\|.*Lamp \$199 now.*\|.*Ends soon$/s);
+  assert.equal(added.gone.length, 1);
+  const chinese = (price) => `${'这是一盏很好的灯'.repeat(400)}价格${price}元${'现在有货'.repeat(400)}`;
+  assert.match(whatChanged(chinese(60), chinese(49)).new[0], /价格49元/);
+  assert.match(whatChanged('a '.repeat(700), 'b '.repeat(3000)).new.join(''), /^b b.*…….*b $/s);
+});
+
+test('comparing two big pages takes no long time, whatever is in them', () => {
+  const big = (make) => Array.from({ length: 40_000 }, (_, i) => make(i)).join(' ');
+  for (const [name, a, b] of [['nothing the same', big((i) => `a${i}`), big((i) => `b${i}`)], ['every other word', big((i) => (i % 2 ? 'x' : i)), big((i) => (i % 2 ? 'x' : i + 1))],
+    ['every tenth', big((i) => (i % 10 ? 'x' : i)), big((i) => (i % 10 ? 'x' : -i))], ['the other way round', big((i) => i), big((i) => 40_000 - i)], ['letters', '灯'.repeat(80_000), `${'灯'.repeat(40_000)}光${'灯'.repeat(40_000)}`]]) {
+    const from = performance.now();
+    whatChanged(a, b);
+    assert.ok(performance.now() - from < 1500, `${name}: ${performance.now() - from}`);
+  }
 });
 
 test('only an answer of nothing else means that there is nothing to say', () => {

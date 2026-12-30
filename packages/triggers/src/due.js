@@ -71,7 +71,8 @@ function commitSql(match) {
       next_run_at = CASE WHEN $4::jsonb IS NULL OR EXISTS (SELECT 1 FROM budget) OR EXISTS (SELECT 1 FROM pending)
         THEN $5::timestamptz ELSE $6::timestamptz END,
       looked_at = coalesce($11::timestamptz, t.looked_at),
-      failed_looks = CASE WHEN $4::jsonb IS NULL OR EXISTS (SELECT 1 FROM budget) THEN coalesce($12::int, t.failed_looks) ELSE t.failed_looks END,
+      failed_looks = CASE WHEN $12::int IS NULL THEN t.failed_looks WHEN $4::jsonb IS NULL OR EXISTS (SELECT 1 FROM budget) THEN $12
+        ELSE LEAST($12, ${FAILED_LOOKS - 1}) END, -- one less, so that what couldn't be said now is said at a later look
       last_text = CASE WHEN $4::jsonb IS NULL OR EXISTS (SELECT 1 FROM budget) THEN coalesce($10::text, t.last_text) ELSE t.last_text END,
       last_hash = CASE WHEN $4::jsonb IS NULL OR EXISTS (SELECT 1 FROM budget) THEN coalesce($7::text, t.last_hash) ELSE t.last_hash END,
       watch_claim = NULL
