@@ -721,6 +721,25 @@ test('a worker that lost its claim on a new bot leaves it to the next one', asyn
   assert.equal(w.fake.texts(`D${who}`).length, 1);
 });
 
+test('a new bot asked for in chat is made with a single database connection', async (t) => {
+  const w = await start(t);
+  const { who } = await w.person();
+  // What is asked outside a transaction waits until that is over, as with a pool of one.
+  const { query, transaction } = db;
+  let open = null;
+  t.after(() => Object.assign(db, { query, transaction }));
+  db.query = async (...a) => { while (open) await open; return query(...a); };
+  db.transaction = async (fn) => {
+    while (open) await open;
+    const over = Promise.withResolvers();
+    open = over.promise;
+    try { return await transaction(fn); } finally { open = null; over.resolve(); }
+  };
+  await w.work({ leaseMs: 1000, allowed: async (_who, tx) => { await (tx ?? db).query('SELECT 1'); return true; } });
+  await w.command(who, 'new notes "x"');
+  await until(() => w.fake.texts(`D${who}`).some((x) => /notes is ready/.test(x)));
+});
+
 test('an answer Slack may have shown already is not posted again; one it refused to edit in is', async (t) => {
   const w = await start(t);
   const { who, id } = await w.person('notes');
@@ -1960,12 +1979,12 @@ async function readingFromPage(t, bot) {
   w.surfaces.web = createPageChat({ db: asService(db, 'worker') });
   await db.query("INSERT INTO identities (user_id, surface, workspace_id, external_user_id) VALUES ($1::uuid, 'web', '', $1::uuid::text), ($1::uuid, 'discord', '', $2)", [id, sue]);
   const said = async () => (await db.query('SELECT text FROM page_messages WHERE user_id = $1 ORDER BY id', [id])).rows.map((m) => m.text);
-  const ask = async (text = 'when do we ship?') => {
+  const ask = async (text = 'when do we ship?', { files, react } = {}) => {
     const before = w.runs.length;
     const [bot] = (await db.query('SELECT id FROM bots WHERE user_id = $1', [id])).rows;
     await db.query("INSERT INTO threads (surface, workspace_id, channel_id, thread_id, user_id, bot_id) VALUES ('web', '', $1::uuid::text, $2::uuid::text, $1::uuid, $2::uuid) ON CONFLICT DO NOTHING", [id, bot.id]);
     await db.query("INSERT INTO runs (user_id, bot_id, trigger_kind, event, reply_to) VALUES ($1, $2, 'message', $3, $4)",
-      [id, bot.id, JSON.stringify({ kind: 'message', text }), JSON.stringify({ surface: 'web', workspaceId: '', channelId: id, threadId: bot.id, externalUserId: id, private: true })]);
+      [id, bot.id, JSON.stringify({ kind: 'message', text, ...(files && { files }) }), JSON.stringify({ surface: 'web', workspaceId: '', channelId: id, threadId: bot.id, externalUserId: id, private: true, ...(react && { react }) })]);
     await until(() => w.runs.length > before);
     await idle();
     return said();
@@ -1982,6 +2001,25 @@ test('asked on archie\'s page: the bot lists the channels of both linked account
   assert.ok(!w.runs[1].context.includes('C3'));
   assert.match(w.runs[2].context, /we ship on friday[^]*lunch at noon/);
   assert.ok(!JSON.stringify((await db.query('SELECT * FROM talk WHERE user_id = $1', [id])).rows).includes('friday'), 'not kept as said lately');
+});
+
+test('a file the owner sends on archie\'s page reaches Claude with the message, and is gone once it is answered', async (t) => {
+  const { w, id, ask } = await readingFromPage(t, async () => ({ reply: 'A cat.' }));
+  const file = { id: randomUUID(), name: 'cat.png', type: 'image/png', size: 10 };
+  const lost = { id: randomUUID(), name: 'lost.png', type: 'image/png', size: 4 };
+  // In one transaction, as the page does it: this worker already deletes what belongs to no message that waits.
+  const message = await db.transaction(async (tx) => {
+    const { rows: [made] } = await tx.query("INSERT INTO page_messages (user_id, mine, text, files) VALUES ($1, true, '', $2) RETURNING id::text", [id, JSON.stringify([file, lost])]);
+    await tx.query('INSERT INTO page_files (id, message_id, bytes) VALUES ($1, $2, $3)', [file.id, made.id, Buffer.from('CAT-INSIDE')]);
+    await tx.query('INSERT INTO page_inbox (message_id) VALUES ($1)', [made.id]);
+    return made.id;
+  });
+  assert.equal((await ask('', { files: [file, lost], react: { messageId: message, channelId: id } })).at(-1), 'A cat.');
+  assert.deepEqual(w.runs[0].files.filter((f) => f.bytes), [{ name: 'cat.png', type: 'image/png', own: true, size: 10, bytes: 'CAT-INSIDE' }]);
+  assert.ok(!JSON.stringify([(await db.query('SELECT * FROM runs WHERE user_id = $1', [id])).rows, w.logged]).includes('CAT-INSIDE'));
+  await db.query('DELETE FROM page_inbox WHERE message_id = $1', [message]); // the gateway, once it has written the run
+  await asService(db, 'worker').query('SELECT page_files_sweep()');
+  assert.equal((await db.query('SELECT 1 FROM page_files WHERE id = $1', [file.id])).rows.length, 0);
 });
 
 test('asked on archie\'s page: after an answer from other channels the next message, without a look of its own, starts with nothing of it; any other goes on', async (t) => {
@@ -2263,4 +2301,37 @@ test('what a bot is doing is kept with its run while it goes, only for a surface
     shows = false;
   }
   assert.deepEqual(seen, ['function', 'undefined']);
+});
+
+for (const on of ['slack', 'discord']) test(`${on}: what a schedule finds before the morning digest is kept for it with the end of its run, and the bot knows it said it`, async (t) => {
+  let quiet = false;
+  const w = await start(t, { on, bot: async () => (quiet ? { reply: '[quiet]' } : undefined) });
+  const { who, id } = await w.person('notes');
+  w.fake.allowed?.push(`slack:${who}`);
+  await w.work();
+  await db.query("INSERT INTO digests (user_id, enabled, minute, surface, time_zone) VALUES ($1, true, 1439, $2, 'UTC')", [id, on]);
+  await db.query('INSERT INTO digest_bots (bot_id, user_id) SELECT id, user_id FROM bots WHERE user_id = $1', [id]);
+  const wake = async (kind) => {
+    const { rows: [trigger] } = await db.query("INSERT INTO triggers (bot_id, kind, spec, enabled) SELECT id, $2, '{}', false FROM bots WHERE user_id = $1 RETURNING id, bot_id", [id, kind]);
+    await db.query('INSERT INTO runs (user_id, bot_id, trigger_kind, trigger_id, event) VALUES ($1, $2, $3, $4, $5)', [id, trigger.bot_id, kind, trigger.id, JSON.stringify({ kind, text: `${kind} please` })]);
+    const n = w.runs.length;
+    await until(() => w.runs.length > n);
+    await idle();
+  };
+  const kept = async () => (await db.query('SELECT said FROM digest_answers WHERE user_id = $1', [id])).rows.length;
+  const alone = () => TALK[on](w).alone(who).length;
+  const before = alone();
+  await wake('schedule');
+  assert.deepEqual([await kept(), alone()], [1, before], 'nothing was sent');
+  assert.equal((await db.query("SELECT 1 FROM talk JOIN bots ON bots.id = talk.bot_id WHERE bots.user_id = $1 AND place = 'private'", [id])).rows.length, 1);
+  quiet = true;
+  await wake('watch');
+  assert.deepEqual([await kept(), alone()], [1, before], 'a watch that found nothing: not sent, and not in the digest');
+  quiet = false;
+  await wake('task');
+  assert.deepEqual([await kept(), alone()], [1, before + 1], 'a task comes when it is due');
+  await db.query("UPDATE digest_answers SET due_at = now() - interval '16 minutes'");
+  await until(async () => await kept() === 0);
+  await until(() => alone() === before + 2);
+  assert.match(TALK[on](w).alone(who).at(-1), /^Your morning digest\./);
 });
