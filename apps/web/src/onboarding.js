@@ -1,4 +1,4 @@
-import { botNamesLock, CHECK_INS, dbError, defaultPictureId, GUEST_TOOL_HOSTS, GUEST_TOOLS, REMINDER_STANDS, TALK_SHOWN, USE_LIMITS } from '@archie/db';
+import { botNamesLock, CHECK_INS, dbError, defaultPictureId, GUEST_TOOL_HOSTS, GUEST_TOOLS, REMINDER_STANDS, TALK_SHOWN, USE_LIMITS, STOP_HANDED } from '@archie/db';
 // What a signed-in person can do here: get their machine, sign it in to Claude (or add an API key), check that it
 // works, and make a first bot. One step at a time per user.
 //
@@ -396,7 +396,7 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, relay
       await db.transaction(async (tx) => {
         const { rows: [bot] } = await tx.query('UPDATE bots SET hands_off = $3 WHERE id::text = $1 AND user_id = $2 AND deleted_at IS NULL AND ready_at IS NOT NULL RETURNING id', [botId, userId, on === true]);
         if (!bot) throw new Refused('no_such_bot');
-        if (on !== true) await tx.query("UPDATE runs SET status = 'cancelled', error = 'hand-offs switched off', finished_at = now() WHERE user_id = $2 AND status = 'queued' AND handed_from IN (SELECT id FROM runs WHERE bot_id = $1)", [bot.id, userId]);
+        if (on !== true) await tx.query(STOP_HANDED, [bot.id, userId]);
         await claim?.(tx);
       });
     },

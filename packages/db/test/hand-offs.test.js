@@ -116,3 +116,43 @@ test('a claim that runs out while the hand-off waits queues nothing, and doesn\'
   await db.query("UPDATE runs SET lease_until = clock_timestamp() + interval '5 minutes' WHERE id = $1", [run.id]);
   assert.equal(await w.hand(run, b), 'done');
 });
+
+const real = { skip: process.env.TEST_DATABASE_URL ? false : 'needs two sessions' };
+/** Another session does `hold`, then `then` is started and has to wait for it, for at least ms. */
+async function whileHeld(hold, then, ms = 0) {
+  let waiting;
+  await db.transaction(async (tx) => {
+    await hold(tx);
+    waiting = then();
+    waiting.catch(() => {});
+    const blocked = async () => (await tx.query('SELECT 1 FROM pg_locks l WHERE NOT l.granted AND pg_backend_pid() = ANY (pg_blocking_pids(l.pid))')).rows.length > 0;
+    for (let i = 0; !await blocked(); i++) { assert.ok(i < 500, 'it never waited'); await new Promise((r) => { setTimeout(r, 10); }); }
+    await new Promise((r) => { setTimeout(r, ms); });
+  });
+  return waiting;
+}
+
+test('two real sessions: a claim that runs out while another one holds the owner, the run or the bot queues nothing', real, async () => {
+  for (const what of ['users', 'runs', 'bots']) {
+    const w = await world();
+    const [a, b] = [await w.bot('a'), await w.bot('b')];
+    const run = await w.message(a);
+    const id = { users: w.user, runs: run.id, bots: b }[what];
+    await db.query("UPDATE runs SET lease_until = clock_timestamp() + interval '1 second' WHERE id = $1", [run.id]);
+    assert.equal(await whileHeld((tx) => tx.query(`SELECT 1 FROM ${what} WHERE id = $1 FOR UPDATE`, [id]), () => w.hand(run, b), 1200), 'lost', what);
+    assert.equal((await w.jobs(b)).length, 0);
+    assert.equal((await db.query('SELECT 1 FROM background_run_days WHERE bot_id = $1', [b])).rowCount, 0);
+  }
+});
+
+test('two real sessions: jobs of one start handed over at once are still five at most', real, async () => {
+  const w = await world();
+  const bots = [];
+  for (const name of ['a', 'b', 'c', 'd', 'e', 'f', 'g']) bots.push(await w.bot(name));
+  const [a, b, c, d, e, f, g] = bots;
+  const run = await w.message(a);
+  await w.hand(run, b); await w.hand(run, c);
+  const [ofB, ofC] = [await w.start((await w.jobs(b))[0]), await w.start((await w.jobs(c))[0])];
+  const said = await Promise.all([w.hand(ofB, d), w.hand(ofB, e), w.hand(ofC, f), w.hand(ofC, g)]);
+  assert.deepEqual(said.sort(), ['done', 'done', 'done', 'many']);
+});

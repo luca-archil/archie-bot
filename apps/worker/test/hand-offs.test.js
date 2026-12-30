@@ -3,9 +3,10 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { HAND_OFFS, migrateUp } from '@archie/db';
+import { HAND_OFFS, migrateUp, STOP_HANDED } from '@archie/db';
+import { MachineLimitError } from '@archie/provision';
 import { createWorker } from '@archie/worker';
-import { handedText, previewWithoutHandOffs, takeHandOffs } from '../src/hand-offs.js';
+import { createHandOffs, handedText, previewWithoutHandOffs, takeHandOffs } from '../src/hand-offs.js';
 import { asService, openTestDb } from '../../../packages/db/test/helpers.js';
 
 let db;
@@ -31,7 +32,7 @@ test('the job can\'t get out of its frame', () => {
 });
 
 /** Two bots of one owner. replies: what each bot answers, by name: a text or a function of what it was given. */
-async function start(t, replies, { on = ['scout'], names = ['scout', 'minutes'], tools } = {}) {
+async function start(t, replies, { on = ['scout'], names = ['scout', 'minutes'], tools, starting = async () => {} } = {}) {
   await db.query("UPDATE runs SET status = 'cancelled' WHERE status IN ('queued', 'running')");
   const who = `U${randomUUID()}`;
   const user = (await db.query('INSERT INTO users (claude_signed_in) VALUES (true) RETURNING id')).rows[0].id;
@@ -45,6 +46,7 @@ async function start(t, replies, { on = ['scout'], names = ['scout', 'minutes'],
   const provisioner = { approved: true, closesNotes: true, abandoned: async () => [], settle: async () => {}, writeAgents: async (u, b, render) => { await render(); }, botMemory: async () => ({ files: [], lines: [], more: false }),
     runBot: async (u, b, o) => {
       const name = Object.keys(ids).find((k) => ids[k] === (b.id ?? b));
+      await starting(name, user, ids);
       await o.ready?.();
       given.push({ name, text: o.event.text, kind: o.event.kind });
       const reply = typeof replies[name] === 'function' ? replies[name](o.event.text) : replies[name];
@@ -121,4 +123,38 @@ test('a job that was queued before such a tool was there isn\'t started, and its
   assert.deepEqual(w.given.map((g) => g.name), ['scout']);
   assert.equal((await w.handed()).length, 1);
   assert.deepEqual(w.posted.filter((p) => p.text.includes('I didn\'t start it')).map((p) => [p.how, p.to]), [['dm', w.who]]);
+});
+
+for (const [when, full] of [['while its machine was being woken', false], ['and it had to wait for room', true]]) {
+  test(`switched off after a worker took the job, ${when}: it never starts`, async (t) => {
+    let tries = 0;
+    const starting = async (name, user, ids) => {
+      if (name !== 'minutes') return;
+      tries += 1;
+      await db.query('UPDATE bots SET hands_off = false WHERE id = $1', [ids.scout]);
+      await db.query(STOP_HANDED, [ids.scout, user]);
+      await db.query('UPDATE bots SET hands_off = true WHERE id = $1', [ids.scout]); // on again: what was dropped stays dropped
+      if (full) throw new MachineLimitError('full');
+    };
+    const w = await start(t, { scout: HAND, minutes: 'Filed.' }, { starting });
+    await w.say('scout');
+    assert.deepEqual([w.given.map((g) => g.name), tries, await w.handed()], [['scout'], 1, [{ name: 'minutes', status: 'cancelled' }]]);
+    assert.ok(!w.posted.some((p) => p.text.includes('Filed.')));
+  });
+}
+
+test('access to a channel it read ends after the first job: the second isn\'t queued and takes nothing from the other bot\'s day', async () => {
+  const worker = asService(db, 'worker');
+  const user = (await db.query('INSERT INTO users DEFAULT VALUES RETURNING id')).rows[0].id;
+  const bots = [];
+  for (const name of ['a', 'b', 'c']) bots.push((await db.query("INSERT INTO bots (user_id, name, ready_at, hands_off, home_channel) VALUES ($1, $2, now(), true, '{\"surface\":\"slack\",\"workspaceId\":\"T1\",\"externalUserId\":\"U1\"}') RETURNING id", [user, name])).rows[0].id);
+  const run = (await db.query("INSERT INTO runs (user_id, bot_id, trigger_kind, event, status, claim_id, lease_until) VALUES ($1, $2, 'message', '{}', 'running', $3, now() + interval '5 minutes') RETURNING *", [user, bots[0], randomUUID()])).rows[0];
+  const hands = await createHandOffs({ rows: async (sql, p) => (await worker.query(sql, p)).rows })(run);
+  const asked = [];
+  const said = await hands.give({ id: run.claim_id, check: async () => {} }, [{ to: 'b', job: 'one' }, { to: 'c', job: 'two' }], async () => asked.push(1) === 1);
+  assert.equal(asked.length, 2);
+  assert.ok(said.includes('Handed to b') && !said.includes('two'));
+  assert.deepEqual((await db.query('SELECT bot_id FROM runs WHERE handed_from = $1', [run.id])).rows, [{ bot_id: bots[1] }]);
+  assert.deepEqual((await db.query('SELECT bot_id FROM background_run_days WHERE bot_id = ANY ($1)', [bots])).rows, [{ bot_id: bots[1] }]);
+  await db.query("UPDATE runs SET status = 'cancelled' WHERE user_id = $1", [user]);
 });

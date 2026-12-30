@@ -1,8 +1,9 @@
 -- May this bot hand work to its owner's other bots? Off until the owner turns it on, on their page.
 ALTER TABLE bots ADD COLUMN hands_off boolean NOT NULL DEFAULT false;
 -- A run that another bot handed over. handed_from: that bot's run. handed_root: the run it all began with. handed_path: the bots that had a part in it so
--- far, in order. All null for any other run.
-ALTER TABLE runs ADD COLUMN handed_from uuid, ADD COLUMN handed_root uuid, ADD COLUMN handed_path uuid[];
+-- far, in order. All null for any other run. handed_stopped: the owner switched it off before the job was over; it isn't started any more.
+ALTER TABLE runs ADD COLUMN handed_from uuid, ADD COLUMN handed_root uuid, ADD COLUMN handed_path uuid[],
+  ADD COLUMN handed_stopped boolean NOT NULL DEFAULT false;
 CREATE INDEX runs_handed_root_idx ON runs (handed_root) WHERE handed_root IS NOT NULL;
 
 -- Queues a job for another bot of the same owner, for a run the worker holds right now. It is a run nobody asked for (no reply_to), so it takes one of the
@@ -18,12 +19,13 @@ BEGIN
   IF NOT FOUND THEN RETURN 'lost'; END IF;
   PERFORM 1 FROM bots b WHERE b.id = r.bot_id AND b.hands_off AND b.deleted_at IS NULL FOR SHARE;
   IF NOT FOUND THEN RETURN 'off'; END IF;
+  root := coalesce(r.handed_root, r.id);
+  path := coalesce(r.handed_path, '{}') || r.bot_id;
+  -- Before that bot is locked: the switch locks a bot and then the jobs it handed over, so a job must not wait for the bot it came from.
+  IF p_to = ANY (path) THEN RETURN 'loop'; END IF;
   SELECT b.id, b.home_channel INTO other FROM bots b WHERE b.id = p_to AND b.user_id = r.user_id AND b.deleted_at IS NULL AND b.ready_at IS NOT NULL FOR SHARE;
   IF NOT FOUND THEN RETURN 'gone'; END IF;
   IF other.home_channel->>'externalUserId' IS NULL OR other.home_channel->>'channelId' IS NOT NULL THEN RETURN 'home'; END IF;
-  root := coalesce(r.handed_root, r.id);
-  path := coalesce(r.handed_path, '{}') || r.bot_id;
-  IF p_to = ANY (path) THEN RETURN 'loop'; END IF;
   IF cardinality(path) > 3 THEN RETURN 'deep'; END IF;
   IF (SELECT count(*) FROM runs x WHERE x.handed_root = root) >= 5
     OR (SELECT count(*) FROM runs x WHERE x.handed_root = root AND x.handed_from = r.id) >= 2 THEN RETURN 'many'; END IF;
