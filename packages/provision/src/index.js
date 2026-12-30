@@ -9,6 +9,7 @@ export { gateVerdict, channelVerdict, CHANNEL_DENIED, CHANNEL_PROBES, GATE_ALLOW
 export { CONTROL_HOSTS, bashAllowedHosts, egressTargets, privateTargets, PRIVATE_NAMES, ARCHIL_ISOLATION, controlApiTarget, archilDisks, run3Verdict, sanitizeOutcome } from './probes.js';
 export { KEY_PLACEHOLDER, networkWithKey, readCheck } from './claude-login.js';
 export { exampleText, withoutExample } from './examples.js';
+export { FOLDER_NAME } from './shared-folders.js';
 export { forgetting, writing } from './memory-files.js';
 export { undoing } from './undo-files.js';
 export { shellQuote, fileWriteCommand, START_WITHIN_S, RUN_LIMIT_S } from './shell.js';

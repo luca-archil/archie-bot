@@ -2832,6 +2832,69 @@ test('Settings leads to the Claude account, to each bot’s own apps, and out', 
   assert.deepEqual([page.$('logout').hidden, page.$('to-delete').hidden], [true, true]);
 });
 
+test('Settings: a shared folder is made with ticks for the bots, changed one tick at a time, and deleted after a question', async () => {
+  const sent = [];
+  let folders = [];
+  let bots = [{ id: 'b1', name: 'scout', job: 'x', ready: true }, { id: 'b2', name: 'minutes', job: 'x', ready: true }, { id: 'b3', name: 'half', job: 'x', ready: false }];
+  const page = await open({ state: () => { const s = stateOf('Sam'); Object.assign(s.body, { bots, folders, maxBots: 3 }); return s; },
+    other: async (path, body) => { if (path.startsWith('/api/folders')) sent.push([path, body]); if (path === '/api/folders') folders = [{ id: 'f1', name: body.name, bots: body.bots, deleting: false }]; return {}; } });
+  await settle();
+  page.$('to-account').onclick();
+  const rows = () => page.$('folder-list').children.map((li) => within(li).filter((el) => ['name', 'status'].includes(el.className)).map((el) => el.textContent));
+  const press = (i) => within(page.$('folder-list').children[i]).find((el) => el.onclick).onclick();
+  const box = () => within(page.$('account-folder'));
+  page.$('account-folder').querySelectorAll = (which) => box().filter((el) => which === 'input' && el.type === 'checkbox');
+  const button = (label) => box().find((el) => el.onclick && el.textContent === label);
+  const ticks = () => box().filter((el) => el.type === 'checkbox');
+  assert.deepEqual(rows(), [['New shared folder', 'You pick the bots that may use it']]);
+
+  press(0);
+  assert.deepEqual([page.$('sheet').open, page.$('account-folder').hidden, page.$('tool-parts').hidden, page.$('sheet-title').textContent], [true, false, true, 'New shared folder']);
+  page.$('sheet-close').onclick();
+  assert.equal(page.$('sheet').open, false);
+  page.walk(1);
+  assert.deepEqual([page.$('sheet').open, page.$('sheet-title').textContent], [true, 'New shared folder'], 'Forward');
+  assert.deepEqual(ticks().map((t) => [t.value, !!t.checked]), [['b1', false], ['b2', false]], 'bots that are ready, and none is ticked');
+  assert.match(textOf(page.$('account-folder')), /the others read[\s\S]*no bot can open it/);
+  box().find((el) => el.id === 'folder-name').value = ' plans ';
+  ticks()[0].checked = true;
+  await refresh(page);
+  assert.equal(ticks()[0].checked, true, 'a look at the server leaves what they are filling in');
+  await box().find((el) => el.onsubmit).onsubmit({ preventDefault() {} });
+  assert.deepEqual(sent.pop(), ['/api/folders', { name: 'plans', bots: ['b1'] }]);
+  assert.equal(page.$('sheet').open, false);
+  assert.deepEqual(rows()[0], ['plans', 'scout']);
+
+  press(0);
+  assert.deepEqual(ticks().map((t) => t.checked), [true, false]);
+  folders = [{ ...folders[0], bots: ['b1', 'b2'] }];
+  await ticks()[1].onchange({ target: { checked: true } });
+  assert.deepEqual(sent.pop(), ['/api/folders/bot', { id: 'f1', bot: 'b2', on: true }]);
+  assert.deepEqual(ticks().map((t) => t.checked), [true, true]);
+  button('Delete this folder').onclick();
+  assert.equal(sent.length, 0, 'it asks first');
+  button('Keep it').onclick();
+  assert.equal(button('Yes, delete it'), undefined);
+  button('Delete this folder').onclick();
+  folders = [{ ...folders[0], deleting: true }];
+  await button('Yes, delete it').onclick();
+  assert.deepEqual(sent.pop(), ['/api/folders/delete', { id: 'f1' }]);
+  assert.deepEqual([rows()[0], ticks().length], [['plans', 'Its files aren’t deleted yet'], 0]);
+  folders = [];
+  await button('Delete them now').onclick();
+  assert.deepEqual([sent.pop()[0], page.$('sheet').open], ['/api/folders/delete', false]);
+
+  bots = bots.slice(0, 1);
+  await refresh(page);
+  assert.equal(page.$('account-folders').hidden, true, 'nothing to share with one bot');
+  bots = [{ id: 'b1', name: 'scout', job: 'x', ready: true }];
+  folders = [{ id: 'f2', name: 'secret-plans', bots: ['b1'], deleting: false }];
+  await refresh(page);
+  press(0);
+  await page.$('logout').onclick();
+  assert.doesNotMatch(['folder-list', 'account-folder', 'sheet-title'].map((id) => textOf(page.$(id))).join(), /secret/);
+});
+
 test('before there is a bot, signing out and deleting are around the page', async () => {
   const page = await open({ state: () => { const s = stateOf('Sam'); s.body.bots = []; return s; } });
   await settle();
