@@ -3332,7 +3332,7 @@ test('before the first bot Back closes the chat accounts and leaves the page abo
   assert.deepEqual(now(), ['home', false, 0], 'the first bot takes the place of the steps');
 });
 
-const CALENDAR = { name: 'google-calendar', label: 'Google Calendar (your events)', url: 'https://calendarmcp.googleapis.com/mcp/v1', how: 'app', personal: true,
+const CALENDAR = { name: 'google-calendar', does: 'Your bots can only read.', label: 'Google Calendar (your events)', url: 'https://calendarmcp.googleapis.com/mcp/v1', how: 'app', personal: true,
   make: 'https://console.cloud.google.com/auth/overview/personal', back: 'https://archie.example/tools/callback/abc' };
 
 test('a tool that needs an app of theirs shows the steps, sends the ID and secret once, and a wrong ID can be typed again', async () => {
@@ -3344,6 +3344,7 @@ test('a tool that needs an app of theirs shows the steps, sends the ID and secre
   answers.change = (path, body) => { sent.push(body); return { status: 409, body: { error: 'bad_app_id' } }; };
   pickTool(page, 'Google Calendar');
   const seen = () => ['tool-app', 'tool-app-id', 'tool-where'].map((id) => !page.$(id).hidden);
+  assert.equal(page.$('tool-app-does').textContent, CALENDAR.does);
   assert.deepEqual([seen(), page.$('tool-key-label').textContent, page.$('tool-app-back').value, page.$('tool-app-make').href], [[true, true, false], 'Client secret', CALENDAR.back, CALENDAR.make]);
   page.$('tool-client').value = ' my-id ';
   page.$('tool-key').value = 'google-secret';

@@ -102,6 +102,7 @@ test('every preset passes the same checks as a typed address, once each, and say
     assert.equal(toolUrl(p.url).href, new URL(p.url).href, p.name);
     assert.ok(['sign_in', 'key', 'open', 'app'].includes(p.how), p.name);
     assert.equal(p.how === 'app', !!ownAppOf(new URL(p.url).hostname) && toolUrl(p.make).protocol === 'https:', `${p.name}: an app preset has its sign-in written down`);
+    assert.equal(p.how === 'app', typeof p.does === 'string' && /only read/.test(p.does), `${p.name}: an app preset says what bots can do`);
     assert.equal(p.how === 'key', typeof p.key === 'string' && p.key.length > 20, `${p.name}: a key preset says where to make one`);
     assert.ok(!hosts.has(new URL(p.url).hostname), `${p.name}: one per site`);
     hosts.add(new URL(p.url).hostname);

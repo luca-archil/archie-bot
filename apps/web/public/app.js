@@ -2550,6 +2550,7 @@ function appForm(p) {
   $('tool-client').required = $('tool-key').required = app;
   $('tool-client').value = '';
   $('tool-app-back').value = (app && p.back) || '';
+  $('tool-app-does').textContent = (app && p.does) || '';
   if (app) $('tool-app-make').href = p.make;
   $('tool-key-label').textContent = app ? 'Client secret' : KEY_LABEL;
 }

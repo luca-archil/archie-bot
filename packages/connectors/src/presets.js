@@ -5,12 +5,13 @@
 // key: it doesn't, and it takes a key or token from its settings instead, sent as a bearer token. key says where to make one.
 // open: it asks for neither.
 // app: it only takes apps it knows, and a person can make one of their own there (own-app.js). make: where; the page says how.
+// does: what bots can do with it, on the same form.
 // personal: for somebody's own life rather than their work; the page lists those apart. Todoist and Readwise are left out of
 // them: their sign-in doesn't say where you come back from, and their docs promise no key for their MCP server.
 // Left out, because they let only apps they approved in advance sign in and take no key archie can use: Asana,
 // HubSpot, Box, Figma, Canva, Slack, Vercel, Webflow, Netlify.
 
-/** @type {ReadonlyArray<Readonly<{ name: string, label: string, url: string, how: 'sign_in' | 'key' | 'open' | 'app', key?: string, make?: string, personal?: true }>>} */
+/** @type {ReadonlyArray<Readonly<{ name: string, label: string, url: string, how: 'sign_in' | 'key' | 'open' | 'app', key?: string, make?: string, does?: string, personal?: true }>>} */
 export const PRESETS = Object.freeze([
   // https://linear.app/docs/mcp
   { name: 'linear', label: 'Linear', url: 'https://mcp.linear.app/mcp', how: 'sign_in' },
@@ -46,10 +47,12 @@ export const PRESETS = Object.freeze([
   { name: 'fastmail', label: 'Fastmail (email and calendar)', url: 'https://api.fastmail.com/mcp', how: 'sign_in', personal: true },
   // https://developers.google.com/workspace/calendar/api/guides/configure-mcp-server
   { name: 'google-calendar', label: 'Google Calendar (your events)', url: 'https://calendarmcp.googleapis.com/mcp/v1', how: 'app', personal: true,
-    make: 'https://console.cloud.google.com/auth/overview/personal?apis=ws,wsmcp,tasksmcp&clientType=web&isAgent=true' },
+    make: 'https://console.cloud.google.com/auth/overview/personal?apis=ws,wsmcp,tasksmcp&clientType=web&isAgent=true',
+    does: 'Your bots can only read: see your calendars and events, search them and find a free time. They can’t add, change or delete anything.' },
   // https://developers.google.com/workspace/gmail/api/guides/configure-mcp-server. The same app as for the calendar does.
   { name: 'gmail', label: 'Gmail (your email)', url: 'https://gmailmcp.googleapis.com/mcp/v1', how: 'app', personal: true,
-    make: 'https://console.cloud.google.com/auth/overview/personal?apis=ws,wsmcp,tasksmcp&clientType=web&isAgent=true' },
+    make: 'https://console.cloud.google.com/auth/overview/personal?apis=ws,wsmcp,tasksmcp&clientType=web&isAgent=true',
+    does: 'Your bots can only read, and only when you alone see the answer. They ask before each search and each conversation. What they open goes to the AI, sign-in codes in it too, and a mail can try to trick them.' },
   // https://docs.granola.ai/help-center/sharing/integrations/mcp
   { name: 'granola', label: 'Granola (meeting notes)', url: 'https://mcp.granola.ai/mcp', how: 'sign_in', personal: true },
   // https://docs.mem.ai/mcp/setup
