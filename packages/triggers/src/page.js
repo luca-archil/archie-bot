@@ -3,9 +3,9 @@ import { lookup } from 'node:dns/promises';
 import { Agent, request } from 'node:https';
 import { BlockList, isIP } from 'node:net';
 import { networkInterfaces } from 'node:os';
+import { tidyLines, wordsOfHtml } from './words.js';
 
 const MAX_BYTES = 256 * 1024;
-const MAX_TEXT = 12_000;
 const MAX_REDIRECTS = 3;
 const DEADLINE_MS = 8_000;
 
@@ -115,11 +115,14 @@ async function readPage(response) {
     chunks.push(bytes);
   }
   const body = Buffer.concat(chunks, size);
-  const hash = createHash('sha256').update(body).digest('hex');
-  return { hash, text: body.toString('utf8').slice(0, MAX_TEXT) };
+  const raw = createHash('sha256').update(body).digest('hex');
+  const source = body.toString('utf8');
+  const words = type === 'text/plain' ? tidyLines(source) : wordsOfHtml(source, { xml: type === 'application/xhtml+xml' });
+  return { hash: `words:${createHash('sha256').update(words).digest('hex')}`, raw, text: words };
 }
 
-/** Fetch a bounded snapshot of a public page. The optional dependencies are for local stand-ins. */
+/** Fetch a bounded snapshot of a public page: its words, their hash, and `raw`, the hash of what was sent, as watches kept it before.
+ * The optional dependencies are for local stand-ins. */
 export function createPageFetcher({ lookupAll = lookup, getResponse = get, timeoutMs = DEADLINE_MS } = {}) {
   return async (source, { admitted = () => true } = {}) => {
     const signal = AbortSignal.timeout(timeoutMs);
