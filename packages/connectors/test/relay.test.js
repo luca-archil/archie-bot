@@ -1610,6 +1610,24 @@ test('web pages: a bot without Gmail opens them freely; with Gmail each new addr
   await answer(false);
   assert.match((await said).content[0].text, /declined/, 'turned off since, but this run may have read mail');
   assert.deepEqual(opened, []);
+
+  for (const [written, real] of [['https://\u0430pple.com/login', 'https://xn--pple-43d.com/login'], ['https://gmail\uff0eevil.example/', 'https://gmail.evil.example/']]) {
+    said = use({ address: written });
+    const shown = (await answer(true)).text;
+    assert.ok(shown.includes(real) && !shown.includes(written), 'the card has the address that is opened, not one that looks like another');
+    await said;
+    await use({ address: real, from: 8000 });
+    assert.deepEqual(opened.splice(0), [real, real], 'and that one was allowed');
+  }
+
+  // Disconnected while the run goes on: its row, and with it each grant and approval it had, is gone.
+  await w.c.remove(w.sam.id, 'gmail');
+  await w.c.settled(w.sam.id, { gone: [gmail], taken: [] });
+  assert.deepEqual((await w.db.query("SELECT (SELECT count(*)::int FROM connections WHERE host LIKE 'gmail%') AS a, (SELECT count(*)::int FROM relay_grants WHERE connection_id = $1) AS b", [gmail])).rows, [{ a: 0, b: 0 }]);
+  said = use({ address: 'https://evil.example/?code=1234' });
+  await answer(false);
+  assert.match((await said).content[0].text, /declined/, 'it may have read mail before that');
+  assert.deepEqual(opened, []);
 });
 
 test('in a channel a look-up that fails doesn\'t say which one it was', async (t) => {

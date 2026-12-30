@@ -68,6 +68,8 @@ const FROM_WIKIPEDIA = 'From Wikipedia, CC BY-SA. Give the link with what you us
 const ADDRESS = text(2048, "The page's address, like https://example.org/news.");
 const FROM = whole(0, 10_000_000, 'For a long page: the character to go on from. The last answer says which.');
 const httpsOf = (address) => address.trim().replace(/^(?:http:\/\/|(?![a-z][a-z0-9+.-]*:))/i, 'https://');
+/** The address as it is opened (watchUrl reads it the same way): its name in plain letters, so one that only looks like another can be told apart. What is no address stays. */
+const exactly = (address) => { const url = URL.parse(httpsOf(address)); if (!url) return address; url.hash = ''; return url.href; };
 /** One part of what a page says. It says first whose words those are. */
 function pageParts(page, all, from) {
   if (from >= all.length) throw new Ask('The page ends before that.');
@@ -301,6 +303,8 @@ export function createEveryday({ fetch = safeFetch, openPage = null, contact = n
     /** Is it offered here now? */
     on: (tool) => here.includes(tool),
     tools: (tool) => Object.entries(tool.calls).map(([name, c]) => ({ name, description: c.description, inputSchema: c.input })),
+    /** The arguments as they are used, for a card to show: a page's address as it will be opened. */
+    exact: ({ tool, args }) => (tool.asksWithMail && typeof args.address === 'string' ? { ...args, address: exactly(args.address) } : args),
     /** What is wrong with a call as it is asked for, in words for the bot, or null. */
     problem: ({ tool, name, args }) => (Object.hasOwn(tool.calls, name) ? wrong(tool.calls[name].input, args) : `There is no such call here, only: ${Object.keys(tool.calls).join(', ')}.`) || null,
     /**

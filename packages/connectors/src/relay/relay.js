@@ -172,10 +172,12 @@ export function createRelay({ grants, key, post = defaultPost, approve = refuseC
         return a.error ? { status: 200, json: { jsonrpc: '2.0', id, error: { code: -32003, message: trouble(row, 'failed').message } } } : reply(tools(row, a.result, limitOf(row.connection.host)));
       }
       // tools/call: the name and the arguments, and nothing else, go on, and only if the person said yes to exactly this.
-      const { name, arguments: args = {} } = m.params;
+      const { name } = m.params;
+      let { arguments: args = {} } = m.params;
       if (Object.keys(m.params).some((k) => !['name', 'arguments'].includes(k)) || typeof name !== 'string' || !name || name.length > 128
         || args === null || typeof args !== 'object' || Array.isArray(args)) throw new Refused(-32602, 'bad params', id);
       if (own) {
+        args = everyday.exact({ tool: own, args }); // the card, the request and what is allowed from then on are all this address
         // Reading from a public service, without a key: turning it on was the owner's yes. Still this run and tool before each request, and after the last.
         const live = async () => { if (gone?.() || !await grants.check(token)) throw Object.assign(new Refused(-32001, 'ended'), { ended: true }); };
         // An address can carry words out, and mail can carry somebody's orders: a bot that has the person's mail opens only what they allowed, and a redirect is one more address.

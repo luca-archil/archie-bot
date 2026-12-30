@@ -1,3 +1,5 @@
+-- Was this run given its owner's Gmail? Written before it gets it. The grant can't tell later: it goes when Gmail is disconnected.
+ALTER TABLE runs ADD COLUMN had_mail boolean NOT NULL DEFAULT false;
 -- The tools somebody has connected, and whether this bot of theirs has each one on. ready: which of the well-known ones that need no key it is. extra: is there
 -- a ? in the address. approved: turned on while every call goes through the relay (0048). gen and access: they change with its key, and with its being turned on
 -- or off (0019, 0020). Null for a bot that is not theirs.

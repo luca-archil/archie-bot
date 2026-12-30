@@ -2706,7 +2706,7 @@ function drawTools() {
         page.append(set);
         if (open) page.append(make('p', 'A bot that’s working now gets it the next time it starts.', { className: 'job' }));
         if (t.asks) page.append(make('p', CONTACT(t), { className: 'hint' }));
-        if (t.everyday) page.append(make('p', `archie looks this up itself, without asking you each time. ${t.everyday}`, { className: 'hint' }));
+        if (t.everyday) page.append(make('p', `archie looks this up itself, ${t.name === 'pages' ? 'mostly without asking you' : 'without asking you each time'}. ${t.everyday}`, { className: 'hint' }));
       }
       const row = make('div', '', { className: 'row' });
       const button = (label, onclick, className = 'quiet small') => { const b = make('button', label, { className, onclick }); b.ariaLabel = `${label}: ${t.name}`; row.append(b); return b; };
