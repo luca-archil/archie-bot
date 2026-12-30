@@ -48,6 +48,8 @@ export function loadConfig(env = process.env) {
     ownerSignIn: onOff('ARCHIE_SIGN_IN', str('ARCHIE_SIGN_IN')),
     // Whether the owner can chat with their bots on the web page. Needs the list of people in the database, which says who that is.
     pageChat: onOff('ARCHIE_PAGE_CHAT', str('ARCHIE_PAGE_CHAT')),
+    // Whether a bot can have a private link that wakes it when another service posts to it. While it is off every such link is closed.
+    hooks: onOff('ARCHIE_HOOKS', str('ARCHIE_HOOKS')),
     runtime: { model: str('ARCHIE_MODEL') ?? 'claude-opus-5-5', effort: effort(str('ARCHIE_EFFORT')) },
   };
   const { archil } = config;

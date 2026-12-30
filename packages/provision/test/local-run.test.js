@@ -37,8 +37,9 @@ test('two bots of one user run through the provisioner on the real archie-cc-run
           return diskDir(m.diskId) + p.slice(m.path.length);
         };
         if (argv[1] === 'end') return { exitCode: 0 };
-        assert.deepEqual([argv[1], ...argv.slice(3, 5)], ['start', 'archie', 'archie-cc-run']);
-        const args = argv.slice(5).map((a, i, all) => (['--bot-dir', '--user-dir', '--home-dir', '--channel-dir', '--files-dir'].includes(all[i - 1]) ? local(a) : a));
+        const at = argv.indexOf('archie-cc-run'); // before it: the copy for undo
+        assert.deepEqual([argv[1], ...argv.slice(3, 5)], ['start', 'archie', 'sh']);
+        const args = argv.slice(at + 1).map((a, i, all) => (['--bot-dir', '--user-dir', '--home-dir', '--channel-dir', '--files-dir'].includes(all[i - 1]) ? local(a) : a));
         assert.equal(opts.user, 'root');
         return new Promise((resolve, reject) => {
           const child = spawn(process.execPath, [RUNNER, ...args, '--claude', claude, '--local-folders'], {

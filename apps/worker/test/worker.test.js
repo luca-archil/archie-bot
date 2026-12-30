@@ -1732,6 +1732,36 @@ test("only for an answer the owner alone reads may the bot be told which tools d
   assert.deepEqual(read, [['message', true], ['message', false], ['schedule', false]]);
 });
 
+const relayOn = { endDead: async () => {}, mint: async () => null, revokeRun: async () => {} };
+const cameIn = (id) => db.query("INSERT INTO runs (user_id, bot_id, trigger_kind, event) SELECT user_id, id, 'hook', '{\"kind\":\"watch\",\"text\":\"a form came in\"}' FROM bots WHERE user_id = $1", [id]);
+test('what came in at a private link is worked on without the notes, answered to the owner alone, and asks for nothing', async (t) => {
+  const w = await start(t);
+  const { who, id } = await w.person('notes');
+  const [read, given] = [[], []];
+  await w.work({ grants: relayOn, provisioner: Object.assign(Object.create(w.provisioner), { takesContext: true, runBot: (user, bot, o) => { read.push([o.event.kind, o.inChannel, o.othersRead, o.event.text, o.event.context]); given.push([o.noTools, !!o.grants]); return w.provisioner.runBot(user, bot, o); } }) });
+  await w.send(w.fake.dmFrom(who, 'just us', { ts: '61.1' }));
+  await until(() => w.runs.length === 1);
+  await cameIn(id);
+  await until(() => w.runs.length === 2);
+  assert.deepEqual(read[1], ['watch', true, false, 'a form came in', undefined], 'a kind every approved image knows, and it is told of no way to set or remember anything');
+  assert.equal(w.runs[1].channel, `/var/lib/archie-channel/${w.runs[1].botId}`);
+  await until(async () => (await db.query("SELECT 1 FROM runs WHERE user_id = $1 AND trigger_kind = 'hook' AND status = 'succeeded'", [id])).rows.length === 1);
+  await w.send(w.fake.dmFrom(who, 'and now me', { ts: '62.1' }));
+  await until(() => w.runs.length === 3);
+  assert.deepEqual(given, [[undefined, true], [true, false], [undefined, true]], 'and none of the owner\'s tools, for that run only');
+  assert.match(read[2][4], /just us/, 'the owner\'s own words go along');
+  assert.ok(!read[2].join().includes('a form came in'), 'what came in, and what the bot said of it, never do where its notes are open');
+});
+
+for (const [why, closesNotes, grants] of [['on an approved image that can\'t close the notes', false, relayOn], ['while a run can\'t be kept from connected tools', true, null]]) test(`${why}, nothing that came in at a link starts the bot`, async (t) => {
+  const w = await start(t, { closesNotes });
+  const { id } = await w.person('notes');
+  await w.work({ grants });
+  await cameIn(id);
+  await until(async () => (await db.query("SELECT 1 FROM runs WHERE user_id = $1 AND trigger_kind = 'hook' AND finished_at IS NOT NULL", [id])).rows.length === 1);
+  assert.equal(w.runs.length, 0);
+});
+
 test('on an approved image that can\'t keep direct messages\' logs from it, the bot isn\'t started for a channel', async (t) => {
   const w = await start(t, { closesNotes: false });
   const { who, id } = await w.person('notes');

@@ -123,6 +123,8 @@ main:has(> #bot-tabs:not([hidden])) { position: relative; }
   #chat-form { padding-bottom: 10px; }
   main:has(> #chat:not([hidden])) > #bot-tabs.typing { display: none; }
 }
+@media (max-height: 480px) { #chat-log { padding-block: 6px; } #chat-files { flex-wrap: nowrap; max-height: none; } #chat-files li { flex: none; max-width: 60%; } } /* picked files are one row that scrolls sideways, so what sends them stays on the screen */
+@media (max-width: 900px) and (max-height: 480px) { main:has(> #chat:not([hidden]) #chat-files:not([hidden])) > #bot-tabs { display: none; } }
 @media (max-width: 599px) and (max-height: 480px), (max-width: 900px) and (max-height: 260px) { main:has(#chat-text:focus) > #bot-tabs { display: none; } } /* the keyboard is open */
 
 #plans, #settings { width: 100%; max-width: 780px; margin: 0 auto; }
@@ -138,3 +140,11 @@ main:has(> #bot-tabs:not([hidden])) { position: relative; }
 .sure > p { flex: 1 1 100%; font-weight: 700; }
 #plans-list > .after { margin-top: 16px; font-size: 16px; }
 @media (max-width: 900px) { #plans-body { padding: 22px 16px 40px; } }
+#plans-links { margin-top: 40px; }
+#plans-links > p, #plans-links .job { max-width: 34em; }
+#plans-links form { margin-top: 18px; max-width: 34em; }
+#plans-links label { display: block; font-weight: 700; }
+#plans-links textarea { margin: 6px 0 14px; overflow: auto; }
+.new-link { margin-top: 18px; max-width: 34em; border: 2.5px solid var(--ink); border-radius: 20px; padding: 18px; background: var(--paper); }
+.new-link .name { font-weight: 700; margin: 0 0 8px; }
+.new-link .job { margin: 12px 0; }
