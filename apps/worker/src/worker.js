@@ -228,9 +228,21 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     return taken[0] ?? null;
   }
 
-  /** Close a run without a result, and only then tell the steps: if it is someone else's by now, they do both. */
-  async function end(run, claim, { status, reason }) {
-    const closed = await rows("UPDATE runs SET status = $3, error = $4, finished_at = now(), lease_until = NULL WHERE id = $1 AND claim_id = $2 AND status = 'running' AND lease_until > now() RETURNING 1", [run.id, claim.id, status, reason]);
+  /** Close a run without a result, and only then tell the steps: if it is someone else's by now, they do both.
+   * kept: { place, text, era }, what it said, kept by the statement that ends the run, so with the same time: that is how the page knows they belong together. */
+  async function end(run, claim, { status, reason, kept = null }) {
+    const END = "UPDATE runs SET status = $3, error = $4, finished_at = now(), lease_until = NULL WHERE id = $1 AND claim_id = $2 AND status = 'running' AND lease_until > now()";
+    const ended = [run.id, claim.id, status, reason];
+    const closed = await (async () => {
+      if (kept) {
+        try {
+          return await rows(`WITH done AS (${END} RETURNING user_id, bot_id), since AS (${botSince('(SELECT bot_id FROM done)', '$7')}),
+            k AS (INSERT INTO talk (user_id, bot_id, place, answer, tools) SELECT done.user_id, done.bot_id, $5, $6, since.tooled FROM done JOIN since ON since.id = done.bot_id)
+            SELECT 1 FROM done`, [...ended, kept.place, kept.text, kept.era]);
+        } catch (err) { log('reminder not kept', { run: run.id, ...dbError(err) }); }
+      }
+      return rows(`${END} RETURNING 1`, ended);
+    })();
     if (!closed.length) throw new ClaimLost();
     await each('afterRun', run, { status, reason });
   }
@@ -440,8 +452,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       const text = `You asked me to remind you: ${run.event.text}`;
       const delivery = await tell(text);
       // Kept like all it says there, so that it knows what an answer to it is about.
-      if (!delivery) await rows(`WITH since AS (${botSince('$2', '$5')}) INSERT INTO talk (user_id, bot_id, place, answer, tools) SELECT $1, since.id, $3, $4, since.tooled FROM since`, [run.user_id, run.bot_id, saidAt(), forTalk(text), era]).catch((err) => log('reminder not kept', { run: run.id, ...dbError(err) }));
-      await end(run, claim, { status: delivery ? 'failed' : 'succeeded', reason: delivery });
+      await end(run, claim, delivery ? { status: 'failed', reason: delivery } : { status: 'succeeded', reason: null, kept: { place: saidAt(), text: forTalk(text), era } });
       return;
     }
     // Where others can read the answer the bot works without its notes, files, logs and profile. A sandbox image that can't keep them from it
