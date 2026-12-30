@@ -206,6 +206,12 @@ Just ask the bot, in your own words: "remind me every weekday at 9 to stretch", 
 message with archie that says exactly what would change: press **Allow** within an hour, and the card then says what was saved. The first
 time a clock time matters it asks which time zone you are in, and remembers that. Only what you write to the bot yourself
 counts: nobody else can set or cancel anything, and neither can something the bot reads in a channel, a file or a web page.
+
+For a schedule the bot does something for, the card also has **Try it now**. The bot does it once, right away, and the result comes under the card, in your direct message, also when the
+schedule is for a channel. Nothing is saved, and the card waits for your **Allow** as before. If the result isn't what you want, press **Decline** and ask again with what should be different.
+A practice run can change nothing: the bot works in an empty folder, without its notes and files and without the tools you connected, and can search the web. Where the real run would need one of
+these, it says so. It doesn't remember the practice either. While your bots are paused it waits, and runs when you turn them back on. The button is only there if your archie asks you before each call to a connected tool. It uses your Claude plan like a message, and doesn't count toward the 20 things a bot may start by itself in a day. A card that sets several things, or a plain reminder, doesn't have the button.
+
 It arrives where you asked for it: ask in a channel and it is posted in that channel, with your name, where others can read it; ask in
 a direct message and it stays there. The card says which. Add "in a direct message" if you ask in a channel but want it to yourself. For what
 it does in a channel a bot uses none of its private notes, as for any answer there. If it can't post in that channel any more, or can't make sure that you are still in it, you get it in
@@ -273,24 +279,6 @@ off until you turn it on: on the web page, press the bot, open **Message you fir
 - It uses your Claude plan: each day up to the number of full answers you chose, also when it finds nothing worth sending, and up to 8 short looks to decide. It
   counts toward the 20 things a bot may start by itself in a day.
 
-### Let bots hand work to each other
-
-One bot can give a job to another of your bots: Scout finds the open changelog task, and Minutes files it. This is off until you turn it on for the bot that hands
-over: on the web page, press the bot, open **Hand work to your other bots** and press **Let it hand work over**. Then ask it in a direct message, for example "find the
-open changelog task and let Minutes file it". It may also do it by itself when a job clearly fits another bot better.
-
-- Under its answer archie says what went to which bot. That bot does the job with its own notes and tools, and answers you in its own direct message. The first bot
-  doesn't get the result back.
-- It only works in your direct messages, and only between your own bots. The other bot sees the job, and nothing else of your conversation.
-- A job never goes back to a bot that already had a part in it. One answer hands over at most 2 jobs, a job is handed on at most 3 times in a row, and at most 5 come
-  from one message or wake. When something isn't handed over, the answer says why.
-- Each job uses your Claude plan like any other answer, and counts toward the 20 things the other bot may start by itself in a day.
-- The other bot asks you before it uses a tool you connected, as always (the everyday look-ups, like weather, never ask). A job from another bot can't change its
-  settings, its schedules or what it remembers about you.
-- On an archie where connected tools work without asking (`ARCHIE_RELAY` isn't `on`), no work is handed over once you connected a tool.
-- What another service sends to a bot's private link is never handed over, since a bot has none of your tools while it works on that.
-- If you turn it off, jobs that were handed over and not started yet are dropped.
-
 ### One digest in the morning
 
 On your archie page, open **Settings**, then **Morning digest**. Pick a time, every day or Monday to Friday, Slack or Discord if you use both, and tick the bots that are
@@ -299,8 +287,7 @@ in it. Then press **Turn it on**.
 From midnight until that time, what the schedules and page watches of those bots would have sent you directly waits. Then archie sends it all as one direct message, with a
 part for each bot. After that, everything comes by itself again until midnight.
 
-- **These never wait:** reminders and tasks for an exact time, approval cards, check-ins, answers to something you wrote, what a bot did with a job
-  another bot gave it, and anything that goes to a channel.
+- **These never wait:** reminders and tasks for an exact time, approval cards, check-ins, answers to something you wrote, and anything that goes to a channel.
 - **Set schedules earlier than the digest.** If a bot is still working when it is time, the digest waits for it for up to 15 minutes, then goes without it; that answer comes
   by itself later.
 - **Nothing to tell you:** nothing is sent. The digest takes nothing extra from your Claude plan, because it is your bots' own words.

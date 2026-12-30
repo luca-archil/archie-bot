@@ -376,6 +376,12 @@ export function createChat({ $, call, wait, over, touch, storage, document, setT
       pressed.delete(message);
       trouble = WORDS[code] ?? 'We couldn’t tell if that arrived. If nothing changes in a moment, press it again.';
       status();
+    } else if (action.startsWith('wake:try:') && pressed.get(message)?.buttons === buttons) { // Try it now answers under the card, which can still be allowed or declined
+      const { focus } = pressed.get(message);
+      wait(buttons, false);
+      pressed.delete(message);
+      if (focus && document.activeElement === document.body) buttons.at(-1).focus({ preventScroll: true });
+      toEnd = true;
     }
     look();
   }

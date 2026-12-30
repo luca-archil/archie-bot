@@ -3115,6 +3115,26 @@ test('a question in the chat is shown to the letter, and its button works once',
   assert.match(other.$('chat-problem').textContent, /isn’t open any more/);
 });
 
+test('Try it now leaves the question open: its buttons work again at once, and only a failed press says so', async () => {
+  const chat = chatty();
+  const buttons = [{ action: 'wake:ok:1', label: 'Allow', style: 'primary' }, { action: 'wake:no:1', label: 'Decline' }, { action: 'wake:try:1', label: 'Try it now' }];
+  chat.said.messages = [message('5', 'Is this what you want?', { buttons })];
+  const page = await open(chat.answers);
+  await chatWith(page);
+  const labels = buttons.map((b) => b.label);
+  const there = () => within(page.$('chat-log')).filter((el) => labels.includes(el.textContent));
+  chat.said = { messages: [message('5', 'Is this what you want?', { buttons })], whole: false, since: 's2', waiting: true };
+  const pressing = there()[2].onclick();
+  assert.ok(there().every((el) => el.disabled && el.dataset.waits), 'while it is on its way');
+  await pressing;
+  await settle();
+  assert.deepEqual(chat.asked.filter(([path]) => path === '/press'), [['/press', { message: '5', action: 'wake:try:1' }]]);
+  assert.equal(there().length, 3);
+  assert.ok(there().every((el) => !el.disabled && !el.dataset.waits));
+  assert.equal(page.$('chat-waiting').textContent, 'On it…');
+  assert.equal(page.$('chat-problem').textContent, '');
+});
+
 test('a question in parts has what goes out in a box of its own, to the letter, says which bot asks, and is only its outcome when it is over', async () => {
   const chat = chatty();
   const look = { title: 'Can other use create_issue on Linear?', box: [{ name: 'title', value: '**not bold** <b>' }, { name: 'labels', value: 'list of 1:' }, { name: '[0]', value: 'x', deep: 1 }], after: ['It goes to https://h.test/mcp.'] };
