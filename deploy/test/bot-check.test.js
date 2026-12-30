@@ -113,7 +113,7 @@ test('code of the release runs only in there: it sees no file of the runner, cha
   await mkdir(join(home, '.claude'));
   const files = { '.claude/.credentials.json': JSON.stringify({ claudeAiOauth: { accessToken: 'LENT', refreshToken: 'PRIVATE', more: 'PRIVATE', expiresAt: Date.now() + 3_600_000 } }), 'release/settings.json': 'PRIVATE', 'release/go-question.md': 'as it was' };
   for (const [path, text] of Object.entries(files)) await writeFile(join(home, path), text);
-  const mark = `4${Date.now()}`;
+  const mark = `4${process.pid}${Date.now()}`;
   await writeFile(join(release, 'package.json'), '{"type":"module"}');
   await writeFile(join(release, 'deploy/bot-check.js'), `import { spawn } from 'node:child_process';
     import { readFileSync, writeFileSync } from 'node:fs';
@@ -131,7 +131,8 @@ test('code of the release runs only in there: it sees no file of the runner, cha
   for (const [path, text] of Object.entries(files)) assert.equal(await readFile(join(home, path), 'utf8'), text);
   for (let n = 0; n < 50 && spawnSync('pgrep', ['-f', `^sleep ${mark}`]).status === 0; n++) await new Promise((r) => setTimeout(r, 100));
   assert.notEqual(spawnSync('pgrep', ['-f', `^sleep ${mark}`]).status, 0);
-  await writeFile(join(release, 'deploy/bot-check.js'), 'for (;;) process.stdout.write("x".repeat(65536));');
+  // Written directly: process.stdout would keep it all in memory for as long as the loop runs, and none of it would come out.
+  await writeFile(join(release, 'deploy/bot-check.js'), 'import { writeSync } from "node:fs"; for (;;) try { writeSync(1, "x".repeat(65536)); } catch {}');
   assert.equal((await tryBotsOf(release, { home })).checked, false, 'no end of output');
 });
 
