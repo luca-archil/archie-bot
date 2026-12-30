@@ -227,7 +227,7 @@ if (!missing(cut).length) {
     await sam.post('/api/connections', LINEAR);
     await sam.post('/api/connections/enable', { name: 'linear', bot: 'notes' });
     const run = await newRun(SAM, 'notes', 20);
-    const given = await until(async () => { const g = await grantsOf(run.id); return g.length ? g : null; }, 'a grant made by archie for the run');
+    const given = await until(async () => { const g = await grantsOf(run.id); return g.length > 1 ? g : null; }, 'a grant for each of its two tools'); // they are made one after the other
     assert.deepEqual(given.map((g) => g.name).sort(), ['linear', 'notebook']);
     const kims = await newRun(KIM, 'kimbot', 5);
     await sleep(2000);
