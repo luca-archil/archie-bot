@@ -101,7 +101,7 @@ export function createCheckIns({ rows, provisioner, surfaceOf, invited, reaches,
     const lately = await talk.recall({ botId: c.bot_id, place: PRIVATE }, RECALL.owner);
     const notes = await notesOf(c, claim);
     const here = clockAt(clock(), c.zone);
-    const out = await provisioner.guestReply(c.user_id, c.bot_id, { id: c.id, claim: check, ready: check, signal: claim.signal, plan: { system: SYSTEM, input: {
+    const out = await provisioner.guestReply(c.user_id, c.bot_id, { id: c.id, usedFor: 'check_in', claim: check, ready: check, signal: claim.signal, plan: { system: SYSTEM, input: {
       now: here, weekday: new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', weekday: 'long' }).format(new Date(`${here}Z`)), time_zone: c.zone,
       about: { name: bot.displayName ?? bot.name, job: bot.job }, notes, set: set.map((w) => inWords(w, c.zone, 300)),
       lately: lately.map((e) => ({ at: clockAt(e.at, c.zone), ...(e.said && { owner: e.said }), bot: e.answer })) } } });
@@ -130,7 +130,7 @@ export function createCheckIns({ rows, provisioner, surfaceOf, invited, reaches,
       if (!await charge(c, claim, day)) throw new Error('nothing left for today');
       charged = day;
     };
-    const out = await provisioner.guestReply(c.user_id, c.bot_id, { id: c.id, claim: check, ready, signal: claim.signal, plan: { system: WRITER, input: {
+    const out = await provisioner.guestReply(c.user_id, c.bot_id, { id: c.id, usedFor: 'check_in', claim: check, ready, signal: claim.signal, plan: { system: WRITER, input: {
       you: { name: bot.displayName ?? bot.name, personality: bot.personality, instructions: bot.job }, idea, now: clockAt(clock(), c.zone), time_zone: c.zone } } });
     if (!out.ok) log('check-in not written', { bot: c.bot_id, reason: out.reason });
     if (!out.ok || passed(out.reply)) return null;
