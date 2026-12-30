@@ -31,6 +31,7 @@
       <li><a href="#teach">Teach and correct it</a></li>
       <li><a href="#later">Reminders and schedules</a></li>
       <li><a href="#check-in">Let it write to you first</a></li>
+      <li><a href="#hand-over">Let bots hand work to each other</a></li>
       <li><a href="#digest">One message in the morning</a></li>
       <li><a href="#memory">What it remembers</a></li>
       <li><a href="#folders">A folder several bots share</a></li>
@@ -126,6 +127,7 @@
       <li><code>cancel the stretching one</code> in a direct message</li>
     </ul>
     <p>For a web page, say what you wait for. The bot looks when the words on the page change, and only writes when it is that.</p>
+    <p>If your archie has it switched on, a bot can also tell you about new mail, a review somebody asks you for, or a meeting that is about to start. Connect Gmail, GitHub or Google Calendar under <b>Tools</b> first and turn it on for the bot. Then ask in a direct message: <code>tell me when mail from ana@example.com comes in</code>. archie looks every 5 minutes.</p>
     <h3>Or with commands</h3>
     <p>These count right away, without a card, and arrive in your direct messages.</p>
     <ul class="type">
@@ -143,6 +145,14 @@
     <h3>Turn it on</h3>
     <p><b>About</b>, <b>Message you first</b>, <b>Let it check in with me</b>. There you also choose how often, and your quiet hours.</p>
     <p>There is nothing to type: just answer when it writes.</p>
+  </section>
+
+  <section id="hand-over">
+    <h2>Let bots hand work to each other</h2>
+    <p class="state off">Off until you turn it on</p>
+    <p>One bot finds the open task, another one files it. The first bot says what it gave to whom, and the other one writes to you when it’s done. It only works in your direct messages, and there is a limit, so work can’t go round in circles.</p>
+    <h3>Turn it on</h3>
+    <p>Open the bot that should hand work over, then <b>Hand work to your other bots</b>, <b>Let it hand work over</b>.</p>
   </section>
 
   <section id="digest">
@@ -199,7 +209,7 @@
       <li><code>shopper do I need an umbrella in Lisbon tomorrow?</code></li>
       <li><code>shopper what’s on my TickTick list for today?</code></li>
     </ul>
-    <p>When you ask a bot something and it wants to use a tool you connected, you get a card in your direct messages that shows what it will send. It goes out only if you press Allow once within 10 minutes. The look-ups don’t ask. With GitHub, Notion, Google Calendar and Gmail a bot can only read, and Gmail works only in your direct messages and on your page.</p>
+    <p>When you ask a bot something and it wants to use a tool you connected, you get a card in your direct messages that shows what it will send. It goes out only if you press Allow once within 10 minutes. The look-ups don’t ask, except that a bot asks before it opens a web page if it has Gmail, shares a folder with a bot that has it, or got the job from one. <b>Don’t ask again</b> on that card lets this bot make that one kind of call without a card for up to 30 days, at most 20 times a day; you see what it covers before you say yes, and stop it in the bot’s settings under Without asking. Gmail always asks. With GitHub, Notion, Google Calendar and Gmail a bot can only read, and Gmail works only in your direct messages and on your page.</p>
   </section>
 
   <section id="own-app">
@@ -294,6 +304,7 @@
     <p>While a bot works, the line under its name says what it is doing. When it has answered, you can press a quick answer, like “Tell me more”, instead of typing.</p>
     <p>Send pictures and files with the paperclip, or on a computer paste them or drop them on the chat. They are deleted from archie once the bot has answered; the chat then only shows their names.</p>
     <p>It is the same bot, with the same memory and tools. When it needs your yes for something, the question comes up in the chat with its buttons. No notification tells you about an ordinary answer: it waits here.</p>
+    <p>You can also send a bot the web page you are reading, with a button in Chrome. That is a small extension you load by hand: the user guide says how, under “Send a web page to a bot”.</p>
     <p>Whoever holds a device that is signed in to your page can write as you and say yes for you. Use only your own devices and keep them locked. If you lose one, sign in on another and press <b>Sign out everywhere</b>, under Settings in the list at the side.</p>
   </section>
 

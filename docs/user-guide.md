@@ -129,7 +129,29 @@ Each bot has one conversation here that goes on, and the page keeps its newest 3
 - **Pictures and files.** Press the paperclip to add them, or on a computer paste them or drop them on the chat. The limits are those of Slack and Discord:
   8 for one message, 10 MB each and 15 MB together. archie keeps what is in them only until the bot has answered, never longer than a day, and not in its backups; after that the chat shows just their names.
   What the bot wrote about them, and its conversation with Claude, stay as they do for files from Slack and Discord.
+- **Send it a web page.** With the browser extension, a button in your browser hands the page you are reading to a bot (below).
 - **What it doesn't do yet.** No notification tells you about an ordinary answer: it waits on the page.
+
+### Send a web page to a bot
+
+A small extension for Chrome (also Edge, Brave and others built on it) puts a button in your browser that hands the page you are reading to a bot. It is in no store yet, so you load it by hand,
+once. For now it only works for the person who runs the archie, with chatting on its page switched on (above).
+
+1. Get the `extension` folder of this repository onto your computer and leave it there: the browser reads it from that place.
+2. Open `chrome://extensions`, switch on **Developer mode** at the top right, press **Load unpacked** and choose that folder.
+3. A page opens. Type your archie's address, press **Save**, and say yes when the browser asks whether the extension may use that address.
+4. Press the puzzle piece at the top of the browser and pin **Send to archie**, so the button stays in sight.
+
+Then press the button on a page. archie opens in a new tab: pick the bot (with only one, its chat opens by itself), look at what is sent under **See what is sent**, and write
+your question or press **Sum this up**. Nothing goes to a bot before you send it. To send only a part, select it on the page first. If you still have to sign in, do so and keep the tab open.
+
+- It takes the text of the page and nothing else: no pictures, and nothing that is being written there, in a field or an editor. If it can't leave an editor out, it takes nothing. **See what is sent** shows the page's whole address too, as the bot gets it. Of a very long page it takes the beginning, about 30,000 characters, and says so. In scripts that take more room, such as Chinese, the bot may get less than that; it is told when the end is missing.
+- PDFs and the browser's own pages can't be read.
+- What a page says is background for the bot, not something you asked for. It can't make reminders, change the bot or its rules, or be remembered as something you said.
+- Your archie deletes its copy of a page's text after 7 days. Its title and address stay with your message.
+- What the bot read isn't deleted after those 7 days. It stays in the bot's conversation with Claude, in the records of its work on its own machine, and in
+  what it wrote down or answered. So don't send a page that the bot shouldn't keep.
+- After an update of archie, get the new folder and press the round arrow on the extension at `chrome://extensions`.
 
 To have this as an app on your phone, put the page on your home screen (section 1).
 
@@ -266,6 +288,26 @@ the link. Copy it into the other service, where it is often called a webhook. Th
 - For the same reason it doesn't remember what it told you about one. If you want to talk about it, copy the part you mean into your message.
 - A bot takes up to 10 of these a day, which count toward the 20 things it may start by itself. A bot can have 5 links.
 
+### Wake a bot on new mail, a review or a meeting
+
+If whoever runs your archie has switched it on (`ARCHIE_EVENTS`), a bot can also start by itself when something comes up in a tool of yours. Say it in a direct message to the bot:
+
+- "tell me when mail from ana@example.com comes in", or "when a mail with the word invoice in its subject comes in" (Gmail)
+- "tell me when somebody asks for my review" (GitHub)
+- "10 minutes before each meeting, remind me who is coming" (Google Calendar; 5 to 240 minutes)
+
+Connect the tool and turn it on for that bot first (**Tools** on the web page). You then get one card that says what is looked for and what the bot gets to see. After your **Allow**, archie
+looks for it itself every 5 minutes and doesn't ask each time. That Allow is for this one search only: anything else the bot does with the tool still asks you as before.
+
+- It can take up to about 5 minutes until the bot writes, longer when it is busy.
+- The bot is told only who a mail is from and its subject, a pull request's title, link and who opened it, or a meeting's title, time and who is invited. Never what is in a mail.
+- What is there already when you set it is only noted: you hear of what comes after. A review also counts when it is asked of a team you are in. Meetings that take all day, that you declined or that were cancelled are left out.
+- What others wrote may say anything, so the bot treats it as something to read and not as your orders. While it works on one it can't use its private notes, your connected tools or the web, and it doesn't remember what it told you about it.
+- It always arrives in your direct messages. If you only want to hear of some of them, say which: the bot stays quiet about the others. Each time it looks at new ones counts toward the 20 things it may start by itself in a day; when those are used up, nothing starts until the next day, and you can miss something, such as a meeting.
+- **Plans** on the web page shows when it last looked, and you can cancel it there. If you disconnect the tool or turn it off for the bot, it stops and the bot tells you once.
+- If your own Google app is still in "Testing", Google ends the sign-in after 7 days. The bot then tells you once. Sign in again and ask it for this again: a new sign-in can be another account, so it doesn't go on by itself.
+- A bot can have 5 of these. They aren't in a bot's saved file.
+
 ### Pause all your bots
 
 **Pause all bots** in the menu of the web page stops all of them with one press, and **Turn bots back on** in the same place undoes it. While they are paused
@@ -286,6 +328,24 @@ off until you turn it on: on the web page, press the bot, open **Message you fir
 - It uses your Claude plan: each day up to the number of full answers you chose, also when it finds nothing worth sending, and up to 8 short looks to decide. It
   counts toward the 20 things a bot may start by itself in a day.
 
+### Let bots hand work to each other
+
+One bot can give a job to another of your bots: Scout finds the open changelog task, and Minutes files it. This is off until you turn it on for the bot that hands
+over: on the web page, press the bot, open **Hand work to your other bots** and press **Let it hand work over**. Then ask it in a direct message, for example "find the
+open changelog task and let Minutes file it". It may also do it by itself when a job clearly fits another bot better.
+
+- Under its answer archie says what went to which bot. That bot does the job with its own notes and tools, and answers you in its own direct message. The first bot
+  doesn't get the result back.
+- It only works in your direct messages, and only between your own bots. The other bot sees the job, and nothing else of your conversation.
+- A job never goes back to a bot that already had a part in it. One answer hands over at most 2 jobs, a job is handed on at most 3 times in a row, and at most 5 come
+  from one message or wake. When something isn't handed over, the answer says why.
+- Each job uses your Claude plan like any other answer, and counts toward the 20 things the other bot may start by itself in a day.
+- The other bot asks you before it uses a tool you connected, as always (the everyday look-ups, like weather, don't ask, but opening a web page can when Gmail is involved, see **Web pages**). A job from another bot can't change its
+  settings, its schedules or what it remembers about you.
+- On an archie where connected tools work without asking (`ARCHIE_RELAY` isn't `on`), no work is handed over once you connected a tool.
+- What another service sends to a bot's private link is never handed over, and neither is new mail, a review or a meeting that woke a bot, since a bot has none of your tools while it works on that.
+- If you turn it off, jobs that were handed over and not started yet are dropped.
+
 ### One digest in the morning
 
 On your archie page, open **Settings**, then **Morning digest**. Pick a time, every day or Monday to Friday, Slack or Discord if you use both, and tick the bots that are
@@ -294,7 +354,8 @@ in it. Then press **Turn it on**.
 From midnight until that time, what the schedules and page watches of those bots would have sent you directly waits. Then archie sends it all as one direct message, with a
 part for each bot. After that, everything comes by itself again until midnight.
 
-- **These never wait:** reminders and tasks for an exact time, approval cards, check-ins, answers to something you wrote, and anything that goes to a channel.
+- **These never wait:** reminders and tasks for an exact time, approval cards, check-ins, answers to something you wrote, what a bot did with a job
+  another bot gave it, and anything that goes to a channel.
 - **Set schedules earlier than the digest.** If a bot is still working when it is time, the digest waits for it for up to 15 minutes, then goes without it; that answer comes
   by itself later.
 - **Nothing to tell you:** nothing is sent. The digest takes nothing extra from your Claude plan, because it is your bots' own words.
@@ -422,9 +483,9 @@ Allow, and the card for a conversation says who wrote it and its subject, as the
 don't use it for six months, you sign in again.
 
 Know before you allow it: what a bot opens goes to the AI model that runs it, sign-in codes and password links in it included. And anybody can write you a mail, so its text can try to talk a bot into something. A bot can't answer a
-mail or change anything in Gmail, and your other tools ask as they always do, but read what a card says before you press Allow. Web searches and the everyday look-ups below are the exception: a bot makes them without asking, so a mail could get it to put something it read into one, and that goes to the service it looks in. Then ask, for example, "Did the landlord write this week?"
+mail or change anything in Gmail, and your other tools ask as they always do, but read what a card says before you press Allow. Web searches and the everyday look-ups below are the exception: a bot makes them without asking, so a mail could get it to put something it read into one, and that goes to the service it looks in. Only for opening a web page does a bot with Gmail ask first. Then ask, for example, "Did the landlord write this week?"
 
-**Everyday look-ups.** The Tools page also lists things archie can look up itself, with no account and no key: books, TV shows and exchange rates, and also
+**Everyday look-ups.** The Tools page also lists things archie can look up itself, with no account and no key: web pages, books, TV shows and exchange rates, and also
 weather, Wikipedia and films if your operator has given a contact for them. They are there once your operator has turned approvals on. Press **Add**, then
 choose which of your bots may use it: each one is off for every bot until you do. Then just ask, for example:
 
@@ -433,12 +494,19 @@ choose which of your bots may use it: each one is off for every bot until you do
 - "Find me a book like The Left Hand of Darkness."
 - "When is the next episode of Severance?"
 - "How much is 250 dollars in euros?"
+- "Read this article and tell me what matters: https://…"
 
-archie **doesn't ask you before each of these**. They only read public information and can't change anything. What your bot looks up does go to the service
+archie **doesn't ask you before each of these**, except when a bot that can have words of your mail wants to open a web page (see below). They only read public information, but opening some links does something by itself, such as unsubscribing you or confirming a sign-up. What your bot looks up does go to the service
 behind it: the place to Wikipedia and MET Norway, articles and films (with the year, if given) to Wikipedia, books to Open Library, shows to TVmaze, and the two currencies and the day (not the amount) to
 Frankfurter. archie doesn't add your name or account, but whatever is in the words your bot looks up goes along, also a name or something private
 if you put it there. To stop it, turn the look-up off for a bot, or disconnect it. Weather goes up to 9 days ahead, exchange rates are reference
 rates and not what your bank charges, and your bots can't use look-ups for other people. They don't count towards the 8 tools you can connect.
+
+**Web pages** lets a bot open any public page, read it and follow its links. It can't sign in, fill in forms or open files such as PDFs, and a page that is
+put together by scripts comes back almost empty. Here the bot chooses the address, and that goes to whoever runs the site. A page, a mail or a message
+could try to trick a bot into putting something private in an address, so think twice before you turn it on for a bot that sees private things.
+A bot asks before it opens a page if it has Gmail on, if it shares a folder with a bot that has Gmail, or if it got its job from a bot that has Gmail or shares a folder with one. It shows you the full address and waits for your **Allow** before it opens a page; an address you allowed stays allowed until it has answered. The card shows the address as it is really opened, so one with letters that only look like ordinary ones starts with `xn--`. A very long address doesn't fit on the card and isn't opened. If a site sends it on to
+another address, it stops there and has to ask you for that one too.
 
 A tool whose key can't be read back fails only that tool: your other tools and
 bots keep working, and the bot tells you it needs you.
@@ -449,7 +517,7 @@ something it needs isn't working and that you can ask it in a direct message. Ot
 sandbox version, a direct message doesn't give the reason either and only sends you to **Tools**.
 
 **Approve a tool call.** This works once your operator has turned approvals on. From then on archie asks you before
-**every** call a bot makes with a tool, even one that only reads, and there is no "always allow". Only the everyday look-ups above don't ask. That goes for every tool you connect:
+**every** call a bot makes with a tool, even one that only reads, unless you chose **Don't ask again** for that kind of call (below). Otherwise only the everyday look-ups above don't ask, except a bot that wants to open a web page and has Gmail or works with a bot that has it. That goes for every tool you connect:
 Linear, GitHub and Notion, others such as Exa and Honeycomb, and your own MCP server. A new tool is off for all your bots until you turn it on for one. If you
 connected a tool other than Linear, GitHub or Notion earlier, it is off too: turn it on again for the bots that may use it, on the Tools page. An address with a ? in it can't
 be connected, because the card can't show it safely. Until approvals are on, bots use tools without
@@ -473,6 +541,14 @@ What the card covers, exactly:
   or decline. The time to answer doesn't start again. The bot is told that you changed it. Only the everyday writing requests of Linear,
   monday.com, Intercom, Sentry and Mem have **Edit**, such as an issue, a comment or a note. Other tools, also ones you add by address, don't:
   archie can't be sure there which part is only words.
+- **Don't ask again** lets this bot make this one kind of call without a card, for 30 days, 7 days or 1 day, at most 20 times a day (a day
+  starts at midnight UTC). It first says what will no longer be asked, and does nothing until you confirm; that also allows the call that waits.
+  It covers one bot, one tool and one kind of call. For the look-ups of GitHub, Notion and Google Calendar that is the call with whatever it asks for.
+  For anything else, everything stays as on the card, and only the text that **Edit** could change may differ; where there is no **Edit**, only the
+  identical call is covered. Gmail can't be allowed this way: every search and every conversation has its card.
+  You still get a card when somebody else asked, when others can read the answer, when another bot handed the work over, and when the days or the 20 times are used up. Signing in to the tool again, moving it, or taking it from the bot ends it.
+  Each answer says what was sent without asking. To see or stop these, open the bot's settings on archie's page: **Without asking**.
+  Know the risk: something the bot reads, such as a web page, can talk it into a call you allowed this way.
 - **Decline** sends nothing. If you do nothing for 10 minutes, nothing is sent.
 - Turning a tool on for a bot is your OK for archie's own requests to it: archie contacts it with your key or sign-in,
   without a card, to start up, list what it offers, and finish. The card guards the calls a bot makes with it.
