@@ -2266,7 +2266,8 @@ test('what a bot is doing is kept with its run while it goes, only for a surface
 });
 
 for (const on of ['slack', 'discord']) test(`${on}: what a schedule finds before the morning digest is kept for it with the end of its run, and the bot knows it said it`, async (t) => {
-  const w = await start(t, { on });
+  let quiet = false;
+  const w = await start(t, { on, bot: async () => (quiet ? { reply: '[quiet]' } : undefined) });
   const { who, id } = await w.person('notes');
   w.fake.allowed?.push(`slack:${who}`);
   await w.work();
@@ -2285,6 +2286,10 @@ for (const on of ['slack', 'discord']) test(`${on}: what a schedule finds before
   await wake('schedule');
   assert.deepEqual([await kept(), alone()], [1, before], 'nothing was sent');
   assert.equal((await db.query("SELECT 1 FROM talk JOIN bots ON bots.id = talk.bot_id WHERE bots.user_id = $1 AND place = 'private'", [id])).rows.length, 1);
+  quiet = true;
+  await wake('watch');
+  assert.deepEqual([await kept(), alone()], [1, before], 'a watch that found nothing: not sent, and not in the digest');
+  quiet = false;
   await wake('task');
   assert.deepEqual([await kept(), alone()], [1, before + 1], 'a task comes when it is due');
   await db.query("UPDATE digest_answers SET due_at = now() - interval '16 minutes'");
