@@ -50,6 +50,8 @@ export function loadConfig(env = process.env) {
     pageChat: onOff('ARCHIE_PAGE_CHAT', str('ARCHIE_PAGE_CHAT')),
     // Whether a bot can have a private link that wakes it when another service posts to it. While it is off every such link is closed.
     hooks: onOff('ARCHIE_HOOKS', str('ARCHIE_HOOKS')),
+    // Whether a bot can wake on new mail, a review somebody asks for, or a meeting, which archie looks for itself in the owner's tools. Needs the relay (ARCHIE_RELAY=on).
+    events: onOff('ARCHIE_EVENTS', str('ARCHIE_EVENTS')),
     runtime: { model: str('ARCHIE_MODEL') ?? 'claude-opus-5-5', effort: effort(str('ARCHIE_EFFORT')) },
   };
   const { archil } = config;

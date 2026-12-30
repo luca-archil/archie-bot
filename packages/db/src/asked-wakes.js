@@ -70,7 +70,14 @@ const PERSONA = swap(SETTINGS, [
 const OWNER_FIRST = `  -- The owner first and then the card, as Try it now does and as an account's deletion takes them: the other way round two could wait for each other.
   PERFORM 1 FROM users u WHERE u.id = p_user FOR NO KEY UPDATE;
 `;
-const pressSql = ({ settings = '', first = '' } = {}) => `${settings ? 'CREATE OR REPLACE' : 'CREATE'} FUNCTION asked_changes_press(p_user uuid, p_id uuid, p_yes boolean, p_surface text, p_workspace text, p_actor text, p_channel text, p_message text)
+/** At most so many looks for something new in a tool for one bot (EVENTS_PER_BOT in packages/triggers/src/events.js). */
+export const LOOKS_PER_BOT = 5;
+const FEW_LOOKS = `      -- The count was right when the card was made, but another one may have been allowed since. No two are at once: the owner is locked.
+      ok := ok AND (NOT a.changes->'add' @> '[{"kind": "event"}]' OR ${LOOKS_PER_BOT} >= (SELECT count(*) FROM triggers t WHERE t.bot_id = a.bot_id AND t.kind = 'event')
+        + (SELECT count(*) FROM jsonb_array_elements(a.changes->'add') e WHERE e->>'kind' = 'event')
+        - (SELECT count(DISTINCT e->>'id') FROM jsonb_array_elements(a.changes->'cancel') e WHERE e->>'kind' = 'event'));
+`;
+const pressSql = ({ settings = '', first = '', few = '' } = {}) => `${settings ? 'CREATE OR REPLACE' : 'CREATE'} FUNCTION asked_changes_press(p_user uuid, p_id uuid, p_yes boolean, p_surface text, p_workspace text, p_actor text, p_channel text, p_message text)
 RETURNS TABLE (status text, says text, bot text) LANGUAGE plpgsql SECURITY DEFINER AS $f$
 DECLARE a record; c jsonb; came text; ok boolean;${settings ? ' was text; n int;' : ''}
 BEGIN
@@ -90,7 +97,7 @@ ${first}  SELECT * INTO a FROM asked_changes x WHERE x.id = p_id AND x.user_id =
         PERFORM 1 FROM triggers t WHERE t.id = (c->>'id')::uuid AND t.bot_id = a.bot_id AND t.kind = c->>'kind' AND t.spec = c->'spec' FOR UPDATE;
         ok := ok AND FOUND;
       END LOOP;
-      came := CASE WHEN ok THEN 'done' ELSE 'stale' END;
+${few}      came := CASE WHEN ok THEN 'done' ELSE 'stale' END;
     END IF;
 ${settings}    IF came = 'done' THEN
       IF a.changes->>'zone' IS NOT NULL THEN
@@ -127,6 +134,8 @@ END $pin$;
 export const askedPersonaSql = () => `-- The owner can also ask their bot to change its name and greeting. The press does those too, with the same Allow.\n${pressSql({ settings: PERSONA })}\n${PIN}`;
 /** For migration 0073: the same press, which locks the owner before the card. */
 export const askedOwnerFirstSql = () => `${pressSql({ settings: PERSONA, first: OWNER_FIRST })}\n${PIN}`;
+/** For migration 0077: the same press, which counts the looks for something new again. Undoing it puts back askedOwnerFirstSql. */
+export const askedFewLooksSql = () => `${pressSql({ settings: PERSONA, first: OWNER_FIRST, few: FEW_LOOKS })}\n${PIN}`;
 /** What undoing 0073 puts back: the press of 0044. */
 export const askedOwnerFirstUndoSql = () => `${pressSql({ settings: PERSONA })}\n${PIN}`;
 /** What undoing 0044 puts back: the press of 0043. */

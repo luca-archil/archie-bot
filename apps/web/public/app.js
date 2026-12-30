@@ -1768,7 +1768,7 @@ function useBox(card, b) {
     return title;
   });
 }
-const USED_FOR = { message: 'Your messages', schedule: 'A schedule', task: 'A task', watch: 'A watch', hook: 'A private link', guest: 'Other people', join: 'Joining in on its own', check_in: 'Check-ins' };
+const USED_FOR = { message: 'Your messages', schedule: 'A schedule', task: 'A task', watch: 'A watch', event: 'New mail, reviews or meetings', hook: 'A private link', guest: 'Other people', join: 'Joining in on its own', check_in: 'Check-ins' };
 let forgetUse = () => {}; // empties that box, and drops an answer on its way to it
 /** Which bot, and which plan of a bot, uses the person's Claude account the most, looked up when they ask. */
 function planUseBox(to) {
@@ -1786,7 +1786,7 @@ function planUseBox(to) {
       const list = what.length ? add(box, 'ul', '', '') : null;
       for (const w of what) {
         const li = add(list, 'li', '', '');
-        const gone = !w.plan && ['schedule', 'task', 'watch', 'hook'].includes(w.kind);
+        const gone = !w.plan && ['schedule', 'task', 'watch', 'event', 'hook'].includes(w.kind);
         add(li, 'p', 'from', w.text ? `${USED_FOR[w.kind]}: ${w.text}` : gone ? `${USED_FOR[w.kind]} that’s gone` : USED_FOR[w.kind]);
         add(li, 'p', 'job', `${part(w.share)}${w.times ? `, ${w.times === 1 ? 'once' : `${w.times} times`}` : ''}`);
       }
@@ -2365,17 +2365,23 @@ function line(title, text, run, first = null) {
   li.append(button);
   return li;
 }
+/** What archie looks at every now and then to wake a bot, without a time that it comes at. */
+const looksFor = (t) => t.kind === 'watch' || t.kind === 'event';
+/** "When new mail from Ana arrives in your Gmail": what one of these waits for. The same as eventWords() in packages/triggers/src/events.js. */
+const eventText = ({ what, from, word, minutes }) => (what === 'mail' ? `When new mail${from ? ` from ${from}` : ''}${word ? ` with “${word}” in its subject` : ''} arrives in your Gmail`
+  : what === 'review' ? 'When somebody asks for your review on GitHub' : `${minutes} minutes before a meeting in your Google Calendar`);
 /** What the bots do by themselves next. The words were typed in a chat, so they are only ever set as text. */
 function renderComing() {
   const { bots } = state;
-  const all = (comingShown && wakes || []).filter((t) => t.enabled && t.nextRunAt && bots.some((b) => b.ready && b.id === t.botId));
-  const next = [...all.filter((t) => t.kind !== 'watch').sort((a, b) => new Date(a.nextRunAt) - new Date(b.nextRunAt)), ...all.filter((t) => t.kind === 'watch')].slice(0, 4);
+  const all = (comingShown && wakes || []).filter((t) => t.enabled && t.nextRunAt && (t.kind !== 'event' || state.events) && bots.some((b) => b.ready && b.id === t.botId));
+  const next = [...all.filter((t) => !looksFor(t)).sort((a, b) => new Date(a.nextRunAt) - new Date(b.nextRunAt)), ...all.filter(looksFor)].slice(0, 4);
   show('coming', next.length > 0 && !state.paused);
   const lines = next.map((t) => {
     const i = bots.findIndex((b) => b.id === t.botId);
     const name = bots[i].displayName || bots[i].name;
     const watch = t.kind === 'watch' && `Watches ${new URL(t.spec.url).hostname}`;
-    return { i, title: t.spec.prompt || watch || 'Something you asked for', text: `${name}, ${watch ? `every ${t.spec.intervalMinutes} minutes` : whenText(t.nextRunAt)}` };
+    const event = t.kind === 'event' && eventText(t.spec);
+    return { i, title: t.spec.prompt || watch || event || 'Something you asked for', text: `${name}, ${event ? (t.spec.prompt ? `${event[0].toLowerCase()}${event.slice(1)}` : 'looked for every 5 minutes') : watch ? `every ${t.spec.intervalMinutes} minutes` : whenText(t.nextRunAt)}` };
   });
   const now = JSON.stringify([lines, bots]);
   if ($('coming-list').dataset.drawn === now) return; // keeps the place of someone who is tabbing
@@ -2404,17 +2410,17 @@ function renderPlans() {
   $('plans-wakes').textContent = wakeText(b.id);
   draw('plans-figure', character(b, index));
   const at = (time) => new Date(time).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
-  const on = (t) => t.enabled && t.nextRunAt && t.kind !== 'watch';
+  const on = (t) => t.enabled && t.nextRunAt && !looksFor(t);
   const list = comingShown && wakes?.filter((t) => t.botId === b.id && (t.kind !== 'task' || t.enabled || t.nextRunAt)) // a task that has run is over
     .sort((x, y) => (on(x) && on(y) ? new Date(x.nextRunAt) - new Date(y.nextRunAt) : on(y) - on(x))) // what comes first, then watches and what is paused
     .map(({ id, kind, spec, enabled, nextRunAt, lookedAt, failedLooks }) => ({ id, kind, prompt: spec.prompt, paused: !enabled,
-      what: kind === 'schedule' ? `Repeats: ${spec.when}` : kind === 'task' ? `Once: ${at(spec.due)}` : kind === 'hook' ? 'When something arrives at its private link' : `Watches ${spec.url}, every ${spec.intervalMinutes} minutes`,
+      what: kind === 'schedule' ? `Repeats: ${spec.when}` : kind === 'task' ? `Once: ${at(spec.due)}` : kind === 'hook' ? 'When something arrives at its private link' : kind === 'event' ? eventText(spec) : `Watches ${spec.url}, every ${spec.intervalMinutes} minutes`,
       next: enabled && kind === 'schedule' && nextRunAt ? `Next: ${whenText(nextRunAt)}` : '',
       // So that a watch with nothing to tell can be told from one that sees nothing.
-      looks: kind !== 'watch' || !enabled ? '' : failedLooks ? `Can’t read the page right now. ${lookedAt ? `Last read ${at(lookedAt)}` : 'It hasn’t been read yet'}` : lookedAt ? `Last looked ${at(lookedAt)}` : '',
+      looks: !looksFor({ kind }) || !enabled || (kind === 'event' && !state.events) ? '' : kind === 'event' ? (failedLooks ? `Can’t look right now. ${lookedAt ? `Last looked ${at(lookedAt)}` : 'It hasn’t worked yet'}` : lookedAt ? `Last looked ${at(lookedAt)}, looks every 5 minutes` : 'Looks every 5 minutes') : failedLooks ? `Can’t read the page right now. ${lookedAt ? `Last read ${at(lookedAt)}` : 'It hasn’t been read yet'}` : lookedAt ? `Last looked ${at(lookedAt)}` : '',
       where: spec.to ? `Arrives in the ${spec.to.surface === 'slack' ? 'Slack' : 'Discord'} channel where you asked for it` : 'Arrives in your direct messages' }));
   if (comingShown) links.render(b.id, !!state.links); else links.hide();
-  const now = JSON.stringify([b.id, name, comingShown, list, plan, !!state.chat, !!state.links, !!state.paused]);
+  const now = JSON.stringify([b.id, name, comingShown, list, plan, !!state.chat, !!state.links, !!state.events, !!state.paused]);
   const box = $('plans-list');
   if (box.dataset.drawn === now) return colour; // keeps the place of someone who is tabbing
   const held = box.contains(document.activeElement) ? document.activeElement.dataset.key : null;
@@ -2434,7 +2440,7 @@ function renderPlans() {
       const li = add(rows, 'li', '', '');
       const words = add(li, 'div', 'plan', '');
       add(words, 'p', 'name', t.prompt || t.what);
-      const facts = [t.prompt && t.what, t.kind === 'hook' && !state.links ? 'Switched off here for now' : t.paused ? 'Paused' : state.paused ? 'Paused with all your bots' : t.next, t.looks, t.where].filter(Boolean);
+      const facts = [t.prompt && t.what, (t.kind === 'hook' && !state.links) || (t.kind === 'event' && !state.events) ? 'Switched off here for now' : t.paused ? 'Paused' : state.paused ? 'Paused with all your bots' : t.next, t.looks, t.where].filter(Boolean);
       for (const text of facts) add(words, 'p', 'status', text);
       const button = (to, className, textContent, key, onclick) => {
         const made = add(to, 'button', className, textContent, { onclick });
@@ -3157,11 +3163,13 @@ async function connectTool(tool) {
 function wakeText(id) {
   if (state.paused) return 'Paused';
   if (!wakes || !comingShown) return ''; // a watched address was typed in a chat too
-  const on = wakes.filter((t) => t.botId === id && t.enabled && t.nextRunAt);
-  const next = on.filter((t) => t.kind !== 'watch').map((t) => new Date(t.nextRunAt)).sort((a, b) => a - b)[0];
+  const on = wakes.filter((t) => t.botId === id && t.enabled && t.nextRunAt && (t.kind !== 'event' || state.events));
+  const next = on.filter((t) => !looksFor(t)).map((t) => new Date(t.nextRunAt)).sort((a, b) => a - b)[0];
   const watch = on.find((t) => t.kind === 'watch');
   if (next) return `Wakes ${whenText(next)}`;
   if (watch) return `Watches ${new URL(watch.spec.url).hostname}`;
+  const event = on.find((t) => t.kind === 'event');
+  if (event) return { mail: 'Looks for new mail', review: 'Looks for reviews', meeting: 'Looks for meetings' }[event.spec.what];
   return 'Wakes when you message it';
 }
 /** Today at 9:00, in the person's own words for days and times. */

@@ -1,20 +1,15 @@
 import { nextRun, parseWhen } from './time.js';
 import { watchUrl } from './page.js';
+import { promptOf, TriggerError } from './details.js';
+import { eventSpec } from './events.js';
+
+export { promptOf, TriggerError };
 
 export const KINDS = ['schedule', 'task', 'watch'];
-const LISTED = [...KINDS, 'hook']; // a link is made in hooks.js, and only on the page; here it is listed, paused and deleted
+const AGAIN = [...KINDS, 'event']; // one of those is only made from what its owner asked for in the chat and allowed on a card (apps/worker/src/asked-wakes.js)
+const LISTED = [...AGAIN, 'hook']; // a link is made in hooks.js, and only on the page; here it is listed, paused and deleted
 const MIN_WATCH_MINUTES = 15;
 export const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
-
-export class TriggerError extends Error {}
-
-export function promptOf(value, optional = false) {
-  const prompt = typeof value === 'string' ? value.trim() : '';
-  if ((!prompt && !optional) || prompt.length > 4000 || prompt.includes('\0')) {
-    throw new TriggerError('Give the bot a prompt of up to 4,000 characters.');
-  }
-  return prompt;
-}
 
 function taskDue(value, now) {
   if (typeof value !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d{1,3})?)?(?:Z|[+-]\d\d:\d\d)$/i.test(value)) {
@@ -42,6 +37,7 @@ export function wakeDetails(kind, input, timezone, now) {
     const due = taskDue(input.due, now);
     return { spec: { due, prompt: promptOf(input.prompt) }, next: Date.parse(due) };
   }
+  if (kind === 'event') return { spec: eventSpec(input), next: now };
   const intervalMinutes = input.intervalMinutes ?? MIN_WATCH_MINUTES;
   if (!Number.isSafeInteger(intervalMinutes) || intervalMinutes < MIN_WATCH_MINUTES || !Number.isFinite(+new Date(now + intervalMinutes * 60_000))) {
     throw new TriggerError('Choose a valid whole number of minutes, at least 15.');
@@ -109,7 +105,7 @@ export function createTriggerStore(db, { clock = Date.now } = {}) {
     },
 
     async resume(userId, kind, id, { requestId } = {}) {
-      validate(kind, id);
+      validate(kind, id, AGAIN);
       const saved = await replay(userId, requestId);
       if (saved !== undefined) return visible(saved);
       const { rows: [trigger] } = await db.query(

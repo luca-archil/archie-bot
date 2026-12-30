@@ -17,6 +17,7 @@
     "ARCHIE_SIGN_IN": "off",
     "ARCHIE_PAGE_CHAT": "off",
     "ARCHIE_CONTACT": "",
-    "ARCHIE_HOOKS": "off"
+    "ARCHIE_HOOKS": "off",
+    "ARCHIE_EVENTS": "off"
   }
 }

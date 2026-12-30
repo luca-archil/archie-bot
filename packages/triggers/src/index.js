@@ -1,6 +1,7 @@
 export { askedCard, askedCardOver, askedPress, cardLine, cardText, CARD_MAX } from './asked-card.js';
 export { triggerCommand } from './chat.js';
 export { createDuePicker, HOOKS_PER_DAY, RUNS_PER_DAY, skipSchedules } from './due.js';
+export { EVENT_NOTE, EVENTS_PER_BOT, eventAllows, eventWords } from './events.js';
 export { createHooks, createHookStore, HOOK_NOTE, HOOK_SECRET } from './hooks.js';
 export { createPageFetcher } from './page.js';
 export { fitsReminder, reminderButtons, reminderOver, reminderPress, reminderText } from './reminder-card.js';
