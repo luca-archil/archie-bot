@@ -2925,6 +2925,37 @@ const chatWith = async (page, nth = 0) => { within(page.$('bots')).filter((el) =
 const type = (page, text) => { page.$('chat-text').value = text; page.$('chat-text').oninput(); };
 const sendIt = async (page) => { page.$('chat-form').onsubmit({ preventDefault() {} }); await settle(); };
 
+test('the chat: Stop is there while the bot works on something, for that alone, and says when it was pressed', async () => {
+  let fails = false;
+  const chat = chatty({ '/api/chat/stop': () => (fails ? { status: 502, body: { error: 'failed' } } : { body: {} }) });
+  const stops = () => chat.asked.filter(([path]) => path === '/stop').map(([, sent]) => sent);
+  const page = await open(chat.answers);
+  await chatWith(page);
+  const [row, stop] = [page.$('chat-stopping'), page.$('chat-stop')];
+  assert.equal(row.hidden, true);
+  const look = async (said) => { Object.assign(chat.said, said); page.clock(); await settle(); };
+  await look({ waiting: true, run: null });
+  assert.equal(row.hidden, true, 'not taken in yet: nothing to stop');
+  await look({ run: 'r1', stopping: false });
+  assert.deepEqual([row.hidden, stop.textContent], [false, 'Stop']);
+  fails = true;
+  stop.onclick(); await settle();
+  assert.deepEqual([stop.textContent, page.$('chat-problem').textContent], ['Stop', 'We couldn’t tell if that arrived. If it goes on, press Stop again.']);
+  fails = false;
+  stop.onclick(); await settle();
+  assert.deepEqual([stop.textContent, stop.ariaDisabled, page.$('chat-problem').textContent], ['Stopping…', 'true', ''], 'also while the next look doesn’t know it yet');
+  stop.onclick(); await settle();
+  assert.deepEqual(stops(), [{ bot: 'b1', run: 'r1' }, { bot: 'b1', run: 'r1' }], 'pressed again it asks nothing');
+  await look({ run: 'r2', stopping: false });
+  assert.deepEqual([row.hidden, stop.textContent, stop.ariaDisabled], [false, 'Stop', 'false'], 'the next message');
+  page.$('chat-log').focus = () => { page.document.activeElement = page.$('chat-log'); };
+  page.document.activeElement = stop;
+  await look({ waiting: false, run: null, messages: [message('11', 'Stopped. I may have done part of it already.')] });
+  assert.equal(row.hidden, true);
+  assert.ok(page.document.activeElement === page.$('chat-log'), 'the keyboard is somewhere that is still there');
+  assert.equal(page.$('chat-quick').hidden, true, 'nothing to tell more about');
+});
+
 test('Edit on a card puts its texts in a form in that card; saving asks for a new card, and what is wrong is said at its field', async () => {
   let said = { body: { errors: { b: 'This can’t be empty.' } } };
   let fields = { body: { fields: [{ id: 'a', label: 'title', value: 'Old' }, { id: 'b', label: 'text', value: '<b>two\nlines' }] } };
