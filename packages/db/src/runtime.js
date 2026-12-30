@@ -26,7 +26,7 @@ const GRANTS = {
     usage_events: 'I', bots: 'IU', runs: 'IU', threads: 'U', surface_events: 'D', connect_links: 'ID',
     relay_grants: 'IUD', connection_secrets: 'UD', machine_slots: 'IUD', run_launches: 'ID',
     user_locks: 'IU', triggers: 'U', background_run_days: 'IU', profile_facts: 'IUD', profiles: 'IU', tool_approvals: 'IUD',
-    owner_dms: 'ID', connections: 'UD', guest_messages: 'UD', join_looks: 'UD', talk: 'ID', asked_changes: 'UD', guest_reminders: 'UD', guest_days: 'IUD', page_messages: 'ID', push_notices: 'ID', digest_answers: 'ID',
+    owner_dms: 'ID', connections: 'UD', guest_messages: 'UD', join_looks: 'UD', talk: 'ID', asked_changes: 'UD', guest_reminders: 'UD', guest_days: 'IUD', page_messages: 'ID', push_notices: 'ID', reminder_cards: 'I', digest_answers: 'ID',
   },
 };
 // What the gateway, the program that listens to the outside, can read: these tables, and of most only the columns its own statements name.
@@ -58,7 +58,7 @@ const READS = {
 };
 // The other two read everything but these: tables whose rows they have no business seeing. (Secrets tables only hold vault names, never tokens.)
 const NO_READ = {
-  web: ['push_notices', 'digest_answers', 'guest_messages', 'join_looks', 'page_files', 'talk', 'people', 'people_changes', 'people_policy', 'people_proposals'],
+  web: ['push_notices', 'reminder_cards', 'digest_answers', 'guest_messages', 'join_looks', 'page_files', 'talk', 'people', 'people_changes', 'people_policy', 'people_proposals'],
   worker: ['web_sessions', 'push_devices', 'hooks', 'standing_approvals', 'oauth_states', 'page_inbox', 'people', 'people_changes', 'people_policy', 'people_proposals'],
 };
 // UPDATE on named columns only. The gateway locks the owner row (FOR NO KEY UPDATE, FOR SHARE) to serialise admissions and keep the
@@ -75,6 +75,7 @@ const COLUMN_UPDATES = {
       'limited_until', 'limit_noticed_at', 'limit_notice_pending', 'limit_reset_known', 'background_resume_after', 'tools_revocation_attempted_at'],
     chores: ['status', 'attempts', 'waits', 'not_before', 'claim_id', 'lease_until'],
     bot_check_ins: ['status', 'claim_id', 'lease_until', 'next_at', 'looked_on', 'looks', 'wrote_on', 'writes', 'said_at', 'unanswered'], // never what the owner chose
+    reminder_cards: ['sent_at'], // never the words, whose it is or what was pressed
     digests: ['sent_on', 'claim_id', 'lease_until'], // nor here
     digest_answers: ['sent', 'sent_to', 'trying'],
     page_messages: PAGE_EDITS,
@@ -135,6 +136,7 @@ export const RUNTIME_ROUTINES = Object.freeze({
   'asked_changes_propose(uuid, uuid, jsonb, text, integer)': ['worker'], // what the owner asked a bot in chat to set or cancel
   'asked_changes_press(uuid, uuid, boolean, text, text, text, text, text)': ['gateway'], // and their Allow, which does it
   'asked_changes_practice(uuid, uuid, text, text, text, text, text)': ['gateway'], // migration 0073: or their Try it now, which saves nothing
+  'reminder_press(text, text, text, uuid, text)': ['gateway'], // migration 0068: a button under a reminder, for the person it reminded
   'bot_switches(uuid, uuid)': ['gateway'], // migration 0051: the form with a bot's switches, for its owner in chat
   'bot_switches_set(uuid, uuid, jsonb)': ['gateway'],
   'bot_tools(uuid, uuid)': ['gateway'], 'bot_tools_set(uuid, uuid, boolean, jsonb)': ['gateway'], // migration 0052: the form with a bot's tools, for its owner in chat

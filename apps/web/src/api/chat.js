@@ -102,14 +102,14 @@ export const chat = {
     await owner(tx, user, o);
     const id = await botOf(tx, user, bot);
     const read = async (from, limit) => (await tx.query(`SELECT m.id::text AS id, m.bot_id AS bot, m.mine, m.text, m.files, m.buttons, m.look, m.created_at AS at FROM (
-        SELECT * FROM page_messages WHERE user_id = $1 AND (bot_id = $2 OR bot_id IS NULL) AND ($3::timestamptz IS NULL OR changed_at > $3::timestamptz - interval '10 seconds' OR buttons <> '[]')
+        SELECT * FROM page_messages WHERE user_id = $1 AND (bot_id = $2 OR bot_id IS NULL) AND ($3::timestamptz IS NULL OR changed_at > $3::timestamptz - interval '10 seconds' OR (buttons <> '[]' AND buttons->0->>'action' NOT LIKE 'remind:%'))
         ORDER BY id DESC LIMIT ${limit}) m ORDER BY m.id`, [user.id, id, from])).rows;
-    // A card with buttons comes every time: its question can be over before the card itself has changed.
+    // A card with buttons comes every time: its question can be over before the card itself has changed. A reminder's buttons ask nothing that can be over.
     const changed = since === undefined ? null : await read(since, FIRST + 1);
     const whole = !changed || changed.length > FIRST;
     const messages = await onlyOpen(tx, user, whole ? await read(null, FIRST) : changed);
     const { rows: [now] } = await tx.query(`SELECT now() AS since,
-        EXISTS (SELECT 1 FROM page_inbox i JOIN page_messages m ON m.id = i.message_id WHERE m.user_id = $1 AND m.bot_id = $2)
+        EXISTS (SELECT 1 FROM page_inbox i JOIN page_messages m ON m.id = i.message_id WHERE m.user_id = $1 AND (m.bot_id = $2 OR m.bot_id IS NULL))
         OR EXISTS (SELECT 1 FROM runs WHERE user_id = $1 AND bot_id = $2 AND (status = 'running' OR status = 'queued' AND NOT p.paused) AND reply_to->>'surface' = 'web') AS waiting,
         p.paused,
         (SELECT CASE WHEN EXISTS (SELECT 1 FROM tool_approvals a WHERE a.run_id = r.id AND a.status = 'pending' AND a.expires_at > now() AND a.card_ref IS NOT NULL) THEN 'asks' ELSE r.doing END

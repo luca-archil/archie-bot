@@ -4,8 +4,9 @@ export { createDuePicker, HOOKS_PER_DAY, RUNS_PER_DAY, skipSchedules } from './d
 export { EVENT_NOTE, EVENTS_PER_BOT, eventAllows, eventWords } from './events.js';
 export { createHooks, createHookStore, HOOK_NOTE, HOOK_SECRET } from './hooks.js';
 export { createPageFetcher } from './page.js';
+export { fitsReminder, reminderButtons, reminderOver, reminderPress, reminderText } from './reminder-card.js';
 export { triggerRoutes } from './routes.js';
 export { createTriggerStore, TriggerError, wakeDetails } from './store.js';
-export { clockAt, momentOf, zoneOf } from './time.js';
+export { clockAt, dayAndTime, momentOf, zoneOf } from './time.js';
 export { createWakeStep } from './worker.js';
 export { QUIET, saysNothing } from './words.js';

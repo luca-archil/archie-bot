@@ -10,6 +10,7 @@ export { keepUse, planUseSql, tokensOf, USED_FOR, weightOf } from './plan-use.js
 export { CHECK_INS, checkInsSql } from './check-ins.js';
 export { askStop } from './stop-run.js';
 export { pushSql } from './push.js';
+export { REMINDER_PRESS_ROUTINES, reminderPressSql } from './reminder-press.js';
 export { DIGEST, digestSql } from './digest.js';
 export { HAND_OFFS, STOP_HANDED, handOffsSql } from './hand-offs.js';
 export { askedBy, ASKED_AGAIN, dmFits, DM_ORDER, endLeftCards, endPageCards, PAGE_CHAT, pageChatSql, pageFilesSql, pageFilesUndoSql } from './page-chat.js';

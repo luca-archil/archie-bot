@@ -11,7 +11,7 @@ import { randomUUID } from 'node:crypto';
 import { botIdentity, FILE_LIMITS, previewText, previewWithoutRequests, reactionNote, REACTIONS, renderAgents, SIGN_IN_SURFACES, takeReactions } from '@archie/core';
 import { noteMail } from '@archie/connectors';
 import { ImageNotApprovedError, MachineLimitError, UnresolvedRunError } from '@archie/provision';
-import { saysNothing } from '@archie/triggers';
+import { fitsReminder, reminderButtons, reminderText, saysNothing } from '@archie/triggers';
 import { Refused } from '@archie/web';
 import { createConnectLink, isInvited, isTheirs } from '@archie/web/access';
 import { createAskedMemory, memoryNote, previewWithoutMemory, takeMemory } from './asked-memory.js';
@@ -399,7 +399,14 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     };
     const over = (err) => err instanceof ClaimLost || err instanceof ChannelsOver;
     /** o: what is asked before each request (guarded below). */
+    let buttons = null; // those of a reminder, in its owner's own messages
     let begun = false; // some of the answer is there, or may be
+    /** Right before every request that sends it, a second try as well: "Tomorrow" goes by when it was sent, and opening the messages or being told to wait can take a while. */
+    const sending = async (x) => {
+      if (x?.opening) return;
+      await rows('UPDATE reminder_cards SET sent_at = clock_timestamp() WHERE run_id = $1 AND pressed IS NULL', [run.id])
+        .catch((err) => log('reminder time not kept', { run: run.id, ...dbError(err) })); // it has the time it was written down, moments ago
+    };
     const answer = async (text, o = claim) => {
       begun = false;
       await stopWorking();
@@ -424,7 +431,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
           } };
         }
         await claim.check();
-        await post(to, part, how).catch((err) => {
+        await (buttons ? surface.card(to, part, buttons, { ...how, single: true, last: sending }) : post(to, part, how)).catch((err) => {
           if (over(err) || err.refused) throw err;
           failure ??= err;
         });
@@ -495,7 +502,16 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     const saidAt = () => (elsewhere ? placeOf(home) : place); // for what is kept of the conversation there
     if (reminder) {
       await dispatch();
-      const text = `You asked me to remind you: ${run.event.text}`;
+      const text = reminderText(run.event.text);
+      // Not where others could press them. Noted first: a press can come as soon as it is there.
+      if (!wokenThere && run.to.externalUserId && !run.to.channelId && surface.card && fitsReminder(surface, elsewhere ? `${SAY.not_there}\n${text}` : text)) {
+        const [noted] = await rows(`INSERT INTO reminder_cards (run_id, user_id, bot_id, trigger_id, words, surface, workspace_id, external_user_id, next_at)
+          SELECT r.id, r.user_id, r.bot_id, r.trigger_id, $3, $4, $5, $6, (SELECT t.next_run_at FROM triggers t WHERE t.id = r.trigger_id AND t.enabled)
+          FROM runs r WHERE r.id = $1 AND r.claim_id = $2 AND r.status = 'running' RETURNING next_at`,
+        [run.id, claim.id, run.event.text, run.to.surface, run.to.workspaceId ?? '', run.to.externalUserId]);
+        if (!noted) throw new ClaimLost();
+        buttons = reminderButtons(run.id, noted.next_at);
+      }
       const delivery = await tell(text);
       // Kept like all it says there, so that it knows what an answer to it is about.
       await end(run, claim, delivery ? { status: 'failed', reason: delivery } : { status: 'succeeded', reason: null, kept: { place: saidAt(), text: forTalk(text), era } });

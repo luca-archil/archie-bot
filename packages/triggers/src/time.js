@@ -89,3 +89,5 @@ export function momentOf(local, timezone) {
 
 /** What a clock there shows at that moment: 2027-01-15T09:00. */
 export const clockAt = (moment, timezone) => new Date(wall(+moment, formatter(timezone))).toISOString().slice(0, 16);
+/** In words, such as "Tue, Jan 5, 2027 at 09:00". */
+export const dayAndTime = (moment, zone) => `${new Intl.DateTimeFormat('en-US', { timeZone: zone ?? 'UTC', weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' }).format(new Date(moment))} at ${clockAt(new Date(moment), zone).slice(11)}`;
