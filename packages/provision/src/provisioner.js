@@ -20,7 +20,7 @@ import { CHANNEL_ROOT, GUEST, RUN_USER, namesFor, assertId } from './names.js';
 import { mountArgv, mountInput, networkWithTools, opensOnly, readMounts, toolsPath, unmountArgv } from './connections.js';
 import { toolsNote } from './tool-trouble.js';
 import { IMAGES_WITHOUT_CHANNELS, IMAGES_WITHOUT_CONTEXT, IMAGES_WITHOUT_FILES, IMAGES_WITHOUT_RELAY } from './image.js';
-import { copiesInstructions, GUEST_ASKS_CAP_MS, GUEST_MAX_MS, GUEST_TOOLS_MAX_MS, guestArgv, guestInput, readGuest, renewArgv, staysQuiet } from './guest.js';
+import { copiesInstructions, GUEST_ASKS_CAP_MS, GUEST_MAX_MS, GUEST_TOOLS_MAX_MS, guestArgv, guestInput, readGuest, renewArgv, staysQuiet, usedOf } from './guest.js';
 import { memoryArgv, memoryInput, readMemory } from './memory-files.js';
 import { CHECK_ARGV, LOGIN_ARGV, KEY_PLACEHOLDER, networkWithKey, readCheck } from './claude-login.js';
 
@@ -109,6 +109,7 @@ export function createProvisioner({
   api, store, imageId, names = namesFor(), sandbox = {}, network = DEFAULT_NETWORK, runnerBin = 'archie-cc-run',
   groupBin = '/opt/archie/bin/run-group', labels = {}, settle = {}, claudeKey = async () => null, tools = null, approvedImageId = null,
   locks = createLocalLocks(), room = { take: async () => true, creating: async () => async () => {} },
+  onUse = async () => {}, log = () => {}, // told what every guestReply used: { userId, botId, id, usedFor, usage }
 }) {
   if (!api || !store) throw new TypeError('api and store are required');
   if (!imageId) throw new TypeError('imageId is required (build it with buildSandboxImage)');
@@ -849,10 +850,11 @@ export function createProvisioner({
      * channels: { last, found } when it may ask to see channels (guestPrompt): what it was given of them so far, and whether it can't ask again.
      * reminders: may people ask it for one? Then it is told how to say that they do.
      * chat instead of earlier and message: nobody asked, and the reason is 'quiet' when the bot has nothing to add.
+     * usedFor: what it is for (USED_FOR in packages/db/src/plan-use.js), or left out when it is part of the run `id`.
      * plan instead of all of that: { system, input }, a question of archie's own with its own instructions (apps/worker/src/asked-wakes.js). Never any tool, and no bot's words.
      * @returns {Promise<{ ok: true, reply: string } | { ok: false, reason: string, detail?: string }>}
      */
-    guestReply: (userId, botId, { id, bot = {}, remembered, earlier, message, channels, chat, plan, reminders, claim, ready, signal, grants, clockEveryMs = 5000, maxMs = !chat && bot.tools?.length ? GUEST_TOOLS_MAX_MS : GUEST_MAX_MS }) => locks.run(userId, async (lease) => {
+    guestReply: (userId, botId, { id, bot = {}, remembered, earlier, message, channels, chat, plan, usedFor, reminders, claim, ready, signal, grants, clockEveryMs = 5000, maxMs = !chat && bot.tools?.length ? GUEST_TOOLS_MAX_MS : GUEST_MAX_MS }) => locks.run(userId, async (lease) => {
       const asks = !chat && !plan && !!grants && !!bot.tools?.includes('linear');
       const longest = asks ? GUEST_ASKS_CAP_MS : maxMs;
       let clock = null;
@@ -907,6 +909,7 @@ export function createProvisioner({
         // private: said with the help of Linear. One that can search isn't given those words: a search would carry them out of the channel.
         const [older, before] = [remembered, earlier].map((said) => said?.flatMap(({ private: hidden, ...e }) => (!hidden || !has.tools?.includes('web_search') ? [e] : e.text ? [{ from: e.from, text: e.text }] : [])));
         const { stdout, exitCode } = await launch(guestArgv({ bot: channels ? { ...has, reads: channels.last ? 'last' : 'ask' } : has, joining: !!chat, system: plan?.system, ownKey }), { input: guestInput({ remembered: older, earlier: before, message, channels: channels?.found, chat, plan: plan?.input, linear }), ready });
+        await onUse({ userId, botId, id, usedFor, usage: usedOf(stdout) }).catch((err) => log('use not kept', { bot: botId, code: err?.code }));
         const out = readGuest({ stdout, exitCode });
         if (chat && out.ok && staysQuiet(out.reply)) return { ok: false, reason: 'quiet' };
         return out.ok && !plan && copiesInstructions(out.reply, bot) ? { ok: false, reason: 'copies_instructions' } : out;
