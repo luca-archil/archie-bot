@@ -28,7 +28,7 @@ async function revokeWithin(revoke, userId, claim, timeoutMs) {
 
 // If cleanup is unconfigured, only owners with no recorded or unresolved
 // sandbox work can be removed without it. account_deletion_finish checks the same again, for everyone.
-const needsProvisioner = `(u.sandbox_id IS NOT NULL OR u.profile_disk_id IS NOT NULL OR u.home_disk_id IS NOT NULL
+const needsProvisioner = `(u.sandbox_id IS NOT NULL OR u.shared_disk_id IS NOT NULL OR u.profile_disk_id IS NOT NULL OR u.home_disk_id IS NOT NULL
   OR EXISTS (SELECT 1 FROM bots b WHERE b.user_id = u.id AND b.disk_id IS NOT NULL)
   OR EXISTS (SELECT 1 FROM run_launches r WHERE r.user_id = u.id)
   OR EXISTS (SELECT 1 FROM user_locks l WHERE l.user_id = u.id AND
