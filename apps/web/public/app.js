@@ -57,6 +57,10 @@ const PROBLEMS = {
   image_too_big: 'That picture is too big: at most 1 MB, and not larger than about 4000 by 4000 pixels.',
   bad_field: 'That can’t be changed.',
   no_such_bot: 'You don’t have that bot any more.',
+  bad_folder: 'A folder’s name is lowercase letters, numbers and dashes, at most 30, starting with a letter or number.',
+  folder_taken: 'You already have a folder with that name.',
+  too_many_folders: 'You’ve reached the limit of 5 shared folders.',
+  no_such_folder: 'You don’t have that folder any more.',
   bot_working: 'One of your bots is working right now. Nothing was changed. Try again when it’s done.',
   point_gone: 'That point isn’t kept any more. Nothing was changed. Close this and look again.',
   no_digest_bot: 'Tick at least one bot for the digest, or turn it off.',
@@ -258,7 +262,7 @@ let unsure = false; // an account deletion was asked for and no answer came back
 let offline = false; // the last look at the server failed
 let known = null; // whose session this is. null: being asked. false: no answer came
 /** The bots are drawn afresh the next time, on their cards and on the settings page. */
-const stale = () => { for (const id of ['bots', 'rail-bots', 'coming-list', 'bot-parts', 'account-bots', 'account-digest']) delete $(id).dataset.drawn; };
+const stale = () => { for (const id of ['bots', 'rail-bots', 'coming-list', 'bot-parts', 'account-bots', 'account-folder', 'account-digest']) delete $(id).dataset.drawn; };
 /** Buttons that wait for an answer. A look at the server in between leaves them waiting (render). */
 const wait = (buttons, on) => { for (const b of buttons) { b.disabled = on; if (on) b.dataset.waits = 'yes'; else delete b.dataset.waits; } };
 const closeNotes = new Set(); // takes away the notes of a bot that are on the page, or on their way to it
@@ -458,6 +462,7 @@ function dropTyped() {
     $('sheet-title').textContent = $('sheet-note').textContent = '';
     $('sheet').close();
   }
+  dropFolder();
   $('bot-templates').replaceChildren(); // the form starts afresh when it is next shown
   newPicture = newVoice = null;
   $('bot-voice').replaceChildren();
@@ -514,6 +519,9 @@ function forget() {
   for (const id of ['chat-accounts', 'delete-again']) delete $(id).dataset.drawn;
   for (const id of ['doing', 'sheet-title', 'settings-title', 'settings-wakes', 'plans-name', 'plans-title', 'plans-wakes', 'chat-title', 'chat-name', 'chat-empty', 'adding-text', 'claude-text', 'bot-title', 'bot-unfinished', 'bot-tag', 'bot-sample', 'ready-title', 'ready-text', 'ready-say', 'delete-bots', 'delete-posts', 'delete-claude', 'delete-tools']) $(id).textContent = '';
   $('ready-open').removeAttribute('href');
+  dropFolder();
+  $('folder-list').replaceChildren();
+  delete $('folder-list').dataset.drawn;
   stale();
   drawTools();
   renderMemory(null);
@@ -613,8 +621,8 @@ function seat(id) {
     if ($('doing').parentElement !== room) room.append($('doing'));
   } else if ($('doing').nextElementSibling !== $(id)) $(id).before($('notice'), $('doing'));
   if (!key) return;
-  const inside = id === 'settings' ? 'bot-parts' : { accounts: 'account-chats', claude: 'account-claude', digest: 'account-digest', new: 'tool-new' }[key] ?? 'tool-parts';
-  for (const one of ['bot-parts', 'tool-parts', 'tool-new', 'account-claude', 'account-chats', 'account-digest']) show(one, one === inside);
+  const inside = id === 'settings' ? 'bot-parts' : { accounts: 'account-chats', claude: 'account-claude', digest: 'account-digest', new: 'tool-new' }[key] ?? (key.startsWith('folder:') ? 'account-folder' : 'tool-parts');
+  for (const one of ['bot-parts', 'tool-parts', 'tool-new', 'account-claude', 'account-chats', 'account-folder', 'account-digest']) show(one, one === inside);
   $('sheet-note').textContent = id === 'tools' ? $('tools-text').textContent : '';
   show('sheet-note', !!$('sheet-note').textContent);
   if (key === 'accounts') $('sheet-title').textContent = 'Your chat accounts';
@@ -653,6 +661,7 @@ function shut() {
 /** The keyboard goes back to the row whose window was open, or to the heading if that is gone or out of sight. */
 function toRow() {
   const row = pressed === 'claude' ? $('to-claude') : pressed === 'digest' ? $('to-digest') : pressed === 'accounts' ? $(state.bots.length ? 'to-accounts' : 'to-chats') : pressed === 'new' ? $('tool-own')
+    : pressed?.startsWith('folder:') ? [...$('folder-list').children].find((li) => li.dataset.key === pressed)?.querySelector('button')
     : [['connected', 'tool-list'], ['everyday', 'everyday-list'], ['available', 'tool-more']].flatMap(([box, id]) => ($(box).hidden ? [] : [...$(id).children])).find((li) => li.dataset.key === pressed && !li.hidden)?.querySelector('button');
   (row ?? $(shown).querySelector('h1')).focus({ preventScroll: !row });
 }
@@ -728,6 +737,7 @@ function render() {
   for (const b of document.querySelectorAll('main button')) b.disabled = working || state.machine === 'starting' || !!b.dataset.waits;
   for (const b of document.querySelectorAll('#nav button, #memory button, #known button, #bot-tabs button, #plans button, #feed button, #sheet-close, #part-list button, #tool-list button, #account button, #chat button')) b.disabled = working || !!b.dataset.waits; // these don't need the machine
   if (state.waiting) for (const b of document.querySelectorAll('#tool-parts [data-off]')) b.disabled = working; // that can take long, and a tool can be taken away meanwhile
+  for (const i of document.querySelectorAll('#account-folder [type=checkbox]')) i.disabled = working || state.machine === 'starting';
   for (const i of document.querySelectorAll('#tool-parts input')) i.disabled = working || (state.machine === 'starting' && !(state.waiting && i.checked)) || (!tools?.open && !i.checked);
   $('login-cancel').disabled = false;
   for (const b of document.querySelectorAll('#delete button')) b.disabled = working; // doesn't wait for the machine
@@ -824,6 +834,7 @@ function comeBack(kept) {
     if (kept.at.part) pressed = kept.opener ?? null;
     if (steps || ['tools', 'account'].includes(want)) opened = kept.at.part ?? null;
     if (opened?.startsWith('tool:') && !tools?.list?.some((t) => opened === `tool:${t.name}`)) opened = null; // gone since, or an earlier person's
+    if (opened?.startsWith('folder:') && folderOpen() === undefined) opened = null;
     if (want === 'delete') $('delete-words').value = '';
     if (want === 'settings') {
       const before = setting;
@@ -2446,6 +2457,104 @@ function renderPhone() {
   show('phone-row', phoneIs !== 'none');
   $('phone-status').textContent = PHONE[phoneIs] ?? '';
 }
+/** The folder whose window is open: null for the form of a new one, undefined if there is none such. */
+const folderOpen = () => (opened === 'folder:new' ? null : state.folders?.find((f) => opened === `folder:${f.id}`));
+/** Shared folders: a row for each, and the window of the one that is open. Their files are not shown here. */
+function renderFolders() {
+  const { folders = [], bots, machine } = state;
+  const ready = bots.filter((b) => b.ready);
+  show('account-folders', folders.length > 0 || (ready.length > 1 && machine === 'ready'));
+  const names = (f) => all(f.bots.map((id) => ready.find((b) => b.id === id)).filter(Boolean).map((b) => b.displayName || b.name));
+  const rows = folders.map((f) => [`folder:${f.id}`, f.name, f.deleting ? 'Its files aren’t deleted yet' : names(f) || 'No bot can use it']);
+  if (folders.filter((f) => !f.deleting).length < 5) rows.push(['folder:new', 'New shared folder', 'You pick the bots that may use it']);
+  const list = $('folder-list');
+  if (list.dataset.drawn !== JSON.stringify(rows)) {
+    list.dataset.drawn = JSON.stringify(rows);
+    list.replaceChildren(...rows.map(([key, title, text]) => {
+      const row = line(title, text, () => openWindow(key));
+      row.children[0].ariaHasPopup = 'dialog';
+      row.dataset.key = key;
+      return row;
+    }));
+  }
+  if (!opened?.startsWith('folder:')) return dropFolder();
+  if (folderOpen() === undefined) { // deleted, here or on another page
+    if (!working) { opened = null; placed = null; }
+    return;
+  }
+  const f = folderOpen();
+  $('sheet-title').textContent = f ? f.name : 'New shared folder';
+  const to = $('account-folder');
+  const drawn = JSON.stringify([opened, f?.deleting, ready.map((b) => [b.id, b.name, b.displayName, b.avatarId])]);
+  if (to.dataset.drawn !== drawn) { // keeps what somebody is typing, and a question that is open
+    to.dataset.drawn = drawn;
+    to.replaceChildren();
+    if (f?.deleting) folderLeft(to, f); else if (f) folderPage(to, f, ready); else folderForm(to, ready);
+  }
+  if (f) for (const i of to.querySelectorAll('input')) i.checked = f.bots.includes(i.value);
+}
+/** Its window starts afresh when it is next shown. */
+function dropFolder() {
+  $('account-folder').replaceChildren();
+  delete $('account-folder').dataset.drawn;
+}
+const into = (to, tag, className, textContent, o = {}) => to.appendChild(Object.assign(document.createElement(tag), { className, textContent, ...o }));
+/** A tick for each bot that is ready. onset: called when one is changed. */
+function folderBots(to, ready, onset) {
+  const set = into(to, 'fieldset', '', '');
+  into(set, 'legend', '', 'Bots that may use it');
+  const pick = into(set, 'div', 'pick', '');
+  return ready.map((b) => {
+    const label = into(pick, 'label', '', '');
+    const tick = into(label, 'input', '', '', { type: 'checkbox', value: b.id, onchange: (e) => onset?.(b, e.target.checked) });
+    label.append(smallFace(b, state.bots.indexOf(b)), b.displayName || b.name);
+    return tick;
+  });
+}
+const FOLDER_RULES = [
+  'A bot you tick can read, add, change and delete everything in the folder, and sees what the others change while it works.',
+  'What one bot saves there, the others read. If a bot took in something misleading from outside, it can reach the others that way. They are told to treat it as information, not as orders.',
+  'In a channel where others read along, no bot can open it.',
+];
+function folderPage(to, f, ready) {
+  const box = panel(to, 'Who works in it', undefined, `Your bots find it as shared/${f.name} among their own files. A bot that’s working now gets a change the next time it starts.`);
+  folderBots(box, ready, (b, on) => act(() => call('/api/folders/bot', { id: f.id, bot: b.id, on })));
+  const more = fold(box, `folder ${f.id}`, 'What to know');
+  for (const text of FOLDER_RULES) into(more, 'p', 'job', text);
+  const end = panel(to, 'Delete it', undefined, 'The folder and every file in it, for all your bots.');
+  const first = into(end, 'button', 'quiet small', 'Delete this folder', { onclick: () => {
+    first.remove();
+    const sure = into(end, 'div', '', '', { tabIndex: -1 });
+    into(sure, 'p', 'job', `Delete ${f.name} and everything in it? You can’t undo this. Bots that are working finish first.`);
+    const row = into(sure, 'div', 'row', '');
+    into(row, 'button', 'small', 'Yes, delete it', { onclick: () => deleteFolder(f) });
+    into(row, 'button', 'quiet small', 'Keep it', { onclick: () => { delete to.dataset.drawn; renderFolders(); to.querySelector('button')?.focus(); } });
+    sure.focus({ preventScroll: true }); // the question, not its button: a key held down would answer it
+  } });
+}
+function folderLeft(to, f) {
+  const box = panel(to, 'Not deleted yet', undefined, 'No bot can open it any more, but its files may still be on your bots’ machine.');
+  into(box, 'button', 'small', 'Delete them now', { onclick: () => deleteFolder(f) });
+}
+const deleteFolder = (f) => act(() => call('/api/folders/delete', { id: f.id }), 'Deleting it. If a bot is working, this waits for it.');
+function folderForm(to, ready) {
+  const form = into(to, 'form', '', '');
+  into(form, 'label', '', 'Name', { htmlFor: 'folder-name' });
+  const name = into(form, 'input', '', '', { id: 'folder-name', maxLength: 30, pattern: '[a-z0-9][a-z0-9\\-]*', autocomplete: 'off', autocapitalize: 'none', spellcheck: false, required: true });
+  name.setAttribute('aria-describedby', 'folder-hint');
+  into(form, 'p', 'hint', 'Lowercase letters, numbers and dashes, like launch-plans.', { id: 'folder-hint' });
+  const ticks = folderBots(form, ready);
+  const rules = into(form, 'ul', 'rules', '');
+  for (const text of FOLDER_RULES) into(rules, 'li', '', text);
+  into(into(form, 'div', 'row', ''), 'button', '', 'Make the folder');
+  form.onsubmit = (e) => {
+    e.preventDefault();
+    return act(async () => {
+      await call('/api/folders', { name: name.value.trim(), bots: ticks.filter((t) => t.checked).map((t) => t.value) });
+      opened = placed = null;
+    }, state.folders?.length ? 'Making it.' : 'Making it. The first one takes about a minute, because your bots’ machine starts again. If a bot is working, this waits for it.');
+  };
+}
 const timeOf = (minute) => `${String(Math.floor(minute / 60)).padStart(2, '0')}:${String(minute % 60).padStart(2, '0')}`;
 /** The morning digest: its row in Settings, and its window. What somebody is choosing there stays until what is saved changes. */
 function renderDigest() {
@@ -2508,6 +2617,7 @@ function renderAccount() {
   renderClaude();
   if (opened === 'claude') $('sheet-title').textContent = $('claude-title').textContent;
   $('claude-status').textContent = !claude.signedIn ? 'Not signed in' : claude.auth === 'api_key' ? 'Your API key' : 'Your Claude plan';
+  renderFolders();
   $('accounts-status').textContent = all(state.chats.map((c) => CHATS[c.surface]?.title ?? c.surface));
   renderDigest();
   const ready = bots.filter((b) => b.ready);

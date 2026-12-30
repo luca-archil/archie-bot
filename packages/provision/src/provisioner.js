@@ -12,6 +12,7 @@
 //   - The home disk (the user's Claude login) is only ever mounted by that user's sandbox, at GUEST.home:
 //     mountsFor() is the one place that puts it in a mount list, and this package has no other way to mount
 //     a disk. Deleting a user deletes the home disk by id without reading it.
+import { isDeepStrictEqual } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { packFiles, STEPS } from '@archie/core';
 import { createLocalLocks, saidNo, sending } from './locks.js';
@@ -22,6 +23,7 @@ import { NO_TOOLS, toolsNote } from './tool-trouble.js';
 import { IMAGES_WITHOUT_CHANNELS, IMAGES_WITHOUT_CONTEXT, IMAGES_WITHOUT_FILES, IMAGES_WITHOUT_RELAY } from './image.js';
 import { copiesInstructions, GUEST_ASKS_CAP_MS, GUEST_MAX_MS, GUEST_TOOLS_MAX_MS, guestArgv, guestInput, readGuest, renewArgv, staysQuiet, usedOf } from './guest.js';
 import { memoryArgv, memoryInput, readMemory } from './memory-files.js';
+import { attachArgv, eraseArgv, foldersNote, readAttached, readErased } from './shared-folders.js';
 import { keepingFirst, readUndo, undoArgv } from './undo-files.js';
 import { CHECK_ARGV, LOGIN_ARGV, KEY_PLACEHOLDER, networkWithKey, readCheck } from './claude-login.js';
 
@@ -143,6 +145,7 @@ export function createProvisioner({
       { diskId: user.homeDiskId, path: GUEST.home },
       // Read-only: bots read the profile; only seedProfile and writeProfile (trusted code, outside the sandbox) write it.
       { diskId: user.profileDiskId, path: GUEST.user, readOnly: true },
+      ...(user.sharedDiskId ? [{ diskId: user.sharedDiskId, path: GUEST.shared }] : []),
       ...bots.map((b) => ({ diskId: b.diskId, path: names.botPath(b.id) })),
     ];
   }
@@ -156,6 +159,7 @@ export function createProvisioner({
     const want = [
       user.homeDiskId && { id: user.homeDiskId, name: names.homeDisk(user.id) },
       user.profileDiskId && { id: user.profileDiskId, name: names.profileDisk(user.id) },
+      user.sharedDiskId && { id: user.sharedDiskId, name: names.sharedDisk(user.id) },
       ...bots.map((b) => ({ id: b.diskId, name: names.botDisk(b.id), mayBeMissing: b.id === missingBot })),
     ].filter(Boolean);
     for (const w of want) {
@@ -273,6 +277,33 @@ export function createProvisioner({
     for await (const part of proc.output) void part; // nothing to read
     await proc.wait();
   }), { claim }).catch(() => {});
+  /** What a program in the sandbox printed, and how it ended. */
+  async function printed(s, argv, opts) {
+    const proc = await api.run(s.id, argv, { user: 'root', cwd: '/', timeoutSeconds: 60, ...opts });
+    let stdout = '';
+    const dec = new TextDecoder();
+    for await (const { stream, data } of proc.output) if (stream !== 'stderr' && stdout.length < 1e5) stdout += dec.decode(data, { stream: true });
+    return { stdout, exitCode: (await proc.wait()).exitCode };
+  }
+  /**
+   * The folders this bot may use, attached for the run about to start (shared-folders.js), and what the run is told of them. Read inside
+   * act(), after its earlier runs are over. Also for a bot with none: one it was taken out of may still be attached.
+   */
+  const attachFolders = async (user, s, lease, botId, claim) => {
+    if (!user.sharedDiskId) return { note: '', same: async () => {} };
+    let want;
+    const note = await lease.act((send) => send(async () => {
+      want = await store.listBotFolders(botId);
+      return foldersNote(want, readAttached(await printed(s, attachArgv(names.botPath(botId), GUEST.shared, want))));
+    }), { claim });
+    // Asked right before the start: the owner may have taken the bot out of one meanwhile. It doesn't start then, and the next try attaches what holds by then.
+    // With none attached there is nothing to take away, and nothing to ask.
+    const same = async () => {
+      if (!want.length) return;
+      if (!isDeepStrictEqual(await store.listBotFolders(botId), want)) throw new UnresolvedRunError(`the shared folders of bot ${botId} changed while its run was being prepared`);
+    };
+    return { note, same };
+  };
   /** fn(used), and however that ends: this run's grants, then its mounts (used.s: the sandbox they were made in). */
   async function endingGrants(lease, botId, { grants, claim }, fn) {
     const used = { s: null };
@@ -755,6 +786,33 @@ export function createProvisioner({
       return publish(lease.own);
     }, { claim }),
 
+    /** The person's disk for shared folders, made with their first one and mounted by a cold start. Once they have it there is nothing to do; one that broke off halfway is finished. */
+    addShared: async (userId, { claim } = {}) => {
+      const now = await loadUser(userId);
+      if (now.sharedDiskId && sameMounts((await ownedSandbox(now))?.mounts ?? [], mountsFor(now, await store.listBotDisks(userId)))) return;
+      await exclusive(userId, (lease) => lease.act(async (send) => {
+        await claim?.();
+        let user = await loadUser(userId);
+        const s = await ownedSandbox(user);
+        if (!s) throw new Error(`user ${userId} has no sandbox; call provisionUser first`);
+        const bots = await store.listBotDisks(userId);
+        await checkDisks(user, bots);
+        await needRoom(userId);
+        if (!user.sharedDiskId) await createDisk(names.sharedDisk(userId), (id) => store.updateUser(userId, { sharedDiskId: id }), send);
+        user = await loadUser(userId);
+        if (!sameMounts(s.mounts, mountsFor(user, bots))) await restart(s, mountsFor(user, bots), send);
+      }, { claim }));
+    },
+
+    /** Delete one shared folder's files, when nobody works in it any more (its row says it is deleted, so no new run gets it). */
+    eraseShared: (userId, folderId, { claim } = {}) => exclusive(userId, async (lease) => {
+      await claim?.();
+      const user = await loadUser(userId);
+      if (!user.sharedDiskId) return;
+      const s = await wake(user, lease, claim);
+      await lease.act((send) => send(async () => readErased(await printed(s, eraseArgv(GUEST.shared, folderId)))), { claim });
+    }),
+
     /** Unmount the bot's disk (stop + cold start) and delete it. claim: as for addBot. */
     removeBot: (userId, botId, { claim } = {}) => exclusive(userId, (lease) => lease.act(async (send) => {
       await claim?.();
@@ -825,12 +883,13 @@ export function createProvisioner({
         const wakeMs = Date.now() - t0;
         if (grants) used.s = s;
         const outside = await syncTools(user, s, lease, { botId, claim, grant: grants?.mint, othersRead, noTools });
+        const { note: folders, same } = await attachFolders(user, s, lease, botId, claim);
         const botDir = names.botPath(botId);
         const handle = randomUUID();
         // With cards, the run's own time stops while it waits for an answer (clock.js); the sandbox is told the longest it may take.
         const longest = waited ? CAP_MS : maxMs;
         const argv = [runnerBin, '--bot-dir', botDir, '--user-dir', GUEST.user, '--home-dir', GUEST.home,
-          '--event', JSON.stringify(outside?.note || last ? { ...event, text: `${event.text ?? ''}${outside?.note ?? ''}${last}` } : event), '--max-ms', String(longest), '--run-id', logId];
+          '--event', JSON.stringify(outside?.note || (folders && !inChannel) || last ? { ...event, text: `${event.text ?? ''}${outside?.note ?? ''}${inChannel ? '' : folders}${last}` } : event), '--max-ms', String(longest), '--run-id', logId];
         if (inChannel) argv.push('--channel-dir', `${CHANNEL_ROOT}/${botId}`);
         // Always, so that a run that is given none can't look at another bot's either.
         const input = files?.length ? packFiles(files) : undefined;
@@ -882,7 +941,8 @@ export function createProvisioner({
             }
             take(pending);
             ({ exitCode } = await proc.wait());
-          }, { claim, ready, signal: stopped });
+          // The folders last: what the caller asks may take a while. To a run others can read they are closed: there the caller's question stays the last.
+          }, { claim, ready: async () => { await ready?.(); if (!inChannel) await same(); }, signal: stopped });
         } catch (err) {
           if (err instanceof NotStarted) {
             await store.removeLaunch(handle);
@@ -1170,6 +1230,10 @@ export function createProvisioner({
       if (user.profileDiskId) {
         out.profile = await deleteOwnedDisk(user.profileDiskId, names.profileDisk(userId), send);
         await send.record(() => store.updateUser(userId, { profileDiskId: null }));
+      }
+      if (user.sharedDiskId) {
+        out.shared = await deleteOwnedDisk(user.sharedDiskId, names.sharedDisk(userId), send);
+        await send.record(() => store.updateUser(userId, { sharedDiskId: null }));
       }
       if (user.homeDiskId) {
         out.home = await deleteOwnedDisk(user.homeDiskId, names.homeDisk(userId), send);
