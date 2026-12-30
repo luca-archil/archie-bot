@@ -2,7 +2,7 @@
 // and every message goes through here: who is asking (grants.js), whether it is allowed to be said (protocol.js), then a
 // request of ours to the tool's recorded address with the key from the vault. The bot cannot choose the tool, the address, the
 // session or any header: only the method and its parameters, from a short list.
-import { limitOf, mayCall } from '../limits.js';
+import { answerOf, limitOf, mayCall } from '../limits.js';
 import { post as defaultPost } from './upstream.js';
 import { readAnswer, readRequest, Refused, withoutKey } from './protocol.js';
 
@@ -39,6 +39,8 @@ export const refuseCalls = async () => ({ ok: false, message: "That needs the pe
  */
 export function createRelay({ grants, key, post = defaultPost, approve = refuseCalls, names = true, everyday = null, log = () => {} }) {
   const sessions = new Map(); // grant -> Promise<{ id: string|null }>: our own session with the tool for this run; never the bot's
+  const seen = new Map(); // grant -> Map(id -> words for a card): what this run's searches found, where only that can be opened (limits.js: finds). Kept nowhere else
+  const MAX_SEEN = 500; // for one run
   const MAX_SESSIONS = 500; // the oldest is let go first; the next call of its run simply starts a new one
   let n = 0;
 
@@ -59,6 +61,7 @@ export function createRelay({ grants, key, post = defaultPost, approve = refuseC
   function drop(grantId) {
     const entry = sessions.get(grantId);
     sessions.delete(grantId);
+    seen.delete(grantId);
     if (entry?.p) entry.p.then((up) => closeUpstream({ ...entry, up }), () => {});
   }
 
@@ -66,6 +69,8 @@ export function createRelay({ grants, key, post = defaultPost, approve = refuseC
   async function live(row) {
     const now = await grants.check(row.token);
     if (!now || now.grantId !== row.grantId) { drop(row.grantId); throw Object.assign(new Refused(-32001, 'ended'), { ended: true }); }
+    const limit = limitOf(row.connection.host);
+    if (limit?.alone && row.alone && now.alone !== true) { row.alone = false; throw new Refused(-32001, limit.openly); } // others read the answer by now
   }
 
   async function send(row, message, session) {
@@ -161,6 +166,7 @@ export function createRelay({ grants, key, post = defaultPost, approve = refuseC
         // First page only: a cursor from the bot would be an argument we did not choose, sent under the person's key.
         if (Object.keys(m.params).length) throw new Refused(-32602, 'bad params', id);
         if (own) return reply({ tools: everyday.tools(own) });
+        if (limitOf(row.connection.host)?.alone && !row.alone) return reply({ tools: [] }); // none of them could be used here
         const a = await forward(row, { method: 'tools/list', params: {} });
         return a.error ? { status: 200, json: { jsonrpc: '2.0', id, error: { code: -32003, message: trouble(row, 'failed').message } } } : reply(tools(row, a.result, limitOf(row.connection.host)));
       }
@@ -176,13 +182,17 @@ export function createRelay({ grants, key, post = defaultPost, approve = refuseC
         log('relay', { grant: row.grantId, call: said ? 'looked_up' : 'error' });
         return reply({ ...(said && !said.wrong ? {} : { isError: true }), content: [{ type: 'text', text: said?.text ?? (row.alone ? TROUBLE.silent(row.connection) : OPENLY) }] });
       }
+      const limit = limitOf(row.connection.host);
       const notAllowed = () => {
-        const limit = limitOf(row.connection.host);
         log('relay', { grant: row.grantId, call: 'not_allowed' });
         return reply({ isError: true, content: [{ type: 'text', text: row.alone ? limit.no : limit.openly }] });
       };
+      if (limit?.alone && !row.alone) return notAllowed();
       if (!mayCall(row.connection.host, name, args)) return notAllowed(); // before the person is asked: their yes couldn't allow it either
-      const ok = await approve({ userId: row.userId, botId: row.botId, runId: row.runId, guestId: row.guestId, grantId: row.grantId, connection: row.connection, tool: name, args,
+      const opens = limit?.finds?.opens === name;
+      const about = opens ? seen.get(row.grantId)?.get(limit.finds.id(args)) : undefined;
+      if (opens && !about) { log('relay', { grant: row.grantId, call: 'not_found' }); return reply({ isError: true, content: [{ type: 'text', text: limit.finds.no }] }); }
+      const ok = await approve({ userId: row.userId, botId: row.botId, runId: row.runId, guestId: row.guestId, grantId: row.grantId, connection: row.connection, tool: name, args, ...(about && { about }),
         live: async () => !(gone?.() ?? false) && Boolean(await grants.check(token)) });
       if (!ok.ok || typeof ok.tool !== 'string' || !ok.args) {
         if (!await grants.check(token)) return { status: 401, json: { error: 'no' } };
@@ -190,7 +200,9 @@ export function createRelay({ grants, key, post = defaultPost, approve = refuseC
         return reply({ isError: true, content: [{ type: 'text', text: clip(ok.message ?? 'Nothing was sent.', 300) }] });
       }
       // An approval can take minutes: the run and the tool must still be the ones it was for.
-      if (!await grants.check(token)) { await ok.done?.('not_sent').catch(() => {}); return { status: 401, json: { error: 'no' } }; }
+      const now = await grants.check(token);
+      if (!now) { await ok.done?.('not_sent').catch(() => {}); return { status: 401, json: { error: 'no' } }; }
+      if (limit?.alone && now.alone !== true) { row.alone = false; await ok.done?.('not_sent').catch(() => {}); return notAllowed(); }
       // What is sent is the approved copy, as it was stored: never the request again. The owner may have changed it, so it is held to the same limits.
       if (!mayCall(row.connection.host, ok.tool, ok.args)) { await ok.done?.('not_sent').catch(() => {}); return notAllowed(); }
       // If it throws, the tool may have taken the call: that is recorded as unknown, and it is never sent again.
@@ -212,8 +224,14 @@ export function createRelay({ grants, key, post = defaultPost, approve = refuseC
           : `${e instanceof Refused ? e.message : 'Something went wrong.'} Nothing was sent.`;
         return reply({ isError: true, content: [{ type: 'text', text: clip(text, 500) }] });
       }
+      if (!a.error) a.result = answerOf(row.connection.host, ok.tool, a.result);
       await ok.done?.(a.error ? 'failed' : 'sent').catch(() => {});
       log('relay', { grant: row.grantId, call: a.error ? 'error' : 'done' });
+      if (limit?.finds?.search === ok.tool && !a.error && !a.result.isError) {
+        const all = seen.get(row.grantId) ?? new Map();
+        for (const [found, words] of limit.finds.of(a.result)) if (all.has(found) || all.size < MAX_SEEN) all.set(found, words);
+        seen.set(row.grantId, all);
+      }
       // What the tool says went wrong can name it, and why: only for the owner alone. What it found is passed on either way.
       if (!row.alone && a.error) return { status: 200, json: { jsonrpc: '2.0', id, error: { code: -32003, message: OPENLY } } };
       if (!row.alone && a.result.isError) return reply({ isError: true, content: [{ type: 'text', text: OPENLY }] });
@@ -236,7 +254,7 @@ export function createRelay({ grants, key, post = defaultPost, approve = refuseC
 
   /** Sessions of grants that no longer pass are closed: a run that ended, a lease that lapsed, access taken away. */
   async function sweep() {
-    const dead = new Set(sessions.keys());
+    const dead = new Set([...sessions.keys(), ...seen.keys()]);
     for (const id of await grants.liveIds([...dead])) dead.delete(id);
     for (const id of dead) drop(id);
     return dead.size;

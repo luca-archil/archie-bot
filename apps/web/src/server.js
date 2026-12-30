@@ -20,6 +20,7 @@ import { ToolError } from '@archie/connectors';
 import { drawnAvatar } from './drawn.js';
 import { createHookIn } from './hook-in.js';
 import { Refused } from './onboarding.js';
+import { FILE_BODY_MAX } from './moving.js';
 
 const SESSION = '__Host-archie_session';
 const STATE = '__Host-archie_state';
@@ -47,6 +48,7 @@ const FILES = new Map(Object.entries({
   '/how-to': [own('how-to.html'), 'text/html; charset=utf-8'], // the same for everybody, so without a sign-in, like the page itself
   '/app.js': [own('app.js'), JS],
   '/figures.js': [own('figures.js'), JS],
+  '/move.js': [own('move.js'), JS],
   '/personalities.js': [own('personalities.js'), JS],
   '/chat.js': [own('chat.js'), JS],
   '/feed.js': [own('feed.js'), JS],
@@ -480,7 +482,7 @@ export function createWeb({ db, origin, oauth, onboarding, connections = null, d
       return run({ id: user }, body, { db, onboarding, connections, discordApps, slackApps, origin, claim, pageChat, phoneKey, allowed, hooks: !!hooks });
     };
     if (at === 'POST /api/chat/send' && req.headers['content-type'] === 'application/octet-stream') return send(res, 200, await withFiles(req, user, answer));
-    const body = at === 'POST /api/bots/avatar' ? await json(req, AVATAR_BODY_MAX, 'image_too_big') : await json(req, ['POST /api/bots', 'POST /api/bots/persona'].includes(at) ? TEXTS_BODY_MAX : BODY_MAX);
+    const body = at === 'POST /api/bots/avatar' ? await json(req, AVATAR_BODY_MAX, 'image_too_big') : at === 'POST /api/bots/import' ? await json(req, FILE_BODY_MAX, 'bad_file') : await json(req, ['POST /api/bots', 'POST /api/bots/persona'].includes(at) ? TEXTS_BODY_MAX : BODY_MAX);
     return send(res, 200, await answer(body));
   }
 

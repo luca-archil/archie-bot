@@ -56,6 +56,15 @@ test('locks: between processes, runs overlap, and a change waits for them and ke
   assert.deepEqual((await db.query('SELECT change_id, runs FROM user_locks WHERE user_id = $1', [u])).rows, [{ change_id: null, runs: {} }]);
 });
 
+test('locks: a transaction that owns the lock keeps others out until it is over, and one that lost it stops', async () => {
+  const u = await newUser();
+  await createPgLocks(db, FAST).change(u, async (lease) => {
+    await db.transaction((tx) => lease.own(tx));
+    await db.query('UPDATE user_locks SET change_id = $2 WHERE user_id = $1', [u, randomUUID()]); // somebody else's by now, unseen here
+    await assert.rejects(db.transaction((tx) => lease.own(tx)), /lost the lock/);
+  });
+});
+
 test('locks: only one of many processes gets a change, and a holder that failed lets go', async () => {
   const u = await newUser();
   let inside = 0;

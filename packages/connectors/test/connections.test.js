@@ -845,6 +845,15 @@ test('Google Calendar: they sign in with an app of their own, to read only, and 
   await assert.rejects(w.start(w.tool, w.kim), { code: 'needs_app' });
 });
 
+test('Gmail: the same app and way back as for the calendar, and the sign-in asks to read mail and nothing more', async (t) => {
+  const w = await withCalendar(t);
+  const calendar = new URL((await w.on.add(w.sam.id, w.app, back)).signIn);
+  const { name, url } = w.on.presets().find((p) => p.name === 'gmail');
+  const q = Object.fromEntries((await w.start({ name, url, clientId: w.app.clientId, clientSecret: w.app.clientSecret })).searchParams);
+  assert.deepEqual([q.scope, q.client_id, q.access_type, q.redirect_uri], ['https://www.googleapis.com/auth/gmail.readonly', w.app.clientId, 'offline', calendar.searchParams.get('redirect_uri')]);
+  for (const on of w.without) assert.ok(!on.presets().some((p) => p.name === 'gmail'), 'only where every call goes through archie');
+});
+
 test('Google Calendar: without an app, with half of one or a wrong one, nothing is saved', async (t) => {
   const w = await withCalendar(t);
   await assert.rejects(w.start(w.tool), { code: 'needs_app' });
