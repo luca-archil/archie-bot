@@ -207,7 +207,7 @@ counts: nobody else can set or cancel anything, and neither can something the bo
 For a schedule the bot does something for, the card also has **Try it now**. The bot does it once, right away, and the result comes under the card, in your direct message, also when the
 schedule is for a channel. Nothing is saved, and the card waits for your **Allow** as before. If the result isn't what you want, press **Decline** and ask again with what should be different.
 A practice run can change nothing: the bot works in an empty folder, without its notes and files and without the tools you connected, and can search the web. Where the real run would need one of
-these, it says so. It doesn't remember the practice either. The button is only there if your archie asks you before each call to a connected tool. It uses your Claude plan like a message, and doesn't count toward the 20 things a bot may start by itself in a day. A card that sets several things, or a plain reminder, doesn't have the button.
+these, it says so. It doesn't remember the practice either. While your bots are paused it waits, and runs when you turn them back on. The button is only there if your archie asks you before each call to a connected tool. It uses your Claude plan like a message, and doesn't count toward the 20 things a bot may start by itself in a day. A card that sets several things, or a plain reminder, doesn't have the button.
 
 It arrives where you asked for it: ask in a channel and it is posted in that channel, with your name, where others can read it; ask in
 a direct message and it stays there. The card says which. Add "in a direct message" if you ask in a channel but want it to yourself. For what
@@ -231,6 +231,13 @@ A schedule repeats, a task runs once at a set time, and a watch wakes the bot wh
 
 On the web page, press the bot and open **Plans** to see everything set up for that bot and when each schedule runs next. **Cancel** next to one
 deletes it. Work the bot has already started on goes on.
+
+### Pause all your bots
+
+**Pause all bots** in the menu of the web page stops all of them with one press, and **Turn bots back on** in the same place undoes it. While they are paused
+no bot answers: write to one and you are only told that it is paused; others get no answer. Schedules are skipped, and go on with their next time afterwards. A
+task or reminder that comes due waits and arrives when you turn them back on, and so does a message you sent before you paused them, if its turn hadn't come.
+Watched pages are looked at again from then on. A reminder somebody else asked for is dropped if it is more than a day late. What a bot is in the middle of when you press it still finishes.
 
 ### Let it check in with you
 

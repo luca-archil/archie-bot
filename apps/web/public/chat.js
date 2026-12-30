@@ -14,6 +14,7 @@ const WORDS = {
   no_such_bot: 'You don’t have that bot any more.',
   too_long: 'That’s too long for one message. It can have up to 4,000 characters.',
   too_many_waiting: 'Your last messages are still waiting to be read. Give it a moment, then send this one.',
+  paused: 'Your bots are paused. Press “Turn bots back on” in the menu, then send this.',
   no_such_button: 'That question isn’t open any more.',
 };
 /** What the bot is doing, in the line under its name (STEPS in packages/core/src/steps.js). */
@@ -126,8 +127,8 @@ export function createChat({ $, call, wait, over, touch, storage, document, setT
   /** The newest message was on the screen, not only below what the person is reading. */
   const read = () => { if (bot && shown.size && !document.hidden && atEnd()) saw([...shown.keys()].reduce((a, b) => (later(a, b) ? a : b))); };
   log.onscroll = read;
-  const busy = (on, doing) => {
-    const words = !on ? 'Here when you need me' : Object.hasOwn(STEPS, doing ?? '') ? STEPS[doing] : 'On it…';
+  const busy = (on, doing, paused) => {
+    const words = !on ? (paused ? 'Paused' : 'Here when you need me') : Object.hasOwn(STEPS, doing ?? '') ? STEPS[doing] : 'On it…';
     if ($('chat-waiting').textContent !== words) $('chat-waiting').textContent = words; // read out once
     $('chat-top').classList.toggle('works', on && doing !== 'asks');
   };
@@ -218,7 +219,7 @@ export function createChat({ $, call, wait, over, touch, storage, document, setT
     timer = setTimeout(look, next);
   }
 
-  function draw({ messages, whole, waiting, doing, goesOn }) {
+  function draw({ messages, whole, waiting, paused, doing, goesOn }) {
     const low = toEnd || atEnd();
     log.ariaLive = shown.size ? 'polite' : 'off'; // a chat that opens isn't read out from the start
     if (whole) {
@@ -251,8 +252,8 @@ export function createChat({ $, call, wait, over, touch, storage, document, setT
       log.insertBefore(line.el, line.over);
     }
     for (const [id, { buttons, at }] of pressed) if (!waiting && Date.now() - at > PRESSED_MS) { wait(buttons, false); pressed.delete(id); }
-    busy(waiting, doing);
-    waits = waiting;
+    busy(waiting, doing, paused);
+    waits = waiting || paused === true;
     forgot = goesOn === false;
     $('chat-empty').hidden = shown.size > 0;
     if (low && (changed || waiting)) log.scrollTop = log.scrollHeight;

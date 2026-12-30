@@ -96,6 +96,7 @@ test('switched off, changed, off and on again, quiet, or the owner wrote, at any
     'off and on again': async (w) => { await w.set(`enabled = false, ${SAVED}`); await w.set(`enabled = true, ${SAVED}`); },
     'other hours': (w) => w.set(`per_day = 2, ${SAVED}`),
     'quiet hours began': (w) => w.set('quiet_from = $2, quiet_to = $3', hourIn('Asia/Tokyo'), hourIn('Asia/Tokyo', 2)),
+    'all bots paused': (w) => db.query('UPDATE users SET paused_at = now() WHERE id = $1', [w.user]),
     'the owner wrote': (w) => w.run('message', { replyTo: CHAT }),
     'another home': (w) => db.query('UPDATE bots SET home_channel = $2 WHERE id = $1', [w.bot, JSON.stringify(CHAT)]),
   };
