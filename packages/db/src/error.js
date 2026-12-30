@@ -82,6 +82,7 @@ const schema = new Map(Object.entries({
   shared_folder_bots: 'pkey bot_id_user_id_fkey folder_id_user_id_fkey',
   shared_folders: 'pkey id_user_id_key name_check name_idx user_id_fkey',
   slack_unlinks: 'pkey bot_id_fkey',
+  standing_approvals: 'pkey args_check bot_id_fkey connection_id_fkey covers_check user_id_fkey',
   surface_events: 'pkey user_id_fkey',
   threads: 'pkey bot_id_user_id_fkey surface_check',
   tool_approvals: 'pkey bot_id_user_id_fkey for_one guest_id_fkey one_pending_guest_idx one_pending_idx outcome_check run_id_user_id_fkey status_check',

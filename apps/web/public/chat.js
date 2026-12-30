@@ -387,7 +387,7 @@ export function createChat({ $, call, wait, over, touch, storage, document, setT
       const row = make('div', 'row', '');
       const buttons = m.buttons.map(({ action, label, style }) => {
         const b = make('button', style === 'primary' ? 'small' : 'small quiet', label);
-        b.onclick = () => (action.startsWith('tool:edit:') ? change(m.id, action, row, buttons, b) : press(m.id, action, buttons));
+        b.onclick = () => (action.startsWith('tool:edit:') ? change(m.id, action, row, buttons, b) : action.startsWith('tool:always:') ? always(m.id, action, row, buttons, b) : press(m.id, action, buttons));
         return b;
       });
       row.append(...buttons);
@@ -423,24 +423,67 @@ export function createChat({ $, call, wait, over, touch, storage, document, setT
     look();
   }
 
-  /** The words of a request, to change before it is allowed: a form in its card, in place of the buttons. Saved, that card is over and a new one asks. */
-  async function change(message, action, row, buttons, button) {
+  /** What a button of a card opens in it, in place of the buttons: asked for at `path`. Null when it didn't open. ask: for what comes of it. gone: that card is over, or not in sight any more. */
+  async function open(path, message, action, buttons, button) {
     const who = person;
     const from = bot;
     const card = shown.get(message);
     const key = card?.key;
     const gone = () => who !== person || bot?.id !== from.id || shown.get(message) !== card || card.key !== key; // the card may be over by now
-    const ask = async (path, more) => {
-      try { return await call(path, { message, action, ...more }, AbortSignal.timeout(ANSWER_MS)); } catch (err) { return { code: err.code ?? 'failed' }; }
+    const ask = async (to, more) => {
+      try { return await call(to, { message, action, ...more }, AbortSignal.timeout(ANSWER_MS)); } catch (err) { return { code: err.code ?? 'failed' }; }
     };
     wait(buttons, true);
     trouble = '';
     status();
-    const got = await ask('/api/chat/edit');
-    if (gone()) return;
+    const got = await ask(path);
+    if (gone()) return null;
     wait(buttons, false);
-    if (got.code) { trouble = WORDS[got.code] ?? 'That didn’t open. Press Edit again in a moment.'; status(); look(); button.focus({ preventScroll: true }); return; }
+    if (got.code) { trouble = WORDS[got.code] ?? `That didn’t open. Press ${button.textContent} again in a moment.`; status(); look(); button.focus({ preventScroll: true }); return null; }
+    return { got, ask, gone };
+  }
+  /** It was saved: nothing in the card can be pressed until it changes. */
+  const saved = (message, buttons) => { wait(buttons, true); pressed.set(message, { buttons, at: Date.now(), focus: true }); toEnd = true; waits = true; quick(); look(); };
 
+  /** Don't ask again: what will not be asked any more, and for how long. Only Yes here does it, and it sends the request that waits. */
+  async function always(message, action, row, buttons, button) {
+    const { got, ask, gone } = await open('/api/chat/always', message, action, buttons, button) ?? {};
+    if (!got) return;
+    const form = make('form', 'change', '');
+    const says = got.says.map((text) => make('p', '', text));
+    const pick = Object.assign(make('select', '', ''), { id: `always-${message}` });
+    pick.append(...got.days.map(({ id, label }) => Object.assign(make('option', '', label), { value: id })));
+    const yes = Object.assign(make('button', 'small', 'Yes, don’t ask again'), { type: 'submit' });
+    const back = Object.assign(make('button', 'small quiet', 'Cancel'), { type: 'button' });
+    const problem = make('p', 'wrong', '');
+    problem.setAttribute('role', 'alert');
+    const both = make('div', 'row', '');
+    both.append(yes, back);
+    form.append(...says, Object.assign(make('label', '', 'For how long?'), { htmlFor: pick.id }), pick, problem, both);
+    back.onclick = () => { form.remove(); row.hidden = false; button.focus(); };
+    form.onsubmit = async (e) => {
+      e.preventDefault();
+      if (yes.disabled) return;
+      wait([yes, back], true);
+      problem.textContent = '';
+      const said = await ask('/api/chat/stand', { covers: got.covers, days: pick.value });
+      if (gone()) return;
+      if (said.made === 'made') { saved(message, [yes, back]); return; }
+      wait([yes, back], false);
+      problem.textContent = said.made === 'many' ? 'This bot already has as many of these as it can. Stop one in its settings first. Nothing was sent.' : WORDS[said.code] ?? 'We couldn’t tell if that was saved. If this card doesn’t change in a moment, press it again.';
+      look();
+      yes.focus({ preventScroll: true });
+    };
+    row.hidden = true;
+    row.after(form);
+    says[0].tabIndex = -1;
+    says[0].focus(); // what it says, not its button: a key held down would answer it
+  }
+
+  /** The words of a request, to change before it is allowed: a form in its card, in place of the buttons. Saved, that card is over and a new one asks. */
+  async function change(message, action, row, buttons, button) {
+    const { got, ask, gone } = await open('/api/chat/edit', message, action, buttons, button) ?? {};
+    if (!got) return;
     const form = make('form', 'change', '');
     const fits = (text) => { text.style.height = 'auto'; if (text.scrollHeight) text.style.height = `${text.scrollHeight + 5}px`; }; // its border too
     const fields = got.fields.map(({ id, label, value }) => {
@@ -475,7 +518,7 @@ export function createChat({ $, call, wait, over, touch, storage, document, setT
       }
       if (said.errors) { fields.find(({ wrong }) => !wrong.hidden)?.text.focus(); return; }
       if (said.code) { problem.textContent = WORDS[said.code] ?? 'We couldn’t tell if that was saved. If this card doesn’t change in a moment, save it again.'; look(); save.focus({ preventScroll: true }); return; }
-      if (said.changed) { wait([save, back], true); pressed.set(message, { buttons: [save, back], at: Date.now(), focus: true }); toEnd = true; waits = true; quick(); look(); } else close();
+      if (said.changed) saved(message, [save, back]); else close();
     };
     row.hidden = true;
     row.after(form);
