@@ -48,3 +48,8 @@ const LIMITS = Object.freeze({
 
 /** What a tool at this host is held to, or null. */
 export const limitOf = (host) => (Object.hasOwn(LIMITS, host) ? LIMITS[host] : null);
+/** May this call go to a tool at this host? Asked before its owner is, when they change it, and once more of what is about to be sent. */
+export function mayCall(host, name, args) {
+  const limit = limitOf(host);
+  return !limit || (limit.calls.includes(name) && (limit.asks?.[name]?.(args) ?? true));
+}

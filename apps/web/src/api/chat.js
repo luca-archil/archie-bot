@@ -1,6 +1,6 @@
 // The owner's chat with their bots on this page: what they write here is taken in by the gateway like a message from Slack or Discord (page-chat.js).
 // Only for whoever this archie belongs to, and only while ARCHIE_PAGE_CHAT is on.
-import { closedText } from '@archie/connectors';
+import { changeCall, changesOf, closedText, openCall } from '@archie/connectors';
 import { askedBy, ASKED_AGAIN, PAGE_CHAT } from '@archie/db';
 import { askedCardOver } from '@archie/triggers';
 import { Refused } from '../onboarding.js';
@@ -33,7 +33,7 @@ async function onlyOpen(tx, user, messages) {
   const card = "CASE WHEN a.card_ref IS NOT NULL THEN concat(a.card_surface, ':', a.card_ref->>'messageId') END"; // where it can be answered, as the press checks it
   const found = async (list, sql) => new Map(list.length ? (await tx.query(sql, [user.id, list])).rows.map((r) => [r.id, r]) : []);
   const asked = {
-    tool: await found(ids.tool, `SELECT a.id, ${now('a')}, ${card} AS card, a.outcome FROM tool_approvals a WHERE a.user_id = $1 AND a.id = ANY ($2::uuid[])`),
+    tool: await found(ids.tool, `SELECT a.id, ${now('a')}, ${card} AS card, a.outcome, a.changed_to IS NOT NULL AS changed FROM tool_approvals a WHERE a.user_id = $1 AND a.id = ANY ($2::uuid[])`),
     wake: await found(ids.wake, `SELECT a.id, ${now('a')}, ${card} AS card, a.says, b.name AS bot FROM asked_changes a JOIN bots b ON b.id = a.bot_id WHERE a.user_id = $1 AND a.id = ANY ($2::uuid[])`),
   };
   return messages.map((m) => {
@@ -43,6 +43,18 @@ async function onlyOpen(tx, user, messages) {
     if (!by || open && (is.card === null || is.card === `web:${m.id}`)) return m; // null: it may be noted down in a moment
     return { ...m, text: open ? ASKED_AGAIN : (by.kind === 'tool' ? closedText : askedCardOver)(is ?? {}), buttons: [], look: null };
   });
+}
+
+const EDIT = /^tool:edit:([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/;
+/** The request a card of theirs asks about, for its owner to change the text of. */
+async function toEdit(tx, user, { message, action }, o) {
+  const id = typeof action === 'string' && EDIT.exec(action)?.[1];
+  if (!isId(message) || !id) throw new Refused('bad_field');
+  await owner(tx, user, o);
+  const who = { userId: user.id, id, surface: 'web', workspaceId: '', actor: user.id };
+  const asks = await openCall(tx, { ...who, message: { channelId: user.id, messageId: message } });
+  if (!asks?.fields.length) throw new Refused('no_such_button');
+  return { who, asks };
 }
 
 /** @type {Record<string, import('@archie/core').ApiHandler>} */
@@ -102,5 +114,21 @@ export const chat = {
     await tx.query('INSERT INTO page_inbox (message_id, action) VALUES ($1, $2) ON CONFLICT (message_id) WHERE action IS NOT NULL DO NOTHING', [there.id, action])
       .catch((err) => { throw err.code === '23503' ? new Refused('no_such_button') : err; }); // the old card was deleted just now (page_messages_sweep)
     return {};
+  }),
+
+  /** Edit on a card: the texts in it that can be changed. As in Slack and Discord (apps/gateway/src/forms/approval.js), saving them sends nothing. */
+  'POST /api/chat/edit': (user, body, o) => o.db.transaction(async (tx) => {
+    const { asks } = await toEdit(tx, user, body, o);
+    return { fields: asks.fields.map(({ id, label, value }) => ({ id, label, value })) };
+  }),
+
+  /** values: by the id of the field. errors: what is wrong with which, and nothing was changed. changed: whether a new card comes. */
+  'POST /api/chat/change': (user, { values, ...body }, o) => o.db.transaction(async (tx) => {
+    if (!values || typeof values !== 'object') throw new Refused('bad_field');
+    const { who, asks } = await toEdit(tx, user, body, o);
+    const { errors, ...to } = changesOf(asks, values);
+    if (errors) return { errors };
+    if (to.changes.length && !await changeCall(tx, who, to)) throw new Refused('no_such_button');
+    return { changed: to.changes.length > 0 };
   }),
 };
