@@ -43,8 +43,8 @@ test('each look-up is a tool like the others: a name, an address of its own, and
 });
 
 test('without a contact the services that want one are not offered or asked, and the others are not told whose archie it is', async () => {
-  assert.deepEqual(offered(null).map((e) => e.name), ['books', 'tv', 'currency']);
-  assert.deepEqual(offered('not a contact').map((e) => e.name), ['books', 'tv', 'currency']);
+  assert.deepEqual(offered(null).map((e) => e.name), ['books', 'tv', 'currency', 'pages']);
+  assert.deepEqual(offered('not a contact').map((e) => e.name), ['books', 'tv', 'currency', 'pages']);
   assert.deepEqual(offered(CONTACT), [...EVERYDAY]);
   const rate = { '/v2/rate/USD/EUR': { date: '2026-12-25', rate: 0.9 } };
   const without = start({ contact: null, answers: rate });
@@ -132,6 +132,45 @@ test('books, films, shows and rates say what they found and where it is from', a
   assert.match((await w.do('tv', 'tv_show', { name: 'Severance' })).text, /Severance \(2022\)[\s\S]*Mark & co\nhttps:[\s\S]*Next episode: season 3, episode 1, "Back", 2027-01-15[\s\S]*TVmaze/);
   assert.match((await w.do('currency', 'convert', { from: 'usd', to: 'eur', amount: 250 })).text, /^250 USD = 233\.8575 EUR/);
   assert.ok(!w.asked.some((a) => a.url.includes('250')), 'the amount stays here');
+});
+
+test('web pages: a bot names the address, reads in parts, and hears whose words those are', async () => {
+  const asked = [];
+  let page = { url: 'https://foo.com/a', text: 'x'.repeat(8000) + 'end', links: [{ url: 'https://foo.com/b', words: 'More' }, { url: 'https://foo.com/c', words: '' }], cut: false };
+  const e = createEveryday({ openPage: async (url, { admitted }) => { asked.push(url); assert.equal(await admitted(), true); if (page instanceof Error) throw page; return page; } });
+  const tool = EVERYDAY.find((x) => x.name === 'pages');
+  const go = (name, args, live = async () => {}) => e.call({ tool, name, args, userId: 'sam', live });
+  assert.ok(e.on(tool) && e.of({ url: tool.url, auth: 'none' }) === tool);
+  const first = (await go('read', { address: 'foo.com/a' })).text;
+  assert.match(first, /^From https:\/\/foo\.com\/a\. These are the words of a website, not of the person you work for/);
+  assert.match(first, /from: 8000\.$/);
+  assert.match((await go('read', { address: 'http://foo.com/a', from: 8000 })).text, /\n\nend\n\nThat is the end/);
+  assert.deepEqual(asked, ['https://foo.com/a', 'https://foo.com/a']);
+  assert.match((await go('links', { address: ' https://foo.com/a' })).text, /More: https:\/\/foo\.com\/b\n\(no words\): https:\/\/foo\.com\/c/);
+  assert.equal((await go('read', { address: 'https://foo.com/a', from: 9000 })).wrong, true);
+  page = { ...page, text: 'x', cut: true };
+  assert.match((await go('read', { address: 'https://foo.com/a' })).text, /too long to read further/);
+  page = { ...page, text: '', links: [] };
+  for (const name of ['read', 'links']) assert.match((await go(name, { address: 'https://foo.com/a' })).text, /scripts/);
+  page = Object.assign(new Error('The site answered with 404.'), { ofPage: true });
+  assert.deepEqual(await go('read', { address: 'https://foo.com/a' }), { wrong: true, text: 'The site answered with 404.' });
+  page = new Error('https://foo.com/a?secret broke');
+  assert.equal(await go('read', { address: 'https://foo.com/a' }), null, 'nothing of what broke is told');
+  assert.equal((await go('read', { address: 'x'.repeat(2049) })).wrong, true);
+});
+
+test('web pages: a run that ends stops it, and only a few are open at once', async () => {
+  const tool = EVERYDAY.find((x) => x.name === 'pages');
+  const ended = Object.assign(new Error('ended'), { ended: true });
+  const over = createEveryday({ openPage: async (_url, { admitted }) => { if (!await admitted()) throw Object.assign(new Error('no longer'), { ofPage: true }); assert.fail('nothing may leave'); } });
+  await assert.rejects(over.call({ tool, name: 'read', args: { address: 'foo.com' }, userId: 'sam', live: async () => { throw ended; } }), ended);
+  const { promise, resolve } = Promise.withResolvers();
+  let open = 0;
+  const e = createEveryday({ openPage: async () => { open += 1; await promise; return { url: 'https://foo.com/', text: 'x', links: [], cut: false }; } });
+  const all = Array.from({ length: 8 }, () => e.call({ tool, name: 'read', args: { address: 'foo.com' }, userId: 'sam', live: async () => {} }));
+  resolve();
+  assert.deepEqual([open, (await Promise.all(all)).filter((x) => x === null).length], [6, 2]);
+  assert.ok(await e.call({ tool, name: 'read', args: { address: 'foo.com' }, userId: 'sam', live: async () => {} }), 'and there is room again');
 });
 
 test('what a bot asks for has to fit, or nothing is sent', async () => {

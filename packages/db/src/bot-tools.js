@@ -1,6 +1,6 @@
 // The form with a bot's tools in Slack and Discord (apps/gateway/src/forms/tools.js). The gateway takes requests from outside, so it can neither read nor write
 // the tables of tools: it has these two routines, for one person's own bot. Neither gives or takes an address, nor says where a key is kept.
-// Migration 0052 is built from this text, and a test keeps them equal.
+// Migrations 0052 and 0076 are built from this text, and a test keeps them equal.
 export const BOT_TOOLS_ROUTINES = Object.freeze(['bot_tools(uuid, uuid)', 'bot_tools_set(uuid, uuid, boolean, jsonb)']);
 
 /**
@@ -8,21 +8,24 @@ export const BOT_TOOLS_ROUTINES = Object.freeze(['bot_tools(uuid, uuid)', 'bot_t
  * don't count towards the most somebody can have. The same as in packages/connectors (everyday.js and presets.js); a test there says when a new one needs a migration.
  */
 export const KEYLESS_TOOLS = Object.freeze([
-  ...['weather', 'wikipedia', 'books', 'films', 'tv', 'currency'].map((name) => ({ name, url: `https://${name}.archie-look-up/`, lookUp: true })),
+  ...['weather', 'wikipedia', 'books', 'films', 'tv', 'currency', 'pages'].map((name) => ({ name, url: `https://${name}.archie-look-up/`, lookUp: true })),
   { name: 'kiwi', url: 'https://mcp.kiwi.com/', lookUp: false },
   { name: 'trivago', url: 'https://mcp.trivago.com/mcp', lookUp: false },
 ]);
 export const MOST_TOOLS = 8;
-const keyless = `(VALUES ${KEYLESS_TOOLS.map((k) => `('${k.name}', '${k.url}', ${k.lookUp})`).join(', ')}) k (name, url, look_up)`;
+/** Those of 0052: web pages came with 0076. */
+export const KEYLESS_52 = Object.freeze(KEYLESS_TOOLS.filter((k) => k.name !== 'pages'));
+const keylessOf = (tools) => `(VALUES ${tools.map((k) => `('${k.name}', '${k.url}', ${k.lookUp})`).join(', ')}) k (name, url, look_up)`;
 
-export const botToolsSql = () => `-- The tools somebody has connected, and whether this bot of theirs has each one on. ready: which of the well-known ones that need no key it is. extra: is there
+/** replace: they are there already. What pins their search path goes with that, so routineGrantsSql has to follow here too. */
+export const botToolsSql = ({ tools = KEYLESS_TOOLS, replace = false } = {}) => `-- The tools somebody has connected, and whether this bot of theirs has each one on. ready: which of the well-known ones that need no key it is. extra: is there
 -- a ? in the address. approved: turned on while every call goes through the relay (0048). gen and access: they change with its key, and with its being turned on
 -- or off (0019, 0020). Null for a bot that is not theirs.
-CREATE FUNCTION bot_tools(p_user uuid, p_bot uuid) RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER AS $f$
+${replace ? 'CREATE OR REPLACE' : 'CREATE'} FUNCTION bot_tools(p_user uuid, p_bot uuid) RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER AS $f$
   SELECT coalesce((SELECT jsonb_agg(jsonb_build_object('id', c.id, 'name', c.name, 'host', c.host, 'ready', k.name, 'extra', strpos(c.url, '?') > 0, 'status', c.status,
       'on', bc.connection_id IS NOT NULL, 'approved', coalesce(bc.with_approval, false), 'gen', c.conn_gen, 'access', bc.access_gen) ORDER BY c.name, c.id)
     FROM connections c LEFT JOIN bot_connections bc ON bc.connection_id = c.id AND bc.bot_id = b.id
-    LEFT JOIN ${keyless} ON k.url = c.url AND c.auth = 'none'
+    LEFT JOIN ${keylessOf(tools)} ON k.url = c.url AND c.auth = 'none'
     WHERE c.user_id = b.user_id AND c.provider LIKE 'mcp:%'), '[]')
   FROM bots b JOIN users u ON u.id = b.user_id AND u.deleting_at IS NULL
   WHERE b.id = p_bot AND b.user_id = p_user AND b.deleted_at IS NULL AND b.ready_at IS NOT NULL;
@@ -30,7 +33,7 @@ $f$;
 -- Turns them on and off as that form was sent, all or none, and writes what the owner's page writes (packages/connectors/src/connections.js: save, allow). p_relay: does
 -- every call go through the relay. p_changes: [{ id, gen, access, on }], where gen and access are what the form showed, or [{ add }], the name of a well-known tool that
 -- needs no key, to connect and turn on. done, or changed (one is not as the form showed it), full (no room for another) or gone, and then nothing is.
-CREATE FUNCTION bot_tools_set(p_user uuid, p_bot uuid, p_relay boolean, p_changes jsonb) RETURNS text LANGUAGE plpgsql SECURITY DEFINER AS $f$
+${replace ? 'CREATE OR REPLACE' : 'CREATE'} FUNCTION bot_tools_set(p_user uuid, p_bot uuid, p_relay boolean, p_changes jsonb) RETURNS text LANGUAGE plpgsql SECURITY DEFINER AS $f$
 DECLARE a jsonb; v_known record; t record; v_id uuid; v_access bigint;
 BEGIN
   PERFORM 1 FROM users u WHERE u.id = p_user AND u.deleting_at IS NULL FOR NO KEY UPDATE;
@@ -39,10 +42,10 @@ BEGIN
   IF NOT FOUND THEN RETURN 'gone'; END IF;
   FOR a IN SELECT * FROM jsonb_array_elements(p_changes) LOOP
     IF a ? 'add' THEN
-      SELECT * INTO v_known FROM ${keyless} WHERE k.name = a->>'add';
+      SELECT * INTO v_known FROM ${keylessOf(tools)} WHERE k.name = a->>'add';
       IF NOT FOUND THEN RAISE EXCEPTION USING ERRCODE = 'AR409', MESSAGE = 'changed'; END IF;
       IF NOT v_known.look_up AND (SELECT count(*) FROM connections c WHERE c.user_id = p_user AND c.provider LIKE 'mcp:%'
-          AND c.url NOT IN (${KEYLESS_TOOLS.filter((k) => k.lookUp).map((k) => `'${k.url}'`).join(', ')})) >= ${MOST_TOOLS} THEN
+          AND c.url NOT IN (${tools.filter((k) => k.lookUp).map((k) => `'${k.url}'`).join(', ')})) >= ${MOST_TOOLS} THEN
         RAISE EXCEPTION USING ERRCODE = 'AR409', MESSAGE = 'full';
       END IF;
       INSERT INTO connections (user_id, provider, name, url, host, auth, status) VALUES (p_user, 'mcp:' || v_known.name, v_known.name, v_known.url, split_part(v_known.url, '/', 3), 'none', 'active')

@@ -336,7 +336,7 @@ shows into archie's page, never into a chat, and sign in. Only the Google accoun
 you make a new secret at Google later, press **Use a new client ID or secret** at the tool. Like GitHub, it is offered only once your operator has turned approvals on, each
 look at your calendar waits for your Allow, and your bots can't use it for other people. Then ask, for example, "What's on my calendar tomorrow?"
 
-**Everyday look-ups.** The Tools page also lists things archie can look up itself, with no account and no key: books, TV shows and exchange rates, and also
+**Everyday look-ups.** The Tools page also lists things archie can look up itself, with no account and no key: web pages, books, TV shows and exchange rates, and also
 weather, Wikipedia and films if your operator has given a contact for them. They are there once your operator has turned approvals on. Press **Add**, then
 choose which of your bots may use it: each one is off for every bot until you do. Then just ask, for example:
 
@@ -345,12 +345,17 @@ choose which of your bots may use it: each one is off for every bot until you do
 - "Find me a book like The Left Hand of Darkness."
 - "When is the next episode of Severance?"
 - "How much is 250 dollars in euros?"
+- "Read this article and tell me what matters: https://…"
 
 archie **doesn't ask you before each of these**. They only read public information and can't change anything. What your bot looks up does go to the service
 behind it: the place to Wikipedia and MET Norway, articles and films (with the year, if given) to Wikipedia, books to Open Library, shows to TVmaze, and the two currencies and the day (not the amount) to
 Frankfurter. archie doesn't add your name or account, but whatever is in the words your bot looks up goes along, also a name or something private
 if you put it there. To stop it, turn the look-up off for a bot, or disconnect it. Weather goes up to 9 days ahead, exchange rates are reference
 rates and not what your bank charges, and your bots can't use look-ups for other people. They don't count towards the 8 tools you can connect.
+
+**Web pages** lets a bot open any public page, read it and follow its links. It can't sign in, fill in forms or open files such as PDFs, and a page that is
+put together by scripts comes back almost empty. Here the bot chooses the address, and that goes to whoever runs the site. A page, a mail or a message
+could try to trick a bot into putting something private in an address, so think twice before you turn it on for a bot that sees private things.
 
 A tool whose key can't be read back fails only that tool: your other tools and
 bots keep working, and the bot tells you it needs you.

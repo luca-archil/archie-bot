@@ -63,6 +63,25 @@ export function wordsOfHtml(html, { xml = false } = {}) {
   return tidyLines(out.join(''));
 }
 
+const MOST_LINKS = 1000;
+/** Where a page leads: each https address once, with the words of its link. */
+export function linksOfHtml(html, base) {
+  const found = new Map();
+  const open = /<a(?=\s)/gi;
+  for (let m = open.exec(html); m && found.size < MOST_LINKS; m = open.exec(html)) {
+    const end = endOfTag(html, open.lastIndex);
+    open.lastIndex = end;
+    const href = /\shref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/i.exec(html.slice(m.index, Math.min(end, m.index + 4000)));
+    const url = href && URL.parse(decoded(href[1] ?? href[2] ?? href[3]).trim(), base);
+    if (!url || url.protocol !== 'https:' || url.username || url.password || url.href.length > 2048) continue;
+    url.hash = '';
+    if (url.href === base.href || found.get(url.href)) continue;
+    const words = wordsOfHtml(html.slice(end, end + 2000).split(/<\/?a(?=[\s>])/i, 1)[0]).replaceAll('\n', ' ');
+    found.set(url.href, words.length > 150 ? `${words.slice(0, 150).toWellFormed()}…` : words);
+  }
+  return [...found].map(([url, words]) => ({ url, words }));
+}
+
 const LIST_MOST = 8000;
 /** The lines of a that b doesn't have, each as often as it is missing there. */
 function missing(a, b) {
