@@ -2414,6 +2414,7 @@ function appForm(p) {
   $('tool-key-label').textContent = app ? 'Client secret' : KEY_LABEL;
 }
 const KEY_LABEL = 'Key, if the tool gives you one';
+$('tool-app-back').onfocus = () => $('tool-app-back').select(); // to copy it whole
 /** Fills in the form for a well-known tool. Without one it is empty. */
 function pickPreset(p) {
   connecting = p ? bare(p.label) : null;
