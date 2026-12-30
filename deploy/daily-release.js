@@ -15,6 +15,7 @@ import { lstat, mkdir, readFile, realpath, rename, rm, writeFile } from 'node:fs
 import { dirname, join, relative, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { tryBotsOf } from './bot-check-space.js';
 import { ReleaseStop, describeFailure } from './hosting-reason.js';
 import { MANIFESTS, checkImageSettings } from './image-label.js';
 import { SETTING_NAMES, liveSettingsProblem } from './live-settings.js';
@@ -75,7 +76,7 @@ const plural = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`;
 const titled = (value) => (value === null ? 'not there' : value === '' ? 'empty' : value);
 
 /** What Luca is asked: the question on its own first, then what they need to answer it (a `spindle need` file). */
-export function goQuestion({ release, check }) {
+export function goQuestion({ release, check, bots }) {
   const { changes, changed, foreign } = release;
   const { pending } = check;
   const parts = [plural(changes.length, 'change'), ...(changed.length ? [plural(changed.length, 'changed setting')] : []),
@@ -94,6 +95,7 @@ export function goQuestion({ release, check }) {
     '**If it fails**', '', '- The release that is live now starts again. Migrations that were applied stay.', '',
     ...(foreign.length ? ['**Not in main**', '', `- Live also has changes of its own to ${foreign.join(', ')}. This release is built from main and drops them.`, ''] : []),
     '**What was checked**', '', '- The tests and the image build passed on this very commit. The look at live only read, and changed nothing.',
+    `- ${bots}`,
     `- This go is for commit ${check.commit.slice(0, 12)}, image ${check.source.split('sha256:')[1].slice(0, 12)} and plan ${check.updateFingerprint.slice(0, 12)} only.`, '',
   ].join('\n');
 }
@@ -123,7 +125,7 @@ export function backupLines(releaseBackups) {
 // What the go is for. Copying an earlier backup meanwhile, or one getting older, is no reason to ask again.
 const agreed = (check) => JSON.stringify({ ...check, uncopied: undefined, releaseBackups: undefined });
 
-export function createDailyRelease({ root = fileURLToPath(new URL('..', import.meta.url)), run = program, fetchImpl = fetch, now = () => new Date(), wait = sleep, say = console.log } = {}) {
+export function createDailyRelease({ root = fileURLToPath(new URL('..', import.meta.url)), run = program, bots: botsOf = tryBotsOf, fetchImpl = fetch, now = () => new Date(), wait = sleep, say = console.log } = {}) {
   const git = (...args) => run('git', ['-C', root, ...args]);
   const read = async (file) => { try { return await readFile(file, 'utf8'); } catch (error) { if (error?.code === 'ENOENT') return null; throw error; } };
   // A new file that nobody could have put there first: settings.json holds keys.
@@ -234,11 +236,35 @@ export function createDailyRelease({ root = fileURLToPath(new URL('..', import.m
     }
   }
 
-  // Run by the release's own code, from its own checkout: that is what the update will be, and the plan names its commit.
-  // It gets the operator's keys, so it must still be exactly the commit that was tested.
-  async function look(folder, { checkout, commit }) {
+  /**
+   * What the bots of this release do (bot-check.js), in one line. It is there to be read: whatever comes of it, the release goes on. Not asked again
+   * for the same commit once it is known. The release's code runs only in the closed-off space (bot-check-space.js), within its time. Only for a checkout that
+   * asMade() has just looked at.
+   */
+  async function tryBots(folder, { checkout, commit }) {
+    const file = join(folder, 'bots.json');
+    const before = await readFile(file, 'utf8').then(JSON.parse).catch(() => null);
+    if (before?.checked && before.commit === commit) return before.line;
+    say('Trying the bots of this release (about a minute)');
+    const still = setInterval(() => say('Still trying the bots'), 60_000);
+    try {
+      const result = await botsOf(checkout);
+      await save(file, json({ commit, ...result }));
+      return result.line;
+    } catch { return 'Bots: not checked (the check did not finish).'; } finally { clearInterval(still); }
+  }
+
+  /** Is the checkout still exactly the commit that was tested? */
+  async function asMade({ checkout, commit }) {
     await onlyOurs(checkout);
     if (await git('-C', checkout, 'rev-parse', 'HEAD') !== commit || await git('-C', checkout, 'status', '--porcelain') !== '') throw new ReleaseStop('The release\'s checkout is not as it was made');
+  }
+
+  // Run by the release's own code, from its own checkout: that is what the update will be, and the plan names its commit.
+  // It gets the operator's keys, so it is looked at again right before.
+  async function look(folder, release) {
+    const { checkout } = release;
+    await asMade(release);
     let out;
     try { out = await run(process.execPath, ['--use-system-ca', join(checkout, 'deploy/daily-release.js'), 'check', folder], { cwd: checkout }); } catch (error) {
       throw new ReleaseStop(/^REFUSED (.*)$/m.exec(error.stdout ?? '')?.[1] ?? 'The look at live did not finish', { cause: error });
@@ -267,6 +293,9 @@ export function createDailyRelease({ root = fileURLToPath(new URL('..', import.m
       const source = await imageOf(release.repository, release.commit, fetchImpl);
       if (!source) throw new ReleaseStop('The checks passed, but the registry has no image of the release commit');
 
+      await asMade(release);
+      const bots = await tryBots(folder, release);
+
       // Everything in the private settings stays as it was, but for the image and what --set changed.
       await privateFolder(folder); // still outside every checkout, now that there is one more
       await save(join(folder, 'settings.json'), json(privateSettings(settings, source, release.changed)));
@@ -274,12 +303,12 @@ export function createDailyRelease({ root = fileURLToPath(new URL('..', import.m
       const earlier = await read(join(folder, 'check.json'));
       const other = earlier !== null && agreed(JSON.parse(earlier)) !== agreed(check);
       await save(join(folder, 'check.json'), json(check));
-      await save(join(folder, 'go-question.md'), goQuestion({ release, check }));
+      await save(join(folder, 'go-question.md'), goQuestion({ release, check, bots }));
       await save(join(folder, 'after-the-go.txt'), `${commands(folder, release, check)}\n`);
 
       await git('fetch', '--quiet', 'origin');
       const later = Number(await git('rev-list', '--count', '--first-parent', `${release.main}..origin/main`));
-      say(['', `READY TO ASK. Nothing on live has changed. The question is in ${join(folder, 'go-question.md')}`,
+      say(['', `READY TO ASK. Nothing on live has changed. The question is in ${join(folder, 'go-question.md')}`, bots,
         ...(other ? ['IT IS ANOTHER ONE THAN LAST TIME: a go given for the earlier one does not count.'] : []),
         'Add to it what this cannot know: what is off until somebody switches it on, and what was never tried on live.',
         ...(later ? [`Main has ${plural(later, 'newer change')} that ${later === 1 ? 'is' : 'are'} not in this release.`] : []),

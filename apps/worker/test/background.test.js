@@ -295,6 +295,7 @@ test('a plain reminder is only its words, where it was asked for: no Claude, and
   assert.deepEqual(w.posted, [{ how: 'post', to: 'c9', text: 'You asked me to remind you: water the plants', mention: w.who }, { how: 'dm', to: w.who, text: 'You asked me to remind you: pills' }]);
   assert.deepEqual(w.ran, []);
   assert.deepEqual((await placesOf(w)).map((k) => k.answer), ['You asked me to remind you: water the plants', 'You asked me to remind you: pills']);
+  assert.deepEqual((await db.query('SELECT 1 FROM runs r JOIN talk k ON k.bot_id = r.bot_id AND k.created_at = r.finished_at WHERE k.user_id = $1', [w.user])).rows.length, 2, 'each ended by the statement that kept it, which is how the page pairs them');
   assert.deepEqual((await db.query('SELECT status, wake_state FROM runs WHERE id = ANY($1)', [ids])).rows, Array(2).fill({ status: 'succeeded', wake_state: 'dispatched' }));
 });
 
