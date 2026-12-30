@@ -55,6 +55,8 @@ const PROBLEMS = {
   image_too_big: 'That picture is too big: at most 1 MB, and not larger than about 4000 by 4000 pixels.',
   bad_field: 'That can’t be changed.',
   no_such_bot: 'You don’t have that bot any more.',
+  bot_working: 'One of your bots is working right now. Nothing was changed. Try again when it’s done.',
+  point_gone: 'That point isn’t kept any more. Nothing was changed. Close this and look again.',
   no_digest_bot: 'Tick at least one bot for the digest, or turn it off.',
   tool_not_connected: 'That tool isn’t connected to this bot any more. Connect it first.',
   bad_token: 'Discord doesn’t accept that token. Copy the bot token again (Bot tab, Reset Token) and paste it whole.',
@@ -1799,6 +1801,55 @@ function askingBox(card, label, look, draw) {
   card.append(box);
   return { add, box, ask, shut, cancelButton };
 }
+const POINTS = { message: 'Before a message', schedule: 'Before a schedule', task: 'Before a reminder', watch: 'Before a watch', undo: 'Before you went back' };
+/** The earlier points a bot's memory and work files can go back to, under a button, as looking wakes the machine. File names come from the bot, so they are only ever set as text. */
+function undoBox(card, b) {
+  const { add, ask, shut } = askingBox(card, 'See earlier points', () => list(), (next) => next);
+  const box = card.lastChild;
+  const when = (p) => `${POINTS[p.kind] ?? 'Before it worked'}, ${new Date(p.at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}`;
+  const list = () => ask('/api/bots/undo', { id: b.id }, draw);
+  const close = () => add(box, 'button', 'quiet small', 'Close', { onclick: () => shut().focus({ preventScroll: true }) });
+  function draw({ points }, done = null) {
+    box.replaceChildren();
+    if (done) add(box, 'p', 'job', done, { role: 'status' });
+    const title = add(box, 'h3', '', 'Earlier points', { tabIndex: -1 });
+    if (!points.length) add(box, 'p', 'job', 'None yet. The first one is kept when it next works in a direct message or by itself.');
+    const all = add(box, 'ul', '', '');
+    for (const p of points) {
+      const li = add(all, 'li', '', '');
+      add(li, 'p', 'from', when(p));
+      if (!p.memory || !p.files) add(li, 'p', 'fact', p.memory ? 'Only its memory: its work files were too many or too big to keep.' : 'Only its work files: its memory from then is gone, because you had something forgotten or it was too big to keep.');
+      add(li, 'button', 'quiet small', 'See what would change', { ariaLabel: `See what would change: ${when(p)}`, onclick: () => ask('/api/bots/undo/look', { id: b.id, point: p.id }, ({ changes }) => compare(p, changes, points), li) });
+    }
+    close();
+    return title;
+  }
+  function compare({ id, at, kind }, { back, older, away, more, memory, files, seen }, before, changed = false) {
+    const p = { id, at, kind, memory, files }; // what the point has now: its memory may have been forgotten since the list
+    const points = before.map((q) => (q.id === id ? p : q));
+    box.replaceChildren();
+    const title = add(box, 'h3', '', when(p), { tabIndex: -1 });
+    const none = !more && !(back.count + older.count + away.count);
+    if (none) add(box, 'p', 'job', 'Nothing would change: its files are the same as then.');
+    const all = add(box, 'ul', '', '');
+    for (const [heading, { paths, count }] of [['Go back to how they were', older], ['Come back', back], ['Go away', away]]) {
+      if (!count) continue;
+      const li = add(all, 'li', '', '');
+      add(li, 'p', 'from', `${heading} (${count})`);
+      add(li, 'p', 'fact', [...paths, ...(count > paths.length ? [`and ${count - paths.length} more`] : [])].join('\n'));
+    }
+    if (more) add(box, 'p', 'job', 'There are more files than this page can compare.');
+    if (!none) add(box, 'p', 'job', `This puts back ${p.memory && p.files ? 'its memory and its work files' : p.memory ? 'its memory, not its work files' : 'its work files, not its memory'}. It doesn’t take back messages it sent or things it did with a tool, and it leaves reminders, schedules, settings, what all your bots know, and your latest conversations as they are.`);
+    // By the button that was pressed, and scrolled to: a phone may show nothing else of this.
+    const warning = changed && add(box, 'p', 'job', 'Nothing was changed: its files are not the same as when you looked. Above is what would change now.', { role: 'status' });
+    if (!none) {
+      add(box, 'button', 'small', 'Go back to this point', { onclick: () => ask('/api/bots/undo/go', { id: b.id, point: p.id, seen }, (now) => (now.changes ? compare(p, now.changes, points, true) : draw(now, 'Done. If this wasn’t right, go back to the newest point.'))) });
+    }
+    add(box, 'button', 'quiet small', 'Keep it as it is', { onclick: () => draw({ points }).focus({ preventScroll: true }) });
+    if (warning) setTimeout(() => warning.scrollIntoView?.({ block: 'center' })); // once the title has the focus
+    return title;
+  }
+}
 /** What a bot has written down for itself, looked at only when its owner asks: that wakes the machine. The bot wrote all of it, so it is only ever set as text. */
 function botMemoryBox(card, b, forgotAll) {
   const add = (to, tag, className, textContent, more = {}) => to.appendChild(Object.assign(document.createElement(tag), { className, textContent, ...more }));
@@ -2489,6 +2540,7 @@ function renderSettings() {
         const notes = panel(to, 'Its own notes', undefined, 'What this bot wrote down for itself. Looking at them wakes its machine.');
         botMemoryBox(notes, b, talkBox(panel(to, 'Your latest conversations', undefined, 'What it remembers of what you said to each other: up to 50 exchanges in your direct messages and in each channel, for at most 30 days.'), b));
       }],
+      ['undo', 'Undo', 'Put its memory and files back', (to) => undoBox(panel(to, 'Go back to an earlier point', undefined, 'Before it works for you, archie keeps a copy of its memory and work files: the last 10 that differ, for up to 7 days. Looking at them wakes its machine.'), b)],
       ['activity', 'Activity', 'How much it’s used, and why it was quiet', (to) => { useBox(panel(to, 'How much it’s used', undefined, 'How often it answered you and others lately. Only numbers, never what anybody wrote.'), b); quietBox(panel(to, 'When it’s quiet', undefined, 'What holds it back right now, and what it did in the last day.'), b); }],
       ['file', 'Save as a file', 'To keep, or to make another bot from', (to) => fileBox(to, b)],
       ['share', 'Share as a template', 'A link to its job and personality', (to) => shareBox(to, b)],
@@ -3097,6 +3149,9 @@ function fromPhone(hash) {
   const name = /^#chat=([a-z0-9-]{1,40})$/.exec(hash)?.[1];
   const b = name && state?.bots.find((x) => x.ready && x.name === name);
   if (b && !working && !offer) openBot(b);
+  const undo = /^#undo=([a-z0-9-]{1,40})$/.exec(hash)?.[1]; // from /archie undo
+  const u = undo && state?.bots.find((x) => x.ready && x.name === undo);
+  if (u && !working && !offer) openSettings(u, 'undo');
 }
 phone.onOpen(fromPhone);
 $('to-know').onclick = () => fromRail(openKnow);

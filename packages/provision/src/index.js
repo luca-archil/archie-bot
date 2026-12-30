@@ -10,5 +10,6 @@ export { CONTROL_HOSTS, bashAllowedHosts, egressTargets, privateTargets, PRIVATE
 export { KEY_PLACEHOLDER, networkWithKey, readCheck } from './claude-login.js';
 export { exampleText, withoutExample } from './examples.js';
 export { forgetting, writing } from './memory-files.js';
+export { undoing } from './undo-files.js';
 export { shellQuote, fileWriteCommand, START_WITHIN_S, RUN_LIMIT_S } from './shell.js';
 export { DISK_HOSTS, networkWithTools, opensOnly } from './connections.js';
