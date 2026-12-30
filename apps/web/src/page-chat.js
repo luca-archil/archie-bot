@@ -48,6 +48,7 @@ export function createPageChat({ db, log = () => {}, pollMs = 1000 }) {
     name: 'web',
     appId: 'page', // there is only one: it says of a remembered direct message that it is with this
     paths: [],
+    chatUrl: ({ bot }) => `/#chat=${bot}`,
     receive: async () => null, // nothing is posted to the gateway: listen()
     answer: (text) => (text === null ? {} : { text }),
     parts: (text) => split(text, PAGE_CHAT.part),

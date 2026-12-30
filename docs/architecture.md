@@ -286,6 +286,15 @@ interval (e.g. 15 min free, 1 min paid).
   chat while the run is running, or `asks` while a card of that run waits for the owner. A sandbox image from before this says no steps: the page then shows "On it…".
   The quick answers are fixed words of the page (`QUICK` in `apps/web/public/chat.js`), sent like anything the owner types.
   An empty chat still offers its starters, but under a bot's message none are offered while there is no saved conversation (`goesOn`), as after an answer from channels: the bot couldn't tell what they are about.
+- **Notifications on phones** (migration 0060, `packages/core/src/web-push.js`). A browser that a person switched them on in gives the page an address at its maker's push
+  service. It is kept with that browser's sign-in (`push_devices`) and goes with it: signing out, 30 days without a visit, or being taken off the list. Every
+  3 seconds the worker (`apps/worker/src/steps/push.js`) looks for approval cards that have waited 15 seconds and check-ins that went out, at most 10 minutes old, and sends each once
+  (`push_notices`). It says which bot and "Needs your OK" or "Wrote to you", encrypted for that browser, never what is asked or written; pressed, it opens the chat the
+  card or message is in (`Surface.chatUrl`). Each switching on has its own id: the worker looks it up again right before it sends, and `push.js` asks the server
+  (`GET /api/phone`) whether it is still for who is signed in there; if not, or without an answer, it shows only "Open archie to see what is new". It is sent a
+  second time only when the push service said that it was too busy to take it. Only the push services of the known browsers are written to. The signing key is made from ARCHIE_VAULT_KEY, so there
+  is no new secret: with another vault key, they have to be switched on again in each browser. Without that key, or without an https address, there is
+  no switch. The worker can't read the addresses as a table, only those of one person whose sign-ins last (`push_targets`).
 - **The owner's sign-in without a link** (`ARCHIE_SIGN_IN`, `apps/web/src/owner.js`, migration 0050). Off by default. The signed-out page then has
   a button for Slack and one for Discord. Only the owner in `people_policy` gets in, with that chat account or another one of the same archie, and
   only to an account that exists: nothing is created. `people_owner(text)` tells web whose archie this is, and web can read no more of the policy. The
