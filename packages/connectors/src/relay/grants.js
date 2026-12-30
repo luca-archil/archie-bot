@@ -35,6 +35,15 @@ export const listedSql = (user, first, lists) => (lists === IN_DATABASE ? ['fals
   .map((on) => ` AND EXISTS (SELECT 1 FROM identities li WHERE li.user_id = ${user} AND ${on})`).join('');
 export const listParams = (lists) => (lists === IN_DATABASE ? [] : lists);
 
+/**
+ * Keeps with a run that its bot shares a folder with one that has Gmail, so what it read there can be mail. The worker says it as the run starts and
+ * before each job it hands over: the folder or that Gmail can be taken away while the job still waits, and its words stay the same (readsMail).
+ */
+export const noteMail = (rows, runId) => rows(`UPDATE runs r SET had_mail = true WHERE r.id = $1 AND NOT r.had_mail AND EXISTS (SELECT 1 FROM shared_folder_bots mine
+    JOIN shared_folders f ON f.id = mine.folder_id AND f.deleted_at IS NULL JOIN shared_folder_bots other ON other.folder_id = f.id
+    JOIN bot_connections bc ON bc.bot_id = other.bot_id JOIN connections c ON c.id = bc.connection_id AND c.host = $2
+  WHERE mine.bot_id = r.bot_id)`, [runId, MAIL_HOST]);
+
 export function createGrants({ db, ttlMs = GRANT_MS, eligible = async () => true, lists = [] }) {
   return {
     /**
@@ -109,8 +118,8 @@ export function createGrants({ db, ttlMs = GRANT_MS, eligible = async () => true
     },
 
     /**
-     * Can this bot have words of the person's mail? Gmail is on for it, or this run got it, and may have read some before it was turned off or
-     * disconnected. The same for each run the job was handed on from, and for a bot one of these shares a folder with: its files can say what it read.
+     * Can this bot have words of the person's mail? Gmail is on for it, or this run got at it (had_mail), and may have read some before it was
+     * turned off or disconnected. The same for each run the job was handed on from, and for a bot one of these shares a folder with: its files can say what it read.
      * Whether Gmail works just now makes no difference. Then the owner is asked before the bot opens a page (relay.js).
      */
     async readsMail({ userId, botId, runId }) {
