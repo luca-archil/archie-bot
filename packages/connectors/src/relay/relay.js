@@ -34,10 +34,11 @@ export const refuseCalls = async () => ({ ok: false, message: "That needs the pe
  * @param {(row: object) => Promise<string|null>} o.key  the tool's key, from the vault
  * @param {(url: string, o: object) => Promise<{ status: number, headers: object, messages: string[] }>} [o.post]
  * @param {(call: { userId: string, botId: string, runId: string|null, guestId: string|null, grantId: string, connection: object, tool: string, args: object, live: () => Promise<boolean> }) => Promise<{ ok: boolean, message?: string, tool?: string, args?: object }>} [o.approve]
- * @param {ReturnType<typeof import('../everyday.js').createEveryday>|null} [o.everyday]  the look-ups archie does itself: no server is contacted for those, and no card asks
+ * @param {ReturnType<typeof import('../everyday.js').createEveryday>|null} [o.everyday]  the look-ups archie does itself: no server is contacted for those, and a card asks only before a bot that has the person's mail opens a page
  * @param {boolean} [o.names]  may the owner's own runs be told which tool is in trouble? Not on an image where a later run in a channel can read what an earlier one was told.
  */
 export function createRelay({ grants, key, post = defaultPost, approve = refuseCalls, names = true, everyday = null, log = () => {} }) {
+  const allowed = new Map(); // grant -> the addresses its owner allowed in this run: opening one again (its next part, its links) sends nothing new
   const sessions = new Map(); // grant -> Promise<{ id: string|null }>: our own session with the tool for this run; never the bot's
   const seen = new Map(); // grant -> Map(id -> words for a card): what this run's searches found, where only that can be opened (limits.js: finds). Kept nowhere else
   const MAX_SEEN = 500; // for one run
@@ -171,13 +172,39 @@ export function createRelay({ grants, key, post = defaultPost, approve = refuseC
         return a.error ? { status: 200, json: { jsonrpc: '2.0', id, error: { code: -32003, message: trouble(row, 'failed').message } } } : reply(tools(row, a.result, limitOf(row.connection.host)));
       }
       // tools/call: the name and the arguments, and nothing else, go on, and only if the person said yes to exactly this.
-      const { name, arguments: args = {} } = m.params;
+      const { name } = m.params;
+      let { arguments: args = {} } = m.params;
       if (Object.keys(m.params).some((k) => !['name', 'arguments'].includes(k)) || typeof name !== 'string' || !name || name.length > 128
         || args === null || typeof args !== 'object' || Array.isArray(args)) throw new Refused(-32602, 'bad params', id);
       if (own) {
+        args = everyday.exact({ tool: own, args }); // the card, the request and what is allowed from then on are all this address
         // Reading from a public service, without a key: turning it on was the owner's yes. Still this run and tool before each request, and after the last.
         const live = async () => { if (gone?.() || !await grants.check(token)) throw Object.assign(new Refused(-32001, 'ended'), { ended: true }); };
-        const said = await everyday.call({ tool: own, name, args, userId: row.userId, live });
+        // An address can carry words out, and mail can carry somebody's orders: a bot that has the person's mail opens only what they allowed, and a redirect is one more address.
+        const asks = Boolean(own.asksWithMail) && !everyday.problem({ tool: own, name, args }) && await grants.readsMail(row);
+        let ok = null;
+        if (asks && !allowed.get(row.grantId)?.has(args.address)) {
+          ok = await approve({ userId: row.userId, botId: row.botId, runId: row.runId, guestId: row.guestId, grantId: row.grantId, connection: row.connection, tool: name, args,
+            live: async () => !gone?.() && Boolean(await grants.check(token)) });
+          if (!ok.ok && !await grants.check(token)) return { status: 401, json: { error: 'no' } };
+          if (!ok.ok) return reply({ isError: true, content: [{ type: 'text', text: clip(ok.message ?? 'Nothing was sent.', 300) }] });
+        }
+        let left = false; // as below: only from here on can the site have got anything
+        const leaving = async () => {
+          if (ok?.go && !await ok.go()) throw Object.assign(new Refused(-32001, 'ended'), { ended: true });
+        };
+        // Not in leaving: its answer can come after the time for the page was up, and then nothing was sent.
+        const sending = () => {
+          left = true;
+          if (ok) {
+            if (allowed.size >= MAX_SESSIONS && !allowed.has(row.grantId)) allowed.delete(allowed.keys().next().value);
+            allowed.set(row.grantId, (allowed.get(row.grantId) ?? new Set()).add(args.address));
+          }
+        };
+        let said;
+        try {
+          said = await everyday.call({ tool: own, name, args: ok?.args ?? args, userId: row.userId, live, ...(asks && { leaving, sending, onward: () => false }) });
+        } finally { await ok?.done?.(!left ? 'not_sent' : said && !said.lost ? 'sent' : 'unknown').catch(() => {}); }
         await live();
         log('relay', { grant: row.grantId, call: said ? 'looked_up' : 'error' });
         return reply({ ...(said && !said.wrong ? {} : { isError: true }), content: [{ type: 'text', text: said?.text ?? (row.alone ? TROUBLE.silent(row.connection) : OPENLY) }] });
