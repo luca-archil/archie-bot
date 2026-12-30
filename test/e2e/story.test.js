@@ -438,8 +438,10 @@ scenario('a watched page wakes the bot when it changes, and only then', { needs:
     await until(() => page.reads > reads, 'the page to be read');
     await idle();
   };
+  const start = w.slack.messages.length;
   await w.command(SAM, wording.watch('scout', page.url, 'Tell me the news'));
   await check();
+  await woken('Nothing new today', start); // the first look: what they wait for may be so already
   const from = w.slack.messages.length;
   await check();
   await sleep(3000);

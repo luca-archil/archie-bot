@@ -245,6 +245,16 @@ The same with chat commands; what these set arrives in your direct messages. Eac
 
 A schedule repeats, a task runs once at a set time, and a watch wakes the bot when the page you named changes.
 
+Say what you wait for, and the bot only writes when that happens: "tell me when this lamp costs less than 50 dollars: https://…", "tell me when tickets go on sale: https://…". It looks once
+right away, in case it is so already, and after that each time the words on the page change. It sees what is new and what is gone, and says nothing when it isn't what you wait for. If you name nothing, you
+hear of every change except things like a clock or an advertisement.
+
+- Only the words count. New pictures, a changed link or a different look don't. A page that is empty until a script in the browser fills it, or that needs a sign-in, can't be watched; the bot tells you so.
+- Each time the words change the bot thinks about it, also when it then says nothing. That uses your Claude plan and counts toward the 20 things it may start by itself in a day. For a page that changes all the
+  time, check less often: "every 6 hours".
+- **Plans** on the web page shows when it last looked, so you can tell a quiet watch from one that doesn't work. If the page can't be read three times in a row, the bot tells you once.
+- archie keeps the words of the page as they were at the last look, to compare them, until you delete the watch.
+
 On the web page, press the bot and open **Plans** to see everything set up for that bot and when each schedule runs next. **Cancel** next to one
 deletes it. Work the bot has already started on goes on.
 
