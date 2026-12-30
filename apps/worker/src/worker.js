@@ -19,6 +19,7 @@ import { channelReader, linkedSources, ROUND_MS, ROUNDS } from './channels.js';
 import { createCheckIns } from './check-ins.js';
 import { createCleanTools } from './clean-tools.js';
 import { cantOpen, dropGone, fetchFiles, saidWith, tooMany, wordsOf } from './files.js';
+import { keepForDigest } from './digest.js';
 import { createGuests } from './guests.js';
 import { createJoins } from './joins.js';
 import { ownSurfaces } from './own-surfaces.js';
@@ -679,11 +680,14 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     const recalled = mayAsk && memory.asked && result?.status === 'succeeded' ? await askedMemory.handle(run, claim, async () => surface.fence?.()) : null;
     const spoken = [taken.text, changed].filter(Boolean).join('\n\n') || (mayAsk && wakes.learn && ok ? SAY.heard : '');
     const words = [spoken, recalled?.says].filter(Boolean).join('\n\n') || (reactable && result?.status === 'succeeded' && taken.names.length ? taken.names.map((n) => REACTIONS[n]).join(' ') : '');
-    // A watch that found nothing its owner waits for: nothing is sent, and it isn't kept as something that was said.
+    // A watch that found nothing its owner waits for: nothing is sent, now or with the digest, and it isn't kept as something that was said.
     const quiet = run.trigger_kind === 'watch' && ok && saysNothing(taken.text);
+    // For the morning digest: kept here instead of sent, and sent by steps/digest.js. What came from other channels goes by itself: whether they may still be read is asked as it is sent.
+    const nothing = reader && ok && result.reply ? SAY.no_answer : SAY.failed;
+    const later = !quiet && !short && !reader?.looked && !begun && await keepForDigest(rows, run, claim, words || nothing);
     let undelivered;
     let gone = false;
-    try { undelivered = quiet ? null : short ? (asked ? await tell(short) : null) : words ? await tell(words, guarded) : await tell(reader && ok && result.reply ? SAY.no_answer : SAY.failed); } catch (err) {
+    try { undelivered = quiet || later ? null : short ? (asked ? await tell(short) : null) : words ? await tell(words, guarded) : await tell(nothing); } catch (err) {
       if (!(err instanceof ChannelsOver)) throw err;
       gone = true;
       log('answer from other channels left out', { run: run.id });
