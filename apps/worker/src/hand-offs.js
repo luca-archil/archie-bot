@@ -45,6 +45,7 @@ ${JSON.stringify(job).replace(/</g, '\\u003c').replace(/>/g, '\\u003e')}
 const SAYS = {
   done: (name, job) => `Handed to ${name}: “${job}”. ${name} will write to you when it's done.`,
   lost: null,
+  stopped: null, // they know
   off: (name) => `I didn't hand that to ${name}: handing work over was switched off for me.`,
   gone: (name) => `I couldn't hand that to ${name}: you have no such bot any more.`,
   home: (name) => `I couldn't hand that to ${name}: it has no direct messages with you to answer in.`,

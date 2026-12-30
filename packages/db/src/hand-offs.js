@@ -30,7 +30,7 @@ CREATE INDEX runs_handed_root_idx ON runs (handed_root) WHERE handed_root IS NOT
 
 -- Queues a job for another bot of the same owner, for a run the worker holds right now. It is a run nobody asked for (no reply_to), so it takes one of the
 -- p_daily such runs a day of the bot that gets it (background_run_days, as packages/triggers/src/due.js counts them), and is answered in its owner's direct messages.
--- done, or why not: lost (not this claim's run any more), off, gone, home (it has no direct messages to answer in), loop, deep, many, full.
+-- done, or why not: lost (not this claim's run any more), stopped, off, gone, home (it has no direct messages to answer in), loop, deep, many, full.
 CREATE FUNCTION bot_hand_off(p_run uuid, p_claim uuid, p_to uuid, p_event jsonb, p_daily integer) RETURNS text LANGUAGE plpgsql SECURITY DEFINER AS $f$
 DECLARE r record; own record; other record; root uuid; path uuid[]; today date;
 BEGIN
@@ -39,6 +39,8 @@ BEGIN
   IF NOT FOUND THEN RETURN 'lost'; END IF;
   SELECT x.* INTO r FROM runs x WHERE x.id = p_run AND x.claim_id = p_claim AND x.status = 'running' AND x.lease_until > clock_timestamp() FOR SHARE;
   IF NOT FOUND THEN RETURN 'lost'; END IF;
+  -- Its owner stopped it (0066). Read under that lock: a stop that comes now waits until this is over.
+  IF r.stop_asked_at IS NOT NULL THEN RETURN 'stopped'; END IF;
   PERFORM 1 FROM bots b WHERE b.id = r.bot_id AND b.hands_off AND b.deleted_at IS NULL FOR SHARE;
   IF NOT FOUND THEN RETURN 'off'; END IF;
   root := coalesce(r.handed_root, r.id);

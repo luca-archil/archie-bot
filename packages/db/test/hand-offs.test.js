@@ -3,7 +3,7 @@ import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import { HAND_OFFS, handOffsSql, migrateUp } from '../src/index.js';
+import { askStop, HAND_OFFS, handOffsSql, migrateUp } from '../src/index.js';
 import { asService, openTestDb } from './helpers.js';
 
 let db;
@@ -117,6 +117,16 @@ test('a claim that runs out while the hand-off waits queues nothing, and doesn\'
   assert.equal(await w.hand(run, b), 'done');
 });
 
+test('a run its owner stopped hands nothing over, and uses up no run of the day', async () => {
+  const w = await world();
+  const [a, b] = [await w.bot('a'), await w.bot('b')];
+  const run = await w.message(a);
+  assert.equal(await askStop(asService(db, 'gateway'), { userId: w.user, botId: a }), true);
+  assert.equal(await w.hand(run, b), 'stopped');
+  assert.equal((await w.jobs(b)).length, 0);
+  assert.equal((await db.query('SELECT 1 FROM background_run_days WHERE bot_id = $1', [b])).rowCount, 0);
+});
+
 const real = { skip: process.env.TEST_DATABASE_URL ? false : 'needs two sessions' };
 /** Another session does `hold`, then `then` is started and has to wait for it, for at least ms. */
 async function whileHeld(hold, then, ms = 0) {
@@ -143,6 +153,14 @@ test('two real sessions: a claim that runs out while another one holds the owner
     assert.equal((await w.jobs(b)).length, 0);
     assert.equal((await db.query('SELECT 1 FROM background_run_days WHERE bot_id = $1', [b])).rowCount, 0);
   }
+});
+
+test('two real sessions: a stop that is being saved while the hand-off looks at the run counts', real, async () => {
+  const w = await world();
+  const [a, b] = [await w.bot('a'), await w.bot('b')];
+  const run = await w.message(a);
+  assert.equal(await whileHeld((tx) => askStop(tx, { userId: w.user, botId: a }), () => w.hand(run, b)), 'stopped');
+  assert.equal((await w.jobs(b)).length, 0);
 });
 
 test('two real sessions: jobs of one start handed over at once are still five at most', real, async () => {
