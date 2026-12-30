@@ -6,6 +6,7 @@ import { PERSONALITIES, SAMPLES } from '/personalities.js';
 import { createChat } from '/chat.js';
 import { createPhone } from '/phone.js';
 import { broughtWords, FILE_MAX, leftWords, planWords, readBotFile, visible } from '/move.js';
+import { readShared, shareLink, tidy } from '/share.js';
 
 const $ = (id) => document.getElementById(id);
 const show = (id, on) => { $(id).hidden = !on; };
@@ -89,6 +90,9 @@ const PROBLEMS = {
   tool_key_in_address: 'Put the key in the key field, not in the name or the address.',
   tool_bad_key: "That doesn't look like a key. It has at least 8 characters and no spaces.",
   tool_needs_key: 'That tool needs a key or token. Make one in its settings, paste it in the key field below, and press Connect again.',
+  tool_needs_app: 'That tool needs a client ID and secret of your own first. The steps are below.',
+  tool_bad_app_id: "That doesn't look like a client ID. Google's end in .apps.googleusercontent.com.",
+  tool_app_refused: "Google didn't accept that client ID and secret, so nothing was connected. Copy both again and press Connect.",
   tool_no_issuer: "That tool's sign-in doesn't say where you're coming back from, so archie can't use it safely. If the tool gives you a key or token, paste it in the key field below and press Connect again.",
   tool_no_sign_in: "That tool lets only apps it has approved in advance sign in, and archie isn't one of them. If the tool gives you a key or token, paste it in the key field below and press Connect again.",
   tool_not_accepted: "That tool turned archie's sign-in away. If the tool gives you a key or token, paste it in the key field below and press Connect again.",
@@ -120,6 +124,7 @@ const CHECKS = {
 /** What the sign-in screen is called after a check that didn't pass. */
 const CHECK_TITLES = { usage_limit: 'Your plan is used up for now', key_unchecked: 'We couldn’t check it', busy: 'We couldn’t check it', error: 'We couldn’t check it' };
 const WELCOME_TITLES = { link_expired: 'That link is used up.', not_invited: 'You’re not on the list yet.', cancelled: 'Sign-in cancelled.', sign_in_cancelled: 'Sign-in cancelled.', owner_only: 'You need a link.', wrong_account: 'That’s another account.' };
+const OPEN_SHARED = 'Somebody shared a bot with you. Sign in first and keep this tab open: the bot is here when you’re back. To sign in, open the link archie sent you in a direct message, or write /archie sign-in in Slack or Discord.';
 const OPEN_LINK = 'Open the link archie sent you in a direct message to start, or to sign in again.';
 /** Something to try with a new bot, by what it started from. */
 const EXAMPLES = { notes: 'remember that the plumber comes on Tuesday', research: 'what should I check before I rent a van?', writing: 'make this shorter: …', planner: 'what should I do first today?', ideas: 'give me five names for a book club', study: 'explain compound interest to me', cooking: 'what can I make with eggs and rice?', travel: 'plan a weekend in Lisbon', habits: 'I want to read every evening', '': 'what can you do for me?' };
@@ -280,6 +285,7 @@ async function refresh(quiet = false) {
     unsure = false;
     if (offline) notice();
     offline = false;
+    if (shared !== null && !sharedOpen) openShared();
     if (unasked && !(quiet && $('notice').querySelector('button'))) { // Try again is there for the person, so the clock leaves it alone
       renderMemory(null); // until it is known what to show
       await lookAtOffer(mine, quiet);
@@ -291,7 +297,7 @@ async function refresh(quiet = false) {
     if (err.code === 'signed_out') answered(); // the account it was to be added to is gone from this browser
     if (quiet && !state && !unsure) return; // nobody is signed in here still, so the screen keeps its words
     if (err.code === 'signed_out') {
-      if (!unsure) { signedOut(OPEN_LINK); return 'signed_out'; }
+      if (!unsure) { signedOut(shared ? OPEN_SHARED : OPEN_LINK); return 'signed_out'; }
       welcome(`Your account may be on its way out. Send archie a direct message to check: it tells you if the account is being deleted. ${signOutOfClaude({})}`, 'You’re signed out.');
       tabs.postMessage('ended');
       return;
@@ -387,6 +393,7 @@ function hideMemory() {
 /** What was typed, made or asked may be an earlier person's: it doesn't stay for the next one. */
 function dropTyped() {
   changes++;
+  if (state) dropShared();
   hideNotes();
   chat.drop();
   hideComing();
@@ -396,7 +403,8 @@ function dropTyped() {
   made = finishing = failure = offer = tools = goal = connecting = null;
   dropFile();
   if (want === 'ready') want = null;
-  for (const id of ['key', 'bot-name', 'bot-job', 'tool-name', 'tool-url', 'tool-key', 'tool-find']) $(id).value = '';
+  for (const id of ['key', 'bot-name', 'bot-job', 'tool-name', 'tool-url', 'tool-client', 'tool-key', 'tool-find']) $(id).value = '';
+  appForm();
   $('tool-key-where').textContent = '';
   show('tool-key-where', false);
   if (opened && opened !== 'claude') { // the window over Tools can name an earlier person's tool
@@ -436,6 +444,7 @@ function hear(news) {
 
 /** Nothing of the person stays on the page, and nothing still on its way can bring it back. */
 function forget() {
+  if (state) dropShared();
   session++;
   asked++;
   clearTimeout(timer);
@@ -451,7 +460,7 @@ function forget() {
   openFolds.clear();
   closeNotes.clear();
   chat.drop();
-  for (const id of ['key', 'bot-name', 'bot-job', 'tool-name', 'tool-url', 'tool-key', 'tool-find', 'delete-words']) $(id).value = '';
+  for (const id of ['key', 'bot-name', 'bot-job', 'tool-name', 'tool-url', 'tool-client', 'tool-key', 'tool-find', 'delete-words']) $(id).value = '';
   railOpen(false);
   for (const id of ['bot-templates', 'bot-voice', 'bots', 'rail-bots', 'coming-list', 'part-list', 'bot-parts', 'account-bots', 'claude-use', 'chat-figure', 'plans-figure', 'settings-figure', 'terminal', 'delete-chats', 'delete-again', 'chat-accounts', 'people-list']) $(id).replaceChildren();
   for (const id of ['chat-accounts', 'delete-again']) delete $(id).dataset.drawn;
@@ -847,11 +856,12 @@ function renderBot() {
   $('bot-title').textContent = again >= 0 ? `Finish ${finishing}` : bots.length ? 'Make another bot' : 'Make your first bot';
   $('bot-unfinished').textContent = again >= 0 ? `${finishing} isn’t finished yet. Check its job and create it again.${brought ? '' : ' If you were making it from a file, import that again first: nothing else in it was kept.'}` : '';
   show('bot-unfinished', again >= 0);
+  show('bot-shared', !!shared);
   $('bot-name').readOnly = again >= 0;
   $('bot-cancel').textContent = bots.length ? 'Cancel' : 'Back to Claude account';
   if (!$('bot-templates').children.length) {
-    startFrom = pickRow($('bot-templates'), [...templates, { id: '', title: 'Describe it myself' }].map((t) => [t.id, t.title]), () => { fileReads++; if (brought) { dropFile(); newPicture = newVoice = null; render(); } fillBot(startFrom.value); });
-    fillBot(templates[0].id);
+    startFrom = pickRow($('bot-templates'), [...(shared ? [{ id: SHARED, title: 'Shared with you' }] : []), ...templates, { id: '', title: 'Describe it myself' }].map((t) => [t.id, t.title]), () => { fileReads++; if (brought) { dropFile(); newPicture = newVoice = null; render(); } fillBot(startFrom.value); });
+    fillBot(shared ? SHARED : templates[0].id);
   }
   drawFile();
   if (!newPicture) {
@@ -862,11 +872,11 @@ function renderBot() {
   }
   if (!newVoice) {
     const voice = newVoice = {};
-    const field = voice.field = Object.assign(document.createElement('textarea'), { id: 'bot-personality', value: brought?.personality ?? bots[again]?.personality ?? '', maxLength: 4000, rows: 3, placeholder: 'Warm, short and a little funny.' });
+    const field = voice.field = Object.assign(document.createElement('textarea'), { id: 'bot-personality', value: brought?.personality ?? bots[again]?.personality ?? shared?.personality ?? '', maxLength: 4000, rows: 3, placeholder: 'Warm, short and a little funny.' });
     $('bot-voice').replaceChildren(Object.assign(document.createElement('label'), { textContent: 'Personality', htmlFor: field.id }));
     readyMade($('bot-voice'), field, { choices: PERSONALITIES, none: 'Nothing special', always: true, row: true, title: 'Personality to start from', onset: () => { voice.text = field.value; sample(); grow(field); } });
     $('bot-voice').append(field);
-    if (brought) { voice.text = field.value; grow(field); }
+    if (brought || shared) { voice.text = field.value; grow(field); }
   }
   $('bot-tag').textContent = $('bot-name').value || 'No name yet';
   sample();
@@ -931,6 +941,7 @@ async function pickFile(file) {
   if (mine !== fileReads) return;
   if (!found) { problem('bad_file'); return; }
   dropFile();
+  if (shared) { dropShared(); render(); } // the form holds one of the two
   const name = $('bot-name');
   brought = { ...found, file: file.name, taken: !name.readOnly && state.bots.some((b) => b.name === found.name) };
   newPicture = newVoice = null;
@@ -940,6 +951,38 @@ async function pickFile(file) {
   render();
   typed();
   $('bot-file').children[0].focus();
+}
+// A bot somebody shared, from the link that opened this page: { name, personality, job }, false if the link can't be used,
+// null if there is none. It waits here, also while this tab is away to sign in, until it is on the form for a new bot.
+let shared = null;
+let sharedOpen = false;
+const SHARED = 'shared-bot';
+function dropShared() {
+  if (shared) { // none of it stays on the form
+    for (const id of ['bot-templates', 'bot-voice']) $(id).replaceChildren();
+    for (const id of ['bot-name', 'bot-job']) $(id).value = '';
+    newVoice = null;
+  }
+  shared = null;
+  sharedOpen = false;
+  sessionStorage.removeItem(SHARED);
+}
+/** Puts the shared bot on the form. Nothing is made until the person has read it and presses the button there. */
+function openShared() {
+  const full = state.bots.length >= state.maxBots;
+  if (!shared || full) {
+    notice(shared ? `Somebody shared a bot with you, but you already have ${state.maxBots}. Delete one first, then open the link again.` : 'The link to that bot isn’t complete. Ask for it again, and copy all of it.');
+    dropShared();
+    return;
+  }
+  sharedOpen = true;
+  dropFile();
+  sessionStorage.removeItem(SHARED); // it is this person's now: the next one to open this tab doesn't get it
+  finishing = formFor = null;
+  newPicture = newVoice = null;
+  $('bot-name').value = '';
+  $('bot-templates').replaceChildren();
+  if (state.bots.length) want = 'bot'; // before there is one, they get there step by step
 }
 let startFrom = null; // the row of templates on the form for a new bot
 const option = (value, textContent) => Object.assign(document.createElement('option'), { value, textContent });
@@ -1003,8 +1046,9 @@ function fillBot(id, bot = null) {
   if (startFrom) startFrom.value = id;
   const name = $('bot-name');
   if (bot) name.value = bot.name;
+  else if (id === SHARED) { if (!name.value || state.templates.some((t) => t.id === name.value)) name.value = state.bots.some((b) => b.name === shared.name) ? '' : shared.name; }
   else if (!name.readOnly && (!name.value || state.templates.some((t) => t.id === name.value))) name.value = state.bots.some((b) => b.name === id) ? '' : id;
-  $('bot-job').value = bot?.job ?? state.templates.find((t) => t.id === id)?.job ?? '';
+  $('bot-job').value = bot?.job ?? (id === SHARED ? shared.job : null) ?? state.templates.find((t) => t.id === id)?.job ?? '';
   typed();
 }
 function typed() {
@@ -1040,6 +1084,43 @@ const PERMISSIONS = [{
     'Nothing happens unless Message Content Intent is switched on, on the Bot tab in Discord’s developer portal. To keep it out of a channel, take away its permission to view that channel in Discord. Keep private things out of its personality, greeting and instructions: people may get them out of it.'],
 }];
 /** How much the bot does of a permission that is on. The numbers are those of packages/db/src/levels.js; a test compares them. */
+/** A link that gives somebody else this bot's job and personality to start from. What they see is what is in the fields here. */
+function shareBox(to, b) {
+  const make = (tag, more) => Object.assign(document.createElement(tag), more);
+  const box = panel(to, 'What goes into the link', undefined, 'Somebody else who may use this archie can make their own bot from this. They get what is written here and nothing more: not its memory, your chats, its tools, plans or files.');
+  const form = make('form', { className: 'persona share' });
+  const field = (label, value, rows, more = {}) => {
+    const wrap = make('label', { textContent: label });
+    const input = make(rows ? 'textarea' : 'input', { value, ariaLabel: label, oninput: () => { done.hidden = true; }, ...(rows && { rows }), ...more });
+    wrap.append(input);
+    form.append(wrap);
+    return input;
+  };
+  form.append(make('p', { className: 'job', textContent: 'Take out anything private first. Its job can hold answers and rules you taught it. What you change here is only for the link: your bot stays as it is.' }));
+  const done = make('div', { hidden: true });
+  const name = field('Name', b.name, 0, { maxLength: 40, pattern: '[a-z0-9][a-z0-9\\-]*', required: true, autocapitalize: 'none', spellcheck: false });
+  const personality = field('Personality', tidy(b.personality), 4, { maxLength: 4000 });
+  const job = field('Its job', tidy(b.instructions ?? b.job, true), 8, { maxLength: 4000, required: true });
+  const row = make('div', { className: 'row' });
+  row.append(make('button', { type: 'submit', className: 'small', textContent: 'Copy link' }));
+  const link = make('input', { readOnly: true, ariaLabel: 'The link', onfocus: () => link.select() });
+  const said = make('p', { className: 'job', role: 'status' });
+  done.append(link);
+  form.append(row, said, done);
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    if (!tidy(job.value)) { said.textContent = 'Its job is empty.'; return; }
+    link.value = shareLink(location.origin, { name: name.value, personality: personality.value, job: job.value });
+    done.hidden = false;
+    const copied = await (async () => navigator.clipboard.writeText(link.value))().then(() => true, () => false); // refused, or a browser without it
+    said.textContent = [copied ? 'Copied. Send it to whoever you like.' : 'Copy the link below and send it to whoever you like.',
+      'The texts are in the link itself, so whoever has it can read them, and it can’t be taken back.',
+      link.value.length > 2000 && 'It is too long for a Discord message, which takes 2,000 characters.'].filter(Boolean).join(' ');
+    done.scrollIntoView({ block: 'nearest' });
+  };
+  box.append(form);
+}
+
 const EACH = { less: 2, normal: 5, more: 10 };
 const LEVELS = {
   guests: ['How much others can talk to it', [
@@ -1911,6 +1992,7 @@ function editBot(card, b) {
 }
 
 function makeBot(bot = null) {
+  dropShared();
   finishing = bot?.name ?? null;
   formFor = bot?.id ?? null;
   want = 'bot';
@@ -2311,6 +2393,7 @@ function renderSettings() {
       }],
       ['activity', 'Activity', 'How much it’s used, and why it was quiet', (to) => { useBox(panel(to, 'How much it’s used', undefined, 'How often it answered you and others lately. Only numbers, never what anybody wrote.'), b); quietBox(panel(to, 'When it’s quiet', undefined, 'What holds it back right now, and what it did in the last day.'), b); }],
       ['file', 'Save as a file', 'To keep, or to make another bot from', (to) => fileBox(to, b)],
+      ['share', 'Share as a template', 'A link to its job and personality', (to) => shareBox(to, b)],
     ]],
     ['What it may do', [
       ['may', 'Everything in one list', [othersCanTalk(b) ? 'Others can talk to it' : 'Others can’t talk to it', joinsIn(b) && 'it joins in'].filter(Boolean).join(', '), (to) => mayBox(to, b, (key) => drawn.find((p) => p.key === key).open())],
@@ -2482,6 +2565,7 @@ function drawTools() {
       if (open && !['removing', 'address'].includes(t.state)) {
         if (t.auth === 'key') button('Use a new key', () => newKey(t));
         else if (t.state !== 'ready') button(t.auth === 'sign_in' ? 'Sign in again' : 'Connect again', () => connectTool({ name: t.name, url: t.url }), 'small');
+        if (appFor(t.url)) button('Use a new client ID or secret', () => newKey(t));
       }
       const remove = () => changeTool('remove', { name: t.name });
       const sure = make('div', '', { tabIndex: -1, hidden: true });
@@ -2526,7 +2610,7 @@ function drawPresets() {
   $('tool-more').dataset.drawn = now;
   $('tool-more').replaceChildren(...left.map((p) => {
     const what = ABOUT[p.name] ?? /\((.*)\)/.exec(p.label)?.[1].replace(/^./, (c) => c.toUpperCase());
-    const how = { key: 'Needs a key', open: 'No account and no key' }[p.how] ?? 'You sign in on its own page';
+    const how = { key: 'Needs a key', open: 'No account and no key', app: 'Takes a few minutes to set up' }[p.how] ?? 'You sign in on its own page';
     return offered(`new:${p.name}`, bare(p.label), [what, how].filter(Boolean).join('. '), ['Connect', () => { notice(); pickPreset(p); openWindow('new', `new:${p.name}`); }]);
   }));
 }
@@ -2554,15 +2638,32 @@ function findTools() {
   }
   $('tool-none').textContent = words && !some ? 'Nothing by that name. You can still connect it yourself.' : '';
 }
+/** The form asks for the ID and secret of an app of theirs, not for a key. */
+const takesApp = () => !!$('tool-client').required;
+/** The steps and the field for a tool that needs an app of their own there, or the plain form. */
+function appForm(p) {
+  const app = p?.how === 'app';
+  for (const id of ['tool-app', 'tool-app-id']) show(id, app);
+  show('tool-where', !app);
+  $('tool-client').required = $('tool-key').required = app;
+  $('tool-client').value = '';
+  $('tool-app-back').value = (app && p.back) || '';
+  if (app) $('tool-app-make').href = p.make;
+  $('tool-key-label').textContent = app ? 'Client secret' : KEY_LABEL;
+}
+const KEY_LABEL = 'Key, if the tool gives you one';
+$('tool-app-back').onfocus = () => $('tool-app-back').select(); // to copy it whole
 /** Fills in the form for a well-known tool. Without one it is empty. */
 function pickPreset(p) {
   connecting = p ? bare(p.label) : null;
   $('tool-name').value = p?.name ?? '';
   $('tool-url').value = p?.url ?? '';
   $('tool-key').value = '';
+  appForm(p);
   show('tool-key-where', !!p);
   if (!p) return;
   $('tool-key-where').textContent = p.how === 'key' ? `${connecting} needs a key. ${p.key ?? ''}`.trim()
+    : p.how === 'app' ? 'archie keeps it sealed, uses it only to sign you in to Google, and never gives it to your bots.'
     : p.how === 'open' ? `${connecting} needs no account and no key. Leave the key empty.` : `You’ll sign in on ${connecting}’s own page. Leave the key empty.`;
 }
 function renderTools() {
@@ -2620,12 +2721,15 @@ function newKey(tool) {
   notice();
   askKey(tool);
 }
+/** The well-known tool at that address, if it needs an app of theirs. */
+const appFor = (url) => tools?.presets?.find((p) => p.how === 'app' && new URL(p.url).hostname === new URL(url).hostname);
 /** The form for a tool they had before: only its key is missing. */
 function askKey({ name, url }) {
-  pickPreset({ name, url, label: name });
-  show('tool-key-where', false);
+  const app = appFor(url);
+  pickPreset({ ...(app ?? { label: name }), name, url });
+  if (!app) show('tool-key-where', false);
   openWindow('new');
-  $('tool-key').focus();
+  $(app ? 'tool-client' : 'tool-key').focus();
 }
 /** Connected isn't always usable: while approvals are on, only some tools are. */
 const connectedText = (name, key) => (tools?.list?.some((t) => t.name === name && (t.off || t.state === 'off'))
@@ -2671,16 +2775,17 @@ async function goOn(asked) {
   if (p) pickPreset(p);
   if (pick.url && !pick.key) { await connectTool({ name: pick.name, url: pick.url }); return; }
   if (!p && pick.url) askKey(pick); else openWindow('new');
-  const at = $(pick.url ? 'tool-key' : 'tool-name');
+  const at = $(!pick.url ? 'tool-name' : !takesApp() ? 'tool-key' : 'tool-client');
   at.scrollIntoView({ block: 'center' });
   at.focus();
 }
 async function connectTool(tool) {
   let key = false; // what is missing is a key
+  let code = null;
   const still = samePersonStill();
   await act(async () => {
     const asked = goal && (!goal.tool || (goal.tool === tool.name && goal.url === tool.url)) ? goal : null;
-    const r = await askTools('/api/connections', asked ? { ...tool, bot: asked.bot, ...(asked.tool && { was: asked.was }) } : tool).catch((err) => { key = /_(needs_key|bad_key|no_issuer|no_sign_in|not_accepted)$/.test(err.code); throw err; });
+    const r = await askTools('/api/connections', asked ? { ...tool, bot: asked.bot, ...(asked.tool && { was: asked.was }) } : tool).catch((err) => { key = /_(needs_app|bad_app_id|needs_key|bad_key|no_issuer|no_sign_in|not_accepted)$/.test(err.code); code = err.code; throw err; });
     if (!still()) return; // someone else is signed in here by now
     if (r.signIn) {
       const to = URL.canParse(r.signIn) ? new URL(r.signIn) : null;
@@ -2692,6 +2797,7 @@ async function connectTool(tool) {
       return;
     }
     $('tool-name').value = $('tool-url').value = '';
+    appForm();
     show('tool-key-where', false); // it was about the one that is connected now
     connecting = null;
     if (asked) goal = null;
@@ -2700,9 +2806,9 @@ async function connectTool(tool) {
     $('notice').scrollIntoView({ block: 'nearest' });
   }, 'Connecting…');
   if (key && still() && shown === 'tools' && tools?.open) {
-    if (opened !== 'new') askKey(tool); // it came from the list, or from the chat
+    if (opened !== 'new' || (code === 'tool_needs_app' && !takesApp())) askKey(tool); // it came from the list, or from the chat, or its address was typed
     show('notice', true);
-    $('tool-key').focus();
+    $(!takesApp() || code === 'tool_bad_key' ? 'tool-key' : 'tool-client').focus();
   }
 }
 
@@ -2830,7 +2936,7 @@ $('key-form').onsubmit = (e) => {
 $('bot-first').onclick = () => { want = 'bot'; notice(); render(); }; // what was typed before going back is still there
 $('bot-name').oninput = typed;
 $('bot-job').oninput = typed;
-$('bot-cancel').onclick = () => { fileReads++; if (brought) startAfresh(); if (state.bots.length) home(); else toClaude(); };
+$('bot-cancel').onclick = () => { fileReads++; if (brought) startAfresh(); dropShared(); if (state.bots.length) home(); else toClaude(); };
 $('bot-form').onsubmit = async (e) => {
   e.preventDefault();
   const bot = { name: $('bot-name').value, template: startFrom?.value ?? '', job: $('bot-job').value, personality: newVoice?.text };
@@ -2841,7 +2947,7 @@ $('bot-form').onsubmit = async (e) => {
     if (file) {
       const { greeting, displayName, notes, plans } = file;
       const { shown } = await call('/api/bots/import', { name: bot.name, job: bot.job, personality: bot.personality, greeting, displayName, notes, plans });
-      if (displayName && !shown) notice(`${bot.name} is made. It doesn’t show the name in its file, ${displayName}: another of your bots goes by that name, or it can’t be used. Give it one in About, under Look and personality.`);
+      if (displayName && !shown) notice(`${bot.name} is made. It doesn’t show the name in its file, ${visible(displayName)}: another of your bots goes by that name, or it can’t be used. Give it one in About, under Look and personality.`);
     } else await call('/api/bots', bot);
     // The bot is made. Without its picture it still has its figure, and the picture can be set again in About.
     if (picture?.picked()) {
@@ -2854,6 +2960,7 @@ $('bot-form').onsubmit = async (e) => {
     dropFile();
     want = 'ready';
     finishing = null;
+    dropShared();
     $('bot-name').value = '';
   }, `Making ${bot.name}…`);
   // It went wrong halfway: they stay at that bot, with the file, or they would finish it without what is in there.
@@ -2902,7 +3009,7 @@ for (const id of ['tool-name', 'tool-url']) $(id).oninput = () => show('tool-key
 $('tool-form').onsubmit = (e) => {
   e.preventDefault();
   if (working) return;
-  const tool = { name: $('tool-name').value.trim(), url: $('tool-url').value.trim(), key: $('tool-key').value.trim() };
+  const tool = { name: $('tool-name').value.trim(), url: $('tool-url').value.trim(), ...(!takesApp() ? { key: $('tool-key').value.trim() } : { clientId: $('tool-client').value.trim(), clientSecret: $('tool-key').value.trim() }) };
   $('tool-key').value = '';
   connectTool(tool);
 };
@@ -3009,6 +3116,8 @@ const change = /^#people(?:=([\da-f-]{36}))?$/.exec(location.hash); // the owner
 const came = new URLSearchParams(location.search).get('problem');
 const account = location.hash === '#account'; // from /archie delete-account
 const accountsFirst = location.hash === '#accounts'; // back from signing in again
+const code = location.hash.startsWith('#bot=') ? location.hash : sessionStorage.getItem(SHARED); // a bot somebody shared
+if (code) { shared = readShared(code); if (shared) sessionStorage.setItem(SHARED, code); }
 const fromNotice = location.hash; // '#chat=' and a bot: a notification was pressed
 const toolsFirst = location.hash === '#tools'; // back from a tool's sign-in
 const [atTool, wellKnown] = sessionStorage.getItem(AT_TOOL)?.split(' ') ?? [];
@@ -3083,7 +3192,9 @@ if (token && bot && !await here()) {
     if (state && atTool) { // they may try again, or give a key instead
       if (kept) goal = kept;
       const { open, list = [], presets = [] } = await loadTools();
-      if (still() && list.some((t) => t.name === atTool)) openWindow(`tool:${atTool}`);
+      const had = list.find((t) => t.name === atTool);
+      if (still() && open && had && toolCode(came) === 'tool_app_refused' && appFor(had.url)) askKey(had); // signing in again would only send the same ones
+      else if (still() && had) openWindow(`tool:${atTool}`);
       else if (still() && open) { pickPreset(wellKnown && presets.find((p) => p.name === atTool)); openWindow('new'); } // one of their own can have a well-known one's name: its address is typed again
     }
     if (still()) { if (state) problem(atTool ? toolCode(came) : came); else stopped(came); }
