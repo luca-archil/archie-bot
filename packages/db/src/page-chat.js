@@ -9,7 +9,7 @@ import { routineGrantsSql } from './runtime.js';
  */
 export const PAGE_CHAT = Object.freeze({ said: 4000, part: 4000, text: 40_000, keep: 300 });
 
-/** files: also what came with the message (migration 0060). */
+/** files: also what came with the message (migration 0061). */
 const takeSql = (files = false) => `CREATE FUNCTION page_inbox_take() RETURNS TABLE (id text, action text, late boolean, message text, "user" uuid, bot uuid, text text${files ? ', files jsonb' : ''})
 LANGUAGE sql SECURITY DEFINER AS $f$
   UPDATE page_inbox i SET taken_at = now() FROM page_messages m WHERE m.id = i.message_id AND i.id = (
@@ -19,7 +19,7 @@ $f$;`;
 
 /** The run that works on a message m, or will. */
 const RUN_OF = "SELECT 1 FROM runs r WHERE r.user_id = m.user_id AND r.status IN ('queued', 'running') AND r.reply_to->>'surface' = 'web' AND r.reply_to->'react'->>'messageId' = m.id::text";
-/** files: a message that is being worked on stays too, because what is in its files goes with it (migration 0060). */
+/** files: a message that is being worked on stays too, because what is in its files goes with it (migration 0061). */
 const sweepSql = (files = false) => `CREATE FUNCTION page_messages_sweep() RETURNS void LANGUAGE plpgsql SECURITY DEFINER AS $f$
 DECLARE old bigint[];
 BEGIN
@@ -84,7 +84,7 @@ ${sweepSql()}
 ${routineGrantsSql(['page_inbox_take()', 'page_messages_sweep()'])}`;
 }
 
-/** Migration 0060. */
+/** Migration 0061. */
 export function pageFilesSql() {
   return `-- Files the owner sends with a message on the page. files: what they are, [{ id, name, type, size }], which stays with the message.
 ALTER TABLE page_messages ADD COLUMN files jsonb NOT NULL DEFAULT '[]' CHECK (jsonb_typeof(files) = 'array');

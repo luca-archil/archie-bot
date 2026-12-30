@@ -27,7 +27,7 @@ test('the migrations leave exactly the routines and the layout that runtime.js b
   assert.equal(readFileSync('packages/db/migrations/0057_one_account.up.sql', 'utf8'), `${accountsSql()}\n${routineGrantsSql(ACCOUNTS_ROUTINES)}`, '0057 is what packages/db builds');
   assert.equal(readFileSync('packages/db/migrations/0057_one_account.down.sql', 'utf8'), `${accountsUndoSql()}\n${routineGrantsSql(ACCOUNTS_ROUTINES.slice(4, 9))}`, 'and so is its undoing');
   assert.equal(readFileSync('packages/db/migrations/0055_page_messages.up.sql', 'utf8'), pageChatSql(), '0055 is what packages/db builds');
-  for (const [way, sql] of [['up', pageFilesSql()], ['down', pageFilesUndoSql()]]) assert.equal(readFileSync(`packages/db/migrations/0060_page_files.${way}.sql`, 'utf8'), sql, `0060 ${way} is what packages/db builds`);
+  for (const [way, sql] of [['up', pageFilesSql()], ['down', pageFilesUndoSql()]]) assert.equal(readFileSync(`packages/db/migrations/0061_page_files.${way}.sql`, 'utf8'), sql, `0061 ${way} is what packages/db builds`);
   assert.equal(readFileSync('packages/db/migrations/0053_check_ins.up.sql', 'utf8'), checkInsSql(), '0053 is what packages/db builds');
   assert.equal(readFileSync('packages/db/migrations/0052_bot_tools.up.sql', 'utf8'), `${botToolsSql()}\n${routineGrantsSql(BOT_TOOLS_ROUTINES)}`, '0052 is what packages/db builds');
   assert.equal(readFileSync('packages/db/migrations/0046_talk_page.up.sql', 'utf8'), `${talkPageSql()}\n${routineGrantsSql(TALK_PAGE_ROUTINES)}`, 'the routines and the rights of 0046 are the ones packages/db builds');
@@ -71,17 +71,17 @@ test('the migrations leave exactly the routines and the layout that runtime.js b
     for (const g of guarded) assert.match(g.path, /search_path=pg_catalog, .*pg_temp/, g.proname);
     const later = (await listMigrations()).filter((m) => m.version >= '0027').length;
     const newest = await routines(db);
-    const rights60 = await rights(db);
+    const rights61 = await rights(db);
     await db.exec(runtimeLayoutSql());
-    assert.deepEqual([await routines(db), await rights(db)], [newest, rights60], 'the rights the newest gives are those of the whole layout');
+    assert.deepEqual([await routines(db), await rights(db)], [newest, rights61], 'the rights the newest gives are those of the whole layout');
     assert.equal(Object.keys(newest).length, Object.keys(RUNTIME_ROUTINES).filter((name) => name !== 'users_deletion_names()').length, 'the trigger routine is with the guards');
     const MAY = 'people_may(text,boolean)';
     await migrateDown(db, { steps: 1 });
     const [at59, rights57] = [await routines(db), await rights(db)];
-    const { 'page_files_sweep()': fileSweep, 'page_files_size()': fileSize, 'page_inbox_take()': take60, 'page_messages_sweep()': sweep60, ...others } = newest;
-    assert.ok(fileSweep && fileSize && take60[0].includes('m.files') && !at59['page_inbox_take()'][0].includes('files') && sweep60[0].includes('runs') && !at59['page_messages_sweep()'][0].includes('runs'));
-    assert.deepEqual([{ ...at59, 'page_inbox_take()': null, 'page_messages_sweep()': null }, at59['page_inbox_take()'][1], at59['page_messages_sweep()'][1]], [{ ...others, 'page_inbox_take()': null, 'page_messages_sweep()': null }, take60[1], sweep60[1]], 'undoing 0060 takes its sweep, and the files out of what the gateway takes in');
-    assert.deepEqual(rights57, rights60.filter((r) => !r.name.startsWith('page_files')), 'and only its table\'s rights');
+    const { 'page_files_sweep()': fileSweep, 'page_files_size()': fileSize, 'page_inbox_take()': take61, 'page_messages_sweep()': sweep61, ...others } = newest;
+    assert.ok(fileSweep && fileSize && take61[0].includes('m.files') && !at59['page_inbox_take()'][0].includes('files') && sweep61[0].includes('runs') && !at59['page_messages_sweep()'][0].includes('runs'));
+    assert.deepEqual([{ ...at59, 'page_inbox_take()': null, 'page_messages_sweep()': null }, at59['page_inbox_take()'][1], at59['page_messages_sweep()'][1]], [{ ...others, 'page_inbox_take()': null, 'page_messages_sweep()': null }, take61[1], sweep61[1]], 'undoing 0061 takes its sweep, and the files out of what the gateway takes in');
+    assert.deepEqual(rights57, rights61.filter((r) => !r.name.startsWith('page_files')), 'and only its table\'s rights');
     await migrateDown(db, { steps: 1 }); // 0059 is a column of page_messages and its trigger: no routine a service calls and no right of its own
     assert.deepEqual([await routines(db), await rights(db)], [at59, rights57], 'undoing 0059 leaves both');
     await migrateDown(db, { steps: 1 }); // 0058 is a column of runs: no routine and no right of its own
@@ -239,7 +239,7 @@ test('the migrations leave exactly the routines and the layout that runtime.js b
     assert.deepEqual(await rebuild(before.slice(before.indexOf('CREATE FUNCTION'))), undone);
     await migrateUp(db);
     assert.deepEqual(await routines(db), newest);
-    assert.deepEqual(await rights(db), rights60);
+    assert.deepEqual(await rights(db), rights61);
     assert.deepEqual(await guards(), guarded);
   } finally { await db.close(); }
 });

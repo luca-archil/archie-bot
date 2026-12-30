@@ -273,7 +273,7 @@ interval (e.g. 15 min free, 1 min paid).
   asked on the page, also what was allowed there but not used yet, and takes the buttons and the text off those cards; a press that still waits counts for
   nothing once its card has lost its buttons, so switching the chat on again brings nothing back. Every ten minutes the worker also
   keeps only the newest 300 messages of each bot, besides what still waits, is being worked on or can be pressed.
-- **Files sent on that page** (migration 0060, `unpack` in `apps/web/src/api/chat.js`). The one place where archie itself holds what is in a file, because no other
+- **Files sent on that page** (migration 0061, `unpack` in `apps/web/src/api/chat.js`). The one place where archie itself holds what is in a file, because no other
   service has it. The page sends the message and its files in one request: a line of JSON, then their bytes. Web reads one only for the owner, two at a time,
   within the limits of any run (`FILE_LIMITS`), and takes no more while there are 45 MB (`page_files_size()`). The names, kinds and sizes go in `page_messages.files`
   and stay; the contents go in `page_files`, which web can only add to, the gateway can't touch and the worker can only read. The bot's run fetches them through
