@@ -3547,6 +3547,7 @@ test('a file picked over a shared bot takes its place on the form, and the next 
   await pick(JSON.stringify(OWL));
   assert.deepEqual([page.$('bot-name').value, page.$('bot-job').value, personality(), page.$('bot-shared').hidden], ['owl', 'Watch the pond.', 'Dry.', true]);
   assert.doesNotMatch(textOf(page.$('bot-templates')), /Shared with you/);
+  assert.match(textOf(box), /From owl\.archie\.json\.[^]*Ducks[^]*Don’t use this file/, 'what else it brings is there to read');
   await page.$('bot-form').onsubmit({ preventDefault() {} });
   await settle();
   assert.deepEqual([sent.length, sent[0].name, sent[0].job, sent[0].personality], [1, 'owl', 'Watch the pond.', 'Dry.']);

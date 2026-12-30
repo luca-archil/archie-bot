@@ -940,8 +940,8 @@ async function pickFile(file) {
   const found = file.size <= FILE_MAX ? readBotFile(await file.text().catch(() => '')) : null;
   if (mine !== fileReads) return;
   if (!found) { problem('bad_file'); return; }
-  dropFile();
   if (shared) { dropShared(); render(); } // the form holds one of the two
+  dropFile(); // after that: the box is drawn anew, with what this file brings
   const name = $('bot-name');
   brought = { ...found, file: file.name, taken: !name.readOnly && state.bots.some((b) => b.name === found.name) };
   newPicture = newVoice = null;
