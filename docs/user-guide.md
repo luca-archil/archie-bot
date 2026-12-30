@@ -79,7 +79,7 @@ Talk to a bot:
   several posts, and the progress preview is optional. People only ever reach their
   own bots, also in someone else's thread.
 
-**Send it pictures and files.** Attach them to your message, in Slack or Discord: the bot opens pictures, PDFs, text and tables, and says so
+**Send it pictures and files.** Attach them to your message, in Slack, Discord or the chat on your page: the bot opens pictures, PDFs, text and tables, and says so
 if it can't read a kind. A message with only a file works too. In a channel it also gets files that came with the earlier messages it
 reads there. At most 8 files for one message, 10 MB each and 15 MB together; the bot is told which ones it didn't get.
 
@@ -121,7 +121,10 @@ Each bot has one conversation here that goes on, and the page keeps its newest 3
   approved only on the page, and what you ask for in Slack or Discord only there.
 - **Your sign-in counts for more.** Whoever has a device that is signed in to the page can read these chats, write as you and press those buttons, for up
   to 30 days. So sign in only on your own devices, keep them locked, and if you lose one, sign in on another and press **Sign out everywhere** under **Settings**.
-- **What it doesn't do yet.** You can't send pictures or files here, and no notification tells you about an ordinary answer: it waits on the page.
+- **Pictures and files.** Press the paperclip to add them, or on a computer paste them or drop them on the chat. The limits are those of Slack and Discord:
+  8 for one message, 10 MB each and 15 MB together. archie keeps what is in them only until the bot has answered, never longer than a day, and not in its backups; after that the chat shows just their names.
+  What the bot wrote about them, and its conversation with Claude, stay as they do for files from Slack and Discord.
+- **What it doesn't do yet.** No notification tells you about an ordinary answer: it waits on the page.
 
 To have this as an app on your phone, put the page on your home screen (section 1).
 
@@ -222,6 +225,16 @@ The same with chat commands; what these set arrives in your direct messages. Eac
 ```
 
 A schedule repeats, a task runs once at a set time, and a watch wakes the bot when the page you named changes.
+
+Say what you wait for, and the bot only writes when that happens: "tell me when this lamp costs less than 50 dollars: https://…", "tell me when tickets go on sale: https://…". It looks once
+right away, in case it is so already, and after that each time the words on the page change. It sees what is new and what is gone, and says nothing when it isn't what you wait for. If you name nothing, you
+hear of every change except things like a clock or an advertisement.
+
+- Only the words count. New pictures, a changed link or a different look don't. A page that is empty until a script in the browser fills it, or that needs a sign-in, can't be watched; the bot tells you so.
+- Each time the words change the bot thinks about it, also when it then says nothing. That uses your Claude plan and counts toward the 20 things it may start by itself in a day. For a page that changes all the
+  time, check less often: "every 6 hours".
+- **Plans** on the web page shows when it last looked, so you can tell a quiet watch from one that doesn't work. If the page can't be read three times in a row, the bot tells you once.
+- archie keeps the words of the page as they were at the last look, to compare them, until you delete the watch.
 
 On the web page, press the bot and open **Plans** to see everything set up for that bot and when each schedule runs next. **Cancel** next to one
 deletes it. Work the bot has already started on goes on.

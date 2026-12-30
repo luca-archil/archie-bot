@@ -165,7 +165,7 @@ async function call(path, body, signal) {
   const ended = () => { if (mine !== session) throw Object.assign(new Error(), { code: 'signed_out' }); };
   let res;
   try {
-    res = await fetch(path, body ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal } : { signal });
+    res = await fetch(path, body ? { method: 'POST', headers: { 'content-type': body instanceof Blob ? 'application/octet-stream' : 'application/json' }, body: body instanceof Blob ? body : JSON.stringify(body), signal } : { signal });
   } catch {
     ended();
     throw Object.assign(new Error(), { code: 'failed' });
@@ -2193,7 +2193,7 @@ function renderChat() {
   draw('chat-figure', character(b, index));
   const letters = [...name];
   $('chat-text').placeholder = `Message ${letters.length > 18 ? `${letters.slice(0, 16).join('').trimEnd()}…` : name}`; // one line on a phone
-  $('chat-empty').textContent = `Write to ${name} here like in Slack or Discord. It has the same memory and tools. You can’t send it files here yet.`;
+  $('chat-empty').textContent = `Write to ${name} here like in Slack or Discord. It has the same memory and tools, and you can send it pictures and files.`;
   if (known) chat.show({ id: b.id, name }); else chat.hide(known === false); // what is in it may be somebody else's by now
   return colourOf(b, index);
 }
@@ -2256,9 +2256,11 @@ function renderPlans() {
   const on = (t) => t.enabled && t.nextRunAt && t.kind !== 'watch';
   const list = comingShown && wakes?.filter((t) => t.botId === b.id && (t.kind !== 'task' || t.enabled || t.nextRunAt)) // a task that has run is over
     .sort((x, y) => (on(x) && on(y) ? new Date(x.nextRunAt) - new Date(y.nextRunAt) : on(y) - on(x))) // what comes first, then watches and what is paused
-    .map(({ id, kind, spec, enabled, nextRunAt }) => ({ id, kind, prompt: spec.prompt, paused: !enabled,
+    .map(({ id, kind, spec, enabled, nextRunAt, lookedAt, failedLooks }) => ({ id, kind, prompt: spec.prompt, paused: !enabled,
       what: kind === 'schedule' ? `Repeats: ${spec.when}` : kind === 'task' ? `Once: ${at(spec.due)}` : `Watches ${spec.url}, every ${spec.intervalMinutes} minutes`,
       next: enabled && kind === 'schedule' && nextRunAt ? `Next: ${whenText(nextRunAt)}` : '',
+      // So that a watch with nothing to tell can be told from one that sees nothing.
+      looks: kind !== 'watch' || !enabled ? '' : failedLooks ? `Can’t read the page right now. ${lookedAt ? `Last read ${at(lookedAt)}` : 'It hasn’t been read yet'}` : lookedAt ? `Last looked ${at(lookedAt)}` : '',
       where: spec.to ? `Arrives in the ${spec.to.surface === 'slack' ? 'Slack' : 'Discord'} channel where you asked for it` : 'Arrives in your direct messages' }));
   const now = JSON.stringify([b.id, name, comingShown, list, plan, !!state.chat, !!state.paused]);
   const box = $('plans-list');
@@ -2280,7 +2282,7 @@ function renderPlans() {
       const li = add(rows, 'li', '', '');
       const words = add(li, 'div', 'plan', '');
       add(words, 'p', 'name', t.prompt || t.what);
-      const facts = [t.prompt && t.what, t.paused ? 'Paused' : state.paused ? 'Paused with all your bots' : t.next, t.where].filter(Boolean);
+      const facts = [t.prompt && t.what, t.paused ? 'Paused' : state.paused ? 'Paused with all your bots' : t.next, t.looks, t.where].filter(Boolean);
       for (const text of facts) add(words, 'p', 'status', text);
       const button = (to, className, textContent, key, onclick) => {
         const made = add(to, 'button', className, textContent, { onclick });
