@@ -78,6 +78,18 @@ test('a cold start in between: the place of a folder taken away still goes, and 
   assert.deepEqual([names(), readdirSync(p.disk).toSorted()], [['drafts'], [A, B]]);
 });
 
+test('an empty directory of the bot\'s own with the name of a folder it gets stays its own', { skip }, (t) => {
+  const p = place(t);
+  const own = path.join(p.bot, 'shared', 'plans');
+  mkdirSync(own, { recursive: true });
+  const { mode } = statSync(own);
+  const [r, look] = p.run([{ id: A, name: 'plans' }], 'echo one > bot/shared/plans/x; ls bot/shared/plans', []);
+  assert.deepEqual([readAttached(r), look.stdout, readdirSync(own)], [[], 'x', []], 'attached on it, and taken away');
+  p.run([{ id: A, name: 'plans' }]);
+  p.run([]); // and after a cold start
+  assert.equal(statSync(own).mode, mode);
+});
+
 test('one that can\'t be taken away stops the run', { skip }, (t) => {
   const p = place(t);
   mkdirSync(path.join(p.top, 'bin'));
