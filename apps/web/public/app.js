@@ -4,10 +4,14 @@ import { WebLinksAddon } from '/xterm-links.js';
 import * as figures from '/figures.js';
 import { PERSONALITIES, SAMPLES } from '/personalities.js';
 import { createChat } from '/chat.js';
+import { createPhone } from '/phone.js';
 
 const $ = (id) => document.getElementById(id);
 const show = (id, on) => { $(id).hidden = !on; };
 const PROBLEMS = {
+  phone_not_allowed: 'Your browser didn’t allow notifications, so they stay off. You can allow them for this page in its settings.',
+  phone_unknown: 'archie can’t send notifications to this browser. Chrome, Edge, Firefox and Safari work.',
+  phone_failed: 'This browser didn’t switch notifications on. It may have them turned off, or be in a private window.',
   link_expired: 'This link has expired or was already used. Ask archie for a new one in a direct message.',
   start_again: 'That sign-in was started in another browser or took too long. Open the link from your direct message again.',
   cancelled: 'You cancelled the sign-in. Open the link from your direct message to try again.',
@@ -211,6 +215,8 @@ const stale = () => { for (const id of ['bots', 'rail-bots', 'coming-list', 'bot
 const wait = (buttons, on) => { for (const b of buttons) { b.disabled = on; if (on) b.dataset.waits = 'yes'; else delete b.dataset.waits; } };
 const closeNotes = new Set(); // takes away the notes of a bot that are on the page, or on their way to it
 const chat = createChat({ $, call, wait, document, setTimeout, clearTimeout, AbortSignal, touch: () => !!window.matchMedia?.('(pointer: coarse)').matches, over: () => refresh(), storage: () => window.localStorage });
+const phone = createPhone({ window, navigator, call });
+let phoneIs = 'none'; // whether this browser gets notifications: see look() in phone.js
 
 /** Run one action: its buttons wait, problems are shown, and the page is brought up to date after it. */
 async function act(fn, doing = '') {
@@ -306,6 +312,15 @@ async function refresh(quiet = false) {
   else if (!document.hidden) timer = setTimeout(refresh, ASK_MS, true);
   if (state.bots.length) lookAtWakes(mine);
   lookAtTools();
+  lookAtPhone(mine);
+}
+
+/** Whether this browser gets notifications. Nothing else on the page depends on it. */
+async function lookAtPhone(mine) {
+  const is = await phone.look(state.phone ?? null).catch(() => 'off');
+  if (mine !== asked || !state) return;
+  phoneIs = is;
+  if (shown === 'account') renderPhone();
 }
 
 /** A chat account is one person's, so someone who added one still has another that was there before. */
@@ -2110,7 +2125,19 @@ const cancelling = async (t) => {
 };
 
 /** The page called Settings: the Claude account, the way to each bot's own apps, and leaving. */
+const PHONE = {
+  on: 'On: when a bot needs your OK, or writes to you by itself. Press to turn off.',
+  off: 'Off. Press to hear when a bot needs your OK, or writes to you by itself.',
+  blocked: 'Your browser blocks them. Allow notifications for this page in its settings.',
+  home_screen: 'First put archie on your home screen, and open it from there. Press to see how.',
+  cannot: 'This browser can’t show them.',
+};
+function renderPhone() {
+  show('phone-row', phoneIs !== 'none');
+  $('phone-status').textContent = PHONE[phoneIs] ?? '';
+}
 function renderAccount() {
+  renderPhone();
   const { claude, bots } = state;
   if ($('claude-do').parentElement !== $('account-claude')) $('account-claude').append($('claude-do'));
   renderClaude();
@@ -2705,6 +2732,19 @@ $('to-accounts').onclick = $('to-chats').onclick = () => {
   notice();
   openWindow('accounts');
 };
+$('phone').onclick = () => {
+  if (phoneIs === 'home_screen') { location.assign('/how-to#phone'); return; }
+  if (!['on', 'off'].includes(phoneIs)) { notice(PHONE[phoneIs]); return; }
+  const on = phoneIs === 'off';
+  act(async () => { await (on ? phone.on(state.phone) : phone.off()); notice(on ? 'Notifications are on for this device.' : 'Notifications are off for this device.', true); });
+};
+/** A notification was pressed: the chat with that bot, or the page as it is. */
+function fromPhone(hash) {
+  const name = /^#chat=([a-z0-9-]{1,40})$/.exec(hash)?.[1];
+  const b = name && state?.bots.find((x) => x.ready && x.name === name);
+  if (b && !working && !offer) openBot(b);
+}
+phone.onOpen(fromPhone);
 $('to-know').onclick = () => fromRail(openKnow);
 $('to-make').onclick = () => fromRail(() => makeBot());
 $('rail-open').onclick = () => railOpen(true);
@@ -2783,6 +2823,7 @@ const signOut = (path, title) => async () => { // also while a sign-in or anythi
     if (err.code !== 'signed_out' && await refresh() !== 'signed_out') { if (state) problem(err.code); return; } // the session may live on
   }
   answered();
+  phone.leave();
   signedOut(OPEN_LINK, title);
   tabs.postMessage('ended');
 };
@@ -2824,6 +2865,7 @@ const change = /^#people(?:=([\da-f-]{36}))?$/.exec(location.hash); // the owner
 const came = new URLSearchParams(location.search).get('problem');
 const account = location.hash === '#account'; // from /archie delete-account
 const accountsFirst = location.hash === '#accounts'; // back from signing in again
+const fromNotice = location.hash; // '#chat=' and a bot: a notification was pressed
 const toolsFirst = location.hash === '#tools'; // back from a tool's sign-in
 const [atTool, wellKnown] = sessionStorage.getItem(AT_TOOL)?.split(' ') ?? [];
 sessionStorage.removeItem(AT_TOOL);
@@ -2881,6 +2923,7 @@ if (token && bot && !await here()) {
   const back = !want && !came && left?.at;
   await refresh();
   clearTimeout(slow);
+  if (!want && !came && state) fromPhone(fromNotice);
   if (back && state && placed) {
     const there = () => { history.replaceState(left, ''); comeBack(left); };
     there();
