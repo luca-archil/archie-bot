@@ -16,7 +16,7 @@ import { phoneTurn } from '../src/phone.js';
 import { WebSocket } from 'ws';
 import { STEPS } from '@archie/core';
 import { botNamesLock, connect, isDefaultPicture, createPeople, migrateUp, startPeople } from '@archie/db';
-import { createPgLocks, createPgStore, createProvisioner, MachineLimitError } from '@archie/provision';
+import { createPgLocks, createPgStore, createProvisioner, GUEST, MachineLimitError } from '@archie/provision';
 import { createTriggerStore } from '@archie/triggers';
 import { claudeKeyFrom, createConnectLink, createOAuth, createOnboarding, createOwnerSignIn, createPeopleChange, createWeb, openVault, TEMPLATES } from '../src/index.js';
 import { Refused } from '../src/onboarding.js';
@@ -38,6 +38,7 @@ const said = (o) => `${JSON.stringify({ type: 'result', subtype: 'success', is_e
 let dir;
 let db;
 const logged = [];
+const erased = []; // the shared folders whose files were deleted
 const realConsole = {};
 before(async () => {
   dir = await mkdtemp(path.join(tmpdir(), 'archie-web-'));
@@ -87,6 +88,7 @@ async function start(t, { gatePassed = true, withVault = true, configured = true
     },
     onRun: async ({ sandbox, argv }) => {
       if (argv[1] === 'end') return {};
+      if (argv[0] === 'setpriv' && argv.at(-2) === GUEST.shared) { erased.push(argv.at(-1)); return claude.erase ?? { stdout: '{"gone":true}' }; }
       if (argv.includes('-e')) return { stdout: JSON.stringify({ files: [], lines: [], more: 0 }) }; // a bot's notes: memory-files.js
       const rule = archil.sandboxes.get(sandbox.id).spec.network.egress.allow.find((x) => x.target);
       if (claude.broken) return { stdout: claude.broken, exitCode: 1 };
@@ -1161,6 +1163,65 @@ test('bots: a new one can start with a personality, checked as in its settings, 
   assert.equal(texts().filter((text) => text.includes('> Dry.\n> Few words.')).length, 1, 'and it reads it');
   assert.equal(await make({ name: 'b', job: 'x', personality: ' ' }), 'ok');
   assert.equal(await saved('b'), null);
+});
+
+test('shared folders: made with the bots that were ticked, changed one bot at a time, and deleted with their files; nobody else\'s', async (t) => {
+  const w = await start(t);
+  const mine = { surface: 'slack', workspaceId: 'T1', externalUserId: 'UFOLDERS' };
+  const [me, other] = [await w.signIn(mine), await w.signIn()];
+  const make = async (body, who = me) => { const r = await w.post('/api/folders', body, who); return [r.status, (await r.json()).error]; };
+  const put = async (path, body, who = me) => (await w.post(`/api/folders/${path}`, body, who)).status;
+  const now = async (who = me) => (await w.state(who)).folders.map((f) => [f.name, f.bots, f.deleting]);
+  assert.deepEqual(await make({ name: 'plans', bots: [] }), [409, 'no_machine']);
+  for (const who of [me, other]) {
+    await w.machine(who);
+    for (const name of ['scout', 'minutes']) assert.equal((await w.post('/api/bots', { name, job: 'x' }, who)).status, 200);
+  }
+  const [scout, minutes] = (await w.state(me)).bots.map((b) => b.id);
+  const [theirs] = (await w.state(other)).bots.map((b) => b.id);
+  const disks = () => [...w.archil.disks.values()].filter((d) => d.name.startsWith('archie-f-')).length;
+
+  for (const name of ['', '..', 'a/b', 'Plans', 'a b', 'x'.repeat(31), ['plans'], undefined]) assert.equal((await make({ name, bots: [] }))[1], 'bad_folder', JSON.stringify(name));
+  for (const bots of ['scout', [1], Array(21).fill(scout)]) assert.equal((await make({ name: 'plans', bots }))[1], 'no_such_bot');
+  assert.equal(disks(), 0, 'nothing is made for what is refused');
+  assert.equal((await make({ name: 'plans', bots: [scout, theirs] }))[1], 'no_such_bot');
+  assert.deepEqual(await now(), [], 'and nothing of it is kept');
+
+  assert.deepEqual(await make({ name: 'plans', bots: [scout] }), [200, undefined]);
+  assert.deepEqual([await now(), await now(other), disks()], [[['plans', [scout], false]], [], 1]);
+  assert.equal((await make({ name: 'plans', bots: [] }))[1], 'folder_taken');
+  const [{ id }] = (await w.state(me)).folders;
+  for (const [body, who] of [[{ id, bot: theirs, on: true }], [{ id, bot: minutes, on: true }, other], [{ id: [id], bot: minutes, on: true }], [{ id, on: true }], [{ id: 'x', bot: minutes, on: true }]]) {
+    const status = await put('bot', body, who);
+    assert.ok(status >= 400 && status < 500, `${JSON.stringify(body)}: ${status}`);
+  }
+  assert.deepEqual(await now(), [['plans', [scout], false]]);
+  for (let i = 0; i < 2; i++) assert.equal(await put('bot', { id, bot: minutes, on: true }), 200);
+  assert.equal(await put('bot', { id, bot: scout, on: 'yes' }), 200);
+  assert.deepEqual(await now(), [['plans', [minutes], false]], 'only a true lets one in');
+  const store = createPgStore(db);
+  assert.deepEqual([await store.listBotFolders(minutes), await store.listBotFolders(scout)], [[{ id, name: 'plans' }], []]);
+
+  assert.equal(await put('delete', { id }, other), 409, 'another person\'s');
+  assert.deepEqual([erased, await now()], [[], [['plans', [minutes], false]]]);
+  // Signed out in another tab after the request was let in, before the change is written.
+  const before = await w.signIn(mine);
+  const { transaction } = db;
+  db.transaction = async (...a) => { db.transaction = transaction; await w.post('/api/logout', {}, before); return transaction.apply(db, a); };
+  try { assert.equal(await put('bot', { id, bot: scout, on: true }, before), 401); } finally { db.transaction = transaction; }
+
+  erased.length = 0;
+  w.claude.erase = { exitCode: 1 };
+  assert.equal(await put('delete', { id }), 500);
+  assert.deepEqual([await now(), await store.listBotFolders(minutes)], [[['plans', [minutes], true]], []], 'no bot gets it any more, and it is still there to be finished');
+  assert.equal(await put('bot', { id, bot: scout, on: true }), 409);
+  assert.deepEqual(await make({ name: 'plans', bots: [] }), [200, undefined], 'its name is free');
+  delete w.claude.erase;
+  assert.equal(await put('delete', { id }), 200);
+  assert.deepEqual([erased, (await now()).length], [[id, id], 1]);
+  for (const name of ['a', 'b', 'c', 'd']) assert.equal((await make({ name, bots: [] }))[0], 200);
+  assert.equal((await make({ name: 'e', bots: [] }))[1], 'too_many_folders');
+  assert.equal(disks(), 1, 'all of a person\'s are on one disk');
 });
 
 test('bots: reading other channels is off until its owner turns it on, for that bot only', async (t) => {

@@ -648,7 +648,7 @@ test('guard: the one build request is used up at once: two together send one, an
     const w = await world(t);
     const { gzipSync } = await import('node:zlib');
     const head = Buffer.alloc(512);
-    head.write('archie-run'); head.write('0000644\0', 100); head.write(w.guard.imageNonce.length.toString(8).padStart(11, '0'), 124); head.write('0', 156);
+    head.write('archie-run'); head.write('0000654\0', 100); head.write(w.guard.imageNonce.length.toString(8).padStart(11, '0'), 124); head.write('0', 156);
     const gz = gzipSync(Buffer.concat([head, Buffer.from(w.guard.imageNonce.padEnd(512, '\0')), Buffer.alloc(1024)]));
     const digest = createHash('sha256').update(gz).digest('hex');
     assert.equal((await raw(w.guard, 'POST', '/api/images/contexts', { sha256: digest, size_bytes: gz.length })).status, 200);
