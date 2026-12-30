@@ -2096,6 +2096,41 @@ test('what a bot does on its own is shown on its page called Plans and cancelled
   for (const text of everywhere()) assert.match(text, /secret\.example/);
 });
 
+test('undo: the points are asked for by the owner, one is compared before it can be gone back to, and the link from the chat opens it', async () => {
+  const asked = [];
+  let fail = null;
+  const points = [{ id: 'p2', at: '2026-01-02T10:00:00Z', kind: 'message', memory: true, files: true }, { id: 'p1', at: '2026-01-01T10:00:00Z', kind: null, memory: false, files: true }];
+  const changes = { back: { paths: [], count: 0 }, older: { paths: ['memory/<b>.md'], count: 1 }, away: { paths: ['workspace/new.md'], count: 3 }, more: false };
+  const page = await open({ hash: '#undo=notes', state: () => stateOf('Sam'), other: async (path, body) => {
+    if (!path.startsWith('/api/bots/undo')) return {};
+    asked.push([path.slice('/api/bots/undo'.length), body]);
+    if (fail) return { status: 409, body: { error: fail } };
+    return { body: path.endsWith('/look') ? { changes } : { points } };
+  } });
+  await settle();
+  const all = (el) => (typeof el === 'string' ? [] : [el, ...el.children.flatMap(all)]);
+  const button = (text) => all(page.$('bot-parts')).find((el) => el.textContent === text || el.ariaLabel?.startsWith(text));
+  const shown = () => textOf(page.$('bot-parts'));
+  assert.equal(page.$('sheet-title').textContent, 'Undo', 'opened by the link');
+  assert.deepEqual(asked, [], 'only when asked: it wakes the machine');
+  await button('See earlier points').onclick();
+  assert.match(shown(), /Before a message, [^]*Before it worked, [^]*Only its work files/);
+  await button('See what would change: Before a message').onclick();
+  assert.match(shown(), /Go back to how they were \(1\)[^]*memory\/<b>\.md[^]*Go away \(3\)[^]*workspace\/new\.md[^]*and 2 more[^]*doesn’t take back messages it sent/);
+  assert.doesNotMatch(shown(), /Come back/);
+  button('Keep it as it is').onclick();
+  assert.match(shown(), /Before it worked/);
+  assert.deepEqual(asked, [['', { id: 'b-notes' }], ['/look', { id: 'b-notes', point: 'p2' }]], 'nothing gone back to yet');
+  await button('See what would change: Before a message').onclick();
+  fail = 'bot_working';
+  await button('Go back to this point').onclick();
+  assert.match(shown(), /working right now\. Nothing was changed/);
+  fail = null;
+  await button('Go back to this point').onclick();
+  assert.deepEqual(asked.at(-1), ['/go', { id: 'b-notes', point: 'p2' }]);
+  assert.match(shown(), /Done\. If this wasn’t right, go back to the newest point/);
+});
+
 test('what a bot remembers is asked for by its owner, forgotten piece by piece or all after a second press, and gone when the tab is hidden', async () => {
   const asked = [];
   let hold;

@@ -249,7 +249,7 @@ export async function startArchil({ base, commandMs = 120_000, happened = () => 
       return { exitCode: 0 };
     }
     const asRoot = user === 'root' && cmd[0] === 'env' && cmd.some((a) => a.includes('setpriv')); // an answer to somebody else, or the sign-in renewed for one: they drop to other users themselves
-    if (action !== 'start' || (user !== 'archie' && !asRoot) || !['archie-cc-run', 'env'].includes(cmd[0])) { problems.push(`unknown command: ${argv.slice(1, 6).join(' ')}`); return { exitCode: 127 }; }
+    if (action !== 'start' || (user !== 'archie' && !asRoot) || !['archie-cc-run', 'env', 'sh'].includes(cmd[0])) { problems.push(`unknown command: ${argv.slice(1, 6).join(' ')}`); return { exitCode: 127 }; }
     const { mounts } = fake.sandboxes.get(sandboxId);
     const local = (word) => {
       if (word.startsWith('/mcp/') || word.startsWith(`${CHANNEL_ROOT}/`)) return boxDir(sandboxId) + word;

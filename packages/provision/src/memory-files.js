@@ -164,7 +164,32 @@ function program(fs, root, forget, max) {
     if (now && left.length < now.lines.length) save(memory, 'index.md', left, now.mode);
   };
 
-  return using(fs.openSync(root, O_RDONLY | O_DIRECTORY), (disk) => {
+  /**
+   * The memory in every earlier state that is kept (undo-files.js) goes with whatever is forgotten. After what is there now, and
+   * looked for again until there is none: a copy may be made meanwhile, and one that starts later has nothing left to copy.
+   */
+  const dropEarlier = (disk) => {
+    const there = (fd, name) => { try { fs.lstatSync(at(fd, name)); return true; } catch (err) { gone(err); return false; } };
+    try {
+      folder(disk, 'runs', (runs) => folder(runs, '.undo', (points) => {
+        for (let round = 0; ; round++) {
+          const left = fs.readdirSync(at(points, '.')).filter((name) => there(points, `${name}/memory`));
+          if (!left.length) return;
+          if (round > 20) throw new Error('the earlier states keep coming');
+          for (const name of left) {
+            try {
+              folder(points, name, (point) => {
+                unlink(point, 'files.json');
+                fs.rmSync(at(point, 'memory'), { recursive: true, force: true });
+                if (!there(point, 'workspace')) fs.rmdirSync(at(points, name));
+              });
+            } catch (err) { gone(err); }
+          }
+        }
+      }));
+    } catch (err) { gone(err); }
+  };
+  const now = using(fs.openSync(root, O_RDONLY | O_DIRECTORY), (disk) => {
     let memory;
     try { memory = fs.openSync(at(disk, 'memory'), O_RDONLY | O_DIRECTORY | O_NOFOLLOW); } catch (err) {
       if (err.code === 'ENOENT') return { files: [], lines: [], more: 0 };
@@ -178,6 +203,8 @@ function program(fs, root, forget, max) {
       return list(memory);
     });
   });
+  if (forget) using(fs.openSync(root, O_RDONLY | O_DIRECTORY), dropEarlier);
+  return now;
 }
 /* c8 ignore stop */
 

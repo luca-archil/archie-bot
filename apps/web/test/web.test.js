@@ -1573,6 +1573,47 @@ test('bots: the owner sees and forgets what a bot remembers; nobody else does, a
   assert.doesNotMatch(logged.join(), /PRIVATE|facts\/x/);
 });
 
+test('undo: the owner sees a bot’s earlier points and goes back to one, not while a bot works; nobody else does, and no file name is logged', async (t) => {
+  const w = await start(t);
+  const me = await w.signIn();
+  await w.machine(me);
+  assert.equal((await w.post('/api/bots', { name: 'a', job: 'Keep lists.' }, me)).status, 200);
+  const { id } = (await w.state(me)).bots.find((b) => b.name === 'a');
+  const { rows: [{ user_id: user }] } = await db.query('SELECT user_id FROM bots WHERE id = $1', [id]);
+  const { rows: [run] } = await db.query("INSERT INTO runs (user_id, bot_id, trigger_kind, event, status) VALUES ($1, $2, 'schedule', '{}', 'succeeded') RETURNING id::text AS id", [user, id]);
+  const asked = [];
+  const { run: plain } = w.archil;
+  let answer = { points: [{ id: '1700000000002-undo', memory: true, files: true }, { id: `1700000000001-${run.id}`, memory: true, files: false }, { id: '1700000000000-11111111-1111-4111-8111-111111111111', memory: true, files: true }] };
+  w.archil.run = async (sandbox, argv, opts) => {
+    if (argv[1] !== 'start' || !argv.includes('-e')) return plain(sandbox, argv, opts);
+    asked.push(JSON.parse(argv.at(-1)));
+    return { output: (async function* () { yield { stream: 'stdout', data: new TextEncoder().encode(JSON.stringify(answer)) }; })(), wait: async () => ({ exitCode: 0 }) };
+  };
+  const ask = async (path, body, who = me) => { const r = await w.post(`/api/bots/undo${path}`, body, who); const b = await r.json(); return r.status === 200 ? b : b.error; };
+  const point = `1700000000001-${run.id}`;
+  assert.deepEqual((await ask('', { id, undo: point })).points.map((p) => [p.at, p.kind, p.memory, p.files, 'run' in p]), [
+    ['2023-11-14T22:13:20.002Z', 'undo', true, true, false], ['2023-11-14T22:13:20.001Z', 'schedule', true, false, false], ['2023-11-14T22:13:20.000Z', null, true, true, false]]);
+  assert.equal((await ask('/go', { id, point })).points.length, 3);
+  answer = { ...answer, gone: true };
+  assert.equal(await ask('/go', { id, point }), 'point_gone');
+  answer = { changes: { back: [], older: ['memory/PRIVATE.md'], away: [], counts: { back: 0, older: 1, away: 0 }, more: false } };
+  assert.deepEqual((await ask('/look', { id, point })).changes.older, { paths: ['memory/PRIVATE.md'], count: 1 });
+  assert.deepEqual(asked.splice(0), [{ list: true }, { undo: point }, { undo: point }, { look: point }], 'the list never goes back');
+
+  for (const bad of [{}, { point: '../x' }, { point: 5 }, { point: null }]) for (const path of ['/look', '/go']) assert.equal(await ask(path, { id, ...bad }), 'bad_field');
+  await db.query("UPDATE runs SET status = 'running' WHERE id = $1", [run.id]);
+  assert.equal(await ask('/go', { id, point }), 'bot_working');
+  await db.query("UPDATE runs SET status = 'succeeded' WHERE id = $1", [run.id]);
+  const kim = await w.signIn();
+  await w.machine(kim);
+  for (const path of ['', '/look', '/go']) {
+    assert.equal(await ask(path, { id, point }, kim), 'no_such_bot');
+    assert.equal((await fetch(`${w.origin}/api/bots/undo${path}`, { method: 'POST', headers: { 'content-type': 'application/json', origin: w.origin }, body: JSON.stringify({ id, point }) })).status, 401);
+  }
+  assert.deepEqual(asked, []);
+  assert.doesNotMatch(logged.join(), /PRIVATE/);
+});
+
 test('bots: a picture is checked, re-made as a 512x512 PNG, served by a random address and gone with the bot', async (t) => {
   const w = await start(t);
   const me = await w.signIn();
