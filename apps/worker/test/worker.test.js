@@ -1960,12 +1960,12 @@ async function readingFromPage(t, bot) {
   w.surfaces.web = createPageChat({ db: asService(db, 'worker') });
   await db.query("INSERT INTO identities (user_id, surface, workspace_id, external_user_id) VALUES ($1::uuid, 'web', '', $1::uuid::text), ($1::uuid, 'discord', '', $2)", [id, sue]);
   const said = async () => (await db.query('SELECT text FROM page_messages WHERE user_id = $1 ORDER BY id', [id])).rows.map((m) => m.text);
-  const ask = async (text = 'when do we ship?', more = {}) => {
+  const ask = async (text = 'when do we ship?', { files, ...more } = {}) => {
     const before = w.runs.length;
     const [bot] = (await db.query('SELECT id FROM bots WHERE user_id = $1', [id])).rows;
     await db.query("INSERT INTO threads (surface, workspace_id, channel_id, thread_id, user_id, bot_id) VALUES ('web', '', $1::uuid::text, $2::uuid::text, $1::uuid, $2::uuid) ON CONFLICT DO NOTHING", [id, bot.id]);
     await db.query("INSERT INTO runs (user_id, bot_id, trigger_kind, event, reply_to) VALUES ($1, $2, 'message', $3, $4)",
-      [id, bot.id, JSON.stringify({ kind: 'message', text }), JSON.stringify({ surface: 'web', workspaceId: '', channelId: id, threadId: bot.id, externalUserId: id, private: true, ...more })]);
+      [id, bot.id, JSON.stringify({ kind: 'message', text, ...(files && { files }) }), JSON.stringify({ surface: 'web', workspaceId: '', channelId: id, threadId: bot.id, externalUserId: id, private: true, ...more })]);
     await until(() => w.runs.length > before);
     await idle();
     return said();
@@ -2001,6 +2001,25 @@ test('asked on archie\'s page: the bot lists the channels of both linked account
   assert.ok(!w.runs[1].context.includes('C3'));
   assert.match(w.runs[2].context, /we ship on friday[^]*lunch at noon/);
   assert.ok(!JSON.stringify((await db.query('SELECT * FROM talk WHERE user_id = $1', [id])).rows).includes('friday'), 'not kept as said lately');
+});
+
+test('a file the owner sends on archie\'s page reaches Claude with the message, and is gone once it is answered', async (t) => {
+  const { w, id, ask } = await readingFromPage(t, async () => ({ reply: 'A cat.' }));
+  const file = { id: randomUUID(), name: 'cat.png', type: 'image/png', size: 10 };
+  const lost = { id: randomUUID(), name: 'lost.png', type: 'image/png', size: 4 };
+  // In one transaction, as the page does it: this worker already deletes what belongs to no message that waits.
+  const message = await db.transaction(async (tx) => {
+    const { rows: [made] } = await tx.query("INSERT INTO page_messages (user_id, mine, text, files) VALUES ($1, true, '', $2) RETURNING id::text", [id, JSON.stringify([file, lost])]);
+    await tx.query('INSERT INTO page_files (id, message_id, bytes) VALUES ($1, $2, $3)', [file.id, made.id, Buffer.from('CAT-INSIDE')]);
+    await tx.query('INSERT INTO page_inbox (message_id) VALUES ($1)', [made.id]);
+    return made.id;
+  });
+  assert.equal((await ask('', { files: [file, lost], react: { messageId: message, channelId: id } })).at(-1), 'A cat.');
+  assert.deepEqual(w.runs[0].files.filter((f) => f.bytes), [{ name: 'cat.png', type: 'image/png', own: true, size: 10, bytes: 'CAT-INSIDE' }]);
+  assert.ok(!JSON.stringify([(await db.query('SELECT * FROM runs WHERE user_id = $1', [id])).rows, w.logged]).includes('CAT-INSIDE'));
+  await db.query('DELETE FROM page_inbox WHERE message_id = $1', [message]); // the gateway, once it has written the run
+  await asService(db, 'worker').query('SELECT page_files_sweep()');
+  assert.equal((await db.query('SELECT 1 FROM page_files WHERE id = $1', [file.id])).rows.length, 0);
 });
 
 test('asked on archie\'s page: after an answer from other channels the next message, without a look of its own, starts with nothing of it; any other goes on', async (t) => {

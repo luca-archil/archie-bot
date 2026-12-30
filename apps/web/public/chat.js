@@ -4,6 +4,9 @@
 const SOON = 1500;
 const LATER = 5000;
 const ANSWER_MS = 10_000;
+const FILES_MS = 180_000; // for a message with files to arrive
+const MB = 1024 * 1024;
+const MOST = { count: 8, one: 10 * MB, all: 15 * MB }; // FILE_LIMITS in packages/core/src/files.js
 const PAUSE = 30 * 60_000; // after this long, a message says when it came
 const READ = 'archie.read';
 const PRESSED_MS = 15_000; // a card that nothing happened to by then can be pressed again
@@ -14,6 +17,9 @@ const WORDS = {
   no_such_bot: 'You don’t have that bot any more.',
   too_long: 'That’s too long for one message. It can have up to 4,000 characters.',
   too_many_waiting: 'Your last messages are still waiting to be read. Give it a moment, then send this one.',
+  too_many_files: 'That’s too many files. You can send up to 8 with one message.',
+  files_too_big: 'Those files are too big. One can have up to 10 MB, and all of them together 15 MB.',
+  files_waiting: 'The files you sent before are still being read. Give it a moment, then send these.',
   paused: 'Your bots are paused. Press “Turn bots back on” in the menu, then send this.',
   no_such_button: 'That question isn’t open any more.',
 };
@@ -129,6 +135,8 @@ export function createChat({ $, call, wait, over, touch, storage, document, setT
   const field = $('chat-text');
   const log = $('chat-log');
   const drafts = new Map(); // what was typed and not sent, by bot
+  const picked = new Map(); // the files to send with it, by bot
+  const missed = new Map(); // why something wasn't sent, by bot, while another chat was on the screen: said when they are back
   const pressed = new Map(); // the buttons of a card that was answered here, until the card says so: { buttons, at, focus }. focus: the keyboard was on one of them
   const shown = new Map(); // the messages on the page, by id: { el, key, at }
   let bot = null; // whose chat is on the screen: { id, name }
@@ -138,6 +146,7 @@ export function createChat({ $, call, wait, over, touch, storage, document, setT
   let person = 0; // goes up when somebody else may be here
   let timer = 0;
   let sending = false;
+  let uploading = null; // the bot that files are on their way to
   let waits = false; // something is still to be answered
   let forgot = false; // the next message starts a new conversation: the bot no longer has what it said last
   let toEnd = true; // the newest message is to be in sight, wherever the person has scrolled
@@ -146,6 +155,7 @@ export function createChat({ $, call, wait, over, touch, storage, document, setT
   let lost = false; // the last look failed
   let line = null; // the one above what came since the chat was last open here: { el, over }
 
+  const files = () => picked.get(typedFor) ?? [];
   const seen = () => { try { return JSON.parse(storage().getItem(READ)) ?? {}; } catch { return {}; } };
   const saw = (id) => { const all = seen(); if (all[bot.id] === id) return; try { storage().setItem(READ, JSON.stringify({ ...all, [bot.id]: id })); } catch { /* then there is no line */ } };
   const atEnd = () => !(log.scrollHeight - log.scrollTop - log.clientHeight >= 80);
@@ -161,7 +171,7 @@ export function createChat({ $, call, wait, over, touch, storage, document, setT
   function quick() {
     const row = $('chat-quick');
     const last = shown.size ? shown.get([...shown.keys()].reduce((a, b) => (later(a, b) ? a : b))).m : null;
-    const fits = !bot || since === undefined || lost || waits || sending || field.value.trim() ? null
+    const fits = !bot || since === undefined || lost || waits || sending || field.value.trim() || files().length ? null
       : page ? 'page' : !last ? 'first' : last.mine || !last.bot || last.buttons.length || forgot ? null : /[?？؟][\s*_"”’)\p{Extended_Pictographic}\uFE0F]*$/u.test(last.text) ? 'question' : 'said';
     if ((row.dataset.fits || null) === fits) return;
     const low = atEnd();
@@ -173,7 +183,7 @@ export function createChat({ $, call, wait, over, touch, storage, document, setT
     if (low) log.scrollTop = log.scrollHeight; // the row takes some of the room
   }
 
-  const status = () => { $('chat-problem').textContent = trouble || (lost ? 'Can’t reach archie just now. Trying again…' : ''); };
+  const status = () => { $('chat-problem').textContent = trouble || (lost ? 'Can’t reach archie just now. Trying again…' : uploading && uploading === bot?.id ? 'Sending your files…' : ''); };
   const grow = () => { field.style.height = 'auto'; if (field.scrollHeight) field.style.height = `${field.scrollHeight}px`; };
 
   /** A web page to go with the next message: what it is, and all of what is sent. null: none. */
@@ -190,6 +200,43 @@ export function createChat({ $, call, wait, over, touch, storage, document, setT
     }
     quick();
   }
+  /** The files to send, above where the person writes. */
+  function drawFiles() {
+    const low = atEnd();
+    $('chat-files').hidden = !files().length;
+    $('chat-files').replaceChildren(...files().map((f, i) => {
+      const li = make('li', '', '');
+      const off = Object.assign(make('button', '', '×'), { type: 'button', ariaLabel: `Remove ${f.name}`, disabled: uploading === typedFor });
+      off.onclick = () => {
+        picked.set(typedFor, files().filter((x) => x !== f));
+        trouble = '';
+        status();
+        drawFiles();
+        ($('chat-files').children[Math.min(i, files().length - 1)]?.lastChild ?? $('chat-attach')).focus();
+      };
+      li.append(make('span', '', f.name), off);
+      return li;
+    }));
+    quick();
+    if (low) log.scrollTop = log.scrollHeight;
+  }
+  /** Those that fit go with the message; the page says why another doesn't. */
+  function add(list) {
+    if (!bot || uploading === typedFor || !list.length) return;
+    const now = [...files()];
+    trouble = '';
+    for (const f of list) {
+      if (now.length >= MOST.count) { trouble = 'You can send up to 8 files with one message. The rest weren’t added.'; break; }
+      if (!f.size) trouble = `“${f.name}” is empty, so it wasn’t added.`;
+      else if (f.size > MOST.one) trouble = `“${f.name}” is too big. A file can have up to 10 MB.`;
+      else if (now.reduce((n, x) => n + x.size, f.size) > MOST.all) trouble = `“${f.name}” wasn’t added: together the files can have up to 15 MB.`;
+      else now.push(f);
+    }
+    picked.set(typedFor, now);
+    status();
+    drawFiles();
+  }
+
   /** Takes the messages off the page. What was typed stays, for when the same person is back. cut: because the server can't be reached. */
   function hide(cut = false) {
     turn++;
@@ -214,13 +261,17 @@ export function createChat({ $, call, wait, over, touch, storage, document, setT
   function drop() {
     person++;
     sending = false; // what is on its way is the last person's
+    uploading = null;
     wait([$('chat-send')], false);
     hide();
     attach(null);
     drafts.clear();
+    picked.clear();
+    missed.clear();
     typedFor = null;
     field.value = '';
     grow();
+    drawFiles();
   }
   /** This bot's chat is on the screen. Said each time the page is drawn. */
   function show(b) {
@@ -228,10 +279,14 @@ export function createChat({ $, call, wait, over, touch, storage, document, setT
     if (bot?.id === b.id) { bot = b; return; }
     hide();
     bot = b;
+    trouble = missed.get(b.id) ?? '';
+    missed.delete(b.id);
+    status();
     if (typedFor !== b.id) {
       typedFor = b.id;
       field.value = drafts.get(b.id) ?? '';
       grow();
+      drawFiles();
     }
     look();
   }
@@ -270,7 +325,7 @@ export function createChat({ $, call, wait, over, touch, storage, document, setT
     const last = since === undefined ? seen()[bot.id] : null;
     let changed = false;
     for (const m of messages) {
-      const key = JSON.stringify([m.text, m.buttons]);
+      const key = JSON.stringify([m.text, m.buttons]); // its files never change
       const had = shown.get(m.id);
       if (had?.key === key) continue;
       changed = true;
@@ -325,11 +380,16 @@ export function createChat({ $, call, wait, over, touch, storage, document, setT
     if (m.buttons.length) say.className = 'bubble ask';
     say.append(make('span', m.mine || m.bot ? 'unseen' : 'from', m.mine ? 'You: ' : m.bot ? `${bot.name}: ` : 'archie'));
     // A question is shown as it was written, to the letter: what is allowed there must be what is read there.
-    if (m.look) say.append(...asked(m.look)); else if (m.mine || m.buttons.length) say.append(make('p', '', m.text)); else say.append(...written(m.text, make));
+    if (m.look) say.append(...asked(m.look)); else if (m.mine || m.buttons.length) { if (m.text) say.append(make('p', '', m.text)); } else say.append(...written(m.text, make));
     if (m.page && siteOf(m.page.url)) {
       const from = make('p', 'sent-page', m.page.part ? 'With part of ' : 'With ');
       from.append(Object.assign(make('a', '', m.page.title), { href: m.page.url, target: '_blank', rel: 'noopener noreferrer' }), ` (${siteOf(m.page.url)})`);
       say.append(from);
+    }
+    for (const f of m.files ?? []) {
+      const p = make('p', 'file', '');
+      p.append(make('span', 'unseen', 'File: '), f.name);
+      say.append(p);
     }
     if (m.buttons.length) {
       const row = make('div', 'row', '');
@@ -425,10 +485,11 @@ export function createChat({ $, call, wait, over, touch, storage, document, setT
     fields[0].text.focus();
   }
 
-  /** What was typed, or a quick answer. */
+  /** What was typed, with the files that were added, or a quick answer. */
   async function send(answer) {
     const text = answer ?? field.value.trim();
-    if (!text || sending || !bot) return;
+    const sent = answer === undefined ? files() : [];
+    if ((!text && !sent.length) || sending || !bot) return;
     const who = person;
     const to = bot.id;
     const along = page;
@@ -436,19 +497,31 @@ export function createChat({ $, call, wait, over, touch, storage, document, setT
     quick();
     wait([$('chat-send')], true);
     trouble = '';
+    if (sent.length) { uploading = to; drawFiles(); }
     status();
     let code = null;
-    try { await call('/api/chat/send', { bot: to, text, ...(along && { page: along }) }, AbortSignal.timeout(ANSWER_MS)); } catch (err) { code = err.code ?? 'failed'; }
+    // With files: a line that says what they are, then what is in them (unpack in apps/web/src/api/chat.js).
+    const said = { bot: to, text, ...(along && { page: along }) };
+    const body = sent.length ? new Blob([`${JSON.stringify({ ...said, files: sent.map(({ name, type, size }) => ({ name, type, size })) })}\n`, ...sent]) : said;
+    try { await call('/api/chat/send', body, AbortSignal.timeout(sent.length ? FILES_MS : ANSWER_MS)); } catch (err) { code = err.code ?? 'failed'; }
+    // A browser doesn't send a file that is not as it was when it was added, and doesn't say so either.
+    let changed = null;
+    if (code && !WORDS[code]) for (const f of sent) if (!changed) await f.slice(0, 1).arrayBuffer().catch(() => { changed = f; });
     if (who !== person) return;
     sending = false;
+    uploading = null;
     wait([$('chat-send')], false);
     if (!code && along && page === along) attach(null);
+    if (!code && sent.length) picked.delete(to);
+    if (sent.length) drawFiles();
     if (!code && answer === undefined) {
       if (drafts.get(to)?.trim() === text) drafts.delete(to);
       if (typedFor === to && field.value.trim() === text) { field.value = ''; grow(); }
     }
-    if (bot?.id !== to) { quick(); return; }
-    if (code) trouble = WORDS[code] ?? 'We couldn’t tell if that was sent. If it doesn’t show up above in a moment, send it again.';
+    const why = !code ? '' : changed ? `“${changed.name}” was changed or moved after you added it, so nothing was sent. Remove it and add it again.`
+      : WORDS[code] ?? 'We couldn’t tell if that was sent. If it doesn’t show up above in a moment, send it again.';
+    if (bot?.id !== to) { if (why) missed.set(to, why); quick(); return; }
+    if (why) trouble = why;
     else { toEnd = true; waits = true; }
     quick();
     status();
@@ -460,6 +533,25 @@ export function createChat({ $, call, wait, over, touch, storage, document, setT
     if (e.key !== 'Enter' || e.shiftKey || e.isComposing || touch()) return;
     e.preventDefault();
     send();
+  };
+  $('chat-attach').onclick = () => $('chat-pick').click();
+  $('chat-pick').onchange = () => { add([...$('chat-pick').files]); $('chat-pick').value = ''; }; // the same one can be added again
+  field.onpaste = (e) => {
+    const list = [...e.clipboardData?.files ?? []];
+    if (!list.length || e.clipboardData.getData('text/plain')) return; // words copied from a document come with a picture of them
+    e.preventDefault();
+    add(list);
+  };
+  const room = $('chat');
+  const dragged = (on) => room.classList.toggle('dropping', on);
+  room.ondragover = (e) => { if (e.dataTransfer?.types.includes('Files')) { e.preventDefault(); dragged(true); } };
+  room.ondragleave = (e) => { if (!room.contains(e.relatedTarget)) dragged(false); };
+  room.ondrop = (e) => {
+    dragged(false);
+    if (!e.dataTransfer?.types.includes('Files')) return;
+    e.preventDefault(); // the browser would open it
+    if ([...e.dataTransfer.items ?? []].some((i) => i.webkitGetAsEntry?.()?.isDirectory)) { trouble = 'A folder can’t be sent. Add the files in it instead.'; status(); return; }
+    add([...e.dataTransfer.files]);
   };
   $('chat-form').onsubmit = (e) => { e.preventDefault(); field.focus({ preventScroll: true }); send(); }; // for the next one: a phone's keyboard stays open
   return { show, hide, drop, attach };
