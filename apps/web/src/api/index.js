@@ -6,9 +6,10 @@ import { triggers } from './triggers.js';
 import { memory } from './memory.js';
 import { accountRoutes } from './account.js';
 import { chat } from './chat.js';
+import { feed } from './feed.js';
 import { folders } from './folders.js';
-import { planUse } from './plan-use.js';
 import { phone } from './phone.js';
+import { planUse } from './plan-use.js';
 
 /** @type {Record<string, import('@archie/core').ApiHandler>} */
-export const API = { ...setup, ...claude, ...connections, ...triggers, ...memory, ...accountRoutes, ...chat, ...folders, ...phone, ...planUse };
+export const API = { ...setup, ...claude, ...connections, ...triggers, ...memory, ...accountRoutes, ...chat, ...feed, ...folders, ...phone, ...planUse };
