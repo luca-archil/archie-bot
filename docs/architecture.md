@@ -279,7 +279,7 @@ interval (e.g. 15 min free, 1 min paid).
   chat while the run is running, or `asks` while a card of that run waits for the owner. A sandbox image from before this says no steps: the page then shows "On it…".
   The quick answers are fixed words of the page (`QUICK` in `apps/web/public/chat.js`), sent like anything the owner types.
   An empty chat still offers its starters, but under a bot's message none are offered while there is no saved conversation (`goesOn`), as after an answer from channels: the bot couldn't tell what they are about.
-- **Stop** (`packages/db/src/stop-run.js`, migration 0064): Stop on the page, `/archie stop <name>`, or just "stop" where the owner asked marks the run (`runs.stop_asked_at`).
+- **Stop** (`packages/db/src/stop-run.js`, migration 0066): Stop on the page, `/archie stop <name>`, or just "stop" where the owner asked marks the run (`runs.stop_asked_at`).
   The worker that has it looks every 1.5 seconds, keeps its claim, ends the process group in the sandbox and confirms that it is over, and only then says "Stopped." and
   closes the run as `cancelled`, `stopped`. If that can't be confirmed, the run stays with the bot like an interrupted one, so nothing else of that bot starts, until it can.
   It also asks right before Claude starts, and from the mark on the relay lets nothing more of that run out to a tool, also not what was just allowed. The word "stop" counts for what was

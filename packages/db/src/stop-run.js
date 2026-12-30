@@ -1,4 +1,4 @@
-// "Stop" for a run in progress: a mark on it (migration 0064). Whoever has the run ends it, is sure that it is over, and tells its owner (worker.js).
+// "Stop" for a run in progress: a mark on it (migration 0066). Whoever has the run ends it, is sure that it is over, and tells its owner (worker.js).
 
 /**
  * Marks what a bot is doing for its owner: the run that is going on, else their oldest message that waits. Asked again it is the same one, never the next.

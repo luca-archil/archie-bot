@@ -78,8 +78,8 @@ test('the migrations leave exactly the routines and the layout that runtime.js b
     assert.deepEqual([await routines(db), await rights(db)], [at62, rights60], 'the rights the migrations give are those of the whole layout');
     assert.equal(Object.keys(at62).length, Object.keys(RUNTIME_ROUTINES).filter((name) => name !== 'users_deletion_names()').length, 'the trigger routine is with the guards');
     const MAY = 'people_may(text,boolean)';
-    await migrateDown(db, { steps: 1 }); // 0064 is one column of runs
-    assert.deepEqual([await routines(db), await rights(db)], [at62, rights60], 'undoing 0064 leaves both');
+    await migrateDown(db, { steps: 1 }); // 0066 is one column of runs
+    assert.deepEqual([await routines(db), await rights(db)], [at62, rights60], 'undoing 0066 leaves both');
     await migrateDown(db, { steps: 1 }); // 0063 is two columns of usage_events: no routine and no right of its own
     assert.deepEqual([await routines(db), await rights(db)], [at62, rights60], 'undoing 0063 leaves both');
     await migrateDown(db, { steps: 1 });
