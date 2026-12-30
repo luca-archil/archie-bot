@@ -95,6 +95,25 @@ export function siteOf(url) {
   try { const at = new URL(url); return ['http:', 'https:'].includes(at.protocol) ? at.host.replace(/^www\./, '') : ''; } catch { return ''; }
 }
 
+/** The most that is taken of a page: PAGE_CHAT.page in packages/db/src/page-chat.js. */
+export const PAGE_MOST = 30_000;
+/**
+ * A web page to send along with a message, as it is shown before that and as it is sent: { title, url, text, part?, cut? }, or null if it is none. Both this page
+ * and the server (api/chat.js) go by it, so what the person sees is what a bot gets. An address with a name and password in it loses them.
+ */
+export function tidyPage(page) {
+  const words = (v) => (typeof v === 'string' ? v.replaceAll('\0', '').toWellFormed().trim() : '');
+  const text = words(page?.text);
+  let url;
+  try { url = new URL(words(page?.url)); } catch { return null; }
+  if (!text || !['http:', 'https:'].includes(url.protocol)) return null;
+  url.username = url.password = '';
+  if (url.href.length > 2000) url.search = url.hash = '';
+  if (url.href.length > 2000) return null;
+  const title = words(page.title).replace(/\s+/g, ' ').slice(0, 200).toWellFormed().trim();
+  return { title: title || url.host, url: url.href, text: text.slice(0, PAGE_MOST).toWellFormed(), ...(page.part === true && { part: true }), ...((page.cut === true || text.length > PAGE_MOST) && { cut: true }) };
+}
+
 /** A number too long for a number: which of two came first. */
 const later = (a, b) => (a.length === b.length ? a > b : a.length > b.length);
 
@@ -164,7 +183,7 @@ export function createChat({ $, call, wait, over, touch, storage, document, setT
     box.replaceChildren();
     if (page) {
       const all = make('details', '', '');
-      all.append(make('summary', '', `${page.part ? 'The part you selected' : 'The page'} on ${siteOf(page.url)}${page.cut ? ', only the beginning' : ''}. See what is sent`), make('pre', '', page.text));
+      all.append(make('summary', '', `${page.part ? 'The part you selected' : 'The page'} on ${siteOf(page.url)}${page.cut ? ', only the beginning' : ''}. See what is sent`), make('pre', '', `${page.url}\n\n${page.text}`));
       const off = Object.assign(make('button', '', '×'), { type: 'button', ariaLabel: 'Don’t send this page', onclick: () => { attach(null); field.focus({ preventScroll: true }); } });
       box.append(make('strong', '', page.title), all, off);
     }

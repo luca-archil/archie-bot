@@ -1,5 +1,6 @@
 // The owner's chat with their bots on this page: what they write here is taken in by the gateway like a message from Slack or Discord (page-chat.js).
 // Only for whoever this archie belongs to, and only while ARCHIE_PAGE_CHAT is on.
+import { tidyPage } from '../../public/chat.js';
 import { changeCall, changesOf, closedText, openCall } from '@archie/connectors';
 import { askedBy, ASKED_AGAIN, PAGE_CHAT } from '@archie/db';
 import { askedCardOver } from '@archie/triggers';
@@ -18,21 +19,12 @@ async function owner(tx, user, { claim, pageChat, allowed }) {
   await claim(tx);
   if (!await allowed({ surface: 'web', externalUserId: user.id }, tx)) throw new Refused('owner_only');
 }
-/**
- * A web page sent along with a message, from the browser extension: { title, url, text }, all as that page had it. part: only what was selected there. cut: there was more.
- * An address with a name and password in it is kept without them.
- */
+/** A web page sent along with a message, from the browser extension. */
 function pageOf(page) {
   if (page === undefined || page === null) return null;
-  const words = (v) => (typeof v === 'string' ? v.replaceAll('\0', '').toWellFormed().trim() : '');
-  const text = words(page.text);
-  let url;
-  try { url = new URL(words(page.url)); } catch { throw new Refused('bad_field'); }
-  if (!text || !['http:', 'https:'].includes(url.protocol)) throw new Refused('bad_field');
-  url.username = url.password = '';
-  if (url.href.length > 2000) { url.search = url.hash = ''; if (url.href.length > 2000) throw new Refused('bad_field'); }
-  const title = words(page.title).replace(/\s+/g, ' ').slice(0, 200).toWellFormed();
-  return { title: title || url.host, url: url.href, text: text.slice(0, PAGE_CHAT.page).toWellFormed(), ...(page.part === true && { part: true }), ...((page.cut === true || text.length > PAGE_CHAT.page) && { cut: true }) };
+  const tidy = tidyPage(page);
+  if (!tidy) throw new Refused('bad_field');
+  return tidy;
 }
 /** One of theirs, by its id. */
 async function botOf(tx, user, id) {

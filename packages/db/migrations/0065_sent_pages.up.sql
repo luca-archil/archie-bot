@@ -21,4 +21,3 @@ BEGIN
   EXECUTE format('GRANT EXECUTE ON FUNCTION %I.page_messages_sweep() TO %I', s, 'archie_worker');
 END
 $grants$;
-

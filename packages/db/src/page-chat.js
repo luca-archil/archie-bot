@@ -89,7 +89,7 @@ ${REPLACED.replace("\nEND\n", `
   UPDATE page_messages SET page = page - 'text' WHERE page ? 'text' AND created_at < now() - interval '${PAGE_CHAT.pageDays} days';
 END
 `)}
-${routineGrantsSql(['page_messages_sweep()'])}
+${routineGrantsSql(['page_messages_sweep()']).trimEnd()}
 `;
 /** And its undoing: what was sent along goes. */
 export const sentPagesDownSql = () => `${REPLACED}

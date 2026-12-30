@@ -12,19 +12,43 @@ export function addressOf(typed) {
   return { origin: url.origin, pattern: `${url.protocol}//${url.hostname}/*` }; // a permission is for a site, whatever its port
 }
 
-/** In the page the person is on: what they selected there, or else what it says. Never what is typed into a field: that is no text of the page. */
+/**
+ * In the page the person is on: what they selected there, or else what it says. Never what is being written there, in a field or in an editor: that is not the
+ * page's. Editors are out of sight for the moment it reads (nothing is painted in between), and the browser leaves out of a text what can't be seen.
+ */
 export function read(most) {
   const clean = (s) => String(s ?? '').replace(/\r/g, '').replace(/[ \t\u00a0]+/g, ' ').replace(/ ?\n ?/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+  const nothing = { title: '', url: document.location.href, text: '' };
+  if (document.designMode === 'on') return nothing; // all of it is an editor
+  const editors = ['input', 'textarea', '[contenteditable]:not([contenteditable="false" i])', '[role="textbox" i]', '.CodeMirror', '.cm-editor', '.monaco-editor', '.ace_editor'];
+  const unseen = new CSSStyleSheet();
+  const rule = (styles) => unseen.replaceSync(`${editors.flatMap((e) => [e, `${e} *`]).join(', ')} { ${styles}transition: none !important; animation: none !important; }`);
+  const states = () => [...document.querySelectorAll(editors.join(', '))].map((el) => window.getComputedStyle(el).visibility);
+  rule('visibility: hidden !important; ');
   const field = document.activeElement?.matches?.('input, textarea');
-  const picked = field ? '' : clean(window.getSelection());
-  let text = picked;
-  if (!text) {
+  const sheets = [...document.adoptedStyleSheets]; // a copy: the list itself is a live one
+  let picked;
+  let text;
+  try {
+    document.adoptedStyleSheets = [...sheets, unseen];
+    // A page can insist on its own way with an editor. Then nothing is taken from it.
+    if (states().some((state) => state !== 'hidden')) return nothing;
+    picked = field ? '' : clean(window.getSelection());
+    text = picked || whole();
+  } finally {
+    rule(''); // back in sight at once, also where the page fades it in: an editor that is out of sight when the page is painted loses the cursor
+    states();
+    document.adoptedStyleSheets = sheets;
+  }
+  const url = new URL(document.location.href);
+  url.username = url.password = '';
+  return { title: clean(document.title).slice(0, 200), url: url.href, text: text.slice(0, most), ...(picked && { part: true }), ...(text.length > most && { cut: true }) };
+  function whole() {
     const all = clean(document.body?.innerText);
     // The article without the menus around it, if the page says which part that is and it is most of it.
     const main = [...document.querySelectorAll('main, [role=main], article')].map((el) => clean(el.innerText)).reduce((a, b) => (b.length > a.length ? b : a), '');
-    text = main.length >= 200 && main.length >= all.length / 4 ? main : all;
+    return main.length >= 200 && main.length >= all.length / 4 ? main : all;
   }
-  return { title: clean(document.title).slice(0, 200), url: document.location.href, text: text.slice(0, most), ...(picked && { part: true }), ...(text.length > most && { cut: true }) };
 }
 
 /** In archie's own tab: gives it the page, until it says that it has it. False: it never did. */

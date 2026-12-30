@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { PAGE_CHAT } from '@archie/db';
+import { PAGE_MOST } from '../public/chat.js';
 import { addressOf, hand, MOST, read } from '../../../extension/page.js';
 
 const file = (name) => readFile(new URL(`../../../extension/${name}`, import.meta.url), 'utf8');
@@ -15,7 +16,7 @@ async function inside(names, fn) {
 
 test('it asks for no site beforehand, takes no more than archie does, and has nothing secret or from elsewhere in it', async () => {
   const manifest = JSON.parse(await file('manifest.json'));
-  assert.equal(MOST, PAGE_CHAT.page);
+  assert.deepEqual([MOST, PAGE_MOST], [PAGE_CHAT.page, PAGE_CHAT.page]);
   assert.deepEqual(manifest.permissions, ['activeTab', 'scripting', 'storage']);
   assert.equal(manifest.host_permissions, undefined);
   assert.equal(manifest.content_scripts, undefined);
@@ -30,16 +31,28 @@ test('archie’s address: https or this computer, without what follows it', () =
 });
 
 test('what it takes: the selection, or else the article, or else the page; never a field', () => {
-  const page = ({ picked = '', body = '', parts = [], active = null }) => inside({
-    document: { title: ' My\n page ', location: { href: 'https://x.example/a' }, activeElement: active && { matches: () => true }, body: { innerText: body }, querySelectorAll: () => parts.map((innerText) => ({ innerText })) },
-    window: { getSelection: () => ({ toString: () => picked }) },
-  }, () => read(1000));
+  // draft: what an editor there holds. As in a browser, a text has it only while the editor can be seen; stubborn: the page keeps it in sight.
+  const page = ({ picked = '', body = '', parts = [], active = null, draft = '', stubborn = false, ...more }) => {
+    const own = {};
+    const live = [own]; // as in a browser: one list, and setting it changes what is in it
+    const away = () => !stubborn && document.adoptedStyleSheets.some((s) => /\[contenteditable\][^{]*\{ visibility: hidden !important/.test(s.rules));
+    const seen = (text) => (away() ? text : `${text}${draft}`);
+    const document = { title: ' My\n page ', location: { href: 'https://me:secret@x.example/a?b#c' }, activeElement: active && { matches: () => true }, body: { get innerText() { return seen(body); } }, get adoptedStyleSheets() { return live; }, set adoptedStyleSheets(to) { const now = [...to]; live.splice(0, live.length, ...now); },
+      querySelectorAll: (which) => (which.startsWith('main') ? parts.map((text) => ({ get innerText() { return seen(text); } })) : draft ? [{}] : []), ...more };
+    const window = { getSelection: () => ({ toString: () => seen(picked) }), getComputedStyle: () => ({ visibility: away() ? 'hidden' : 'visible' }) };
+    return inside({ document, window, CSSStyleSheet: class { replaceSync(rules) { this.rules = rules; } } }, () => { const got = read(1000); assert.deepEqual(live, [own], 'the page is as it was'); return got; });
+  };
   const article = 'word '.repeat(60).trim();
   return (async () => {
-    assert.deepEqual(await page({ picked: ' just \u00a0 this \r\n\n\n\nbit ', body: 'all' }), { title: 'My\npage', url: 'https://x.example/a', text: 'just this\n\nbit', part: true });
+    assert.deepEqual(await page({ picked: ' just \u00a0 this \r\n\n\n\nbit ', body: 'all' }), { title: 'My\npage', url: 'https://x.example/a?b#c', text: 'just this\n\nbit', part: true });
     assert.equal((await page({ picked: 'typed', body: 'all of it', active: true })).text, 'all of it');
     assert.equal((await page({ body: `menu ${article} footer`, parts: ['short', article] })).text, article);
     assert.equal((await page({ body: `${'menu '.repeat(400)}`, parts: [article] })).text.startsWith('menu'), true, 'a small part of it is not the page');
+    assert.equal((await page({ body: 'all', draft: ' my draft' })).text, 'all');
+    assert.equal((await page({ body: `menu ${article}`, parts: [article], draft: ' my draft' })).text, article);
+    assert.deepEqual(await page({ picked: 'picked', draft: ' my draft', body: 'all' }).then(({ text, part }) => [text, part]), ['picked', true]);
+    assert.equal((await page({ body: 'all', draft: ' my draft', stubborn: true })).text, '', 'rather nothing than a draft');
+    assert.equal((await page({ body: 'all', designMode: 'on' })).text, '');
     const long = await page({ body: 'x'.repeat(1001) });
     assert.deepEqual([long.text.length, long.cut, long.part], [1000, true, undefined]);
     assert.equal((await page({})).text, '');

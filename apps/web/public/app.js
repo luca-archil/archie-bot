@@ -3,7 +3,7 @@ import { FitAddon } from '/xterm-fit.js';
 import { WebLinksAddon } from '/xterm-links.js';
 import * as figures from '/figures.js';
 import { PERSONALITIES, SAMPLES } from '/personalities.js';
-import { createChat, siteOf } from '/chat.js';
+import { createChat, tidyPage } from '/chat.js';
 import { createPhone } from '/phone.js';
 import { readShared, shareLink, tidy } from '/share.js';
 
@@ -208,12 +208,14 @@ const OPEN_SENT = 'Your page is here. Sign in first and keep this tab open: then
 function dropSent() { sent = null; sessionStorage.removeItem(SENT); }
 /** Only what is in this very window can say this: no other site can open it in a frame or hold on to it. Nothing is sent to a bot until the person does it. */
 window.addEventListener('message', ({ source, origin, data }) => {
-  const { id, title, url, text, part, cut } = data?.archiePage ?? {};
-  if (source !== window || origin !== location.origin || ![id, title, url, text].every((v) => typeof v === 'string') || !siteOf(url) || !text.trim()) return;
+  if (source !== window || origin !== location.origin) return;
+  const id = data?.archiePage?.id;
+  const page = tidyPage(data?.archiePage);
+  if (typeof id !== 'string' || !page) return;
   window.postMessage({ archiePageTaken: id }, origin); // or it is given again
   if (sent?.id === id || lastSent === id) return;
   lastSent = id;
-  sent = { id, title: title.trim() || siteOf(url), url, text, ...(part === true && { part: true }), ...(cut === true && { cut: true }) };
+  sent = { id, ...page };
   try { sessionStorage.setItem(SENT, JSON.stringify(sent)); } catch { /* it doesn't outlast a sign-in then */ }
   if (state) openSent(); else if (shown === 'welcome' && !looking) refresh();
 });

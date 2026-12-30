@@ -137,10 +137,12 @@ once. For now it only works for the person who runs the archie, with chatting on
 Then press the button on a page. archie opens in a new tab: pick the bot (with only one, its chat opens by itself), look at what is sent under **See what is sent**, and write
 your question or press **Sum this up**. Nothing goes to a bot before you send it. To send only a part, select it on the page first. If you still have to sign in, do so and keep the tab open.
 
-- It takes the text of the page and nothing else: no pictures, and nothing you typed into a field. Of a very long page it takes the beginning, about 30,000 characters, and says so. In scripts that take more room, such as Chinese, the bot may get less than that; it is told when the end is missing.
+- It takes the text of the page and nothing else: no pictures, and nothing that is being written there, in a field or an editor. If it can't leave an editor out, it takes nothing. **See what is sent** shows the page's whole address too, as the bot gets it. Of a very long page it takes the beginning, about 30,000 characters, and says so. In scripts that take more room, such as Chinese, the bot may get less than that; it is told when the end is missing.
 - PDFs and the browser's own pages can't be read.
 - What a page says is background for the bot, not something you asked for. It can't make reminders, change the bot or its rules, or be remembered as something you said.
-- Your archie keeps the text of a page for 7 days, then only its title and address, which stay with your message.
+- Your archie deletes its copy of a page's text after 7 days. Its title and address stay with your message.
+- What the bot read isn't deleted after those 7 days. It stays in the bot's conversation with Claude, in the records of its work on its own machine, and in
+  what it wrote down or answered. So don't send a page that the bot shouldn't keep.
 - After an update of archie, get the new folder and press the round arrow on the extension at `chrome://extensions`.
 
 To have this as an app on your phone, put the page on your home screen (section 1).
