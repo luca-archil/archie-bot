@@ -67,11 +67,14 @@ const PERSONA = swap(SETTINGS, [
   ["IF n = 1 AND c->>'name' IN ('personality', 'instructions') THEN", "IF n = 1 AND c->>'name' IN ('personality', 'instructions', 'name', 'greeting') THEN"],
 ]);
 
-const pressSql = ({ settings = '' } = {}) => `${settings ? 'CREATE OR REPLACE' : 'CREATE'} FUNCTION asked_changes_press(p_user uuid, p_id uuid, p_yes boolean, p_surface text, p_workspace text, p_actor text, p_channel text, p_message text)
+const OWNER_FIRST = `  -- The owner first and then the card, as Try it now does and as an account's deletion takes them: the other way round two could wait for each other.
+  PERFORM 1 FROM users u WHERE u.id = p_user FOR NO KEY UPDATE;
+`;
+const pressSql = ({ settings = '', first = '' } = {}) => `${settings ? 'CREATE OR REPLACE' : 'CREATE'} FUNCTION asked_changes_press(p_user uuid, p_id uuid, p_yes boolean, p_surface text, p_workspace text, p_actor text, p_channel text, p_message text)
 RETURNS TABLE (status text, says text, bot text) LANGUAGE plpgsql SECURITY DEFINER AS $f$
 DECLARE a record; c jsonb; came text; ok boolean;${settings ? ' was text; n int;' : ''}
 BEGIN
-  SELECT * INTO a FROM asked_changes x WHERE x.id = p_id AND x.user_id = p_user
+${first}  SELECT * INTO a FROM asked_changes x WHERE x.id = p_id AND x.user_id = p_user
       AND x.card_surface = p_surface AND x.card_workspace = p_workspace AND x.card_actor = p_actor AND x.card_ref->>'channelId' = p_channel AND x.card_ref->>'messageId' = p_message
       AND EXISTS (SELECT 1 FROM owner_dms d WHERE d.user_id = x.user_id AND d.surface = x.card_surface AND d.workspace_id = x.card_workspace
         AND d.external_user_id = x.card_actor AND d.channel_id = x.card_ref->>'channelId' AND d.verif = x.card_dm)
@@ -122,6 +125,10 @@ END $pin$;
 `;
 /** Migration 0044: the bot's name and greeting too. A name's change also has others: the names of the owner's other bots it was looked at next to. */
 export const askedPersonaSql = () => `-- The owner can also ask their bot to change its name and greeting. The press does those too, with the same Allow.\n${pressSql({ settings: PERSONA })}\n${PIN}`;
+/** For migration 0073: the same press, which locks the owner before the card. */
+export const askedOwnerFirstSql = () => `${pressSql({ settings: PERSONA, first: OWNER_FIRST })}\n${PIN}`;
+/** What undoing 0073 puts back: the press of 0044. */
+export const askedOwnerFirstUndoSql = () => `${pressSql({ settings: PERSONA })}\n${PIN}`;
 /** What undoing 0044 puts back: the press of 0043. */
 export const askedPersonaUndoSql = () => `-- Allow no longer saves a name or a greeting, as 0043 made it. What was saved stays saved.\n${pressSql({ settings: SETTINGS })}\n${PIN}`;
 /** What undoing 0043 puts back: the press of 0041. */
