@@ -446,6 +446,11 @@ it stays in the bot's own conversation with Claude. The bot is told it is backgr
 be swayed by what it reads, and it works with your tools, so leave this off for a bot in a server with people you don't trust.
 Without your mention it reads nothing, unless you let it join in (below). Switch the intent off again and it stops at once.
 
+**What did they do?** **What they did**, in the menu of the web page, lists your bots' last 7 days, newest first: the plans they worked on, what they answered you,
+what they wrote to you by themselves, and the calls to your tools that needed your OK, with how each ended. Of talks with other people it only says when, and whether
+it was a Slack or Discord channel. What you had a bot forget isn't in it either, only that it answered. What a bot only looked up in a tool isn't kept, so it isn't listed. Press a
+line to open the chat with that bot, or its plans.
+
 **How much is it used, and by whom?** Under **Activity** in a bot's **About**, **See how much it's used** counts what it did in the last 7 and 30 days: your
 messages it answered, the times it worked on its own (schedules, tasks and watches), and the messages of other people it answered, for each person. It
 shows numbers only, never what anybody wrote or where. The totals count everybody, and the list shows the 50 who used it most. People are listed by their
