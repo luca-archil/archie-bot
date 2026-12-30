@@ -160,6 +160,14 @@ also change these on the web page: press the bot. You see everything there is to
 greetings and jobs to pick from, or you write your own. Every bot comes with one of archie's own
 drawings as its picture. Under **Change its picture** you pick another, on a background you choose, or a file of yours. archie never replaces one you chose.
 
+**Share a bot as a template.** In its **About**, **Share as a template** makes a link that gives somebody else its name, personality and job to start from.
+You see those three texts first. Take out anything private: the job can hold answers and rules you taught the bot. What you change there is only for the
+link. Its memory, your chats, its greeting, picture, tools, plans and files are never in it. The texts are in the link itself, archie keeps no copy, so whoever has the link can
+read them and it can't be taken back. A long job makes a link too long for one Discord message; the page tells you.
+
+Whoever opens it must be allowed to use this archie. They sign in if they have to, and get the form for a new bot, filled in. They read it, change what they
+like and press **Create bot**; before that nothing is made. It is their own bot from then on: what you do to yours later doesn't change it, and it counts as one of their three.
+
 A way of talking you want everywhere belongs in **personality**. You can also ask the bot for it in a direct message, "talk like a pirate from
 now on": you get a card, and it is saved once you press **Allow**. Until then it may talk that way in that chat, but in channels, with other people and when
 it joins in it only has what is saved here.
@@ -302,6 +310,12 @@ your operator has turned approvals on. Other people can't have your bots use it 
 and nothing from apps connected to Notion, such as Slack. Notion's own sign-in page may ask for more than that, because it has no read-only choice. Like GitHub, it is offered only once your
 operator has turned approvals on, and your bots can't use it for other people.
 
+**Google Calendar is read-only too.** Your bots can list your calendars and events, open or search for one, and find a free time, and nothing else: they can't add, change or delete an event. Google lets only apps it knows read a
+calendar, so the first time you make a small app that is just yours. Pick Google Calendar on the Tools page: it has the link to Google's setup page and the address to paste there. Then paste the client ID and client secret Google
+shows into archie's page, never into a chat, and sign in. Only the Google account that made the app can use it, and a work account may need its admin. If
+you make a new secret at Google later, press **Use a new client ID or secret** at the tool. Like GitHub, it is offered only once your operator has turned approvals on, each
+look at your calendar waits for your Allow, and your bots can't use it for other people. Then ask, for example, "What's on my calendar tomorrow?"
+
 **Everyday look-ups.** The Tools page also lists things archie can look up itself, with no account and no key: books, TV shows and exchange rates, and also
 weather, Wikipedia and films if your operator has given a contact for them. They are there once your operator has turned approvals on. Press **Add**, then
 choose which of your bots may use it: each one is off for every bot until you do. Then just ask, for example:
@@ -346,6 +360,11 @@ What the card covers, exactly:
 - **Allow once** allows at most one matching call. It can still go unsent: if the run ends, or the 10 minutes pass,
   before it is sent. The card then says it was not sent.
 - The 10 minutes start when archie records the request, not when the card arrives, so a late card can leave you less time.
+- **Edit** lets you fix the text first, so you don't have to decline and ask again. It opens a form with the words of the request, such as its
+  title and text; who and what it is about, and everything else, stay. Saving sends nothing: that card is over, and a new one with your text comes, to allow
+  or decline. The time to answer doesn't start again. The bot is told that you changed it. Only the everyday writing requests of Linear,
+  monday.com, Intercom, Sentry and Mem have **Edit**, such as an issue, a comment or a note. Other tools, also ones you add by address, don't:
+  archie can't be sure there which part is only words.
 - **Decline** sends nothing. If you do nothing for 10 minutes, nothing is sent.
 - Turning a tool on for a bot is your OK for archie's own requests to it: archie contacts it with your key or sign-in,
   without a card, to start up, list what it offers, and finish. The card guards the calls a bot makes with it.
@@ -390,7 +409,7 @@ people may still talk it into it. **Stop searching the web for others** ends it:
 and isn't sent, though a search it had already started may still count. The bot is told to search at most three times for an answer, which isn't a hard limit.
 
 The second is **Let it use Linear for others**. It is only there while Linear is connected to that bot and archie asks you before a connected tool
-is used. When somebody's question needs Linear, archie sends you a direct message with the exact request, a link to their message and the buttons **Allow once** and **Decline**.
+is used. When somebody's question needs Linear, archie sends you a direct message with the exact request, a link to their message and the buttons **Allow once**, **Edit** and **Decline**.
 No request is made in Linear unless you press Allow within 4 minutes, and each one is asked separately, reading included. Before that, archie only signs in and fetches
 the list of what Linear can do. Without a yes, the bot answers without Linear. A bot that can use Linear for others doesn't search the web for them, even with both on,
 so that nothing from Linear ends up in a search. What Linear sends back can end up in the bot's answer, where everybody in that channel can read it, so allow only what they may see. While the bot waits

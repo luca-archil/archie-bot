@@ -111,6 +111,8 @@ fieldset legend { margin-top: 0; }
 input, textarea { display: block; width: 100%; font: 500 19px/1.45 Bricolage, system-ui, sans-serif; color: inherit; background: var(--field); border: 2.5px solid var(--ink); border-radius: 14px; padding: 13px 16px; }
 input::placeholder { color: inherit; opacity: .7; }
 textarea { resize: none; overflow: hidden; }
+#bot-personality, #bot-job, .share textarea { overflow: auto; } /* a shared text is never cut off without a sign of it */
+.share .row + .job { margin-top: 14px; }
 form .row, #key-form button { margin-top: 24px; }
 #key-form { margin-top: 30px; }
 .pick { display: flex; flex-wrap: wrap; gap: 10px; }
@@ -259,6 +261,11 @@ form .row, #key-form button { margin-top: 24px; }
 .pick label:has([type=checkbox]:checked)::before { content: ""; display: inline-block; width: 7px; height: 13px; border: solid currentColor; border-width: 0 3px 3px 0; transform: translateY(-1px) rotate(42deg); margin: 0 10px 0 3px; }
 #tools-retry { margin-bottom: 30px; }
 #tool-form h3 { margin-bottom: 14px; }
+#tool-app { margin-bottom: 24px; }
+#tool-app ol { margin: 14px 0; padding-left: 26px; }
+#tool-app li { margin: 0 0 12px; }
+#tool-app label { margin: 0; font-weight: inherit; }
+#tool-app input { margin: 8px 0 0; }
 #tool-form .rules { margin-bottom: 0; }
 
 @media (max-width: 900px) {

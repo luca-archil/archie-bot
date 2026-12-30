@@ -8,3 +8,4 @@ export { safeFetch } from './safe-fetch.js';
 export { createGrants, IN_DATABASE } from './relay/grants.js';
 export { createRelay } from './relay/relay.js';
 export { createApprovals, approveHook, cardLook, cardText, cardButtons, closedText, ENDED } from './relay/approvals.js';
+export { changeCall, changesOf, openCall } from './relay/edit.js';

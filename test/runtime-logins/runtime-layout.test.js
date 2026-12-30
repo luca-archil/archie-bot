@@ -1,18 +1,19 @@
 // Builder's own checks for the scoped-login layout (QA's acceptance tests are in runtime-roles.test.js).
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ACCOUNTS_ROUTINES, accountsSql, accountsUndoSql, pageChatSql, pushSql, placesSql, placesUndoSql, BOT_TOOLS_ROUTINES, botToolsSql, checkInsSql, peopleOwnerSql, BOT_SWITCHES_ROUTINES, botSwitchesSql, askedPersonaSql, askedPersonaUndoSql, askedSettingsSql, RUNTIME_ROLES, RUNTIME_WRITES, RUNTIME_ROUTINES, GATEWAY_READS, runtimeLayoutSql, runtimeRoutinesSql, accountDeletionGuardSql, toolApprovalPressSql, peopleSql, guestsSql, joinsSql, slackJoinsSql, slackAppTablesSql, slackAppRoutinesSql, slackChannelsSql, slackGuestsSql, guestRemindersSql, levelsSql, quietSql, guestLinearSql, talkSql, askedWakesSql, talkPageSql, routineGrantsSql, TALK_PAGE_ROUTINES, listMigrations, migrateUp, migrateDown, applyRuntimeLayout, connectRuntime, requireRuntimeLogin } from '@archie/db';
+import { EDIT_APPROVALS_ROUTINES, editApprovalsSql, ACCOUNTS_ROUTINES, accountsSql, accountsUndoSql, pageChatSql, pushSql, placesSql, placesUndoSql, BOT_TOOLS_ROUTINES, botToolsSql, checkInsSql, peopleOwnerSql, BOT_SWITCHES_ROUTINES, botSwitchesSql, askedPersonaSql, askedPersonaUndoSql, askedSettingsSql, RUNTIME_ROLES, RUNTIME_WRITES, RUNTIME_ROUTINES, GATEWAY_READS, runtimeLayoutSql, runtimeRoutinesSql, accountDeletionGuardSql, toolApprovalPressSql, peopleSql, guestsSql, joinsSql, slackJoinsSql, slackAppTablesSql, slackAppRoutinesSql, slackChannelsSql, slackGuestsSql, guestRemindersSql, levelsSql, quietSql, guestLinearSql, talkSql, askedWakesSql, talkPageSql, routineGrantsSql, TALK_PAGE_ROUTINES, listMigrations, migrateUp, migrateDown, applyRuntimeLayout, connectRuntime, requireRuntimeLogin } from '@archie/db';
 import { tokenName } from '@archie/discord';
 import { createConnectLink } from '../../apps/web/src/access.js';
-import { createApprovals } from '@archie/connectors';
+import { changeCall, createApprovals, openCall } from '@archie/connectors';
 import { createTriggerStore } from '@archie/triggers';
 import { asService, openTestDb } from '../../packages/db/test/helpers.js';
 
 const migrated = async () => { const db = await openTestDb(); await migrateUp(db); return db; };
 
 const routines = async (db) => Object.fromEntries((await db.query(`SELECT p.oid::regprocedure::text AS name, pg_get_functiondef(p.oid) AS def, p.proacl::text AS acl
-  FROM pg_proc p WHERE p.pronamespace = current_schema()::regnamespace AND (p.proname LIKE 'discord\\_%' OR p.proname LIKE 'account\\_deletion\\_%' OR p.proname IN ('tool_approval_press', 'account_disconnect', 'account_move', 'web_session_lives', 'web_session_sure', 'push_targets', 'push_gone', 'bot_quiet', 'guest_grant_live', 'bot_talk_forget', 'bot_talk_list', 'bot_talk_remove', 'asked_changes_propose', 'asked_changes_press', 'guest_reminder_set', 'bot_switches', 'bot_switches_set', 'bot_tools', 'bot_tools_set', 'page_inbox_take', 'page_messages_sweep') OR p.proname LIKE 'people\\_%' OR (p.proname LIKE 'slack\\_%' AND p.proname NOT LIKE 'slack\\_managed\\_%')) ORDER BY 1`)).rows.map((r) => [r.name, [r.def, r.acl]]));
+  FROM pg_proc p WHERE p.pronamespace = current_schema()::regnamespace AND (p.proname IN ('tool_approval_open', 'tool_approval_change') OR p.proname LIKE 'discord\\_%' OR p.proname LIKE 'account\\_deletion\\_%' OR p.proname IN ('tool_approval_press', 'account_disconnect', 'account_move', 'web_session_lives', 'web_session_sure', 'push_targets', 'push_gone', 'bot_quiet', 'guest_grant_live', 'bot_talk_forget', 'bot_talk_list', 'bot_talk_remove', 'asked_changes_propose', 'asked_changes_press', 'guest_reminder_set', 'bot_switches', 'bot_switches_set', 'bot_tools', 'bot_tools_set', 'page_inbox_take', 'page_messages_sweep') OR p.proname LIKE 'people\\_%' OR (p.proname LIKE 'slack\\_%' AND p.proname NOT LIKE 'slack\\_managed\\_%')) ORDER BY 1`)).rows.map((r) => [r.name, [r.def, r.acl]]));
 
 /** What each program may do: every table, column and routine right in this schema. */
 const rights = async (db) => (await db.query(`SELECT r.rolname, c.relname AS name, a.privilege_type AS may FROM pg_class c, aclexplode(c.relacl) a JOIN pg_roles r ON r.oid = a.grantee
@@ -24,6 +25,7 @@ test('the migrations leave exactly the routines and the layout that runtime.js b
   assert.equal(readFileSync('packages/db/migrations/0051_bot_switches.up.sql', 'utf8'), `${botSwitchesSql()}\n${routineGrantsSql(BOT_SWITCHES_ROUTINES)}`, '0051 is what packages/db builds');
   assert.equal(readFileSync('packages/db/migrations/0050_people_owner.up.sql', 'utf8'), `${peopleOwnerSql()}\n${routineGrantsSql(['people_owner(text)'])}`, 'and so are those of 0050');
   for (const [way, sql] of [['up', placesSql()], ['down', placesUndoSql()]]) assert.equal(readFileSync(`packages/db/migrations/0054_page_chat.${way}.sql`, 'utf8'), `${sql}\n${routineGrantsSql(['people_may(text, boolean)'])}`, `0054 ${way} is what packages/db builds`);
+  assert.equal(readFileSync('packages/db/migrations/0062_edit_approvals.up.sql', 'utf8'), `${editApprovalsSql()}\n${routineGrantsSql(EDIT_APPROVALS_ROUTINES)}`, '0062 is what packages/db builds');
   assert.equal(readFileSync('packages/db/migrations/0057_one_account.up.sql', 'utf8'), `${accountsSql()}\n${routineGrantsSql(ACCOUNTS_ROUTINES)}`, '0057 is what packages/db builds');
   assert.equal(readFileSync('packages/db/migrations/0057_one_account.down.sql', 'utf8'), `${accountsUndoSql()}\n${routineGrantsSql(ACCOUNTS_ROUTINES.slice(4, 9))}`, 'and so is its undoing');
   assert.equal(readFileSync('packages/db/migrations/0060_push.up.sql', 'utf8'), pushSql(), '0060 is what packages/db builds');
@@ -70,14 +72,18 @@ test('the migrations leave exactly the routines and the layout that runtime.js b
     assert.deepEqual(guarded.map((g) => g.tgname), ['chores_guard_insert', 'chores_guard_update', 'connection_secrets_guard', 'users_deletion_names']);
     for (const g of guarded) assert.match(g.path, /search_path=pg_catalog, .*pg_temp/, g.proname);
     const later = (await listMigrations()).filter((m) => m.version >= '0027').length;
-    const newest = await routines(db);
+    const at62 = await routines(db);
     const rights60 = await rights(db);
     await db.exec(runtimeLayoutSql());
-    assert.deepEqual([await routines(db), await rights(db)], [newest, rights60], 'the rights the migrations give are those of the whole layout');
-    assert.equal(Object.keys(newest).length, Object.keys(RUNTIME_ROUTINES).filter((name) => name !== 'users_deletion_names()').length, 'the trigger routine is with the guards');
+    assert.deepEqual([await routines(db), await rights(db)], [at62, rights60], 'the rights the migrations give are those of the whole layout');
+    assert.equal(Object.keys(at62).length, Object.keys(RUNTIME_ROUTINES).filter((name) => name !== 'users_deletion_names()').length, 'the trigger routine is with the guards');
     const MAY = 'people_may(text,boolean)';
     await migrateDown(db, { steps: 1 }); // 0063 is two columns of usage_events: no routine and no right of its own
-    assert.deepEqual([await routines(db), await rights(db)], [newest, rights60], 'undoing 0063 leaves both');
+    assert.deepEqual([await routines(db), await rights(db)], [at62, rights60], 'undoing 0063 leaves both');
+    await migrateDown(db, { steps: 1 });
+    const { 'tool_approval_open(uuid,uuid,text,text,text,text,text)': editing, 'tool_approval_change(uuid,uuid,text,text,text,text,jsonb)': edited, ...newest } = at62;
+    assert.ok(editing && edited);
+    assert.deepEqual([await routines(db), await rights(db)], [newest, rights60], 'undoing 0062 takes only its two routines');
     await migrateDown(db, { steps: 1 }); // 0060: the phones, their two routines and rights
     const { 'push_targets(uuid)': targets, 'push_gone(uuid)': gone, ...at59 } = newest;
     const rights59 = await rights(db);
@@ -106,15 +112,15 @@ test('the migrations leave exactly the routines and the layout that runtime.js b
     assert.ok(all[MAY][0].includes("= 'web'") && !may53[0].includes("= 'web'"), 'undoing 0054 takes archie\'s own page out');
     assert.deepEqual([{ ...at53, [MAY]: null }, may53[1]], [{ ...at54, [MAY]: null }, all[MAY][1]], 'and changes nothing else');
     await migrateUp(db);
-    assert.deepEqual(await routines(db), newest);
+    assert.deepEqual(await routines(db), at62);
     const { 'bot_tools(uuid,uuid)': tools, 'bot_tools_set(uuid,uuid,boolean,jsonb)': toolsSet, ...at51now } = at54;
     const at51 = { ...at51now, [MAY]: may53 };
     const { 'bot_switches(uuid,uuid)': shown, 'bot_switches_set(uuid,uuid,jsonb)': set, ...latest50 } = at51;
     const { 'people_owner(text)': owner50, ...latest } = latest50;
     assert.ok(tools && toolsSet && shown && set && owner50);
     const rebuild = async (sql) => { await db.exec(`DROP FUNCTION ${Object.keys(await routines(db)).join(', ')}`); await db.exec(sql); return routines(db); };
-    assert.deepEqual(await rebuild(`${runtimeRoutinesSql()}\n${toolApprovalPressSql()}\n${peopleSql().slice(peopleSql().indexOf('CREATE FUNCTION'))}\n${guestsSql().slice(guestsSql().indexOf('-- p_gen: the installation'))}\n${joinsSql().slice(joinsSql().indexOf('-- p_on: joining in'))}\n${slackAppRoutinesSql()}\n${slackChannelsSql().slice(slackChannelsSql().indexOf('-- p_on: answering'))}\n${slackGuestsSql().slice(slackGuestsSql().indexOf('-- p_gen: the installation'))}\n${slackJoinsSql().slice(slackJoinsSql().indexOf('-- p_on: joining in'))}\n${levelsSql().slice(levelsSql().indexOf('-- p_permission'))}\n${quietSql().slice(quietSql().indexOf('CREATE FUNCTION'))}\n${guestLinearSql().slice(guestLinearSql().indexOf('CREATE FUNCTION guest_grant_live'))}\n${talkSql().slice(talkSql().indexOf('CREATE FUNCTION'))}\n${talkPageSql()}\n${askedWakesSql().slice(askedWakesSql().indexOf('-- Put changes on record'))}\n${askedSettingsSql()}\n${askedPersonaSql()}\n${guestRemindersSql().slice(guestRemindersSql().indexOf('CREATE FUNCTION guest_reminder_set'), guestRemindersSql().indexOf('-- The rights'))}\n${peopleOwnerSql()}\n${botSwitchesSql()}\n${botToolsSql()}\n${placesSql().slice(placesSql().indexOf('-- May this person'))}\n${pageChatSql().slice(pageChatSql().indexOf('CREATE FUNCTION'), pageChatSql().indexOf('DO $grants$'))}\n${accountsSql().slice(accountsSql().indexOf('-- Is this session'))}\n${pushSql().slice(pushSql().indexOf('-- Where to send'), pushSql().indexOf('DO $grants$'))}\n${runtimeLayoutSql()}`), newest);
-    await migrateDown(db, { steps: 5 });
+    assert.deepEqual(await rebuild(`${runtimeRoutinesSql()}\n${toolApprovalPressSql()}\n${peopleSql().slice(peopleSql().indexOf('CREATE FUNCTION'))}\n${guestsSql().slice(guestsSql().indexOf('-- p_gen: the installation'))}\n${joinsSql().slice(joinsSql().indexOf('-- p_on: joining in'))}\n${slackAppRoutinesSql()}\n${slackChannelsSql().slice(slackChannelsSql().indexOf('-- p_on: answering'))}\n${slackGuestsSql().slice(slackGuestsSql().indexOf('-- p_gen: the installation'))}\n${slackJoinsSql().slice(slackJoinsSql().indexOf('-- p_on: joining in'))}\n${levelsSql().slice(levelsSql().indexOf('-- p_permission'))}\n${quietSql().slice(quietSql().indexOf('CREATE FUNCTION'))}\n${guestLinearSql().slice(guestLinearSql().indexOf('CREATE FUNCTION guest_grant_live'))}\n${talkSql().slice(talkSql().indexOf('CREATE FUNCTION'))}\n${talkPageSql()}\n${askedWakesSql().slice(askedWakesSql().indexOf('-- Put changes on record'))}\n${askedSettingsSql()}\n${askedPersonaSql()}\n${guestRemindersSql().slice(guestRemindersSql().indexOf('CREATE FUNCTION guest_reminder_set'), guestRemindersSql().indexOf('-- The rights'))}\n${peopleOwnerSql()}\n${botSwitchesSql()}\n${botToolsSql()}\n${placesSql().slice(placesSql().indexOf('-- May this person'))}\n${pageChatSql().slice(pageChatSql().indexOf('CREATE FUNCTION'), pageChatSql().indexOf('DO $grants$'))}\n${accountsSql().slice(accountsSql().indexOf('-- Is this session'))}\n${editApprovalsSql().slice(editApprovalsSql().indexOf('-- What a request that still waits'))}\n${pushSql().slice(pushSql().indexOf('-- Where to send'), pushSql().indexOf('DO $grants$'))}\n${runtimeLayoutSql()}`), at62);
+    await migrateDown(db, { steps: 6 });
     assert.deepEqual(await routines(db), all);
     const latestRights = await rights(db);
     await migrateDown(db, { steps: 1 });
@@ -223,7 +229,7 @@ test('the migrations leave exactly the routines and the layout that runtime.js b
     assert.ok(!Object.keys(at29).some((name) => name.includes('guest')) && !rights29.some((r) => r.name.includes('guest')), 'nothing of 0030 is left');
     await db.exec(file29.slice(file29.indexOf('DO $layout$')));
     assert.deepEqual([await routines(db), await rights(db)], [at29, rights29], 'undoing 0030 leaves the rights of 0029');
-    await migrateDown(db, { steps: later - 33 });
+    await migrateDown(db, { steps: later - 34 });
     const [at27, rights27] = [await routines(db), await rights(db)];
     assert.ok(rights27.some((r) => r.rolname === RUNTIME_ROLES.gateway && r.name === 'relay_grants' && r.may === 'SELECT'), 'the image before gets back the reads it had');
     await db.exec(file27.slice(file27.indexOf('DO $layout$')));
@@ -240,7 +246,7 @@ test('the migrations leave exactly the routines and the layout that runtime.js b
     const before = readFileSync('packages/db/migrations/0025_runtime_roles.up.sql', 'utf8');
     assert.deepEqual(await rebuild(before.slice(before.indexOf('CREATE FUNCTION'))), undone);
     await migrateUp(db);
-    assert.deepEqual(await routines(db), newest);
+    assert.deepEqual(await routines(db), at62);
     assert.deepEqual(await rights(db), rights60);
     assert.deepEqual(await guards(), guarded);
   } finally { await db.close(); }
@@ -344,6 +350,71 @@ test('the gateway decides an approval only by the owner\'s press on its card, an
     assert.equal(await approvals.decide({ ...press, yes: false }), 'approved', 'the first answer counts');
     assert.equal(await status(), 'approved');
     for (const service of ['web', 'worker']) await denied(createApprovals({ db: asService(db, service) }).decide(press));
+  } finally { await db.close(); }
+});
+
+test('the text of a request is changed only by its owner, where its card is, while it waits; it ends, and what comes in its place differs in nothing else', async () => {
+  const db = await migrated();
+  try {
+    const { user, bot } = await owner(db);
+    const one = async (sql, params) => (await db.query(sql, params)).rows[0];
+    await db.query("INSERT INTO identities (user_id, surface, workspace_id, external_user_id) VALUES ($1, 'slack', 'T1', 'U1')", [user]);
+    const dm = await one("INSERT INTO owner_dms (user_id, surface, workspace_id, external_user_id, channel_id, app) VALUES ($1, 'slack', 'T1', 'U1', 'D1', 'A1') RETURNING verif", [user]);
+    const run = await one("INSERT INTO runs (user_id, bot_id, trigger_kind, event) VALUES ($1, $2, 'message', '{}') RETURNING id", [user, bot]);
+    const conn = await one("INSERT INTO connections (user_id, provider, secret_ref, url, name, host, auth) VALUES ($1, 'mcp:x', 'r', 'https://mcp.linear.app/mcp', 'x', 'mcp.linear.app', 'none') RETURNING id", [user]);
+    const args = { title: 'Old', n: 1, description: 5, to: [{ name: 'Sam' }], cc: 'Sam' };
+    const asked = await one(`INSERT INTO tool_approvals (user_id, bot_id, run_id, connection_id, tool, args_json, digest, expires_at, card_surface, card_workspace, card_actor, card_dm, card_ref, shown)
+      VALUES ($1, $2, $3, $4, 'save_issue', $6, 'd', now() + interval '1 hour', 'slack', 'T1', 'U1', $5, '{"channelId":"D1","messageId":"M1"}', '{"name":"x","host":"mcp.linear.app","url":"https://mcp.linear.app/mcp"}') RETURNING id`, [user, bot, run.id, conn.id, dm.verif, JSON.stringify(args)]);
+    const who = { userId: user, id: asked.id, surface: 'slack', workspaceId: 'T1', actor: 'U1' };
+    const message = { channelId: 'D1', messageId: 'M1' };
+    const others = [{ userId: crypto.randomUUID() }, { id: crypto.randomUUID() }, { actor: 'U2' }, { workspaceId: 'T2' }, { surface: 'discord' }];
+    const gateway = asService(db, 'gateway');
+    for (const wrong of [...others, { message: { channelId: 'D1', messageId: 'M2' } }, { message: { channelId: 'D2', messageId: 'M1' } }, { message: null }]) assert.equal(await openCall(gateway, { ...who, message, ...wrong }), null, JSON.stringify(wrong));
+    for (const service of ['gateway', 'web']) assert.deepEqual((await openCall(asService(db, service), { ...who, message })).args, args);
+    const to = (path, value, whole) => ({ changes: [{ path, value }], args: whole });
+    const good = to(['title'], 'New', { ...args, title: 'New' });
+    for (const wrong of others) assert.equal(await changeCall(gateway, { ...who, ...wrong }, good), false, JSON.stringify(wrong));
+    for (const [what, bad] of Object.entries({
+      'more than it says': to(['title'], 'New', { ...args, title: 'New', n: 2 }),
+      'nothing': to(['title'], 'Old', args),
+      'no text there': to(['description'], '2', { ...args, description: '2' }),
+      'a new name': to(['body'], 'Kim', { ...args, body: 'Kim' }),
+      'whom it is for': to(['cc'], 'Kim', { ...args, cc: 'Kim' }),
+      'further in': to(['to', '0', 'name'], 'Kim', { ...args, to: [{ name: 'Kim' }] }),
+      'a whole part': to(['to'], 'Kim', { ...args, to: 'Kim' }),
+      'no text put there': to(['title'], { a: 1 }, { ...args, title: { a: 1 } }),
+      'the whole request': to([], 'Kim', 'Kim'),
+    })) assert.equal(await changeCall(gateway, who, bad), false, what);
+    const at = (url) => db.query("UPDATE connections SET url = $2, provider = CASE WHEN $2::text IS NULL THEN 'x' ELSE 'mcp:x' END WHERE id = $1", [conn.id, url]);
+    for (const url of ['https://x.example/mcp', 'https://mcp.linear.app/other', 'https://mcp.linear.app/mcp/', 'https://mcp.linear.app:8443/mcp', '', null]) {
+      await at(url);
+      assert.equal(await changeCall(gateway, who, good), false, `${url}: the database goes by the whole address the call would go to`);
+    }
+    await at('https://mcp.linear.app/mcp');
+    await db.query('UPDATE owner_dms SET verif = gen_random_uuid()');
+    assert.deepEqual([await openCall(gateway, who), await changeCall(gateway, who, good)], [null, false], 'the direct message is not the one the card went to any more');
+    await db.query('UPDATE owner_dms SET verif = $1', [dm.verif]);
+    await db.query('UPDATE users SET deleting_at = now()');
+    assert.deepEqual([await openCall(gateway, who), await changeCall(gateway, who, good)], [null, false], 'an account that is being deleted');
+    await db.query('UPDATE users SET deleting_at = NULL');
+    await denied(changeCall(asService(db, 'worker'), who, good));
+    await denied(openCall(asService(db, 'worker'), who));
+    const row = (id) => one('SELECT * FROM tool_approvals WHERE id = $1', [id]);
+    const before = await row(asked.id);
+    assert.equal(before.status, 'pending');
+    assert.equal(await changeCall(asService(db, 'web'), who, good), true);
+    const old = await row(asked.id);
+    assert.deepEqual([old.status, old.args_json], ['cancelled', '']);
+    const next = await row(old.changed_to);
+    assert.equal(next.args_json, JSON.stringify(good.args));
+    assert.equal(next.digest, createHash('sha256').update(`save_issue\n${next.args_json}`).digest('hex'), 'as the relay counts it');
+    assert.deepEqual([next.status, next.card_ref, next.card_surface, next.decided_at, next.changed_to], ['pending', null, null, null, null], 'it needs a card and a yes of its own');
+    for (const k of ['user_id', 'bot_id', 'run_id', 'guest_id', 'connection_id', 'grant_id', 'tool', 'expires_at', 'shown']) assert.deepEqual(next[k], before[k], k);
+    assert.equal(await createApprovals({ db: gateway }).decide({ ...who, yes: true, message }), 'over', 'the old card allows nothing');
+    assert.deepEqual([await openCall(gateway, who), await changeCall(gateway, who, good)], [null, false], 'and it is changed once');
+    await db.query('DELETE FROM tool_approvals WHERE id = $1', [next.id]);
+    await db.query("UPDATE tool_approvals SET status = 'pending', args_json = $2, expires_at = now() - interval '1 second' WHERE id = $1", [asked.id, before.args_json]);
+    assert.deepEqual([await openCall(gateway, who), await changeCall(gateway, who, good)], [null, false], 'too late');
   } finally { await db.close(); }
 });
 
