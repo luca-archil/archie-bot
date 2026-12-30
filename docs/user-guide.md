@@ -388,7 +388,8 @@ rates and not what your bank charges, and your bots can't use look-ups for other
 **Web pages** lets a bot open any public page, read it and follow its links. It can't sign in, fill in forms or open files such as PDFs, and a page that is
 put together by scripts comes back almost empty. Here the bot chooses the address, and that goes to whoever runs the site. A page, a mail or a message
 could try to trick a bot into putting something private in an address, so think twice before you turn it on for a bot that sees private things.
-A bot that also has Gmail on shows you the full address and waits for your **Allow** before it opens a page; an address you allowed stays allowed until it has answered.
+A bot that also has Gmail on shows you the full address and waits for your **Allow** before it opens a page; an address you allowed stays allowed until it has answered. If a site sends it on to
+another address, it stops there and has to ask you for that one too.
 
 A tool whose key can't be read back fails only that tool: your other tools and
 bots keep working, and the bot tells you it needs you.

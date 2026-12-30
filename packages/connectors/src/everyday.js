@@ -185,7 +185,7 @@ export const EVERYDAY = Object.freeze([
         if (typeof r?.rate !== 'number' || !(r.rate > 0)) throw new Error('no rate');
         return `${amount} ${a} = ${Number((amount * r.rate).toPrecision(8))} ${b}, at ${r.rate} ${b} for 1 ${a} (${str(r.date)}).\nA reference rate: a bank or card gives a somewhat different one. From Frankfurter (frankfurter.dev).`;
       } } } },
-  { name: 'pages', label: 'Web pages', url: 'https://pages.archie-look-up/', asksWithMail: true, about: 'Open a public web page and read it.', sends: 'The bot chooses the address, and it goes to that website. A page or message could trick a bot into putting something private in it. A bot that also has Gmail asks you first, each time.',
+  { name: 'pages', label: 'Web pages', url: 'https://pages.archie-look-up/', asksWithMail: true, about: 'Open a public web page and read it.', sends: 'The bot chooses the address, and it goes to that website. A page or message could trick a bot into putting something private in it. A bot that also has Gmail asks you before each new address.',
     calls: {
       read: { description: 'Open a public web page and read its words. It can\'t sign in, fill in forms or run scripts, and files such as PDFs don\'t work. Never put anything private in an address.', input: input({ address: ADDRESS, from: FROM }, ['address']),
         async run({ address, from = 0 }, _get, open) {
@@ -275,13 +275,14 @@ export function createEveryday({ fetch = safeFetch, openPage = null, contact = n
 
   let opened = 0;
   /** A page, while the run and the tool still are: asked before each request, redirects too. */
-  async function open(url, live) {
+  async function open(url, live, o) {
     if (!openPage || opened >= MOST_OPEN) throw new Error('busy');
     opened += 1;
     let over = null;
-    try { return await openPage(url, { admitted: () => live().then(() => true, (err) => { over = err; return false; }) }); } catch (err) {
+    const go = (ask) => () => ask().then(() => true, (err) => { over = err; return false; });
+    try { return await openPage(url, { ...o, admitted: go(live), ...(o.leaving && { leaving: go(o.leaving) }) }); } catch (err) {
       if (over) throw over;
-      throw err.ofPage ? new Ask(err.message) : err;
+      throw err.ofPage ? Object.assign(new Ask(err.message), { lost: err.lost }) : err;
     } finally { opened -= 1; }
   }
 
@@ -300,18 +301,20 @@ export function createEveryday({ fetch = safeFetch, openPage = null, contact = n
     /** Is it offered here now? */
     on: (tool) => here.includes(tool),
     tools: (tool) => Object.entries(tool.calls).map(([name, c]) => ({ name, description: c.description, inputSchema: c.input })),
+    /** What is wrong with a call as it is asked for, in words for the bot, or null. */
+    problem: ({ tool, name, args }) => (Object.hasOwn(tool.calls, name) ? wrong(tool.calls[name].input, args) : `There is no such call here, only: ${Object.keys(tool.calls).join(', ')}.`) || null,
     /**
      * @param {{ tool: object, name: string, args: object, userId: string, live: () => Promise<void> }} o  live: throws once this may not go on; asked before each request
-     * @returns {Promise<{ text: string, wrong?: boolean }|null>}  wrong: nothing found, or something the bot can put right. null: the service doesn't work now
+     *   leaving, onward: for a page (createPageFetcher): asked right before the request leaves, and whether a redirect may be followed
+     * @returns {Promise<{ text: string, wrong?: boolean, lost?: boolean }|null>}  wrong: nothing found, or something the bot can put right. lost: no answer came. null: the service doesn't work now
      */
-    async call({ tool, name, args, userId, live }) {
-      if (!Object.hasOwn(tool.calls, name)) return { wrong: true, text: `There is no such call here, only: ${Object.keys(tool.calls).join(', ')}.` };
-      const c = tool.calls[name];
-      const problem = wrong(c.input, args);
+    async call({ tool, name, args, userId, live, ...o }) {
+      const problem = this.problem({ tool, name, args });
       if (problem) return { wrong: true, text: problem };
+      const c = tool.calls[name];
       if (!mayAsk(userId)) return { wrong: true, text: 'That is a lot of look-ups in a short time. Go on with what you have, or try again in a few minutes.' };
-      try { return { text: await c.run(args, (service, url, keepMs, pick) => get(service, url, keepMs, live, pick), (url) => open(url, live)) }; } catch (err) {
-        if (err instanceof Ask) return { wrong: true, text: err.message };
+      try { return { text: await c.run(args, (service, url, keepMs, pick) => get(service, url, keepMs, live, pick), (url) => open(url, live, o)) }; } catch (err) {
+        if (err instanceof Ask) return { wrong: true, text: err.message, ...(err.lost && { lost: true }) };
         if (err.ended) throw err;
         return null;
       }

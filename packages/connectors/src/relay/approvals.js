@@ -93,6 +93,8 @@ const inTime = (where, leftMs) => { const n = Math.ceil(Math.min(where ? GUEST_W
 
 /** archie opens the page itself, at the address on the card: its own name for that look-up would tell nobody anything. */
 const goesTo = ({ host }) => (host === 'pages.archie-look-up' ? 'the website at this address' : null);
+const unless = (connection, where, leftMs) => (goesTo(connection) ? `This is not opened unless you press Allow, ${inTime(where, leftMs)}. The bot may then open this same address again until it has finished answering.`
+  : `This is not sent unless you press Allow, and then only once, ${inTime(where, leftMs)}.`);
 
 /** @param {{ tool: string, args: object, bot?: string, connection: { name: string, host: string, about?: string }, where?: string|null, leftMs?: number }} o   where: for somebody else's question, the link to it. The arguments are in a code block, so nothing in them is formatted (quote writes every ` as an escape) */
 export function cardText({ tool, args, bot, connection, where = null, leftMs }) {
@@ -100,7 +102,7 @@ export function cardText({ tool, args, bot, connection, where = null, leftMs }) 
   if (body === null) return null;
   let name;
   try { name = quote(tool); } catch { return null; }
-  const text = `${where ? `Somebody else asked this bot something in a channel: ${where}\n` : ''}${plain(bot ?? 'One of your bots')} wants to use \`${name}\` on ${plain(connection.name)} (${goesTo(connection) ?? plain(connection.url ?? connection.host)}). It will send:\n\`\`\`\n${body}\n\`\`\`\n${connection.about ? `${OPENS}: \`${plain(connection.about)}\`\n` : ''}${where ? 'If you press Allow, it can tell everybody in that channel what comes back. ' : ''}This is not sent unless you press Allow, and then only once, ${inTime(where, leftMs)}.`;
+  const text = `${where ? `Somebody else asked this bot something in a channel: ${where}\n` : ''}${plain(bot ?? 'One of your bots')} wants to use \`${name}\` on ${plain(connection.name)} (${goesTo(connection) ?? plain(connection.url ?? connection.host)}). It will send:\n\`\`\`\n${body}\n\`\`\`\n${connection.about ? `${OPENS}: \`${plain(connection.about)}\`\n` : ''}${where ? 'If you press Allow, it can tell everybody in that channel what comes back. ' : ''}${unless(connection, where, leftMs)}`;
   return text.replaceAll('](', ']\\(').length <= MAX_CARD ? text : null; // as the chat service writes it
 }
 /** Said before the words of `about`: they are from a search, and more can have come since. */
@@ -114,7 +116,7 @@ export function cardLook({ tool, args, bot, connection, where = null, leftMs }) 
     after: [...(connection.about ? [`${OPENS}: ${connection.about}`] : []),
       `It goes to ${goesTo(connection) ?? connection.url ?? connection.host}`, // the address itself, to the letter (URL has written it, so it is plain ASCII): nothing here is formatted
        ...(where ? ['If you press Allow, it can tell everybody in that channel what comes back.'] : []),
-      `This is not sent unless you press Allow, and then only once, ${inTime(where, leftMs)}.`],
+      unless(connection, where, leftMs)],
   };
 }
 /** A link to where somebody else asked, as the chat service gives it: nothing else gets on the card. */
@@ -265,7 +267,7 @@ export const ENDED = {
   sent: 'Allowed. It was sent once.',
   failed: 'Allowed and sent once. The tool answered with an error.',
   unknown: "Allowed, but I can't tell whether it went through. Check before trying it again.",
-  not_sent: 'Allowed, but it was not sent: the request had ended or run out of time.',
+  not_sent: 'Allowed, but it was not sent: the request had ended, run out of time or could not be made.',
   declined: 'Declined. Nothing was sent.',
   expired: 'It ran out of time. Nothing was sent.',
   cancelled: 'That request ended before you answered. Nothing was sent.',

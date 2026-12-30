@@ -146,11 +146,12 @@ async function readForBot(response, url) {
     if (size > READ.bytes) break;
   }
   const source = lettersOf(Buffer.concat(chunks).subarray(0, READ.bytes), header);
-  return { url: url.href, cut: size > READ.bytes, text: html ? wordsOfHtml(source, { xml: type !== 'text/html' }) : tidyLines(source), links: html ? linksOfHtml(source, url) : [] };
+  return { url: url.href, cut: size > READ.bytes, text: html ? wordsOfHtml(source, { xml: type !== 'text/html' }) : tidyLines(source), links: html ? linksOfHtml(source, url, { xml: type !== 'text/html' }) : [] };
 }
 
 /** Fetch a bounded snapshot of a public page: its words, their hash, and `raw`, the hash of what was sent, as watches kept it before.
  * reading: for a bot that opens a page, which gets { url, text, links, cut } instead. notHosts: names, and all under them, that aren't opened either.
+ * leaving: asked once, right before the first request leaves; false stops it. onward: may a redirect be followed to this address? Without it, any that is allowed here.
  * The optional dependencies are for local stand-ins. */
 export function createPageFetcher({ lookupAll = lookup, getResponse = get, reading = false, notHosts = [], timeoutMs = reading ? READ.ms : DEADLINE_MS } = {}) {
   const allowedUrl = (...of) => {
@@ -158,7 +159,7 @@ export function createPageFetcher({ lookupAll = lookup, getResponse = get, readi
     if (notHosts.some((h) => hostnameOf(url) === h || hostnameOf(url).endsWith(`.${h}`))) throw new PageError('The page address must be public.');
     return url;
   };
-  return async (source, { admitted = () => true } = {}) => {
+  return async (source, { admitted = () => true, leaving = () => true, onward = () => true } = {}) => {
     const signal = AbortSignal.timeout(timeoutMs);
     try {
       let url = allowedUrl(source);
@@ -169,10 +170,12 @@ export function createPageFetcher({ lookupAll = lookup, getResponse = get, readi
         signal.throwIfAborted();
         if (!await beforeDeadline(admitted, signal)) throw new PageError('The watch is no longer allowed.');
         signal.throwIfAborted();
+        if (count === 0 && !await beforeDeadline(leaving, signal)) throw new PageError('The watch is no longer allowed.');
         const response = await getResponse(url, address, signal, reading ? READ.agent : undefined);
         try {
           if ([301, 302, 303, 307, 308].includes(response.statusCode) && response.headers.location) {
             url = allowedUrl(response.headers.location, url);
+            if (!onward(url)) throw new PageError(`That address leads on to another one, which was not opened: ${url.href}`);
           } else {
             if (response.statusCode !== 200) throw new PageError(reading ? `The site answered with ${response.statusCode} instead of the page.` : 'The page did not return a successful response.');
             return await (reading ? readForBot(response, url) : readPage(response));
@@ -184,7 +187,7 @@ export function createPageFetcher({ lookupAll = lookup, getResponse = get, readi
       throw new PageError('The page redirected too many times.');
     } catch (err) {
       if (err instanceof PageError) throw err;
-      throw new PageError(signal.aborted ? 'The page request timed out.' : 'The page could not be fetched.');
+      throw Object.assign(new PageError(signal.aborted ? 'The page request timed out.' : 'The page could not be fetched.'), { lost: true }); // it isn't known what the site got
     }
   };
 }

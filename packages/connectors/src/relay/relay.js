@@ -178,24 +178,28 @@ export function createRelay({ grants, key, post = defaultPost, approve = refuseC
       if (own) {
         // Reading from a public service, without a key: turning it on was the owner's yes. Still this run and tool before each request, and after the last.
         const live = async () => { if (gone?.() || !await grants.check(token)) throw Object.assign(new Refused(-32001, 'ended'), { ended: true }); };
-        // An address can carry words out, and mail can carry somebody's orders: a bot that has the person's mail opens only what they allowed.
+        // An address can carry words out, and mail can carry somebody's orders: a bot that has the person's mail opens only what they allowed, and a redirect is one more address.
+        const asks = Boolean(own.asksWithMail) && !everyday.problem({ tool: own, name, args }) && await grants.readsMail(row);
         let ok = null;
-        const seen = `${args.address}`;
-        if (own.asksWithMail && Object.hasOwn(own.calls, name) && !allowed.get(row.grantId)?.has(seen) && typeof args.address === 'string' && await grants.readsMail(row)) {
+        if (asks && !allowed.get(row.grantId)?.has(args.address)) {
           ok = await approve({ userId: row.userId, botId: row.botId, runId: row.runId, guestId: row.guestId, grantId: row.grantId, connection: row.connection, tool: name, args,
             live: async () => !gone?.() && Boolean(await grants.check(token)) });
           if (!ok.ok && !await grants.check(token)) return { status: 401, json: { error: 'no' } };
           if (!ok.ok) return reply({ isError: true, content: [{ type: 'text', text: clip(ok.message ?? 'Nothing was sent.', 300) }] });
-          try { await live(); } catch (e) { await ok.done?.('not_sent').catch(() => {}); throw e; }
-          if (ok.go && !await ok.go()) { await ok.done?.('not_sent').catch(() => {}); throw Object.assign(new Refused(-32001, 'ended'), { ended: true }); }
         }
+        let left = false; // as below: only from here on can the site have got anything
+        const leaving = async () => {
+          if (ok?.go && !await ok.go()) throw Object.assign(new Refused(-32001, 'ended'), { ended: true });
+          left = true;
+          if (ok) {
+            if (allowed.size >= MAX_SESSIONS && !allowed.has(row.grantId)) allowed.delete(allowed.keys().next().value);
+            allowed.set(row.grantId, (allowed.get(row.grantId) ?? new Set()).add(args.address));
+          }
+        };
         let said;
-        try { said = await everyday.call({ tool: own, name: ok?.tool ?? name, args: ok?.args ?? args, userId: row.userId, live }); } catch (e) { await ok?.done?.('unknown').catch(() => {}); throw e; }
-        await ok?.done?.(said && !said.wrong ? 'sent' : 'failed').catch(() => {});
-        if (ok) {
-          if (allowed.size >= MAX_SESSIONS) allowed.delete(allowed.keys().next().value);
-          allowed.set(row.grantId, (allowed.get(row.grantId) ?? new Set()).add(seen));
-        }
+        try {
+          said = await everyday.call({ tool: own, name, args: ok?.args ?? args, userId: row.userId, live, ...(asks && { leaving, onward: () => false }) });
+        } finally { await ok?.done?.(!left ? 'not_sent' : said && !said.lost ? 'sent' : 'unknown').catch(() => {}); }
         await live();
         log('relay', { grant: row.grantId, call: said ? 'looked_up' : 'error' });
         return reply({ ...(said && !said.wrong ? {} : { isError: true }), content: [{ type: 'text', text: said?.text ?? (row.alone ? TROUBLE.silent(row.connection) : OPENLY) }] });

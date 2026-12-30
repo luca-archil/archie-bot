@@ -143,6 +143,28 @@ test('a page for a bot: its words, where it went, and its links, each once and o
   assert.deepEqual(page.links, [{ url: 'https://pages.foo.com/c?a=1&b=2', words: 'the rest' }, { url: 'https://other.foo.com/', words: 'Other' }]);
 });
 
+test('a page for a bot: only real links count, not what a comment, a script or another attribute says', async () => {
+  const page = await reader(async () => html(`<!-- <a href="/comment">c</a> --><script>x = '<a href="/script">s</a>'</script><style><a href="/style">s</a></style><svg><a href="/svg">s</a></svg>
+    <a title=' href="/title" ' href="/real">Real</a><a data-href="/data">d</a><a title="href=/none">n</a><abbr href="/abbr">a</abbr><a\nHREF = /upper href="/second">Upper</a><a/href="/slash">Slash</a>`))(PAGE);
+  assert.deepEqual(page.links, [{ url: 'https://pages.foo.com/real', words: 'Real' }, { url: 'https://pages.foo.com/upper', words: 'Upper' }, { url: 'https://pages.foo.com/slash', words: 'Slash' }]);
+});
+
+test('a page for a bot: a redirect that may not be followed is not even looked up, and leaving is asked once, after the look-up of the name', async () => {
+  const did = [];
+  const o = { lookupAll: async (name) => { did.push(`dns ${name}`); return [PUBLIC]; } };
+  const fetch = reader(async (url) => { did.push(`get ${url.href}`); return url.pathname === '/a/' ? response([], { location: 'https://other.foo.com/?q=1' }, 302) : html('there'); }, o);
+  const leaving = async () => { did.push('leaving'); return true; };
+  await assert.rejects(fetch(PAGE, { leaving, onward: () => false }), (err) => err.ofPage && !err.lost && err.message.endsWith('not opened: https://other.foo.com/?q=1'));
+  assert.deepEqual(did, ['dns pages.foo.com.', 'leaving', `get ${PAGE}`]);
+  did.length = 0;
+  assert.equal((await fetch(PAGE, { leaving })).text, 'there');
+  assert.equal(did.filter((x) => x === 'leaving').length, 1);
+  did.length = 0;
+  await assert.rejects(fetch(PAGE, { leaving: async () => false }), /no longer/);
+  assert.deepEqual(did, ['dns pages.foo.com.']);
+  await assert.rejects(reader(async () => { throw new Error('reset'); })(PAGE), (err) => err.lost === true);
+});
+
 test('a page for a bot: a long one is cut, its own letters are used, and files, errors and compressed answers say what is wrong', async () => {
   const long = await reader(async () => response(Array(40).fill(Buffer.alloc(64 * 1024, 'a')), { 'content-length': '99999999' }))(PAGE);
   assert.deepEqual([long.text.length, long.cut], [2 * 1024 * 1024, true]);
