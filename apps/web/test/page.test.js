@@ -2130,7 +2130,7 @@ test('undo: the points are asked for by the owner, one is compared before it can
   moved = true;
   await button('Go back to this point').onclick();
   assert.deepEqual(asked.at(-1), ['/go', { id: 'b-notes', point: 'p2', seen: 's1' }]);
-  assert.match(shown(), /Nothing was changed: its files are not the same as when you looked[^]*Go away[^]*its work files, not its memory/);
+  assert.match(shown(), /Go away[^]*its work files, not its memory[^]*Nothing was changed: its files are not the same as when you looked[^]{0,60}Go back to this point/);
   moved = false;
   await button('Go back to this point').onclick();
   assert.deepEqual(asked.at(-1), ['/go', { id: 'b-notes', point: 'p2', seen: 's2' }]);
