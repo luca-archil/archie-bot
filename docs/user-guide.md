@@ -239,6 +239,21 @@ off until you turn it on: on the web page, press the bot, open **Message you fir
 - It uses your Claude plan: each day up to the number of full answers you chose, also when it finds nothing worth sending, and up to 8 short looks to decide. It
   counts toward the 20 things a bot may start by itself in a day.
 
+### One digest in the morning
+
+On your archie page, open **Settings**, then **Morning digest**. Pick a time, every day or Monday to Friday, Slack or Discord if you use both, and tick the bots that are
+in it. Then press **Turn it on**.
+
+From midnight until that time, what the schedules and page watches of those bots would have sent you directly waits. Then archie sends it all as one direct message, with a
+part for each bot. After that, everything comes by itself again until midnight.
+
+- **These never wait:** reminders and tasks for an exact time, approval cards, check-ins, answers to something you wrote, and anything that goes to a channel.
+- **Set schedules earlier than the digest.** If a bot is still working when it is time, the digest waits for it for up to 15 minutes, then goes without it; that answer comes
+  by itself later.
+- **Nothing to tell you:** nothing is sent. The digest takes nothing extra from your Claude plan, because it is your bots' own words.
+- **To answer something in it,** write to that bot itself. A new bot isn't in the digest until you tick it.
+- **Turning it off** sends what is waiting right away.
+
 ## 6. What archie remembers about you
 
 Just ask the bot in a direct message: "what do you remember about me?", or "forget that I have a cat". It shows what all your
