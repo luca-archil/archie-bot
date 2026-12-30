@@ -273,7 +273,7 @@ interval (e.g. 15 min free, 1 min paid).
   asked on the page, also what was allowed there but not used yet, and takes the buttons and the text off those cards; a press that still waits counts for
   nothing once its card has lost its buttons, so switching the chat on again brings nothing back. Every ten minutes the worker also
   keeps only the newest 300 messages of each bot, besides what still waits or can be pressed.
-- **A web page sent along** (`extension/`, `page_messages.page`, migration 0065). The browser extension reads the tab whose button was pressed (`activeTab`: no site is open to it
+- **A web page sent along** (`extension/`, `page_messages.page`, migration 0067). The browser extension reads the tab whose button was pressed (`activeTab`: no site is open to it
   otherwise), opens archie and gives the page to that tab with `postMessage`, never in the address. It has no sign-in, key or token and calls no API: archie's page (`app.js`) takes it only from its
   own window, shows it, and sends it as `page` with the owner's next message. The web service checks it and keeps it with that message; the gateway has no right to read it. The worker asks the
   surface for it (`recent`) and puts it before the message as background on one line of JSON, at most about 36 KB. As anybody may have written it, the bot counts as one that

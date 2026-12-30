@@ -79,7 +79,7 @@ ${routineGrantsSql(['page_inbox_take()', 'page_messages_sweep()'])}`;
 }
 
 const REPLACED = SWEEP.replace('CREATE FUNCTION', 'CREATE OR REPLACE FUNCTION');
-/** Migration 0065. */
+/** Migration 0067. */
 export const sentPagesSql = () => `-- A web page the owner sent along with a message, from the browser extension: { title, url, text, part?, cut? }. The gateway never sees it: the worker
 -- gives it to the bot as background, and archie's page shows its title and address. None of the services can change it once it is written.
 ALTER TABLE page_messages ADD COLUMN page jsonb CHECK (page IS NULL OR (mine AND bot_id IS NOT NULL AND jsonb_typeof(page) = 'object'));

@@ -86,7 +86,7 @@ test('the page says something and never changes it, the other two answer and cha
 });
 
 test('a page sent along: only with what the owner said to a bot; nobody changes it, the gateway can’t see it, and its text goes after a week', async () => {
-  for (const [way, sql] of [['up', sentPagesSql()], ['down', sentPagesDownSql()]]) assert.equal(readFileSync(new URL(`../migrations/0065_sent_pages.${way}.sql`, import.meta.url), 'utf8'), sql);
+  for (const [way, sql] of [['up', sentPagesSql()], ['down', sentPagesDownSql()]]) assert.equal(readFileSync(new URL(`../migrations/0067_sent_pages.${way}.sql`, import.meta.url), 'utf8'), sql);
   const [web, worker, gateway] = ['web', 'worker', 'gateway'].map((role) => asService(db, role));
   const { rows: [{ id: user }] } = await db.query('INSERT INTO users DEFAULT VALUES RETURNING id');
   const { rows: [{ id: bot }] } = await db.query("INSERT INTO bots (user_id, name, job) VALUES ($1, 'a', 'x') RETURNING id", [user]);

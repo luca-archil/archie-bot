@@ -72,16 +72,16 @@ test('the migrations leave exactly the routines and the layout that runtime.js b
     assert.deepEqual(guarded.map((g) => g.tgname), ['chores_guard_insert', 'chores_guard_update', 'connection_secrets_guard', 'users_deletion_names']);
     for (const g of guarded) assert.match(g.path, /search_path=pg_catalog, .*pg_temp/, g.proname);
     const later = (await listMigrations()).filter((m) => m.version >= '0027').length;
-    const at65 = await routines(db);
+    const at67 = await routines(db);
     const rights60 = await rights(db);
     await db.exec(runtimeLayoutSql());
-    assert.deepEqual([await routines(db), await rights(db)], [at65, rights60], 'the rights the migrations give are those of the whole layout');
-    assert.equal(Object.keys(at65).length, Object.keys(RUNTIME_ROUTINES).filter((name) => name !== 'users_deletion_names()').length, 'the trigger routine is with the guards');
+    assert.deepEqual([await routines(db), await rights(db)], [at67, rights60], 'the rights the migrations give are those of the whole layout');
+    assert.equal(Object.keys(at67).length, Object.keys(RUNTIME_ROUTINES).filter((name) => name !== 'users_deletion_names()').length, 'the trigger routine is with the guards');
     const MAY = 'people_may(text,boolean)';
-    await migrateDown(db, { steps: 1 }); // 0065 is a column of page_messages, and what the sweep takes of it
+    await migrateDown(db, { steps: 1 }); // 0067 is a column of page_messages, and what the sweep takes of it
     const at62 = await routines(db);
-    assert.deepEqual(Object.keys(at65).filter((name) => JSON.stringify(at65[name]) !== JSON.stringify(at62[name])), ['page_messages_sweep()'], 'undoing 0065 changes only that');
-    assert.deepEqual([Object.keys(at62), await rights(db)], [Object.keys(at65), rights60]);
+    assert.deepEqual(Object.keys(at67).filter((name) => JSON.stringify(at67[name]) !== JSON.stringify(at62[name])), ['page_messages_sweep()'], 'undoing 0067 changes only that');
+    assert.deepEqual([Object.keys(at62), await rights(db)], [Object.keys(at67), rights60]);
     await migrateDown(db, { steps: 1 }); // 0063 is two columns of usage_events: no routine and no right of its own
     assert.deepEqual([await routines(db), await rights(db)], [at62, rights60], 'undoing 0063 leaves both');
     await migrateDown(db, { steps: 1 });
@@ -116,7 +116,7 @@ test('the migrations leave exactly the routines and the layout that runtime.js b
     assert.ok(all[MAY][0].includes("= 'web'") && !may53[0].includes("= 'web'"), 'undoing 0054 takes archie\'s own page out');
     assert.deepEqual([{ ...at53, [MAY]: null }, may53[1]], [{ ...at54, [MAY]: null }, all[MAY][1]], 'and changes nothing else');
     await migrateUp(db);
-    assert.deepEqual(await routines(db), at65);
+    assert.deepEqual(await routines(db), at67);
     const { 'bot_tools(uuid,uuid)': tools, 'bot_tools_set(uuid,uuid,boolean,jsonb)': toolsSet, ...at51now } = at54;
     const at51 = { ...at51now, [MAY]: may53 };
     const { 'bot_switches(uuid,uuid)': shown, 'bot_switches_set(uuid,uuid,jsonb)': set, ...latest50 } = at51;
@@ -250,7 +250,7 @@ test('the migrations leave exactly the routines and the layout that runtime.js b
     const before = readFileSync('packages/db/migrations/0025_runtime_roles.up.sql', 'utf8');
     assert.deepEqual(await rebuild(before.slice(before.indexOf('CREATE FUNCTION'))), undone);
     await migrateUp(db);
-    assert.deepEqual(await routines(db), at65);
+    assert.deepEqual(await routines(db), at67);
     assert.deepEqual(await rights(db), rights60);
     assert.deepEqual(await guards(), guarded);
   } finally { await db.close(); }
