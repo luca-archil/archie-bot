@@ -35,7 +35,7 @@ BEGIN
   SELECT c2.url INTO v_url FROM connections c2 WHERE c2.id = old.connection_id AND c2.user_id = old.user_id;
   FOR c IN SELECT * FROM jsonb_array_elements(p_changes) LOOP
     v_path := ARRAY(SELECT p.name FROM jsonb_array_elements_text(c->'path') WITH ORDINALITY p (name, nr) ORDER BY p.nr);
-    IF cardinality(v_path) <> 1 OR NOT ((v_url = 'https://mcp.linear.app/mcp' AND old.tool = 'save_issue' AND v_path[1] IN ('title', 'description'))
+    IF cardinality(v_path) <> 1 OR ((v_url = 'https://mcp.linear.app/mcp' AND old.tool = 'save_issue' AND v_path[1] IN ('title', 'description'))
       OR (v_url = 'https://mcp.linear.app/mcp' AND old.tool = 'save_comment' AND v_path[1] IN ('body'))
       OR (v_url = 'https://mcp.linear.app/mcp' AND old.tool = 'save_status_update' AND v_path[1] IN ('body'))
       OR (v_url = 'https://mcp.monday.com/mcp' AND old.tool = 'create_update' AND v_path[1] IN ('body'))
@@ -49,7 +49,7 @@ BEGIN
       OR (v_url = 'https://mcp.sentry.dev/mcp' AND old.tool = 'add_issue_note' AND v_path[1] IN ('text'))
       OR (v_url = 'https://mcp.sentry.dev/mcp' AND old.tool = 'update_issue' AND v_path[1] IN ('reason'))
       OR (v_url = 'https://mcp.mem.ai/mcp' AND old.tool = 'create_note' AND v_path[1] IN ('content'))
-      OR (v_url = 'https://mcp.mem.ai/mcp' AND old.tool = 'update_note' AND v_path[1] IN ('content'))) THEN RETURN false; END IF;
+      OR (v_url = 'https://mcp.mem.ai/mcp' AND old.tool = 'update_note' AND v_path[1] IN ('content'))) IS NOT TRUE THEN RETURN false; END IF; -- also when there is no address to go by
     IF jsonb_typeof(v_args #> v_path) IS DISTINCT FROM 'string' OR jsonb_typeof(c->'value') IS DISTINCT FROM 'string' THEN RETURN false; END IF;
     v_args := jsonb_set(v_args, v_path, c->'value', false);
   END LOOP;

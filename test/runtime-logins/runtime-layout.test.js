@@ -383,8 +383,8 @@ test('the text of a request is changed only by its owner, where its card is, whi
       'no text put there': to(['title'], { a: 1 }, { ...args, title: { a: 1 } }),
       'the whole request': to([], 'Kim', 'Kim'),
     })) assert.equal(await changeCall(gateway, who, bad), false, what);
-    const at = (url) => db.query('UPDATE connections SET url = $2 WHERE id = $1', [conn.id, url]);
-    for (const url of ['https://x.example/mcp', 'https://mcp.linear.app/other', 'https://mcp.linear.app/mcp/', 'https://mcp.linear.app:8443/mcp']) {
+    const at = (url) => db.query("UPDATE connections SET url = $2, provider = CASE WHEN $2::text IS NULL THEN 'x' ELSE 'mcp:x' END WHERE id = $1", [conn.id, url]);
+    for (const url of ['https://x.example/mcp', 'https://mcp.linear.app/other', 'https://mcp.linear.app/mcp/', 'https://mcp.linear.app:8443/mcp', '', null]) {
       await at(url);
       assert.equal(await changeCall(gateway, who, good), false, `${url}: the database goes by the whole address the call would go to`);
     }
