@@ -10,11 +10,12 @@
 // SETTINGS: the private settings of the last release. FOLDER: this release's own private folder; its settings.json is that file with the new
 // image in it, as private as the first.
 import { createHash, randomBytes } from 'node:crypto';
-import { execFile, spawn } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { lstat, mkdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, relative, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { tryBotsOf } from './bot-check-space.js';
 import { ReleaseStop, describeFailure } from './hosting-reason.js';
 import { MANIFESTS, checkImageSettings } from './image-label.js';
 import { SETTING_NAMES, liveSettingsProblem } from './live-settings.js';
@@ -23,25 +24,13 @@ const SETTINGS_PATH = 'deploy/live-settings.json';
 const SOURCE = /^ghcr\.io\/([a-z0-9-]+\/[a-z0-9._-]+)\/archie-host@sha256:[a-f0-9]{64}$/;
 const CHECKS = ['test', 'e2e', 'image', 'publish']; // .github/workflows: all of them must have passed on the release commit
 const WAIT_MS = 45 * 60_000;
-const BOTS_MS = 7 * 60_000; // longer than bot-check.js gives itself
 
 /** A program's output. Its own error text is not repeated: it can hold an address. */
-export function program(file, args, { cwd, env = process.env, limitMs } = {}) {
-  if (limitMs) return limited(file, args, { cwd, env, limitMs });
+function program(file, args, { cwd, env = process.env } = {}) {
   return new Promise((done, failed) => {
     execFile(file, args, { cwd, env, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 }, (error, stdout) => {
       if (error) failed(Object.assign(new ReleaseStop(`${file} ${args[0] === '-C' ? args[2] : args[0]} failed`), { stdout })); else done(stdout.trim());
     });
-  });
-}
-/** For what may never hold up the release: no output, and at the limit it ends with everything it started. */
-function limited(file, args, { cwd, env, limitMs }) {
-  return new Promise((done, failed) => {
-    const child = spawn(file, args, { cwd, env, stdio: 'ignore', detached: true });
-    const stop = (why) => { clearTimeout(timer); failed(new ReleaseStop(`${file} ${why}`)); };
-    const timer = setTimeout(() => { try { process.kill(-child.pid, 'SIGKILL'); } catch { /* gone */ } child.unref(); stop('took too long'); }, limitMs);
-    child.on('error', () => stop('did not start'));
-    child.on('exit', (code) => { if (code === 0) { clearTimeout(timer); done(''); } else stop('failed'); });
   });
 }
 // npm needs none of the operator's keys.
@@ -136,7 +125,7 @@ export function backupLines(releaseBackups) {
 // What the go is for. Copying an earlier backup meanwhile, or one getting older, is no reason to ask again.
 const agreed = (check) => JSON.stringify({ ...check, uncopied: undefined, releaseBackups: undefined });
 
-export function createDailyRelease({ root = fileURLToPath(new URL('..', import.meta.url)), run = program, fetchImpl = fetch, now = () => new Date(), wait = sleep, say = console.log } = {}) {
+export function createDailyRelease({ root = fileURLToPath(new URL('..', import.meta.url)), run = program, bots: botsOf = tryBotsOf, fetchImpl = fetch, now = () => new Date(), wait = sleep, say = console.log } = {}) {
   const git = (...args) => run('git', ['-C', root, ...args]);
   const read = async (file) => { try { return await readFile(file, 'utf8'); } catch (error) { if (error?.code === 'ENOENT') return null; throw error; } };
   // A new file that nobody could have put there first: settings.json holds keys.
@@ -249,19 +238,17 @@ export function createDailyRelease({ root = fileURLToPath(new URL('..', import.m
 
   /**
    * What the bots of this release do (bot-check.js), in one line. It is there to be read: whatever comes of it, the release goes on. Not asked again
-   * for the same commit once it is known. It gets none of the operator's keys. Only for a checkout that asMade() has just looked at.
+   * for the same commit once it is known. The release's code runs only in the closed-off space (bot-check-space.js), within its time. Only for a checkout that
+   * asMade() has just looked at.
    */
   async function tryBots(folder, { checkout, commit }) {
     const file = join(folder, 'bots.json');
-    const known = async () => { try { return JSON.parse(await read(file)); } catch { return null; } };
-    const before = await known();
+    const before = await readFile(file, 'utf8').then(JSON.parse).catch(() => null);
     if (before?.checked && before.commit === commit) return before.line;
     say('Trying the bots of this release (about a minute)');
     const still = setInterval(() => say('Still trying the bots'), 60_000);
     try {
-      await rm(file, { force: true });
-      await run(process.execPath, [join(checkout, 'deploy/bot-check.js'), file], { cwd: checkout, env: withoutKeys(process.env), limitMs: BOTS_MS });
-      const result = await known();
+      const result = await botsOf(checkout);
       await save(file, json({ commit, ...result }));
       return result.line;
     } catch { return 'Bots: not checked (the check did not finish).'; } finally { clearInterval(still); }

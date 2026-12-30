@@ -10,7 +10,7 @@ import { leftAsideCommand, releaseBackupsCommand } from '../archil-guard.js';
 import { revision } from '../archil.js';
 import { checkLive } from '../daily-check.js';
 import { withAge } from '../release-backups.js';
-import { backupLines, createDailyRelease, goQuestion, nextSettings, privateSettings, program } from '../daily-release.js';
+import { backupLines, createDailyRelease, goQuestion, nextSettings, privateSettings } from '../daily-release.js';
 import { withReleaseSettings } from '../live-settings.js';
 import { preMigrationFolder, preMigrationMarkerKey } from '../pre-migration-backup.js';
 
@@ -216,10 +216,9 @@ async function daily(t, { liveRevision = example } = {}) {
   await mkdir(at('private'), { mode: 0o700 });
   const settings = at('private/settings.json');
   await writeFile(settings, JSON.stringify({ mode: 'live', apiKey: 'fake-private-key', source: digest(live) }), { mode: 0o600 });
-  const f = { at, git, runner, live, merge, digest, settings, record: at('private/record.json'), folder: at('release1'), said: [], ran: [], conclusion: 'success', npmFails: 1, unfinished: 0, look: {}, bots: { checked: true, line: 'Bots: all well.' } };
-  const run = async (file, args, { cwd, env: given, limitMs } = {}) => {
+  const f = { at, git, runner, live, merge, digest, settings, record: at('private/record.json'), folder: at('release1'), said: [], ran: [], tried: [], conclusion: 'success', npmFails: 1, unfinished: 0, look: {}, bots: { checked: true, line: 'Bots: all well.' } };
+  const run = async (file, args, { cwd } = {}) => {
     f.ran.push([file, ...args]);
-    if (args[0]?.endsWith('deploy/bot-check.js')) { assert.ok(limitMs > 0); f.botEnv = given; if (!f.bots) throw new Error('bots'); await writeFile(args[1], JSON.stringify(f.bots)); return ''; }
     if (file === 'git') return new Promise((done, failed) => { execFile('git', args, { cwd, env, encoding: 'utf8' }, (error, stdout) => (error ? failed(error) : done(stdout.trim()))); });
     if (file === 'gh' && f.unfinished-- > 0) return Promise.resolve(JSON.stringify({ check_runs: [{ name: 'test', status: 'completed', conclusion: 'success' }, { name: 'image', status: 'in_progress', conclusion: null }] }));
     if (file === 'gh') return Promise.resolve(JSON.stringify({ check_runs: ['test', 'e2e', 'image', 'publish'].map((one) => ({ name: one, status: 'completed', conclusion: one === 'publish' ? f.conclusion : 'success' })) }));
@@ -227,12 +226,13 @@ async function daily(t, { liveRevision = example } = {}) {
     const release = git(cwd, 'rev-parse', 'HEAD');
     return Promise.resolve(JSON.stringify(checkOf(release, { source: digest(release), ...f.look })));
   };
+  const bots = async (checkout) => { f.tried.push(checkout); if (!f.bots) throw new Error('bots'); return f.bots; };
   const fetchImpl = async (url) => {
     const { pathname } = new URL(url);
     if (pathname === '/token') return Response.json({ token: 'pull' });
     return new Response(manifest(pathname.split('/').at(-1)));
   };
-  f.daily = createDailyRelease({ root: runner, run, fetchImpl, now: () => new Date('2026-12-24T10:00:00Z'), wait: async () => {}, say: (text) => f.said.push(text) });
+  f.daily = createDailyRelease({ root: runner, run, bots, fetchImpl, now: () => new Date('2026-12-24T10:00:00Z'), wait: async () => {}, say: (text) => f.said.push(text) });
   f.prepare = (...sets) => f.daily.prepare(settings, f.record, f.folder, sets);
   f.file = (one) => readFile(join(f.folder, one), 'utf8');
   return f;
@@ -270,11 +270,10 @@ test('what the bots did is in the question and never stops the release; it is tr
   await f.merge('2', 'Second');
   process.env.FAKE_API_KEY = 'fake-operator-key';
   t.after(() => delete process.env.FAKE_API_KEY);
-  const tries = () => f.ran.filter((c) => c[1]?.endsWith('deploy/bot-check.js')).length;
+  const tries = () => f.tried.length;
   const asked = async (line, n) => { await f.prepare(); assert.ok((await f.file('go-question.md')).includes(`\n- ${line}\n`), line); assert.ok(f.said.at(-1).includes(line)); assert.equal(tries(), n); };
   f.bots = null;
   await asked('Bots: not checked (the check did not finish).', 1);
-  assert.ok(f.botEnv.PATH && !('FAKE_API_KEY' in f.botEnv), 'without the operator\'s keys');
   f.bots = { checked: false, line: 'Bots: not checked (Claude is not signed in on this machine).' };
   await asked(f.bots.line, 2);
   f.bots = { checked: true, line: 'Bots: memory 1 of 4.' };
@@ -286,7 +285,7 @@ test('what the bots did is in the question and never stops the release; it is tr
 test('the bots are tried only from the checkout as it was made, and a result counts only for its commit', async (t) => {
   const f = await daily(t);
   await f.merge('2', 'Second');
-  const tries = () => f.ran.filter((c) => c[1]?.endsWith('deploy/bot-check.js')).length;
+  const tries = () => f.tried.length;
   f.bots = null;
   await f.prepare();
   const { checkout, commit } = JSON.parse(await f.file('release.json'));
@@ -300,17 +299,6 @@ test('the bots are tried only from the checkout as it was made, and a result cou
   await f.prepare();
   assert.match(await f.file('go-question.md'), /Bots: of this one\./);
   assert.equal(JSON.parse(await f.file('bots.json')).commit, commit);
-});
-
-test('a program with a limit ends there, with everything it started', { timeout: 20_000 }, async (t) => {
-  const file = join(await temporary(t), 'pid');
-  await assert.rejects(program('sh', ['-c', `sleep 300 & echo $! > '${file}'; wait`], { limitMs: 1000 }), /took too long/);
-  const pid = Number(await readFile(file, 'utf8'));
-  const runs = async () => { try { return !/^State:\s+Z/m.test(await readFile(`/proc/${pid}/status`, 'utf8')); } catch { return false; } };
-  for (let n = 0; n < 50 && await runs(); n++) await new Promise((r) => setTimeout(r, 100));
-  assert.equal(await runs(), false);
-  await assert.rejects(program('sh', ['-c', 'exit 3'], { limitMs: 5000 }), /failed/);
-  assert.equal(await program('true', [], { limitMs: 5000 }), '');
 });
 
 test('prepare says every minute what it still waits for', async (t) => {

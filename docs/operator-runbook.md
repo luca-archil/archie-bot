@@ -145,7 +145,7 @@ release's checkout and a loan of the Claude login that can't renew it, but not y
 of the checks on keeping instructions, remembering and asking first went well, and which failed. A failure doesn't stop the
 release: it is there for Luca to weigh. What each bot said is in `bots.json` in FOLDER. The machine needs `claude` signed in, `bubblewrap` and `socat`;
 without them the line says "not checked" and why, and running `prepare` again tries once more. By itself:
-`node deploy/bot-check.js FILE`. On a Debian or Ubuntu machine without root, `sh deploy/bot-check-tools.sh DIR` puts the two programs in
+`node deploy/bot-check-space.js FILE`. On a Debian or Ubuntu machine without root, `sh deploy/bot-check-tools.sh DIR` puts the two programs in
 `DIR/bin` (DIR: a new folder outside every checkout); start `prepare` with `PATH=DIR/bin:$PATH`.
 
 1. Read `go-question.md`. Add what the command cannot know: what is off until somebody switches it on, and what was never
