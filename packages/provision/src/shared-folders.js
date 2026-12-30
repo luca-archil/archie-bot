@@ -24,8 +24,7 @@ function attach(fs, spawnSync, bot, disk, want, owner) {
     return inner;
   };
   const here = () => fs.readFileSync('/proc/self/mounts', 'utf8').split('\n').map((l) => l.split(' ')[1]).filter((p) => p?.startsWith(`${bot}/`));
-  const before = here();
-  for (const p of before.toReversed()) spawnSync('umount', ['-l', '--no-canonicalize', p]);
+  for (const p of here().toReversed()) spawnSync('umount', ['-l', '--no-canonicalize', p]);
   // Nothing may stay that it may not use any more: then this bot doesn't start.
   if (here().length) throw new Error('still attached');
   const top = open(bot);
@@ -36,14 +35,19 @@ function attach(fs, spawnSync, bot, disk, want, owner) {
     try {
       const from = made(open(disk), id);
       const to = made(shared, name);
+      // The place itself is root's and read-only, which is how it is known later: a cold start leaves the places, and nothing attached.
+      if (!fs.readdirSync(at(to, '.')).length) { fs.fchownSync(to, 0, 0); fs.fchmodSync(to, 0o555); }
       const r = spawnSync('mount', ['--no-canonicalize', '--bind', '/proc/self/fd/3', '/proc/self/fd/4'], { stdio: ['ignore', 'ignore', 'ignore', from, to] });
       if (r.status !== 0) throw new Error('mount');
     } catch { failed.push(name); }
   }
-  // The empty places of the folders just taken away, and of no others: an empty directory of the bot's own stays.
+  // The places of folders it may not use any more, and nothing else: an empty directory of the bot's own stays.
   try {
     const left = shared ?? open(at(top, 'shared'));
-    for (const name of new Set(before.filter((p) => p.startsWith(`${bot}/shared/`)).map((p) => p.slice(`${bot}/shared/`.length)))) if (!name.includes('/') && !want.some((w) => w.name === name)) try { fs.rmdirSync(at(left, name)); } catch { /* gone, or the bot put something there */ }
+    for (const name of fs.readdirSync(at(left, '.'))) {
+      const is = fs.lstatSync(at(left, name));
+      if (is.isDirectory() && is.uid === 0 && (is.mode & 0o777) === 0o555 && !want.some((w) => w.name === name)) try { fs.rmdirSync(at(left, name)); } catch { /* something is in it */ }
+    }
   } catch { /* it has none */ }
   return { failed };
 }

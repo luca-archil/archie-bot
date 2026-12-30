@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { attachArgv, eraseArgv, foldersNote, readAttached, readErased } from '../src/shared-folders.js';
@@ -61,6 +61,21 @@ test('what a bot wrote itself where a folder was stays', { skip }, (t) => {
   assert.ok(existsSync(path.join(p.bot, 'shared', 'mine', 'x')));
   p.run([{ id: A, name: 'plans' }], [{ id: B, name: 'notes' }], []);
   assert.deepEqual(readdirSync(path.join(p.bot, 'shared')).toSorted(), ['drafts', 'mine'], 'an empty directory of its own too; only the places of folders it had go');
+});
+
+test('a cold start in between: the place of a folder taken away still goes, and what the bot made stays', { skip }, (t) => {
+  const p = place(t);
+  const names = () => readdirSync(path.join(p.bot, 'shared')).toSorted();
+  const both = [{ id: A, name: 'plans' }, { id: B, name: 'notes' }];
+  // Each run() has mounts of its own, so the next one starts with none, like a cold start.
+  p.run(both, 'echo two > bot/shared/notes/y');
+  mkdirSync(path.join(p.bot, 'shared', 'drafts'));
+  assert.deepEqual(names(), ['drafts', 'notes', 'plans']);
+  assert.equal(statSync(path.join(p.bot, 'shared', 'plans')).mode & 0o222, 0, 'nobody writes to the place itself');
+  const [r, look] = p.run([both[1]], 'cat bot/shared/notes/y');
+  assert.deepEqual([readAttached(r), look.stdout, names()], [[], 'two', ['drafts', 'notes']]);
+  p.run([]);
+  assert.deepEqual([names(), readdirSync(p.disk).toSorted()], [['drafts'], [A, B]]);
 });
 
 test('one that can\'t be taken away stops the run', { skip }, (t) => {
