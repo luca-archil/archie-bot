@@ -59,6 +59,9 @@ test('a waiting question goes to every phone of its person once, says whose it i
   await p.change();
   const { sent, logged } = await look();
   assert.deepEqual(sent.map((s) => s.to).sort(), [...p.at].sort());
+  const ids = (await db.query('SELECT id FROM push_devices WHERE user_id = $1', [p.user])).rows.map((r) => r.id);
+  assert.deepEqual(sent.map((s) => s.notice.to).sort(), ids.sort(), 'each with which switching on it is for');
+  delete sent[0].notice.to;
   assert.deepEqual(sent[0].notice, { title: 'Scout', body: 'Needs your OK', tag: `ask:${p.bot}`, url: 'https://slack.example/T1' });
   assert.ok(sent[0].urgent && sent[0].ttl > 3500 && sent[0].ttl <= 3600, 'and no longer than it can be answered');
   assert.deepEqual(logged, []);
@@ -85,7 +88,7 @@ test('a check-in: once each time the bot wrote, not while it still may turn out 
   assert.deepEqual((await look()).sent, []);
   await p.wrote('5 minutes');
   const { sent } = await look();
-  assert.deepEqual(sent.map((s) => s.notice), [{ title: 'Scout', body: 'Wrote to you', tag: `in:${p.bot}`, url: 'https://archie.example/' }]);
+  assert.deepEqual(sent.map(({ notice: { to, ...said } }) => { assert.ok(to); return said; }), [{ title: 'Scout', body: 'Wrote to you', tag: `in:${p.bot}`, url: 'https://archie.example/' }]);
   assert.equal((await look()).sent.length, 0);
   await p.wrote('1 second');
   assert.equal((await look()).sent.length, 1, 'the next one is another');
@@ -115,4 +118,30 @@ test('a phone that is gone is forgotten; a busy service is tried once more; neit
   assert.deepEqual(p.at.map((at) => sent.filter((s) => s.to === at).length), [1, 2, 1]);
   assert.deepEqual((await db.query('SELECT endpoint FROM push_devices ORDER BY 1')).rows.map((r) => r.endpoint), p.at.slice(1).sort());
   assert.deepEqual(logged, ['notification not sent {"error":"PushBusy"}'], 'and the address of a phone is not logged');
+});
+
+test('signed out or switched on again while it waited to try once more: nothing goes to that sign-in, and the new one stays', async () => {
+  for (const [what, then] of [['signed out', 'DELETE FROM web_sessions WHERE user_id = $1'], ['taken off the list', null], ['on again', "UPDATE push_devices SET id = gen_random_uuid() WHERE user_id = $1"]]) {
+    const p = await person();
+    await p.change();
+    let listed = true;
+    const tried = [];
+    await look({ allowed: () => listed, push: async (device) => {
+      tried.push(device.endpoint);
+      if (then) await db.query(then, [p.user]); else listed = false;
+      throw Object.assign(new Error('busy'), { name: 'PushBusy' });
+    } });
+    assert.deepEqual(tried, p.at, what);
+  }
+  const p = await person();
+  await p.change();
+  await look({ answer: async () => { await db.query('UPDATE push_devices SET id = gen_random_uuid()'); return 'gone'; } });
+  assert.equal((await db.query('SELECT 1 FROM push_devices WHERE user_id = $1', [p.user])).rows.length, 1);
+});
+
+test('no answer in time may mean that it was taken: it is not sent again', async () => {
+  const p = await person();
+  await p.change();
+  const { sent, logged } = await look({ answer: () => { throw Object.assign(new Error('timed out'), { name: 'TimeoutError' }); } });
+  assert.deepEqual([sent.length, logged], [1, ['notification not sent {"error":"TimeoutError"}']]);
 });

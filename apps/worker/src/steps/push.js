@@ -26,16 +26,21 @@ export default function createPushStep({ db, surfaceOf, origin, log, allowed, pu
   let at = 0;
   let sweepAt = 0;
 
-  /** Once more when the service was busy or out of reach, and then no more: the message itself is there. */
-  async function send(device, notice, o) {
+  /**
+   * Once more when the service said it was too busy, and then no more: the message itself is there. After any other failure, such as no answer in
+   * time, it may have been taken. Each time only if this person still has it switched on there: they may have signed out since.
+   */
+  async function send(user, id, notice, o) {
     for (const last of [false, true]) {
       try {
-        const how = await push(device, notice, o);
-        if (how === 'gone') await rows('SELECT push_gone($1)', [device.endpoint]);
+        const [device] = await isInvited(db, user, allowed) ? await rows('SELECT * FROM push_targets($1) WHERE id = $2', [user, id]) : [];
+        if (!device) return;
+        const how = await push(device, { ...notice, to: id }, o);
+        if (how === 'gone') await rows('SELECT push_gone($1)', [id]);
         if (how === 'refused') log('notification refused', { service: new URL(device.endpoint).hostname });
         return;
       } catch (err) {
-        if (last) { log('notification not sent', { error: err.name }); return; }
+        if (last || err.name !== 'PushBusy') { log('notification not sent', { error: err.name }); return; }
         await new Promise((resolve) => { setTimeout(resolve, againMs).unref(); });
       }
     }
@@ -49,7 +54,7 @@ export default function createPushStep({ db, surfaceOf, origin, log, allowed, pu
     // Written down first: twice is worse than not at all, for something that is also in their chat.
     if (!(await rows('INSERT INTO push_notices (about, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING RETURNING 1', [n.about, n.user])).length) return;
     const notice = { title: n.title, body: n.kind === 'ask' ? 'Needs your OK' : 'Wrote to you', tag: `${n.kind}:${n.bot}`, url };
-    await Promise.all(devices.map((device) => send(device, notice, { ttl: n.ttl, urgent: n.kind === 'ask' })));
+    await Promise.all(devices.map(({ id }) => send(n.user, id, notice, { ttl: n.ttl, urgent: n.kind === 'ask' })));
   }
 
   return {

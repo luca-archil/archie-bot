@@ -24,7 +24,7 @@ test('the page keeps the browsers, the worker only learns where to send, and onl
 
   for (const sql of ['SELECT 1 FROM push_devices', 'DELETE FROM push_devices', "UPDATE push_devices SET endpoint = ''"]) await assert.rejects(worker.query(sql), denied, sql);
   await assert.rejects(add(worker, user, 'one'), denied);
-  for (const sql of ['SELECT 1 FROM push_devices', 'SELECT 1 FROM push_notices', "SELECT push_gone('x')"]) await assert.rejects(gateway.query(sql), denied, sql);
+  for (const sql of ['SELECT 1 FROM push_devices', 'SELECT 1 FROM push_notices', 'SELECT push_gone(gen_random_uuid())']) await assert.rejects(gateway.query(sql), denied, sql);
   await assert.rejects(gateway.query('SELECT * FROM push_targets($1)', [user]), denied);
   await assert.rejects(web.query("UPDATE push_devices SET endpoint = ''"), denied, 'a browser is replaced, never changed');
   await assert.rejects(web.query("INSERT INTO push_notices (about, user_id) VALUES ('x', $1)", [user]), denied);
@@ -34,7 +34,12 @@ test('the page keeps the browsers, the worker only learns where to send, and onl
   await web.query("DELETE FROM web_sessions WHERE id_hash = 'two'");
   assert.deepEqual(await targets(), ['three'], 'signing out ends it');
   assert.equal((await db.query("SELECT 1 FROM push_devices WHERE session_hash = 'two'")).rows.length, 0);
-  await worker.query("SELECT push_gone('https://push.example/three')");
+  const { id: before } = (await worker.query('SELECT id FROM push_targets($1)', [user])).rows[0];
+  await web.query("DELETE FROM push_devices WHERE session_hash = 'three'");
+  await add(web, user, 'three');
+  await worker.query('SELECT push_gone($1)', [before]);
+  assert.deepEqual(await targets(), ['three'], 'switched on again since: another one');
+  await worker.query('SELECT push_gone(id) FROM push_targets($1)', [user]);
   assert.deepEqual([await targets(), await targets(other)], [[], ['theirs']]);
 
   const told = "INSERT INTO push_notices (about, user_id) VALUES ('ask:1', $1) ON CONFLICT DO NOTHING RETURNING 1";

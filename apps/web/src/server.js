@@ -13,7 +13,7 @@ import { SIGN_IN_SURFACES } from '@archie/core';
 import { createMemoryStore } from '@archie/memory';
 import { API } from './api/index.js';
 import { accountPlace, addAccount, closeSession, closeSessions, disconnectAccount, dropOffer, findSession, isInvited, linkOf, moveAccount, nameAccount, offerAccount, offeredAccount, openSession, redeemLink, renewSession, startSignIn, takeState, SESSION_TTL_MS, STATE_TTL_MS } from './access.js';
-import { movePhone, phoneOf } from './phone.js';
+import { movePhone, phoneOf, signInName } from './phone.js';
 import { createAccounts } from './accounts.js';
 import { ToolError } from '@archie/connectors';
 import { drawnAvatar } from './drawn.js';
@@ -267,7 +267,11 @@ export function createWeb({ db, origin, oauth, onboarding, connections = null, d
       return send(res, 200, { ...await onboarding.state(session.user), memory: await createMemoryStore(db).list(session.user),
         accounts: { ...await accounts.waysIn(session.user, SIGN_IN_SURFACES.filter((s) => oauth.configured?.(s))), kept: await accounts.recorded(session.user),
           here: session.by && `${session.by.surface}:${session.by.externalUserId}`, fresh: session.fresh }, chat: pageChat && await ownsArchie(session.user),
-        phone: phoneKey && { key: phoneKey, endpoint: await phoneOf(db, session.id) } });
+        phone: phoneKey && { key: phoneKey, endpoint: (await phoneOf(db, session.id))?.endpoint ?? null, as: signInName(session.id) } });
+    }
+    if (at === 'GET /api/phone') { // push.js, before it shows one: is it for who is signed in here now? This is no visit
+      const session = await sessionOf(req);
+      return send(res, 200, { id: session && ((await phoneOf(db, session.id))?.id ?? null) });
     }
     if (at === 'GET /api/sign-in') return send(res, 200, { with: owner ? SIGN_IN_SURFACES.filter(oauth.configured) : [] });
     if (at === 'GET /api/adding') {

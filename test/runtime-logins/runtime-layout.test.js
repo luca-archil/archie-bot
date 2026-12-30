@@ -77,7 +77,7 @@ test('the migrations leave exactly the routines and the layout that runtime.js b
     assert.equal(Object.keys(newest).length, Object.keys(RUNTIME_ROUTINES).filter((name) => name !== 'users_deletion_names()').length, 'the trigger routine is with the guards');
     const MAY = 'people_may(text,boolean)';
     await migrateDown(db, { steps: 1 }); // 0060: the phones, their two routines and rights
-    const { 'push_targets(uuid)': targets, 'push_gone(text)': gone, ...at59 } = newest;
+    const { 'push_targets(uuid)': targets, 'push_gone(uuid)': gone, ...at59 } = newest;
     const rights59 = await rights(db);
     assert.ok(targets && gone);
     assert.deepEqual([await routines(db), rights59], [at59, rights60.filter((r) => !/^push_/.test(r.name))], 'undoing 0060 takes only what it gave');

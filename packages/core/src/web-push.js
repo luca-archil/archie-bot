@@ -65,7 +65,7 @@ export function pushAuthorization({ publicKey, privateKey }, endpoint, contact, 
 /**
  * What sends one notification. fetch: safeFetch (@archie/connectors). contact: archie's https address; without one there are no notifications.
  * @returns {null | ((device: object, notice: object, o: { ttl: number, urgent?: boolean }) => Promise<'sent'|'gone'|'refused'>)}   gone: that
- *   browser takes none any more. Throws when the service could not be reached
+ *   browser takes none any more. Throws PushBusy when the service surely did not take it; any other error leaves that open
  */
 export function createPush({ keys, contact, fetch }) {
   if (!keys || !contact?.startsWith('https://')) return null;
@@ -75,7 +75,7 @@ export function createPush({ keys, contact, fetch }) {
       headers: { authorization: pushAuthorization(keys, device.endpoint, contact), 'content-type': 'application/octet-stream', 'content-encoding': 'aes128gcm',
         ttl: String(Math.max(0, Math.floor(ttl))), urgency: urgent ? 'high' : 'normal' } });
     if (status === 404 || status === 410) return 'gone';
-    if (status >= 500 || status === 429) throw Object.assign(new Error('the push service is busy'), { name: 'PushBusy' });
+    if (status === 503 || status === 429) throw Object.assign(new Error('the push service is busy'), { name: 'PushBusy' });
     return status >= 200 && status < 300 ? 'sent' : 'refused';
   };
 }

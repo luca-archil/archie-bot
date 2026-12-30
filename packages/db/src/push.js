@@ -6,6 +6,7 @@ export function pushSql() {
   return `-- A browser that its person wants notifications on: where its push service takes them, and the browser's own keys, which nobody but it can
 -- read them without. It lasts as long as the sign-in it was switched on in: signing out, there or everywhere, ends it.
 CREATE TABLE push_devices (
+  id           uuid NOT NULL UNIQUE DEFAULT gen_random_uuid(), -- this switching on: the same browser switched on again is another
   session_hash text PRIMARY KEY REFERENCES web_sessions (id_hash) ON DELETE CASCADE,
   user_id      uuid NOT NULL REFERENCES users (id) ON DELETE CASCADE,
   endpoint     text NOT NULL UNIQUE CHECK (char_length(endpoint) <= 1000),
@@ -34,14 +35,14 @@ END
 $rights$;
 
 -- Where to send one person's notifications: only to browsers where they are signed in now.
-CREATE FUNCTION push_targets(p_user uuid) RETURNS TABLE (endpoint text, p256dh text, auth text) LANGUAGE sql STABLE SECURITY DEFINER AS $f$
-  SELECT d.endpoint, d.p256dh, d.auth FROM push_devices d WHERE d.user_id = p_user AND web_session_lives(d.session_hash) ORDER BY d.created_at DESC LIMIT 20
+CREATE FUNCTION push_targets(p_user uuid) RETURNS TABLE (id uuid, endpoint text, p256dh text, auth text) LANGUAGE sql STABLE SECURITY DEFINER AS $f$
+  SELECT d.id, d.endpoint, d.p256dh, d.auth FROM push_devices d WHERE d.user_id = p_user AND web_session_lives(d.session_hash) ORDER BY d.created_at DESC LIMIT 20
 $f$;
 
--- The push service says that browser is gone.
-CREATE FUNCTION push_gone(p_endpoint text) RETURNS void LANGUAGE sql SECURITY DEFINER AS $f$
-  DELETE FROM push_devices d WHERE d.endpoint = p_endpoint
+-- The push service says that browser is gone. By id: it may have been switched on again since.
+CREATE FUNCTION push_gone(p_id uuid) RETURNS void LANGUAGE sql SECURITY DEFINER AS $f$
+  DELETE FROM push_devices d WHERE d.id = p_id
 $f$;
 
-${routineGrantsSql(['push_targets(uuid)', 'push_gone(text)'])}`;
+${routineGrantsSql(['push_targets(uuid)', 'push_gone(uuid)'])}`;
 }

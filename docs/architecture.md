@@ -283,7 +283,9 @@ interval (e.g. 15 min free, 1 min paid).
   service. It is kept with that browser's sign-in (`push_devices`) and goes with it: signing out, 30 days without a visit, or being taken off the list. Every
   3 seconds the worker (`apps/worker/src/steps/push.js`) looks for approval cards that have waited 15 seconds and check-ins that went out, at most 10 minutes old, and sends each once
   (`push_notices`). It says which bot and "Needs your OK" or "Wrote to you", encrypted for that browser, never what is asked or written; pressed, it opens the chat the
-  card or message is in (`Surface.chatUrl`). Only the push services of the known browsers are written to. The signing key is made from ARCHIE_VAULT_KEY, so there
+  card or message is in (`Surface.chatUrl`). Each switching on has its own id: the worker looks it up again right before it sends, and `push.js` asks the server
+  (`GET /api/phone`) whether it is still for who is signed in there; if not, or without an answer, it shows only "Open archie to see what is new". It is sent a
+  second time only when the push service said that it was too busy to take it. Only the push services of the known browsers are written to. The signing key is made from ARCHIE_VAULT_KEY, so there
   is no new secret: with another vault key, a browser gets them again once the page has been opened in it. Without that key, or without an https address, there is
   no switch. The worker can't read the addresses as a table, only those of one person whose sign-ins last (`push_targets`).
 - **The owner's sign-in without a link** (`ARCHIE_SIGN_IN`, `apps/web/src/owner.js`, migration 0050). Off by default. The signed-out page then has

@@ -2475,23 +2475,30 @@ test('notifications: a browser\'s address is kept with its sign-in, goes along t
   const who = { surface: 'slack', workspaceId: 'T1', externalUserId: `U${randomBytes(4).toString('hex').toUpperCase()}` };
   const device = (n) => { const ecdh = createECDH('prime256v1'); return { endpoint: `https://fcm.googleapis.com/fcm/send/${n}`, p256dh: ecdh.generateKeys('base64url'), auth: randomBytes(16).toString('base64url') }; };
   const of = async (me) => (await w.state(me)).phone;
+  const set = async (how, body, who) => (await w.post(`/api/phone/${how}`, { ...body, as: (await of(who)).as }, who)).json();
+  const id = async (me) => (await (await fetch(`${w.origin}/api/phone`, { headers: me })).json()).id;
   const [me, them] = [await w.signIn(who), await w.signIn()];
-  assert.deepEqual(await of(me), { key: 'the-public-key', endpoint: null });
+  const { as, ...rest } = await of(me);
+  assert.deepEqual([rest, as === (await of(them)).as, me.cookie.includes(as)], [{ key: 'the-public-key', endpoint: null }, false, false]);
   const [one, two] = [device(1), device(2)];
   for (const bad of [{}, { ...one, endpoint: 'https://example.com/x' }, { ...one, endpoint: 'http://fcm.googleapis.com/x' }, { ...one, auth: 'x' }]) assert.deepEqual(await (await w.post('/api/phone/on', bad, me)).json(), { error: 'phone_unknown' });
   assert.equal((await w.post('/api/phone/on', one)).status, 401);
-  assert.deepEqual(await (await w.post('/api/phone/on', one, me)).json(), { ok: true });
-  await w.post('/api/phone/on', two, me);
+  for (const how of ['on', 'off']) assert.deepEqual(await (await w.post(`/api/phone/${how}`, { ...one, as }, them)).json(), { error: 'phone_moved' }, 'pressed in an earlier sign-in');
+  assert.deepEqual([await set('on', one, me), await id(me), await id({}), await id(them)], [{ ok: true }, await id(me), null, null]);
+  const first = await id(me);
+  await set('on', two, me);
+  const second = await id(me);
+  assert.ok(first && second && first !== second);
   assert.equal((await of(me)).endpoint, two.endpoint, 'one for each sign-in');
 
   const { cookie: again } = await (async () => { const b = await w.begin(await w.link(who)); return { cookie: (await w.back({ ...b, cookie: `${b.cookie}; ${me.cookie}` }, `code.T1.${who.externalUserId}`)).session }; })();
   assert.equal((await fetch(`${w.origin}/api/state`, { headers: me })).status, 401);
-  assert.equal((await of({ cookie: again })).endpoint, two.endpoint);
-  await w.post('/api/phone/on', two, them);
+  assert.deepEqual([(await of({ cookie: again })).endpoint, await id({ cookie: again }), await id(me)], [two.endpoint, second, null]);
+  await set('on', two, them);
   assert.deepEqual([(await of({ cookie: again })).endpoint, (await of(them)).endpoint], [null, two.endpoint], 'the browser is somebody else\'s now');
-  await w.post('/api/phone/off', {}, them);
+  await set('off', {}, them);
   assert.equal((await of(them)).endpoint, null);
-  await w.post('/api/phone/on', one, them);
+  await set('on', one, them);
   await w.post('/api/logout', {}, them);
   assert.equal((await db.query('SELECT 1 FROM push_devices WHERE endpoint = $1', [one.endpoint])).rows.length, 0);
 

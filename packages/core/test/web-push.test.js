@@ -70,7 +70,7 @@ test('sending: what the browser reads, what the service is told, and what its an
   assert.deepEqual([url, method, headers.ttl, headers.urgency, headers['content-encoding']], [at.endpoint, 'POST', '61', 'high', 'aes128gcm']);
   assert.deepEqual(at.read(body), notice);
   assert.ok(!JSON.stringify(headers).includes('Fin'));
-  for (const [code, what] of [[404, 'gone'], [410, 'gone'], [400, 'refused'], [403, 'refused'], [301, 'refused']]) { status = code; assert.equal(await push(at, notice, { ttl: 1 }), what, String(code)); }
+  for (const [code, what] of [[404, 'gone'], [410, 'gone'], [400, 'refused'], [403, 'refused'], [500, 'refused'], [301, 'refused']]) { status = code; assert.equal(await push(at, notice, { ttl: 1 }), what, String(code)); }
   for (const code of [429, 503]) { status = code; await assert.rejects(push(at, notice, { ttl: 1 }), { name: 'PushBusy' }); }
   const before = asked.length;
   assert.equal(await push({ ...at, endpoint: 'https://evil.example/' }, notice, { ttl: 1 }), 'gone', 'also one that got into the table');

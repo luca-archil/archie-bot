@@ -11,6 +11,7 @@ const show = (id, on) => { $(id).hidden = !on; };
 const PROBLEMS = {
   phone_not_allowed: 'Your browser didn’t allow notifications, so they stay off. You can allow them for this page in its settings.',
   phone_unknown: 'archie can’t send notifications to this browser. Chrome, Edge, Firefox and Safari work.',
+  phone_moved: 'You have signed in again since this page was opened. Reload it, then try again.',
   phone_failed: 'This browser didn’t switch notifications on. It may have them turned off, or be in a private window.',
   link_expired: 'This link has expired or was already used. Ask archie for a new one in a direct message.',
   start_again: 'That sign-in was started in another browser or took too long. Open the link from your direct message again.',
@@ -215,7 +216,7 @@ const stale = () => { for (const id of ['bots', 'rail-bots', 'coming-list', 'bot
 const wait = (buttons, on) => { for (const b of buttons) { b.disabled = on; if (on) b.dataset.waits = 'yes'; else delete b.dataset.waits; } };
 const closeNotes = new Set(); // takes away the notes of a bot that are on the page, or on their way to it
 const chat = createChat({ $, call, wait, document, setTimeout, clearTimeout, AbortSignal, touch: () => !!window.matchMedia?.('(pointer: coarse)').matches, over: () => refresh(), storage: () => window.localStorage });
-const phone = createPhone({ window, navigator, call });
+const phone = createPhone({ window, navigator, call, signedIn: () => state?.phone?.as ?? null });
 let phoneIs = 'none'; // whether this browser gets notifications: see look() in phone.js
 
 /** Run one action: its buttons wait, problems are shown, and the page is brought up to date after it. */
@@ -2736,7 +2737,7 @@ $('phone').onclick = () => {
   if (phoneIs === 'home_screen') { location.assign('/how-to#phone'); return; }
   if (!['on', 'off'].includes(phoneIs)) { notice(phoneIs === 'blocked' ? 'Your browser blocks notifications from this page. Allow them in the browser’s settings, then come back here.' : PHONE[phoneIs]); return; }
   const on = phoneIs === 'off';
-  act(async () => { await (on ? phone.on(state.phone) : phone.off()); notice(on ? 'Notifications are on for this device.' : 'Notifications are off for this device.', true); });
+  act(async () => { await (on ? phone.on(state.phone) : phone.off(state.phone)); notice(on ? 'Notifications are on for this device.' : 'Notifications are off for this device.', true); });
 };
 /** A notification was pressed: the chat with that bot, or the page as it is. */
 function fromPhone(hash) {
