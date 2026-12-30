@@ -4,6 +4,7 @@ import { WebLinksAddon } from '/xterm-links.js';
 import * as figures from '/figures.js';
 import { PERSONALITIES, SAMPLES } from '/personalities.js';
 import { createChat, tidyPage } from '/chat.js';
+import { createSearch } from '/search.js';
 import { createFeed } from '/feed.js';
 import { createPhone } from '/phone.js';
 import { createLinks } from '/links.js';
@@ -57,6 +58,7 @@ const PROBLEMS = {
   image_too_big: 'That picture is too big: at most 1 MB, and not larger than about 4000 by 4000 pixels.',
   bad_field: 'That can’t be changed.',
   no_such_bot: 'You don’t have that bot any more.',
+  search_too_long: 'That’s too long to search for. A few words work best.',
   bad_folder: 'A folder’s name is lowercase letters, numbers and dashes, at most 30, starting with a letter or number.',
   folder_taken: 'You already have a folder with that name.',
   too_many_folders: 'You’ve reached the limit of 5 shared folders.',
@@ -199,7 +201,7 @@ let listed = 0; // which look at the tools is the newest
 let timer = 0;
 let working = false;
 let terminalOpen = null; // the open terminal, so that one closing late can't be taken for the one after it
-let want = null; // a screen the person asked for: 'claude', 'tools', 'account' (the page called Settings), 'bot', 'settings' (a bot's), 'chat', 'plans' (what that bot does by itself), 'know', 'feed' (what they did), 'ready' or 'delete'
+let want = null; // a screen the person asked for: 'claude', 'tools', 'account' (the page called Settings), 'bot', 'settings' (a bot's), 'chat', 'plans' (what that bot does by itself), 'find' (search), 'know', 'feed' (what they did), 'ready' or 'delete'
 let setting = null; // the bot whose settings, chat or plans that is, by name
 let part = 'look'; // and the part of them that is on the screen
 let opened = null; // what the small window shows over Tools or Settings: 'tool:' and its name, 'new' (connecting one) 'claude', or 'accounts' (their chat accounts, also over the steps before the first bot). null: it is closed
@@ -267,6 +269,7 @@ const stale = () => { for (const id of ['bots', 'rail-bots', 'coming-list', 'bot
 const wait = (buttons, on) => { for (const b of buttons) { b.disabled = on; if (on) b.dataset.waits = 'yes'; else delete b.dataset.waits; } };
 const closeNotes = new Set(); // takes away the notes of a bot that are on the page, or on their way to it
 const chat = createChat({ $, call, wait, document, setTimeout, clearTimeout, AbortSignal, touch: () => !!window.matchMedia?.('(pointer: coarse)').matches, over: () => refresh(), storage: () => window.localStorage });
+const finds = createSearch({ $, call, document, AbortSignal, face: (...a) => smallFace(...a), open: (b) => openBot(b), problem: (err) => PROBLEMS[err.code] ?? PROBLEMS.failed });
 const feed = createFeed({ $, call, document, AbortSignal, line: (...a) => line(...a), face: (...a) => smallFace(...a), problem: (err) => PROBLEMS[err.code] ?? PROBLEMS.failed, open: (b, kind) => (kind === 'plan' ? openPlans(b) : openBot(b)) });
 const phone = createPhone({ window, navigator, call, signedIn: () => state?.phone?.as ?? null });
 const links = createLinks({ $, call, document, navigator, problems: PROBLEMS, over: () => refresh() });
@@ -430,7 +433,7 @@ async function lookAtWakes(mine) {
 
 // Someone else may have signed in to this browser since this tab last asked. So its facts go when another tab signs in or
 // out and when it is out of sight, and come back only with a fresh answer.
-function hideNotes() { chat.hide(); feed.hide(); for (const close of closeNotes) close(); }
+function hideNotes() { chat.hide(); feed.hide(); finds.hide(); for (const close of closeNotes) close(); }
 function hideMemory() {
   hideNotes();
   known = null;
@@ -444,6 +447,7 @@ function dropTyped() {
   if (state) { dropShared(); dropSent(); }
   hideNotes();
   chat.drop();
+  finds.drop();
   links.drop();
   hideComing();
   unasked ||= !!offer; // if it is still the same person, the question is asked again
@@ -510,6 +514,7 @@ function forget() {
   openFolds.clear();
   closeNotes.clear();
   chat.drop();
+  finds.drop();
   links.drop();
   feed.hide();
   for (const id of ['key', 'bot-name', 'bot-job', 'tool-name', 'tool-url', 'tool-client', 'tool-key', 'tool-find', 'delete-words']) $(id).value = '';
@@ -687,7 +692,7 @@ function screen() {
   if (want === 'settings' && bots.some((b) => b.ready && b.name === setting)) return 'settings';
   if (want === 'chat' && state.chat && bots.some((b) => b.ready && b.name === setting)) return 'chat';
   if (want === 'plans' && bots.some((b) => b.ready && b.name === setting)) return 'plans';
-  if (['know', 'feed'].includes(want) && bots.length) return want;
+  if (['find', 'know', 'feed'].includes(want) && bots.length) return want;
   if (bots.length) return 'home';
   return claude.signedIn && signInOpen ? 'step-bot' : 'step-claude';
 }
@@ -719,7 +724,7 @@ function render() {
     li.className = i < step && (i !== 1 || state.claude.signedIn) ? 'done' : i === step ? 'now' : '';
     if (i === step) li.setAttribute('aria-current', 'step'); else li.removeAttribute('aria-current');
   });
-  for (const [id, on] of [['to-home', now === 'home'], ['to-make', now === 'step-bot' && !finishing], ['to-tools', now === 'tools'], ['to-feed', now === 'feed'], ['to-know', now === 'know'], ['to-account', now === 'account' || (inside && now === 'delete')], ['to-delete', now === 'delete']]) {
+  for (const [id, on] of [['to-home', now === 'home'], ['to-make', now === 'step-bot' && !finishing], ['to-tools', now === 'tools'], ['to-feed', now === 'feed'], ['to-find', now === 'find'], ['to-know', now === 'know'], ['to-account', now === 'account' || (inside && now === 'delete')], ['to-delete', now === 'delete']]) {
     if (on) $(id).setAttribute('aria-current', 'page'); else $(id).removeAttribute('aria-current');
   }
   const tab = { chat: 'chat', plans: 'plans', settings: 'about' }[now];
@@ -729,13 +734,14 @@ function render() {
   renderRail(inside, now);
   if (now !== 'step-bot') fileReads++; // a file still being read was for a form that is gone
   for (const c of document.querySelectorAll('.count')) c.hidden = bots.length > 0;
-  const colour = { adding: renderAdding, 'step-machine': renderMachine, 'step-claude': renderClaude, 'step-bot': renderBot, 'step-ready': renderReady, tools: renderTools, account: renderAccount, delete: renderDelete, settings: renderSettings, chat: renderChat, plans: renderPlans, know: () => 'paper', feed: renderFeed, home: renderHome }[now]();
+  const colour = { adding: renderAdding, 'step-machine': renderMachine, 'step-claude': renderClaude, 'step-bot': renderBot, 'step-ready': renderReady, tools: renderTools, account: renderAccount, delete: renderDelete, settings: renderSettings, chat: renderChat, plans: renderPlans, find: renderFind, know: () => 'paper', feed: renderFeed, home: renderHome }[now]();
   if (inWindow(now) === 'accounts') renderAccounts();
   if (now !== 'chat') chat.hide();
   if (now !== 'feed') feed.hide();
+  if (now !== 'find') finds.hide();
   renderMemory(state.memory);
   for (const b of document.querySelectorAll('main button')) b.disabled = working || state.machine === 'starting' || !!b.dataset.waits;
-  for (const b of document.querySelectorAll('#nav button, #memory button, #known button, #bot-tabs button, #plans button, #feed button, #sheet-close, #part-list button, #tool-list button, #account button, #chat button')) b.disabled = working || !!b.dataset.waits; // these don't need the machine
+  for (const b of document.querySelectorAll('#nav button, #memory button, #known button, #bot-tabs button, #plans button, #feed button, #find button, #sheet-close, #part-list button, #tool-list button, #account button, #chat button')) b.disabled = working || !!b.dataset.waits; // these don't need the machine
   if (state.waiting) for (const b of document.querySelectorAll('#tool-parts [data-off]')) b.disabled = working; // that can take long, and a tool can be taken away meanwhile
   for (const i of document.querySelectorAll('#account-folder [type=checkbox]')) i.disabled = working || state.machine === 'starting';
   for (const i of document.querySelectorAll('#tool-parts input')) i.disabled = working || (state.machine === 'starting' && !(state.waiting && i.checked)) || (!tools?.open && !i.checked);
@@ -2206,6 +2212,13 @@ const openSettings = (b, at = null) => {
   notice();
   render();
 };
+/** Search in what was said with the bots. Only while it is known whose session this is. */
+function renderFind() {
+  show('find-here', !!state.chat);
+  if (known) finds.show(state.bots.filter((b) => b.ready)); else finds.hide();
+  return 'paper';
+}
+const openFind = () => { want = 'find'; failure = finishing = null; notice(); render(); };
 const openFeed = () => { want = 'feed'; failure = finishing = null; notice(); render(); };
 const openKnow = () => { want = 'know'; failure = finishing = null; notice(); render(); };
 const openPlans = (b) => { want = 'plans'; setting = b.name; plan = {}; failure = finishing = null; notice(); render(); };
@@ -3330,6 +3343,7 @@ function fromPhone(hash) {
   if (u && !working && !offer) openSettings(u, 'undo');
 }
 phone.onOpen(fromPhone);
+$('to-find').onclick = () => fromRail(openFind);
 $('to-know').onclick = () => fromRail(openKnow);
 /** One switch for all bots. Pressed twice by mistake nothing is lost, so it isn't asked about. */
 function pauseAll() {

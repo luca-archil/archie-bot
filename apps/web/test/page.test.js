@@ -6,6 +6,7 @@ import { GUEST_LEVELS, HAND_OFFS, JOIN_LEVELS, WHY } from '@archie/db';
 import { readFile } from 'node:fs/promises';
 import { PERSONALITIES, SAMPLES } from '../public/personalities.js';
 import { createChat, PAGE_MOST, tidyPage, written } from '../public/chat.js';
+import { around, createSearch, pieces } from '../public/search.js';
 import { unpack } from '../src/api/chat.js';
 import { createFeed } from '../public/feed.js';
 import { createLinks } from '../public/links.js';
@@ -66,8 +67,8 @@ async function open(answers, browser = new Set()) {
   }
   const show = (visible) => { document.hidden = !visible; on.visibilitychange(); };
   answers.opened?.({ show, $, been, walk, at: () => at }); // for a test that acts before the page has finished opening
-  await new AsyncFunction('createLinks', 'tidyPage', 'readShared', 'shareLink', 'tidy', 'broughtWords', 'FILE_MAX', 'leftWords', 'planWords', 'readBotFile', 'visible', 'createPhone', 'PERSONALITIES', 'SAMPLES', 'createChat', 'createFeed', 'window', 'figures', 'requestAnimationFrame', 'document', 'BroadcastChannel', 'location', 'history', 'fetch', 'setTimeout', 'clearTimeout', 'AbortSignal', 'navigator', 'sessionStorage', 'performance', script)(
-    createLinks, tidyPage, readShared, shareLink, tidy, broughtWords, FILE_MAX, leftWords, planWords, readBotFile, visible, () => ({ look: async () => 'none', on: async () => {}, off: async () => {}, leave() {}, onOpen() {}, ...answers.phone }), PERSONALITIES, SAMPLES, createChat, createFeed, window, figures, () => {}, document, BroadcastChannel,
+  await new AsyncFunction('createLinks', 'tidyPage', 'readShared', 'shareLink', 'tidy', 'broughtWords', 'FILE_MAX', 'leftWords', 'planWords', 'readBotFile', 'visible', 'createPhone', 'PERSONALITIES', 'SAMPLES', 'createChat', 'createFeed', 'createSearch', 'window', 'figures', 'requestAnimationFrame', 'document', 'BroadcastChannel', 'location', 'history', 'fetch', 'setTimeout', 'clearTimeout', 'AbortSignal', 'navigator', 'sessionStorage', 'performance', script)(
+    createLinks, tidyPage, readShared, shareLink, tidy, broughtWords, FILE_MAX, leftWords, planWords, readBotFile, visible, () => ({ look: async () => 'none', on: async () => {}, off: async () => {}, leave() {}, onOpen() {}, ...answers.phone }), PERSONALITIES, SAMPLES, createChat, createFeed, createSearch, window, figures, () => {}, document, BroadcastChannel,
     { hash: answers.hash ?? '', search: answers.search ?? '', origin: 'https://archie.test', assign: (to) => { went.push(to); } }, history, fetch, (fn, ms, ...args) => { waits.set(++n, { ms, fn: () => fn(...args) }); return n; }, (id) => { waits.delete(id); }, AbortSignal, { locks: { request: async (...args) => args.at(-1)() } }, sessionStorage, { getEntriesByType: () => [{ type: answers.arrived ?? 'navigate' }] });
   const due = () => [...waits.values()].map((w) => w.ms);
   const clock = () => { const now = [...waits.values()]; waits.clear(); for (const w of now) w.fn(); };
@@ -4365,6 +4366,95 @@ test('sharing a bot shows what goes out, and the bot stays as it is', async () =
   field('Its job').value = ' ';
   await form.onsubmit({ preventDefault() {} });
   assert.match(textOf(form), /Its job is empty/);
+});
+
+test('Search: what was found is shown as text with its words marked, a long one only around them, and nothing of it stays when the page is left', async () => {
+  const bots = [{ id: 'b1', name: 'owl', displayName: 'Owl', job: 'x', ready: true }, { id: 'b2', name: 'fox', job: 'x', ready: true }];
+  const at = '2026-12-01T10:00:00Z';
+  const long = `${'before '.repeat(60)}the Bill is due${' after'.repeat(60)}`;
+  const found = [{ bot: 'b1', at, said: 'the <b>bill</b>?', answer: long }, { bot: 'b2', at, channel: 'slack', said: 'bill', answer: 'ok' }, { bot: 'b2', at, here: true, answer: 'a bill' }, { bot: 'gone', at, said: 'bill of a bot that is gone' }];
+  let reply = { body: { found, more: false } };
+  const asked = [];
+  const answers = { state: async () => ({ body: { ...stateOf('Ann').body, bots } }), other: (path, body) => { if (path !== '/api/search') return {}; asked.push(body?.text); return reply; } };
+  const page = await open(answers);
+  await settle();
+  const press = async (text) => { page.$('find-text').value = text; page.$('find-form').onsubmit({ preventDefault() {} }); await settle(); };
+  const say = () => page.$('find-say').textContent;
+  const list = () => page.$('find-list').children;
+  page.$('to-find').onclick();
+  await settle();
+  assert.deepEqual([page.$('find').hidden, asked.length, say()], [false, 0, ''], 'nothing is looked for yet');
+  await press('   ');
+  assert.equal(asked.length, 0);
+  await press(' bill ');
+  assert.deepEqual([asked.length, list().length, say()], [1, 3, '3 found.']);
+  assert.match(textOf(list()[0]), /Owl, [^]*in direct messages[^]*You: [^]*<b>[^]*bill[^]*Owl: [^]*…before/);
+  assert.ok(textOf(list()[0]).length < 700);
+  assert.match(textOf(list()[1]), /in a Slack channel/);
+  assert.match(textOf(list()[2]), /in the chat here/);
+  within(list()[0]).find((el) => el.textContent === 'Show all of it').onclick();
+  assert.ok(textOf(list()[0]).length > 800);
+  assert.equal(within(list()[0]).some((el) => el.textContent === 'Show all of it'), false);
+
+  // Out of sight nothing stays; back again it is looked for again, as some of it may be forgotten.
+  page.show(false);
+  assert.deepEqual([list(), say()], [[], '']);
+  reply = { body: { found: [], more: false } };
+  page.show(true);
+  await settle();
+  assert.deepEqual([asked.length, say()], [2, 'Nothing found for “bill”.']);
+  reply = { status: 500, body: { error: 'failed' } };
+  await press('bill');
+  assert.ok(say() && !/found|Looking/.test(say()));
+  reply = { body: { found: found.slice(1, 2), more: true } };
+  await press('bill');
+  assert.match(say(), /older ones/);
+  within(list()[0]).find((el) => el.textContent === 'Open fox').onclick();
+  assert.deepEqual([page.$('settings').hidden, list()], [false, []]);
+
+  // While it isn't known whose session this is, a press looks for nothing; it does once it is known. A bot that is gone takes its finds along.
+  page.$('to-find').onclick();
+  await settle();
+  const state = answers.state;
+  answers.state = async () => ({ status: 500, body: { error: 'failed' } });
+  page.show(false);
+  page.show(true);
+  await settle();
+  const before = asked.length;
+  await press('bill');
+  assert.deepEqual([page.$('find').hidden, asked.length, list()], [false, before, []]);
+  reply = { body: { found, more: false } };
+  answers.state = state;
+  page.show(false);
+  page.show(true);
+  await settle();
+  assert.deepEqual([asked.length, list().length], [before + 1, 3]);
+  bots.pop();
+  page.clock();
+  await settle();
+
+  // An answer that comes after the page was left isn't shown, and the next person doesn't find what was typed.
+  let give;
+  reply = new Promise((done) => { give = done; });
+  page.$('to-find').onclick();
+  await settle();
+  page.$('to-know').onclick();
+  give({ body: { found, more: false } });
+  await settle();
+  assert.deepEqual(list(), []);
+  answers.state = async () => signedOut;
+  await page.$('logout').onclick();
+  await settle();
+  assert.deepEqual([list(), say(), page.$('find-text').value], [[], '', '']);
+});
+
+test('Search: signs in what was looked for mean nothing by themselves', () => {
+  assert.deepEqual(pieces('a.c abc A.C (x)', ['a.c', '(x)']), [['a.c', true], [' abc ', false], ['A.C', true], [' ', false], ['(x)', true]]);
+  for (const odd of ['\\', '[', '*', '-', '/', '$&', '{1}', '|']) assert.deepEqual(pieces(`x${odd}y`, [odd]), [['x', false], [odd, true], ['y', false]]);
+  assert.equal(around('short', ['x']), null);
+  const text = `${'a'.repeat(400)} needle ${'b'.repeat(400)}`;
+  assert.match(around(text, ['needle']), /^…needle b+…$/);
+  assert.equal(around('a'.repeat(300), ['zz']), `${'a'.repeat(240)}…`);
 });
 
 test('a private link of a bot is made, shown once, replaced, paused and put away with the session', async () => {
