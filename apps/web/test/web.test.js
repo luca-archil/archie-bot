@@ -1396,6 +1396,23 @@ test('bots: why one has been quiet is for its owner only, and says nothing of wh
   }
 });
 
+test('bots: all of a person\'s are paused and turned back on, and nobody else\'s', async (t) => {
+  const w = await start(t);
+  const [me, other] = [await w.signIn(), await w.signIn()];
+  const paused = async (who) => (await w.state(who)).paused;
+  assert.equal(await paused(me), null);
+  assert.equal((await w.post('/api/bots/pause', { on: true }, me)).status, 200);
+  const since = await paused(me);
+  assert.ok(since);
+  assert.equal((await w.post('/api/bots/pause', { on: true }, me)).status, 200);
+  assert.deepEqual([await paused(me), await paused(other)], [since, null], 'pressed twice, it is still since the first time');
+  for (const on of ['false', 0, null, undefined]) assert.equal((await w.post('/api/bots/pause', { on }, me)).status, 409, String(on));
+  assert.equal(await paused(me), since);
+  assert.equal((await w.post('/api/bots/pause', { on: false })).status, 401);
+  assert.equal((await w.post('/api/bots/pause', { on: false }, me)).status, 200);
+  assert.equal(await paused(me), null);
+});
+
 test('bots: signed out or no longer invited while it is looked up why one has been quiet: no answer', async (t) => {
   let invited = true;
   const w = await start(t, { allowed: () => invited });

@@ -10,7 +10,7 @@ const MIN_CHECK_MS = 15 * 60_000;
 const LAST_DATE_MS = 8.64e15;
 const DUE_BATCH = 32;
 const READY = `b.deleted_at IS NULL AND b.ready_at IS NOT NULL AND b.home_channel IS NOT NULL
-  AND EXISTS (SELECT 1 FROM users ready_user WHERE ready_user.id = b.user_id AND ready_user.deleting_at IS NULL)`;
+  AND EXISTS (SELECT 1 FROM users ready_user WHERE ready_user.id = b.user_id AND ready_user.deleting_at IS NULL AND ready_user.paused_at IS NULL)`;
 
 function nextCheck(spec, now) {
   const interval = Number(spec.intervalMinutes) * 60_000;
@@ -128,10 +128,22 @@ export function createDuePicker({ db, allowed = () => false, watchAllowed = allo
     ]);
   }
 
+  /** While somebody's bots are paused their schedules go on to the next time, so that none comes at an odd hour when they are turned back on. Tasks and watches wait. */
+  async function skipPaused(now) {
+    const PAUSED = 'EXISTS (SELECT 1 FROM bots b JOIN users u ON u.id = b.user_id WHERE b.id = t.bot_id AND u.paused_at IS NOT NULL)';
+    const { rows } = await db.query(`SELECT t.id, t.spec, t.created_at, t.next_run_at::text AS due_token, (SELECT u.time_zone FROM bots b JOIN users u ON u.id = b.user_id WHERE b.id = t.bot_id) AS timezone
+      FROM triggers t WHERE t.kind = 'schedule' AND t.enabled AND t.next_run_at <= $1 AND ${PAUSED} ORDER BY t.next_run_at, t.id LIMIT $2`, [now, DUE_BATCH]);
+    for (const t of rows) {
+      await db.query(`UPDATE triggers t SET next_run_at = $3 WHERE t.id = $1 AND t.next_run_at = $2::timestamptz AND t.enabled AND ${PAUSED}`,
+        [t.id, t.due_token, new Date(nextRun(parseWhen(t.spec.when), t.timezone, +now, +t.created_at))]);
+    }
+  }
+
   return {
     mayTell,
     async tick() {
       const now = new Date(clock());
+      await skipPaused(now);
       const identities = await eligibleIdentities(
         `SELECT 1 FROM triggers t JOIN bots b ON b.id = t.bot_id
          WHERE b.user_id = i.user_id AND t.enabled AND t.next_run_at <= $1 AND ${READY}`, [now]);

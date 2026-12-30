@@ -210,7 +210,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     const taken = await rows(
       `UPDATE runs SET status = 'running', started_at = now(), claim_id = $1, lease_until = ${LEASE}, attempts = attempts + 1, quota_hold_epoch = NULL
        WHERE id = (SELECT r.id FROM runs r JOIN bots b ON b.id = r.bot_id AND b.deleted_at IS NULL
-         JOIN users u ON u.id = r.user_id AND u.deleting_at IS NULL
+         JOIN users u ON u.id = r.user_id AND u.deleting_at IS NULL AND u.paused_at IS NULL
          WHERE r.status = 'queued' AND (r.reply_to IS NOT NULL OR b.home_channel IS NOT NULL) AND ${due('r')}
            AND NOT EXISTS (SELECT 1 FROM runs o WHERE o.bot_id = r.bot_id AND (o.status = 'running' OR (o.status = 'queued' AND (o.created_at, o.id) < (r.created_at, r.id)
              AND (o.reply_to IS NOT NULL OR (b.home_channel IS NOT NULL AND ${due('o')})))))

@@ -527,3 +527,24 @@ test('a message with only a file starts a run, which has what it is called and n
   const { rows } = await db.query('SELECT event FROM runs WHERE user_id = $1', [user]);
   assert.deepEqual(rows, [{ event: { kind: 'message', text: '', files } }], 'and with nothing at all there is none');
 });
+
+test('while their bots are paused a message is answered with that and starts nothing; commands go on', async () => {
+  const who = id();
+  const user = await person('discord', who);
+  const page = 'https://archie.example.com';
+  const discord = fakeDiscord();
+  const route = createRouter({ db: asService(db, 'gateway'), surfaces: { discord }, origin: page, botsOn: true, allowed: () => true, toolsAllowed: () => true });
+  let n = 0;
+  const say = async (text, kind = 'message') => { n += 1; const r = await route({ kind, dedupeKey: `d:${who}:p${n}`, surface: 'discord', workspaceId: '', externalUserId: who, channelId: 'c', threadId: 't', private: true, text }); await r?.later?.({}); return r; };
+  const runs = () => count('runs', 'user_id = $1', [user]);
+  await db.query('UPDATE users SET paused_at = now() WHERE id = $1', [user]);
+  await say('notes: hello');
+  assert.equal(discord.posted.length, 1);
+  assert.match(discord.posted[0].text, /Your bots are paused/);
+  assert.ok(discord.posted[0].text.includes(page), 'and where to turn them back on');
+  assert.equal(await runs(), 0);
+  assert.doesNotMatch((await say('list', 'command')).answer, /paused/);
+  await db.query('UPDATE users SET paused_at = NULL WHERE id = $1', [user]);
+  await say('notes: hello');
+  assert.equal(await runs(), 1);
+});

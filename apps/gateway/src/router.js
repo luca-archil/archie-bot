@@ -43,7 +43,7 @@ export function createRouter({ db, surfaces, origin, botsOn, allowed = () => fal
   const rows = async (sql, params) => (await db.query(sql, params)).rows;
   const link = async (m, accountSettings = false, tool = null) => (!linksHere(m) ? origin : createConnectLink(db, { origin, surface: m.surface, workspaceId: m.workspaceId, externalUserId: m.externalUserId, accountSettings, tool }));
   const bots = (userId) => rows('SELECT id, name, job, display_name, ready_at IS NOT NULL AS ready FROM bots WHERE user_id = $1 AND deleted_at IS NULL ORDER BY created_at, id', [userId]);
-  const userOf = async (m, q = db) => (await q.query(`SELECT u.id, u.claude_signed_in, u.login_expired_at, u.sandbox_id, u.deleting_at FROM identities i JOIN users u ON u.id = i.user_id
+  const userOf = async (m, q = db) => (await q.query(`SELECT u.id, u.claude_signed_in, u.login_expired_at, u.sandbox_id, u.deleting_at, u.paused_at FROM identities i JOIN users u ON u.id = i.user_id
     WHERE i.surface = $1 AND i.workspace_id = $2 AND i.external_user_id = $3`, [m.surface, m.workspaceId, m.externalUserId])).rows[0] ?? null;
   // What was decided about an event is written once, in the same statement as the run or chore it leads to. Until then a
   // repeated event is a new one; afterwards it starts nothing, whatever has changed since.
@@ -137,6 +137,8 @@ export function createRouter({ db, surfaces, origin, botsOn, allowed = () => fal
     const text = named ? rest : m.text;
     const files = m.files?.length ? m.files : null;
     if (!text && !files) return say(`What should ${bot.name} do? Write it after the name.`);
+
+    if (user.paused_at) return say(`Your bots are paused. Press “Turn bots back on” ${linksHere(m) ? `on archie's page (${origin})` : 'in the menu'}, then ask again.`);
 
     // Wait for any earlier admission by this user. The next statement takes a fresh snapshot
     // under READ COMMITTED, and event, run and thread are still written atomically.

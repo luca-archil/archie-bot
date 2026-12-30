@@ -746,3 +746,15 @@ test('a notice held up by the service is not sent once they are off the list', a
   await pause(50);
   assert.deepEqual([tries, w.posted], [1, []]);
 });
+
+test('while all bots of a person are paused what is queued waits, also what they asked; then it runs', async (t) => {
+  const w = await start(t);
+  const ids = [await w.queue('tea'), await w.queue('cake', { asked: true })];
+  await db.query('UPDATE users SET paused_at = now() WHERE id = $1', [w.user]);
+  await w.worker.start();
+  await pause(200);
+  assert.deepEqual([w.ran, (await w.status(ids[0])).status, (await w.status(ids[1])).status], [[], 'queued', 'queued']);
+  await db.query('UPDATE users SET paused_at = NULL WHERE id = $1', [w.user]);
+  for (const id of ids) await w.over(id);
+  assert.deepEqual([...w.ran].sort(), ['cake', 'tea']);
+});

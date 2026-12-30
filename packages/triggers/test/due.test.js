@@ -363,3 +363,39 @@ test('the cap notice goes with the chat account it is for, asked again before ea
   await tried.promise;
   await failed.promise;
 });
+
+test('while all bots are paused schedules are skipped, and what is due once waits until they are back on', async (t) => {
+  const f = await fixture(t);
+  const pause = (on) => f.db.query('UPDATE users SET paused_at = $2 WHERE id = $1', [f.user, on ? new Date(f.clock()) : null]);
+  const nextOf = async (kind) => (await f.store.list(f.user, kind))[0].nextRunAt?.toISOString();
+  const schedule = await f.store.create(f.user, f.bot, 'schedule', { when: 'weekdays 09:00', prompt: 'Review the inbox' });
+  const task = await f.store.create(f.user, f.bot, 'task', { due: '2027-03-12T10:00-08:00', prompt: 'Remind me' });
+  await f.store.create(f.user, f.bot, 'watch', { url: 'https://pages.foo.com/' });
+  let looked = 0;
+  const picker = f.picker({ fetchPage: async () => { looked += 1; return { hash: 'a', text: 'one' }; } });
+  await pause(true);
+  f.move('2027-03-16T17:00:00Z');
+  await picker.tick();
+  assert.deepEqual([await f.runs(), looked], [[], 0]);
+  assert.equal(await nextOf('schedule'), '2027-03-17T16:00:00.000Z', 'the next time, in its owner\'s time zone');
+  assert.equal(await nextOf('task'), '2027-03-12T18:00:00.000Z');
+  await pause(false);
+  await picker.tick();
+  assert.deepEqual([(await f.runs()).map((r) => r.trigger_id), looked], [[task.id], 1], 'no schedule from the time they were paused');
+  f.move('2027-03-17T16:00:00Z');
+  await picker.tick();
+  assert.equal((await f.runs()).filter((r) => r.trigger_id === schedule.id).length, 1);
+});
+
+test('turned back on while a schedule is about to be skipped: it runs', async (t) => {
+  const f = await fixture(t);
+  await f.store.create(f.user, f.bot, 'schedule', { when: 'weekdays 09:00', prompt: 'Review the inbox' });
+  await f.db.query('UPDATE users SET paused_at = now() WHERE id = $1', [f.user]);
+  f.move('2027-03-16T17:00:00Z');
+  const db = { ...f.db, transaction: (fn) => f.db.transaction(fn), query: async (sql, params) => {
+    if (sql.startsWith('UPDATE triggers t SET next_run_at')) await f.db.query('UPDATE users SET paused_at = NULL WHERE id = $1', [f.user]);
+    return f.db.query(sql, params);
+  } };
+  await f.picker({ db }).tick();
+  assert.equal((await f.runs()).length, 1);
+});
