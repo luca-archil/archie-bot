@@ -2330,6 +2330,7 @@ function drawTools() {
       if (open && !['removing', 'address'].includes(t.state)) {
         if (t.auth === 'key') button('Use a new key', () => newKey(t));
         else if (t.state !== 'ready') button(t.auth === 'sign_in' ? 'Sign in again' : 'Connect again', () => connectTool({ name: t.name, url: t.url }), 'small');
+        if (appFor(t.url)) button('Use a new client ID or secret', () => newKey(t));
       }
       const remove = () => changeTool('remove', { name: t.name });
       const sure = make('div', '', { tabIndex: -1, hidden: true });
@@ -2485,9 +2486,11 @@ function newKey(tool) {
   notice();
   askKey(tool);
 }
+/** The well-known tool at that address, if it needs an app of theirs. */
+const appFor = (url) => tools?.presets?.find((p) => p.how === 'app' && new URL(p.url).hostname === new URL(url).hostname);
 /** The form for a tool they had before: only its key is missing. */
 function askKey({ name, url }) {
-  const app = tools?.presets?.find((p) => p.how === 'app' && new URL(p.url).hostname === new URL(url).hostname);
+  const app = appFor(url);
   pickPreset({ ...(app ?? { label: name }), name, url });
   if (!app) show('tool-key-where', false);
   openWindow('new');
@@ -2920,7 +2923,9 @@ if (token && bot && !await here()) {
     if (state && atTool) { // they may try again, or give a key instead
       if (kept) goal = kept;
       const { open, list = [], presets = [] } = await loadTools();
-      if (still() && list.some((t) => t.name === atTool)) openWindow(`tool:${atTool}`);
+      const had = list.find((t) => t.name === atTool);
+      if (still() && open && had && toolCode(came) === 'tool_app_refused' && appFor(had.url)) askKey(had); // signing in again would only send the same ones
+      else if (still() && had) openWindow(`tool:${atTool}`);
       else if (still() && open) { pickPreset(wellKnown && presets.find((p) => p.name === atTool)); openWindow('new'); } // one of their own can have a well-known one's name: its address is typed again
     }
     if (still()) { if (state) problem(atTool ? toolCode(came) : came); else stopped(came); }

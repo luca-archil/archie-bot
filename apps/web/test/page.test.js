@@ -3259,3 +3259,38 @@ test('from the chat to a tool that needs an app of theirs: its steps are there, 
   await settle();
   assert.deepEqual(w.changes().map(([, b]) => [b.name, b.clientId, b.bot]), [[CALENDAR.name, 'my-id', 'b-notes']]);
 });
+
+test('a connected tool with an app of theirs can get a new client ID and secret: by its button, and at once when Google refused them', async () => {
+  const had = { name: 'my-calendar', url: CALENDAR.url, auth: 'sign_in', state: 'sign_in_again', bots: [] };
+  const list = (state) => () => ({ body: { open: true, tools: [{ ...had, state }, { name: 'wiki', url: 'https://wiki.example/mcp', auth: 'sign_in', state, bots: [] }], presets: [...PICKS, CALENDAR] } });
+  const LABEL = 'Use a new client ID or secret';
+  const form = (page) => [page.$('sheet-title').textContent, page.$('tool-app').hidden, page.$('tool-client').value, page.$('tool-key').value];
+  const sends = async (page, answers) => {
+    const sent = [];
+    answers.change = (path, body) => { sent.push(body); return { status: 409, body: { error: 'app_refused' } }; };
+    page.$('tool-client').value = 'new-id';
+    page.$('tool-key').value = 'new-secret';
+    page.$('tool-form').onsubmit({ preventDefault() {} });
+    await settle();
+    assert.deepEqual(sent, [{ name: had.name, url: had.url, clientId: 'new-id', clientSecret: 'new-secret' }], 'for the one they have');
+  };
+  for (const state of ['ready', 'sign_in_again']) {
+    const { page, answers } = await openTools({ tools: [] });
+    answers.tools = list(state);
+    page.$('tools-retry').onclick();
+    await settle();
+    const buttons = within(page.$('tool-parts')).filter((el) => el.textContent === LABEL);
+    assert.deepEqual(buttons.map((el) => el.ariaLabel), [`${LABEL}: my-calendar`], 'only where one is needed');
+    buttons[0].onclick();
+    assert.deepEqual(form(page), ['Connect Google Calendar', false, '', '']);
+    await sends(page, answers);
+  }
+  for (const [problem, asks] of [['tool_app_refused', true], ['tool_denied', false]]) {
+    const answers = { state: () => stateOf('Sam'), tools: list('sign_in_again'), hash: '#tools', search: `?problem=${problem}`, kept: { 'at-tool': 'my-calendar' } };
+    const page = await open(answers);
+    await settle();
+    assert.equal(page.$('sheet-title').textContent, asks ? 'Connect Google Calendar' : 'my-calendar', problem);
+    assert.equal(page.$('notice').hidden, false);
+    if (asks) await sends(page, answers);
+  }
+});
