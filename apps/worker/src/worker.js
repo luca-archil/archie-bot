@@ -18,7 +18,7 @@ import { channelReader, linkedSources, ROUND_MS, ROUNDS } from './channels.js';
 import { createCheckIns } from './check-ins.js';
 import { createCleanTools } from './clean-tools.js';
 import { cantOpen, dropGone, fetchFiles, saidWith, tooMany, wordsOf } from './files.js';
-import { waitsForDigest } from './digest.js';
+import { keepForDigest } from './digest.js';
 import { createGuests } from './guests.js';
 import { createJoins } from './joins.js';
 import { ownSurfaces } from './own-surfaces.js';
@@ -636,9 +636,9 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     const recalled = mayAsk && memory.asked && result?.status === 'succeeded' ? await askedMemory.handle(run, claim, async () => surface.fence?.()) : null;
     const spoken = [taken.text, changed].filter(Boolean).join('\n\n') || (mayAsk && wakes.learn && ok ? SAY.heard : '');
     const words = [spoken, recalled?.says].filter(Boolean).join('\n\n') || (reactable && result?.status === 'succeeded' && taken.names.length ? taken.names.map((n) => REACTIONS[n]).join(' ') : '');
-    // For the morning digest: kept with the end of the run below, and sent by steps/digest.js. What came from other channels goes by itself: whether they may still be read is asked as it is sent.
-    const later = short || reader?.looked || begun ? null : await waitsForDigest(rows, run);
+    // For the morning digest: kept here instead of sent, and sent by steps/digest.js. What came from other channels goes by itself: whether they may still be read is asked as it is sent.
     const nothing = reader && ok && result.reply ? SAY.no_answer : SAY.failed;
+    const later = !short && !reader?.looked && !begun && await keepForDigest(rows, run, claim, words || nothing);
     let undelivered;
     let gone = false;
     try { undelivered = later ? null : short ? (asked ? await tell(short) : null) : words ? await tell(words, guarded) : await tell(nothing); } catch (err) {
@@ -676,13 +676,11 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       t AS (UPDATE threads SET session_id = ${sessionSince('$6')}, updated_at = now() FROM mine WHERE ${THREAD} AND threads.bot_id = mine.bot_id),
       k AS (INSERT INTO talk (user_id, bot_id, place, thread, said, answer, tools) SELECT user_id, bot_id, $17, $18, $19, $20, since.tooled
           FROM mine JOIN since ON since.id = mine.bot_id WHERE $17::text IS NOT NULL AND $20::text <> ''),
-      n AS (INSERT INTO usage_events (user_id, bot_id, run_id, kind, quantity, weight) SELECT user_id, bot_id, id, 'model_tokens', $12::bigint, $22::bigint FROM mine WHERE $12::bigint > 0),
-      d AS (INSERT INTO digest_answers (run_id, user_id, bot_id, said, day, due_at) SELECT id, user_id, bot_id, $23, $24::date, $25::timestamptz FROM mine WHERE $23::text IS NOT NULL)
+      n AS (INSERT INTO usage_events (user_id, bot_id, run_id, kind, quantity, weight) SELECT user_id, bot_id, id, 'model_tokens', $12::bigint, $22::bigint FROM mine WHERE $12::bigint > 0)
       SELECT save_claude_outcome(user_id, started_at, $13, $11, $14, $15, $16) FROM mine`,
     [...key, keep, ok ? 'succeeded' : 'failed', ok ? undelivered : result?.reason ?? 'no result', run.id, claim.id,
       signedOut, tokens, now, quota?.until ?? null, quota?.known ?? false, ok,
-      ok && !undelivered && !reader?.looked && !recalled?.forgot ? saidAt() : null, asked ? threadOf(to) : null, asked && run.event?.kind === 'message' ? forTalk(saidWith(run.event)) : null, forTalk(recalled ? spoken : words), era, before.weight + weightOf(result?.usage),
-      later && (words || nothing), later?.day ?? null, later?.due ?? null]);
+      ok && !undelivered && !reader?.looked && !recalled?.forgot ? saidAt() : null, asked ? threadOf(to) : null, asked && run.event?.kind === 'message' ? forTalk(saidWith(run.event)) : null, forTalk(recalled ? spoken : words), era, before.weight + weightOf(result?.usage)]);
     if (!saved.length) throw new ClaimLost();
     await each('afterRun', run, result ?? { status: 'failed', reason: 'no result' });
   }

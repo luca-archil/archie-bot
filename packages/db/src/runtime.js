@@ -76,6 +76,7 @@ const COLUMN_UPDATES = {
     chores: ['status', 'attempts', 'waits', 'not_before', 'claim_id', 'lease_until'],
     bot_check_ins: ['status', 'claim_id', 'lease_until', 'next_at', 'looked_on', 'looks', 'wrote_on', 'writes', 'said_at', 'unanswered'], // never what the owner chose
     digests: ['sent_on', 'claim_id', 'lease_until'], // nor here
+    digest_answers: ['sent', 'sent_to', 'trying'],
     page_messages: PAGE_EDITS,
   },
 };

@@ -18,7 +18,8 @@ CREATE TABLE digest_bots (
   FOREIGN KEY (bot_id, user_id) REFERENCES bots (id, user_id) ON DELETE CASCADE
 );
 CREATE INDEX digest_bots_user_idx ON digest_bots (user_id);
--- An answer that waits for it, gone once it was sent. day: the person's, when it was made.
+-- An answer that waits for it, gone once it was sent. day: the person's, when it was made. sent: how many parts of a long one are there, or may be, in sent_to,
+-- one of the person's identities. trying: the next one was asked for, and no answer has come yet.
 CREATE TABLE digest_answers (
   run_id     uuid PRIMARY KEY REFERENCES runs (id) ON DELETE CASCADE,
   user_id    uuid NOT NULL REFERENCES digests (user_id) ON DELETE CASCADE,
@@ -26,6 +27,9 @@ CREATE TABLE digest_answers (
   said       text NOT NULL,
   day        date NOT NULL,
   due_at     timestamptz NOT NULL,
+  sent       integer NOT NULL DEFAULT 0,
+  sent_to    uuid,
+  trying     boolean NOT NULL DEFAULT false,
   created_at timestamptz NOT NULL DEFAULT now(),
   FOREIGN KEY (bot_id, user_id) REFERENCES bots (id, user_id) ON DELETE CASCADE
 );
@@ -39,6 +43,6 @@ BEGIN
   EXECUTE format('GRANT SELECT, INSERT, DELETE ON %I.digest_bots TO archie_web', s);
   EXECUTE format('GRANT SELECT, UPDATE (sent_on, claim_id, lease_until) ON %I.digests TO archie_worker', s);
   EXECUTE format('GRANT SELECT ON %I.digest_bots TO archie_worker', s);
-  EXECUTE format('GRANT SELECT, INSERT, DELETE ON %I.digest_answers TO archie_worker', s);
+  EXECUTE format('GRANT SELECT, INSERT, DELETE, UPDATE (sent, sent_to, trying) ON %I.digest_answers TO archie_worker', s);
 END
 $rights$;

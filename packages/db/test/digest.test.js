@@ -27,6 +27,8 @@ test('who may do what, and all of it goes with the account', async () => {
   const run = await id("INSERT INTO runs (user_id, bot_id, trigger_kind) VALUES ($1, $2, 'schedule')", [user, mine]);
   await worker.query("INSERT INTO digest_answers (run_id, user_id, bot_id, said, day, due_at) VALUES ($1, $2, $3, 'hello', '2027-01-04', now())", [run, user, mine]);
   await worker.query("UPDATE digests SET sent_on = '2027-01-04', claim_id = gen_random_uuid(), lease_until = now() WHERE user_id = $1", [user]);
+  await worker.query('UPDATE digest_answers SET sent = 1, sent_to = gen_random_uuid(), trying = true');
+  await assert.rejects(worker.query("UPDATE digest_answers SET said = 'x'"), denied);
   await assert.rejects(web.query('SELECT 1 FROM digest_answers'), denied, 'the page never shows what waits');
   await assert.rejects(worker.query('UPDATE digests SET enabled = false'), denied, 'what the owner chose');
   await assert.rejects(worker.query('DELETE FROM digest_bots'), denied);

@@ -3,7 +3,7 @@ import { after, before, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { migrateUp } from '@archie/db';
-import { digestFor, waitsForDigest } from '../src/digest.js';
+import { digestFor, keepForDigest, waitsForDigest } from '../src/digest.js';
 import createDigestStep, { digestMessages } from '../src/steps/digest.js';
 import { asService, openTestDb } from '../../../packages/db/test/helpers.js';
 
@@ -46,7 +46,7 @@ async function person({ names = ['scout'], surface = 'slack', zone = 'UTC', on =
     const t = trigger ? (await one("INSERT INTO triggers (bot_id, kind, spec, enabled) VALUES ($1, $2, '{}', false) RETURNING id", [bots[name], kind])).id : null;
     return (await one("INSERT INTO runs (user_id, bot_id, trigger_kind, trigger_id, status, created_at) VALUES ($1, $2, $3, $4, $5, now() - $6::interval) RETURNING *", [user, bots[name], kind, t, status, ago]));
   };
-  const keep = async (name, said, { due = '1 second' } = {}) => db.query("INSERT INTO digest_answers (run_id, user_id, bot_id, said, day, due_at) VALUES ($1, $2, $3, $4, current_date, now() - $5::interval)", [(await run(name)).id, user, bots[name], said, due]);
+  const keep = async (name, said, { due = '1 second', ago = 0 } = {}) => db.query("INSERT INTO digest_answers (run_id, user_id, bot_id, said, day, due_at) VALUES ($1, $2, $3, $4, current_date - $6::int, now() - $5::interval)", [(await run(name)).id, user, bots[name], said, due, ago]);
   const left = async () => (await db.query('SELECT said FROM digest_answers WHERE user_id = $1 ORDER BY created_at', [user])).rows.map((r) => r.said);
   const digest = () => one('SELECT *, sent_on = current_date AS today, lease_until > now() AS later FROM digests WHERE user_id = $1', [user]);
   return { user, bots, run, keep, left, digest };
@@ -74,16 +74,16 @@ const split = (most) => (text) => text.match(new RegExp(`[^]{1,${most}}`, 'g'));
 const answer = (bot, said, run = said) => ({ run_id: run, bot_id: bot, name: bot, said });
 test('one message with a part for each bot, and more only when it doesn\'t fit', () => {
   const all = [answer('Scout', 'one'), answer('Scout', 'two'), answer('Minutes', 'three')];
-  assert.deepEqual(digestMessages(all, split(4000)), [{ text: 'Your morning digest, from 2 bots.\n\n**Scout**\none\n\ntwo\n\n**Minutes**\nthree\n\nTo answer one of them, write to that bot itself.', runs: ['one', 'two', 'three'] }]);
+  assert.deepEqual(digestMessages(all, split(4000)), [{ from: 0, text: 'Your morning digest, from 2 bots.\n\n**Scout**\none\n\ntwo\n\n**Minutes**\nthree\n\nTo answer one of them, write to that bot itself.', runs: ['one', 'two', 'three'] }]);
   const long = digestMessages([answer('Scout', 'a'.repeat(60)), answer('Scout', 'b'.repeat(60)), answer('Scout', 'c'.repeat(300))], split(100));
   assert.deepEqual(long.map((m) => [m.text.slice(0, 11), m.runs.length]), [['Your mornin', 1], ['**Scout**\nb', 1], ['**Scout**\nc', 1], ['To answer o', 0]]);
 });
 
 /** One look of a fresh step, and what it sent. */
-async function look({ dm = async () => {}, allowed = () => true, most = 4000, on = ['slack', 'discord'] } = {}) {
+async function look({ dm = async () => {}, allowed = () => true, most = 4000, on = ['slack', 'discord'], as = asService(db, 'worker') } = {}) {
   const [sent, logged] = [[], []];
-  const surfaces = Object.fromEntries(on.map((name) => [name, { parts: split(most), dm: async (to, text, o) => { await o.check(); await dm(text, sent.length); sent.push({ to: to.surface, text }); } }]));
-  await createDigestStep({ db: asService(db, 'worker'), surfaces, allowed, log: (event, fields) => logged.push(`${event} ${JSON.stringify(fields)}`) }).tick();
+  const surfaces = Object.fromEntries(on.map((name) => [name, { parts: split(most), dm: async (to, text, o) => { await o.check(); await o.last({ opening: true }); await o.last(); await dm(text, sent.length); sent.push({ to: to.surface, text }); } }]));
+  await createDigestStep({ db: as, surfaces, allowed, log: (event, fields) => logged.push(`${event} ${JSON.stringify(fields)}`) }).tick();
   for (let i = 0, was; i < 200; i += 1) { await sleep(10); const now = JSON.stringify((await db.query('SELECT claim_id FROM digests')).rows) + sent.length; if (i > 15 && now === was) break; was = now; }
   return { sent, logged };
 }
@@ -122,20 +122,104 @@ test('switched off, what waited comes at once', async () => {
   assert.equal((await look()).sent.length, 1);
 });
 
+const no = () => { throw Object.assign(new Error('no'), { refused: true }); };
+const soon = () => db.query('UPDATE digests SET lease_until = NULL');
+
 test('refused, it is tried again later from where it was; without a clear answer it isn\'t sent twice', async () => {
   const p = await person({ names: ['scout', 'minutes'] });
   await p.keep('scout', 'a'.repeat(80)); await p.keep('minutes', 'b'.repeat(80));
-  const no = await look({ most: 130, dm: async (_text, n) => { if (n === 1) throw Object.assign(new Error('no'), { refused: true }); } });
-  assert.deepEqual([no.sent.length, (await p.left()).length, (await p.digest()).later], [1, 1, true]);
+  const first = await look({ most: 130, dm: async (_text, n) => { if (n === 1) no(); } });
+  assert.deepEqual([first.sent.length, (await p.left()).length, (await p.digest()).later], [1, 1, true]);
   assert.equal((await look()).sent.length, 0, 'not at once');
-  await db.query('UPDATE digests SET lease_until = NULL');
+  await soon();
   const again = await look();
   assert.equal(again.sent.length, 1);
   assert.ok(again.sent[0].text.includes('bbb') && !again.sent[0].text.includes('aaa'), 'only the rest');
   await p.keep('scout', 'maybe there');
-  await look({ dm: async () => { throw new Error('timeout'); } });
+  const unclear = await look({ dm: async () => { throw new Error('timeout'); } });
   assert.deepEqual(await p.left(), []);
-  assert.ok(!JSON.stringify(no.logged).includes('bbb'), 'and no log says what was in it');
+  assert.match(unclear.logged.join(), /may not have arrived/);
+  assert.ok(!JSON.stringify([first.logged, unclear.logged]).includes('bbb') && !unclear.logged.join().includes('maybe there'), 'and no log says what was in it');
+});
+
+const LONG = Array.from({ length: 40 }, (_, i) => `line${String(i).padStart(2, '0')};`).join(''); // three parts of 100
+const text = (...looks) => looks.flatMap((l) => l.sent.map((s) => s.text)).join('');
+for (const [how, fail, lost] of [['refused', no, false], ['without a clear answer', () => { throw new Error('timeout'); }, true]]) {
+  test(`a later part of one long answer ${how}: the rest of it still comes, and nothing twice`, async () => {
+    const p = await person();
+    await p.keep('scout', LONG);
+    const first = await look({ most: 100, dm: async (_t, n) => { if (n === 1 && !fail.done) { fail.done = true; fail(); } } });
+    assert.equal(first.sent.length, lost ? 3 : 1);
+    await soon();
+    const all = text(first, await look({ most: 100 }));
+    for (const line of LONG.match(/line\d\d/g)) assert.ok(all.split(line).length <= 2, `${line} twice`);
+    assert.equal(all.includes('line39'), true);
+    if (!lost) assert.ok(all.includes(LONG), 'all of it');
+    assert.deepEqual(await p.left(), []);
+  });
+}
+
+test('a worker that stops in the middle: another goes on after the part that may be there', async () => {
+  const p = await person();
+  await p.keep('scout', LONG);
+  // Its worker is gone while the second part is on its way: nothing after that is written down.
+  let gone = false;
+  const real = asService(db, 'worker');
+  const dying = { query: async (...a) => { if (gone) throw new Error('gone'); return real.query(...a); } };
+  const first = await look({ most: 100, as: dying, dm: async (_t, n) => { if (n === 1) gone = true; } });
+  assert.equal(first.sent.length, 2);
+  assert.ok((await p.digest()).claim_id && (await p.left()).length === 1);
+  assert.equal((await look({ most: 100 })).sent.length, 0, 'not while it may still be at it');
+  await soon();
+  const second = await look({ most: 100 });
+  assert.match(second.logged.join(), /may not have arrived/);
+  assert.ok(text(first, second).includes(LONG), 'each part once, in order');
+  assert.deepEqual(await p.left(), []);
+});
+
+test('an account unlinked, or a bot deleted, after the message was made and before it is sent: it doesn\'t go there, or without it', async () => {
+  const p = await person({ names: ['scout', 'minutes'], accounts: ['slack', 'discord'] });
+  await p.keep('scout', 'from scout'); await p.keep('minutes', 'from minutes');
+  const before = (sql, params) => { let done = false; return async () => { if (!done) { done = true; await db.query(sql, params); } return true; }; };
+  // allowed is asked once to choose, then before each request: the change comes in between.
+  const late = (change) => { let n = 0; return async () => { n += 1; return n < 2 || change(); }; };
+  const gone = await look({ allowed: late(before("DELETE FROM identities WHERE user_id = $1 AND surface = 'slack'", [p.user])) });
+  assert.equal(gone.sent.length, 0);
+  assert.equal((await p.left()).length, 2);
+  const deleted = await look({ allowed: late(before('UPDATE bots SET deleted_at = now() WHERE id = $1', [p.bots.scout])) });
+  assert.equal(deleted.sent.length, 0);
+  const { sent } = await look();
+  assert.deepEqual(sent.map((s) => s.to), ['discord']);
+  assert.ok(sent[0].text.includes('from minutes') && !sent[0].text.includes('from scout'));
+  await p.keep('minutes', 'one more');
+  assert.equal((await look({ allowed: late(before('UPDATE users SET deleting_at = now() WHERE id = $1', [p.user])) })).sent.length, 0, 'an account that is being deleted');
+});
+
+test('what is left of yesterday\'s doesn\'t take today\'s with it', async () => {
+  const p = await person();
+  await p.keep('scout', 'old', { ago: 1 });
+  await p.keep('scout', 'new', { due: '-3 hours' });
+  const { sent } = await look();
+  assert.equal(sent.length, 1);
+  assert.ok(sent[0].text.includes('old') && !sent[0].text.includes('new'));
+  assert.deepEqual([await p.left(), (await p.digest()).today], [['new'], false], 'today\'s is still open');
+});
+
+test('an answer that finds the digest closed or switched off goes out by itself', async () => {
+  const p = await person();
+  const noon = new Date(new Date().setUTCHours(12, 0, 0, 0));
+  const claim = { id: '00000000-0000-4000-8000-000000000001' };
+  const ready = async () => { await db.query("UPDATE runs SET status = 'succeeded'"); const r = await p.run('scout', { status: 'running' }); await db.query("UPDATE runs SET claim_id = $2, lease_until = now() + interval '1 minute' WHERE id = $1", [r.id, claim.id]); return { ...r, to: HOME }; };
+  // Between deciding that it waits and putting it in.
+  const after = (sql) => async (q, params) => { if (q.includes('INSERT')) await db.query(sql); return rows(q, params); };
+  assert.equal(await keepForDigest(after('UPDATE digests SET sent_on = current_date'), await ready(), claim, 'late', noon), false);
+  await db.query('UPDATE digests SET sent_on = NULL');
+  assert.equal(await keepForDigest(after('UPDATE digests SET enabled = false'), await ready(), claim, 'late', noon), false);
+  await db.query('UPDATE digests SET enabled = true');
+  assert.equal(await keepForDigest(rows, await ready(), { id: p.user }, 'late', noon), false, 'a run that is somebody else\'s now');
+  assert.deepEqual(await p.left(), []);
+  assert.equal(await keepForDigest(rows, await ready(), claim, 'in time', noon), true);
+  assert.deepEqual(await p.left(), ['in time']);
 });
 
 test('somebody who may not use archie any more, or whose bot is gone, gets nothing', async () => {
