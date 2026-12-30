@@ -19,7 +19,7 @@ import { createLocalLocks, saidNo, sending } from './locks.js';
 import { runClock, CAP_MS } from './clock.js';
 import { CHANNEL_ROOT, GUEST, RUN_USER, namesFor, assertId } from './names.js';
 import { mountArgv, mountInput, networkWithTools, opensOnly, readMounts, toolsPath, unmountArgv } from './connections.js';
-import { toolsNote } from './tool-trouble.js';
+import { NO_TOOLS, toolsNote } from './tool-trouble.js';
 import { IMAGES_WITHOUT_CHANNELS, IMAGES_WITHOUT_CONTEXT, IMAGES_WITHOUT_FILES, IMAGES_WITHOUT_RELAY } from './image.js';
 import { copiesInstructions, GUEST_ASKS_CAP_MS, GUEST_MAX_MS, GUEST_TOOLS_MAX_MS, guestArgv, guestInput, readGuest, renewArgv, staysQuiet, usedOf } from './guest.js';
 import { memoryArgv, memoryInput, readMemory } from './memory-files.js';
@@ -223,11 +223,17 @@ export function createProvisioner({
    * grant: for tools at the relay, (connectionId) => this run's grant for it, or null. A tool without one isn't mounted.
    * @returns {Promise<{ dir: string|null, note: string, asks: boolean }|null>}  null: they can have none. dir: null if they have none. note: what the bot is told of those it can't use (tool-trouble.js). asks: each call waits for the person
    */
-  const syncTools = (user, s, lease, { botId = null, claim, grant, othersRead } = {}) => (tools ? lease.act((send) => putTools(user, s, send, botId, grant, othersRead), { claim }) : null);
-  async function putTools(user, s, send, botId = null, grant = null, othersRead = true) {
+  const syncTools = (user, s, lease, { botId = null, claim, grant, othersRead, noTools } = {}) => (tools ? lease.act((send) => putTools(user, s, send, botId, grant, othersRead, noTools), { claim }) : null);
+  async function putTools(user, s, send, botId = null, grant = null, othersRead = true, noTools = false) {
     const { policy, connected } = await policyOf(user.id, user.sandboxImageId);
+    if (noTools) {
+      // Without the relay the way out itself adds their keys, whatever is mounted: then there is no run without tools.
+      if (connected.any && !connected.relay) throw new Error('a run without tools needs the relay');
+      connected.bots = { ...connected.bots, [botId]: [] }; // the others' stay: another bot of theirs may be using its own right now
+      Object.assign(connected, { failed: {}, idle: [] });
+    }
     const logged = IMAGES_WITHOUT_CHANNELS.includes(user.sandboxImageId); // a run in a channel can read the logs of the others there
-    if (!connected.any) return connected.may ? { dir: null, note: toolsNote([], { othersRead, logged }), asks: false } : null;
+    if (!connected.any) return connected.may ? { dir: null, note: noTools ? NO_TOOLS : toolsNote([], { othersRead, logged }), asks: false } : null;
     await send(() => api.updateNetwork(s.id, policy ?? {}));
     const own = {}; // tool -> this run's grant
     const refused = [];
@@ -251,7 +257,7 @@ export function createProvisioner({
     const now = down.length && connected.relay ? (await tools.forSandbox(user.id)).failed[botId] ?? [] : [];
     const trouble = [...[...down, ...refused].map((name) => now.find((x) => x.name === name) ?? { name, why: 'no_answer' }), ...(connected.failed[botId] ?? [])];
     const idle = (connected.idle ?? []).filter((x) => !x.bots.includes(botId));
-    return { dir: botId && toolsPath(botId), note: connected.may ? toolsNote(trouble, { othersRead, logged, idle }) : '', asks: !!connected.relay && !IMAGES_WITHOUT_RELAY.includes(user.sandboxImageId) };
+    return { dir: botId && toolsPath(botId), note: noTools ? NO_TOOLS : connected.may ? toolsNote(trouble, { othersRead, logged, idle }) : '', asks: !!connected.relay && !IMAGES_WITHOUT_RELAY.includes(user.sandboxImageId) };
   }
   /** For an answer to somebody else that may use a tool at the relay: the relay's address and a grant, and the way there open. Null: this bot has none it may use now. Nothing is mounted. */
   async function guestTool(user, s, send, botId, mint) {
@@ -851,6 +857,7 @@ export function createProvisioner({
      * however the run ends, before the lock is released.
      * inChannel: others can read the answer. The bot then works without its notes, files and logs and without the profile, which are closed to it.
      * othersRead: false only when the owner alone reads the answer. Otherwise the bot isn't told which tools don't work.
+     * noTools: none of the person's tools for this run, the ones that never ask either; refused if they have some and the relay is off.
      * last: goes after everything else the event says, also what is said here about tools.
      * files: what people sent, for this run only (packFiles() in @archie/core). They go to its input, and to a folder on no disk that is gone afterwards.
      * logId: the name of the run's log on the bot's disk, for a run that starts the bot more than once: each start needs its own. Everything else goes by runId.
@@ -858,7 +865,7 @@ export function createProvisioner({
      * onText isn't awaited; its first error is returned as textError and the run carries on.
      * @returns {Promise<{ result: object|null, exitCode: number|null, runnerError: string|null, textError: Error|null, unresolved: boolean, wakeMs: number }>}
      */
-    runBot: (userId, botId, { event, last = '', files, runId = randomUUID(), logId = runId, resumeSessionId, maxTurns, maxMs = 10 * 60_000, claudeBin, onText, onStep, approvedOnly = false, inChannel = false, othersRead = true, claim, ready, signal, waited, grants, clockEveryMs = 5000 } = {}) =>
+    runBot: (userId, botId, { event, last = '', files, runId = randomUUID(), logId = runId, resumeSessionId, maxTurns, maxMs = 10 * 60_000, claudeBin, onText, onStep, approvedOnly = false, inChannel = false, othersRead = true, noTools = false, claim, ready, signal, waited, grants, clockEveryMs = 5000 } = {}) =>
       locks.run(userId, (lease) => endingGrants(lease, botId, { grants, claim }, async (used) => {
         const bot = await loadBot(userId, botId);
         if (bot.deleted || !bot.diskId) throw new Error(`bot ${botId} has no disk`);
@@ -875,7 +882,7 @@ export function createProvisioner({
         const s = await wakeOnce(user, lease, claim);
         const wakeMs = Date.now() - t0;
         if (grants) used.s = s;
-        const outside = await syncTools(user, s, lease, { botId, claim, grant: grants?.mint, othersRead });
+        const outside = await syncTools(user, s, lease, { botId, claim, grant: grants?.mint, othersRead, noTools });
         const { note: folders, same } = await attachFolders(user, s, lease, botId, claim);
         const botDir = names.botPath(botId);
         const handle = randomUUID();
