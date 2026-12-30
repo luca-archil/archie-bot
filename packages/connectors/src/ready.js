@@ -26,7 +26,7 @@ export function toolsHere({ relay = null, everyday = [] } = {}) {
     off: !!relay && !relay.url,
     /** What takes no key and no sign-in, so it can be connected and turned on in one go. sends: a look-up of archie's own, and what goes where. */
     ready,
-    /** What takes a key or a sign-in, which are given on the private page only. how: key or sign_in. */
+    /** What takes a key, a sign-in or an app of their own, which are given on the private page only. how: key, sign_in or app. */
     connects: PRESETS.filter((p) => p.how !== 'open' && !offHere(new URL(p.url).hostname)).map(({ name, label, url, how }) => ({ name, label, host: new URL(url).hostname, how })),
     /** Does this yes count here? @param {{ host: string, approved: boolean }} t */
     counts: (t) => !relay?.url || t.approved || FROM_THE_START.includes(t.host),
