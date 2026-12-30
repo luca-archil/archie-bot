@@ -79,8 +79,8 @@ test('the migrations leave exactly the routines and the layout that runtime.js b
     assert.deepEqual([await routines(db), await rights(db)], [newest, rights72], 'the rights the migrations give are those of the whole layout');
     assert.equal(Object.keys(newest).length, Object.keys(RUNTIME_ROUTINES).filter((name) => name !== 'users_deletion_names()').length, 'the trigger routine is with the guards');
     const MAY = 'people_may(text,boolean)';
-    await migrateDown(db, { steps: 1 }); // 0076 is one more kind of trigger: no routine and no right of its own
-    assert.deepEqual([await routines(db), await rights(db)], [newest, rights72], 'undoing 0076 changes none');
+    await migrateDown(db, { steps: 1 }); // 0077 is one more kind of trigger: no routine and no right of its own
+    assert.deepEqual([await routines(db), await rights(db)], [newest, rights72], 'undoing 0077 changes none');
     await migrateDown(db, { steps: 1 }); // 0072: the links of bots, which only web may read
     const rights71 = rights72.filter((r) => r.name !== 'hooks');
     assert.ok(rights71.length < rights72.length);

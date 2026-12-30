@@ -153,7 +153,7 @@ test('CHECK lists in the schema match the constants in @archie/core', async () =
   const lists = [...places.matchAll(/surface IN \(([^)]*)\)/g)].map((m) => m[1].replaceAll("'", '').split(', '));
   assert.deepEqual(lists, [[...SURFACES], [...SURFACES]], 'identities and threads');
   assert.deepEqual(checkList('surface'), [...SIGN_IN_SURFACES], 'as it began, and as connect_links still is');
-  const events = await readFile(path.join(MIGRATIONS_DIR, '0076_events.up.sql'), 'utf8');
+  const events = await readFile(path.join(MIGRATIONS_DIR, '0077_events.up.sql'), 'utf8');
   const kinds = [...events.matchAll(/CHECK \((?:trigger_)?kind IN \(([^)]*)\)/g)].map((m) => m[1].replaceAll("'", '').split(', '));
   assert.deepEqual(kinds, [[...TRIGGER_KINDS], [...TRIGGER_KINDS]], 'triggers and runs');
   assert.deepEqual(checkList('status'), ['active', 'revoked', 'error']); // connections.status (first match)

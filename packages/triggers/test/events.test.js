@@ -156,11 +156,11 @@ test('what can be asked for, in plain letters only, and in words', () => {
     { what: 'meeting', minutes: 4 }, { what: 'meeting', minutes: 241 }, { what: 'meeting', minutes: 7.5 }, { what: 'mail', connection: undefined }]) assert.throws(() => eventSpec({ ...IDS, ...bad }), JSON.stringify(bad));
 });
 
-test('undone, 0076 cancels what waits and takes only these', async (t) => {
+test('undone, 0077 cancels what waits and takes only these', async (t) => {
   const f = await fixture(t);
   await f.tick(0); f.answer = mail('b'); await f.tick();
   await f.db.query("INSERT INTO triggers (bot_id, kind, spec) VALUES ($1, 'hook', '{}')", [f.bot]);
-  const { rows } = await f.db.query("SELECT count(*)::int AS n FROM schema_migrations WHERE version >= '0076'");
+  const { rows } = await f.db.query("SELECT count(*)::int AS n FROM schema_migrations WHERE version >= '0077'");
   await migrateDown(f.db, { steps: rows[0].n });
   assert.deepEqual((await f.runs()).map((r) => [r.trigger_kind, r.status]), [['watch', 'cancelled']]);
   assert.deepEqual((await f.db.query('SELECT kind FROM triggers')).rows, [{ kind: 'hook' }]);
