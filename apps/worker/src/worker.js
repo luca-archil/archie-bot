@@ -74,10 +74,11 @@ const NEW_BOT = {
  * @param {(who: { surface: string, externalUserId: string }) => boolean} [o.allowed]   allowList() in packages/core; without it, nobody
  * @param {(who: { surface: string, externalUserId: string }) => boolean} [o.watchAllowed]
  * @param {import('@archie/core').CreateStep[]} [o.steps]
+ * @param {ReturnType<import('@archie/core').createPush>} [o.push]   sends a notification to a phone; without it there are none
  * @param {boolean} [o.cleanTools]  take what direct tools left behind out of every sandbox (clean-tools.js)
  * @param {(event: string, fields?: Record<string, string>) => void} [o.log]
  */
-export function createWorker({ db, provisioner, onboarding, surfaces, origin, vault, revokers, discordApps = null, slackApps = null, discordVault = null, ownApps = false, profileWrites = false, grants = null, tools = null, cleanTools = false, allowed = () => false, watchAllowed = allowed, steps: makers = STEPS, log = () => {}, slots = 10, pollMs = 1000, leaseMs = 60_000, editMs = 1500, retryMs = 30_000, roomMs = 15_000 }) {
+export function createWorker({ db, provisioner, onboarding, surfaces, origin, vault, revokers, discordApps = null, slackApps = null, discordVault = null, ownApps = false, profileWrites = false, push = null, grants = null, tools = null, cleanTools = false, allowed = () => false, watchAllowed = allowed, steps: makers = STEPS, log = () => {}, slots = 10, pollMs = 1000, leaseMs = 60_000, editMs = 1500, retryMs = 30_000, roomMs = 15_000 }) {
   const rows = async (sql, params) => (await db.query(sql, params)).rows;
   /** Where an answer goes out: the shared surface, or a bot's own Discord app (`to.via`). */
   // With own apps off nothing goes out through one, but the vault stays: deleting an account still deletes its saved tokens.
@@ -109,7 +110,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
   const sayWhile = async (may, send) => { if (await may()) await send({ check: async () => { if (!await may()) throw new NotInvited(); } }); };
   const sayTo = (run, send) => sayWhile(() => hears(run), send);
   const botsOn = !!provisioner?.approved && Object.keys(surfaces).length > 0;
-  const steps = makers.map((make) => make({ db, surfaces, surfaceOf, origin, log, allowed, watchAllowed, provisioner, profileWrites }));
+  const steps = makers.map((make) => make({ db, surfaces, surfaceOf, origin, log, allowed, watchAllowed, provisioner, profileWrites, push }));
   /** Each step's part, in turn. A hold ends it: the run isn't for the steps after that yet. */
   async function each(part, ...args) {
     for (const step of steps) {

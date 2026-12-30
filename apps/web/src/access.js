@@ -13,6 +13,8 @@ const token = () => randomBytes(32).toString('base64url');
 const TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
 const SESSION_RE = /^stay\.[A-Za-z0-9_-]{43}$/; // an image from before 0057 looks up none of these: it would not ask what live() in server.js does
 const hash = (t) => createHash('sha256').update(t).digest('hex');
+/** What the database knows a session by. */
+export const sessionHash = hash;
 const inMs = (ms) => new Date(Date.now() + ms).toISOString();
 
 /**

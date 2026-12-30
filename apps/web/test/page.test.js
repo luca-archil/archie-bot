@@ -62,8 +62,8 @@ async function open(answers, browser = new Set()) {
   }
   const show = (visible) => { document.hidden = !visible; on.visibilitychange(); };
   answers.opened?.({ show, $, been, walk, at: () => at }); // for a test that acts before the page has finished opening
-  await new AsyncFunction('PERSONALITIES', 'SAMPLES', 'createChat', 'createFeed', 'window', 'figures', 'requestAnimationFrame', 'document', 'BroadcastChannel', 'location', 'history', 'fetch', 'setTimeout', 'clearTimeout', 'AbortSignal', 'navigator', 'sessionStorage', 'performance', script)(
-    PERSONALITIES, SAMPLES, createChat, createFeed, window, figures, () => {}, document, BroadcastChannel,
+  await new AsyncFunction('createPhone', 'PERSONALITIES', 'SAMPLES', 'createChat', 'createFeed', 'window', 'figures', 'requestAnimationFrame', 'document', 'BroadcastChannel', 'location', 'history', 'fetch', 'setTimeout', 'clearTimeout', 'AbortSignal', 'navigator', 'sessionStorage', 'performance', script)(
+    () => ({ look: async () => 'none', on: async () => {}, off: async () => {}, leave() {}, onOpen() {}, ...answers.phone }), PERSONALITIES, SAMPLES, createChat, createFeed, window, figures, () => {}, document, BroadcastChannel,
     { hash: answers.hash ?? '', search: answers.search ?? '', origin: 'https://archie.test', assign: (to) => { went.push(to); } }, history, fetch, (fn, ms, ...args) => { waits.set(++n, { ms, fn: () => fn(...args) }); return n; }, (id) => { waits.delete(id); }, AbortSignal, { locks: { request: async (...args) => args.at(-1)() } }, sessionStorage, { getEntriesByType: () => [{ type: answers.arrived ?? 'navigate' }] });
   const due = () => [...waits.values()].map((w) => w.ms);
   const clock = () => { const now = [...waits.values()]; waits.clear(); for (const w of now) w.fn(); };
@@ -3334,4 +3334,44 @@ test('What they did: an account answer that comes while the page is out of sight
   held[0]();
   await settle();
   assert.deepEqual([asked, page.$('feed-list').children], [1, []]);
+});
+
+test('Settings has a switch for notifications in this browser, which says how it is, and pressing one opens that bot\'s chat', async () => {
+  let is = 'off';
+  let press;
+  const did = [];
+  const phone = { look: async (server) => (server ? is : 'none'), on: async (server) => { did.push(['on', server.key]); is = 'on'; }, off: async () => { did.push(['off']); is = 'off'; }, leave: () => did.push(['left']), onOpen: (fn) => { press = fn; } };
+  const withPhone = () => { const s = stateOf('Sam'); s.body.phone = { key: 'k', endpoint: null }; s.body.chat = true; return s; };
+  const answers = { phone, state: withPhone };
+  const page = await open(answers);
+  await settle();
+  page.$('to-account').onclick();
+  const seen = () => [page.$('phone-row').hidden, page.$('phone-status').textContent.split(/[.:]/)[0]];
+  assert.deepEqual(seen(), [false, 'Off']);
+  page.$('phone').onclick(); await settle();
+  assert.deepEqual([did, seen()], [[['on', 'k']], [false, 'On']]);
+  page.$('phone').onclick(); await settle();
+  assert.deepEqual([did[1], seen()], [['off'], [false, 'Off']]);
+  is = 'blocked';
+  await refresh(page);
+  page.$('phone').onclick(); await settle();
+  assert.equal(did.length, 2, 'only the browser\'s own settings change that');
+  assert.match(textOf(page.$('notice')), /blocks notifications from this page/);
+  is = 'home_screen';
+  await refresh(page);
+  page.$('phone').onclick();
+  assert.deepEqual(page.went, ['/how-to#phone']);
+
+  press('#chat=nobody'); press('#account');
+  assert.equal(page.$('account').hidden, false);
+  press('#chat=notes');
+  assert.equal(page.$('chat').hidden, false);
+  assert.equal((await open({ ...answers, hash: '#chat=notes' })).$('chat').hidden, false, 'also when the page was not open yet');
+  await page.$('leave').onclick();
+  assert.deepEqual(did.at(-1), ['left']);
+
+  const none = await open({ phone, state: () => stateOf('Sam') });
+  await settle();
+  none.$('to-account').onclick();
+  assert.equal(none.$('phone-row').hidden, true, 'not where this archie sends none');
 });

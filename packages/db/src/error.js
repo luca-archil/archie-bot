@@ -67,6 +67,8 @@ const schema = new Map(Object.entries({
   page_messages: 'pkey bot_id_user_id_fkey buttons_check look_check text_check user_id_fkey',
   profile_facts: 'pkey bot_id_fkey check once_idx status_check text_check user_id_fkey',
   profiles: 'pkey user_id_fkey',
+  push_devices: 'pkey auth_check endpoint_check endpoint_key p256dh_check session_hash_fkey user_id_fkey',
+  push_notices: 'pkey user_id_fkey',
   relay_grants: 'pkey bot_id_user_id_fkey connection_id_user_id_fkey for_one guest_id_fkey guest_live_idx live_idx run_id_user_id_fkey token_hash_key',
   run_launches: 'pkey bot_id_user_id_fkey',
   runs: 'pkey bot_id_user_id_fkey id_user_id_key one_running_per_bot_idx status_check trigger_id_bot_id_fkey trigger_kind_check wake_state_check',
