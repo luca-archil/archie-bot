@@ -659,7 +659,7 @@ test('connecting a tool again that now needs a key says so, with its name filled
 
 test('typed keys go when the server says it is someone else, without word from another tab', async () => {
   const { page, answers } = await openTools({ tools: [] });
-  for (const id of ['key', 'tool-name', 'tool-url', 'tool-key']) page.$(id).value = 'sams';
+  for (const id of ['key', 'tool-name', 'tool-url', 'tool-client', 'tool-key']) page.$(id).value = 'sams';
   page.clock();
   await settle();
   assert.equal(page.$('tool-key').value, 'sams', 'the same person keeps what they type');
@@ -674,7 +674,7 @@ test('typed keys go when the server says it is someone else, without word from a
   answers.state = () => next;
   page.clock();
   await settle();
-  for (const id of ['key', 'tool-name', 'tool-url', 'tool-key']) assert.equal(page.$(id).value, '', id);
+  for (const id of ['key', 'tool-name', 'tool-url', 'tool-client', 'tool-key']) assert.equal(page.$(id).value, '', id);
 });
 
 test('nothing of an earlier person’s tool stays in the window, the search or the history', async () => {
@@ -3223,4 +3223,39 @@ test('before the first bot Back closes the chat accounts and leaves the page abo
   bots = stateOf('Sam').body.bots;
   await refresh(page);
   assert.deepEqual(now(), ['home', false, 0], 'the first bot takes the place of the steps');
+});
+
+const CALENDAR = { name: 'google-calendar', label: 'Google Calendar (your events)', url: 'https://calendarmcp.googleapis.com/mcp/v1', how: 'app', personal: true,
+  make: 'https://console.cloud.google.com/auth/overview/personal', back: 'https://archie.example/tools/callback/abc' };
+
+test('a tool that needs an app of theirs shows the steps, sends the ID and secret once, and a wrong ID can be typed again', async () => {
+  const { page, answers } = await openTools({ tools: [] });
+  answers.tools = () => ({ body: { open: true, tools: [], presets: [...PICKS, CALENDAR] } });
+  page.$('tools-retry').onclick();
+  await settle();
+  const sent = [];
+  answers.change = (path, body) => { sent.push(body); return { status: 409, body: { error: 'bad_app_id' } }; };
+  pickTool(page, 'Google Calendar');
+  const seen = () => ['tool-app', 'tool-app-id', 'tool-where'].map((id) => !page.$(id).hidden);
+  assert.deepEqual([seen(), page.$('tool-key-label').textContent, page.$('tool-app-back').value, page.$('tool-app-make').href], [[true, true, false], 'Client secret', CALENDAR.back, CALENDAR.make]);
+  page.$('tool-client').value = ' my-id ';
+  page.$('tool-key').value = 'google-secret';
+  page.$('tool-form').onsubmit({ preventDefault() {} });
+  await settle();
+  assert.deepEqual(sent, [{ name: CALENDAR.name, url: CALENDAR.url, key: 'google-secret', clientId: 'my-id' }]);
+  assert.match(page.$('notice').textContent, /doesn't look like a client ID/);
+  assert.deepEqual([seen(), page.$('tool-client').value, page.$('tool-key').value], [[true, true, false], ' my-id ', ''], 'the secret is typed again, the ID corrected');
+  pickTool(page, 'GitHub');
+  assert.deepEqual([seen(), page.$('tool-client').value, page.$('tool-key-label').textContent, page.$('tool-client').required], [[false, false, true], '', 'Key, if the tool gives you one', false]);
+});
+
+test('from the chat to a tool that needs an app of theirs: its steps are there, and what is connected is on for that bot', async () => {
+  const w = await fromChat({ connect: { here: true, surface: 'slack' }, picked: () => ({ body: { name: CALENDAR.name, url: CALENDAR.url, key: true } }) },
+    { hash: '#connect=tok&tool=google-calendar&was=&bot=b-notes', tools: () => ({ body: { open: true, tools: [], presets: [...PICKS, CALENDAR] } }) });
+  assert.deepEqual([w.changes(), w.page.went, w.page.$('tool-app').hidden, w.page.$('tool-app-back').value], [[], [], false, CALENDAR.back]);
+  w.page.$('tool-client').value = 'my-id';
+  w.page.$('tool-key').value = 'google-secret';
+  w.page.$('tool-form').onsubmit({ preventDefault() {} });
+  await settle();
+  assert.deepEqual(w.changes().map(([, b]) => [b.name, b.clientId, b.bot]), [[CALENDAR.name, 'my-id', 'b-notes']]);
 });

@@ -54,6 +54,7 @@ test('a person connects a tool with a key and one with a sign-in, and no answer 
   const { tools, presets } = await w.call('/list', {});
   assert.deepEqual(tools.map((x) => x.name).sort(), ['keyed', 'notes']);
   assert.ok(presets.length >= 10 && presets.every((p) => p.url.startsWith('https://') && !('key' in p && /\b(sk|ghp|pat)_/.test(p.key))), 'the list offers the presets, with no key in them');
+  assert.ok(!presets.some((p) => p.name === 'google-calendar'), 'not without the relay');
   assert.deepEqual(tools.map((x) => x.bots), [['scout'], []]);
   assert.equal((await w.call('/disable', { name: 'keyed', bot: 'scout' })).ok, true);
   assert.equal((await w.call('/list', {})).open, true);

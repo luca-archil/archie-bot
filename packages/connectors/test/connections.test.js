@@ -778,7 +778,7 @@ test('what can be offered here follows the relay and the settings', () => {
   assert.ok(!names({ everyday }).some((n) => everyday.some((e) => e.name === n)), 'look-ups are answered by the relay');
   assert.deepEqual([toolsHere({ relay: { url: null } }).off, toolsHere({}).off], [true, false]);
   const { connects } = toolsHere({ relay, everyday });
-  assert.ok(connects.length && connects.every((c) => ['key', 'sign_in'].includes(c.how) && c.host && !Object.hasOwn(c, 'url')));
+  assert.ok(connects.length && connects.every((c) => ['key', 'sign_in', 'app'].includes(c.how) && c.host && !Object.hasOwn(c, 'url')));
   assert.ok(!connects.some((c) => names({ relay, everyday }).includes(c.name)), 'those need nothing');
   const { counts } = toolsHere({ relay });
   assert.deepEqual([counts({ host: 'x.dev', approved: false }), counts({ host: 'x.dev', approved: true }), counts({ host: 'mcp.linear.app', approved: false })], [false, true, true]);
@@ -792,4 +792,88 @@ test('the database knows the same tools without a key as this package: a new or 
   assert.equal(MOST_TOOLS, MAX_TOOLS);
   const ready = toolsHere({ relay: { url: 'https://archie.test/relay/v1' }, everyday: EVERYDAY }).ready;
   assert.deepEqual(ready.map(({ name, url }) => ({ name, url })).sort(by), ours.map(({ name, url }) => ({ name, url })), 'and the form offers them at that very address');
+});
+
+/** Google's sign-in, played: only its token address answers, and anything else fails the test. */
+async function withCalendar(t) {
+  const w = await setup(t);
+  w.google = { sent: [], refuse: null };
+  const fetch = async (url, o = {}) => {
+    assert.equal(url, 'https://oauth2.googleapis.com/token', 'nothing else is asked');
+    const q = Object.fromEntries(new URLSearchParams(o.body));
+    w.google.sent.push(q);
+    if (w.google.refuse) return { status: w.google.refuse[0], headers: {}, text: JSON.stringify({ error: w.google.refuse[1] }) };
+    const first = q.grant_type === 'authorization_code';
+    return { status: 200, headers: {}, text: JSON.stringify({ access_token: `google-access-${w.google.sent.length}`, expires_in: 3600, ...(first ? { refresh_token: 'google-refresh' } : {}) }) };
+  };
+  const at = (relay) => createConnections({ db: w.db, vault: w.vault, open: async () => true, fetch, now: () => w.time, relay });
+  w.on = at({ url: 'https://archie.test/relay/v1' });
+  w.without = [at(null), at({ url: null })];
+  const { name, url } = w.on.presets().find((p) => p.name === 'google-calendar');
+  w.tool = { name, url };
+  w.app = { ...w.tool, clientId: '123456-abc.apps.googleusercontent.com', key: 'google-secret-of-sam' };
+  w.start = async (tool = w.app, who = w.sam) => new URL((await w.on.add(who.id, tool, back)).signIn);
+  w.come = (to, q = {}) => w.on.finish(w.sam.id, { state: to.searchParams.get('state'), code: 'good', iss: 'https://accounts.google.com', redirectUri: to.searchParams.get('redirect_uri'), ...q });
+  w.secret = async () => JSON.parse(w.sealed.get((await w.db.query("SELECT secret_ref FROM connections WHERE status = 'active'")).rows[0].secret_ref));
+  return w;
+}
+
+test('Google Calendar: they sign in with an app of their own, to read only, and it is used again when they sign in again', async (t) => {
+  const w = await withCalendar(t);
+  const to = await w.start();
+  const q = Object.fromEntries(to.searchParams);
+  assert.equal(to.origin + to.pathname, 'https://accounts.google.com/o/oauth2/v2/auth');
+  assert.deepEqual([q.client_id, q.access_type, q.prompt, q.code_challenge_method, 'resource' in q], [w.app.clientId, 'offline', 'consent', 'S256', false]);
+  assert.deepEqual(q.scope.split(' ').map((s) => s.replace('https://www.googleapis.com/auth/', '')), ['calendar.calendarlist.readonly', 'calendar.events.readonly', 'calendar.events.freebusy']);
+  assert.ok(!to.href.includes(w.app.key), 'the secret is in no address');
+  assert.equal(w.on.presets(back.redirectUri).find((p) => p.name === w.tool.name).back, q.redirect_uri, 'the page says the very address Google is given');
+  await w.come(to);
+  const [sent] = w.google.sent;
+  assert.deepEqual([sent.client_id, sent.client_secret, sent.redirect_uri, 'resource' in sent], [w.app.clientId, w.app.key, q.redirect_uri, false]);
+  assert.equal((await w.on.list(w.sam.id))[0].state, 'ready');
+  // An hour later: a new token, with the same app.
+  const { rows: [row] } = await w.db.query("SELECT * FROM connections WHERE status = 'active'");
+  w.time += 3600_000;
+  assert.match(await w.on.key(row), /^google-access-2$/);
+  assert.deepEqual([w.google.sent[1].grant_type, w.google.sent[1].refresh_token, w.google.sent[1].client_secret, 'resource' in w.google.sent[1]], ['refresh_token', 'google-refresh', w.app.key, false]);
+  // Signing in again asks for nothing they gave already. Somebody else has none of it.
+  const again = await w.start(w.tool);
+  assert.equal(again.searchParams.get('client_id'), w.app.clientId);
+  await w.come(again);
+  assert.equal((await w.secret()).clientSecret, w.app.key);
+  await assert.rejects(w.start(w.tool, w.kim), { code: 'needs_app' });
+});
+
+test('Google Calendar: without an app, with half of one or a wrong one, nothing is saved', async (t) => {
+  const w = await withCalendar(t);
+  await assert.rejects(w.start(w.tool), { code: 'needs_app' });
+  for (const clientId of [undefined, '', 'sam@example.com', '123456-abc.apps.googleusercontent.com.evil.dev', 'https://123456-abc.apps.googleusercontent.com', w.app.key]) {
+    await assert.rejects(w.start({ ...w.app, clientId }), { code: 'bad_app_id' }, String(clientId));
+  }
+  await assert.rejects(w.start({ ...w.app, key: '' }), (e) => /key/.test(e.code));
+  assert.equal(w.google.sent.length, 0, 'the secret went nowhere');
+  w.google.refuse = [401, 'invalid_client'];
+  await assert.rejects(w.come(await w.start()), { code: 'app_refused' });
+  w.google.refuse = [400, 'invalid_grant'];
+  await assert.rejects(w.come(await w.start()), { code: 'sign_in_over' });
+  w.google.refuse = null;
+  const to = await w.start();
+  await assert.rejects(w.come(to, { iss: 'https://accounts.evil.dev' }));
+  assert.deepEqual([w.sealed.size, (await w.db.query("SELECT 1 FROM connections WHERE status = 'active'")).rows.length], [0, 0]);
+});
+
+test('Google Calendar works only at the relay: without it, it can\'t be connected, and one connected before gets no key into a sandbox', async (t) => {
+  const w = await withCalendar(t);
+  for (const c of w.without) {
+    assert.ok(!c.presets(back.redirectUri).some((p) => p.name === w.tool.name));
+    await assert.rejects(c.add(w.sam.id, w.app, back), { code: 'not_yet' });
+  }
+  await w.come(await w.start());
+  await w.on.allow(w.sam.id, w.tool.name, 'scout', true);
+  assert.deepEqual(Object.values((await w.on.forSandbox(w.sam.id)).bots).flat().map((x) => [x.name, x.url]), [[w.tool.name, 'https://archie.test/relay/v1']]);
+  for (const c of w.without) {
+    const got = await c.forSandbox(w.sam.id);
+    assert.deepEqual([got.rules, got.bots], [[], {}]);
+    assert.equal((await c.list(w.sam.id))[0].state, 'off');
+  }
 });

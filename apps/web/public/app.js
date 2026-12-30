@@ -82,6 +82,9 @@ const PROBLEMS = {
   tool_key_in_address: 'Put the key in the key field, not in the name or the address.',
   tool_bad_key: "That doesn't look like a key. It has at least 8 characters and no spaces.",
   tool_needs_key: 'That tool needs a key or token. Make one in its settings, paste it in the key field below, and press Connect again.',
+  tool_needs_app: 'That tool needs a client ID and secret of your own first. The steps are below.',
+  tool_bad_app_id: "That doesn't look like a client ID. Google's end in .apps.googleusercontent.com.",
+  tool_app_refused: "Google didn't accept that client ID and secret, so nothing was connected. Copy both again and press Connect.",
   tool_no_issuer: "That tool's sign-in doesn't say where you're coming back from, so archie can't use it safely. If the tool gives you a key or token, paste it in the key field below and press Connect again.",
   tool_no_sign_in: "That tool lets only apps it has approved in advance sign in, and archie isn't one of them. If the tool gives you a key or token, paste it in the key field below and press Connect again.",
   tool_not_accepted: "That tool turned archie's sign-in away. If the tool gives you a key or token, paste it in the key field below and press Connect again.",
@@ -377,7 +380,8 @@ function dropTyped() {
   for (const id of ['adding-yes', 'adding-no']) $(id).disabled = true; // until it is
   made = finishing = failure = offer = tools = goal = connecting = null;
   if (want === 'ready') want = null;
-  for (const id of ['key', 'bot-name', 'bot-job', 'tool-name', 'tool-url', 'tool-key', 'tool-find']) $(id).value = '';
+  for (const id of ['key', 'bot-name', 'bot-job', 'tool-name', 'tool-url', 'tool-client', 'tool-key', 'tool-find']) $(id).value = '';
+  appForm();
   $('tool-key-where').textContent = '';
   show('tool-key-where', false);
   if (opened && opened !== 'claude') { // the window over Tools can name an earlier person's tool
@@ -431,7 +435,7 @@ function forget() {
   openFolds.clear();
   closeNotes.clear();
   chat.drop();
-  for (const id of ['key', 'bot-name', 'bot-job', 'tool-name', 'tool-url', 'tool-key', 'tool-find', 'delete-words']) $(id).value = '';
+  for (const id of ['key', 'bot-name', 'bot-job', 'tool-name', 'tool-url', 'tool-client', 'tool-key', 'tool-find', 'delete-words']) $(id).value = '';
   railOpen(false);
   for (const id of ['bot-templates', 'bot-voice', 'bots', 'rail-bots', 'coming-list', 'part-list', 'bot-parts', 'account-bots', 'chat-figure', 'plans-figure', 'settings-figure', 'terminal', 'delete-chats', 'delete-again', 'chat-accounts', 'people-list']) $(id).replaceChildren();
   for (const id of ['chat-accounts', 'delete-again']) delete $(id).dataset.drawn;
@@ -2370,7 +2374,7 @@ function drawPresets() {
   $('tool-more').dataset.drawn = now;
   $('tool-more').replaceChildren(...left.map((p) => {
     const what = ABOUT[p.name] ?? /\((.*)\)/.exec(p.label)?.[1].replace(/^./, (c) => c.toUpperCase());
-    const how = { key: 'Needs a key', open: 'No account and no key' }[p.how] ?? 'You sign in on its own page';
+    const how = { key: 'Needs a key', open: 'No account and no key', app: 'Takes a few minutes to set up' }[p.how] ?? 'You sign in on its own page';
     return offered(`new:${p.name}`, bare(p.label), [what, how].filter(Boolean).join('. '), ['Connect', () => { notice(); pickPreset(p); openWindow('new', `new:${p.name}`); }]);
   }));
 }
@@ -2398,15 +2402,29 @@ function findTools() {
   }
   $('tool-none').textContent = words && !some ? 'Nothing by that name. You can still connect it yourself.' : '';
 }
+/** The steps and the field for a tool that needs an app of their own there, or the plain form. */
+function appForm(p) {
+  const app = p?.how === 'app';
+  for (const id of ['tool-app', 'tool-app-id']) show(id, app);
+  show('tool-where', !app);
+  $('tool-client').required = $('tool-key').required = app;
+  $('tool-client').value = '';
+  $('tool-app-back').value = (app && p.back) || '';
+  if (app) $('tool-app-make').href = p.make;
+  $('tool-key-label').textContent = app ? 'Client secret' : KEY_LABEL;
+}
+const KEY_LABEL = 'Key, if the tool gives you one';
 /** Fills in the form for a well-known tool. Without one it is empty. */
 function pickPreset(p) {
   connecting = p ? bare(p.label) : null;
   $('tool-name').value = p?.name ?? '';
   $('tool-url').value = p?.url ?? '';
   $('tool-key').value = '';
+  appForm(p);
   show('tool-key-where', !!p);
   if (!p) return;
   $('tool-key-where').textContent = p.how === 'key' ? `${connecting} needs a key. ${p.key ?? ''}`.trim()
+    : p.how === 'app' ? 'archie keeps it sealed, uses it only to sign you in to Google, and never gives it to your bots.'
     : p.how === 'open' ? `${connecting} needs no account and no key. Leave the key empty.` : `You’ll sign in on ${connecting}’s own page. Leave the key empty.`;
 }
 function renderTools() {
@@ -2466,10 +2484,11 @@ function newKey(tool) {
 }
 /** The form for a tool they had before: only its key is missing. */
 function askKey({ name, url }) {
-  pickPreset({ name, url, label: name });
-  show('tool-key-where', false);
+  const app = tools?.presets?.find((p) => p.how === 'app' && new URL(p.url).hostname === new URL(url).hostname);
+  pickPreset({ ...(app ?? { label: name }), name, url });
+  if (!app) show('tool-key-where', false);
   openWindow('new');
-  $('tool-key').focus();
+  $(app ? 'tool-client' : 'tool-key').focus();
 }
 /** Connected isn't always usable: while approvals are on, only some tools are. */
 const connectedText = (name, key) => (tools?.list?.some((t) => t.name === name && (t.off || t.state === 'off'))
@@ -2515,16 +2534,17 @@ async function goOn(asked) {
   if (p) pickPreset(p);
   if (pick.url && !pick.key) { await connectTool({ name: pick.name, url: pick.url }); return; }
   if (!p && pick.url) askKey(pick); else openWindow('new');
-  const at = $(pick.url ? 'tool-key' : 'tool-name');
+  const at = $(!pick.url ? 'tool-name' : $('tool-app').hidden ? 'tool-key' : 'tool-client');
   at.scrollIntoView({ block: 'center' });
   at.focus();
 }
 async function connectTool(tool) {
   let key = false; // what is missing is a key
+  let code = null;
   const still = samePersonStill();
   await act(async () => {
     const asked = goal && (!goal.tool || (goal.tool === tool.name && goal.url === tool.url)) ? goal : null;
-    const r = await askTools('/api/connections', asked ? { ...tool, bot: asked.bot, ...(asked.tool && { was: asked.was }) } : tool).catch((err) => { key = /_(needs_key|bad_key|no_issuer|no_sign_in|not_accepted)$/.test(err.code); throw err; });
+    const r = await askTools('/api/connections', asked ? { ...tool, bot: asked.bot, ...(asked.tool && { was: asked.was }) } : tool).catch((err) => { key = /_(needs_app|bad_app_id|needs_key|bad_key|no_issuer|no_sign_in|not_accepted)$/.test(err.code); code = err.code; throw err; });
     if (!still()) return; // someone else is signed in here by now
     if (r.signIn) {
       const to = URL.canParse(r.signIn) ? new URL(r.signIn) : null;
@@ -2536,6 +2556,7 @@ async function connectTool(tool) {
       return;
     }
     $('tool-name').value = $('tool-url').value = '';
+    appForm();
     show('tool-key-where', false); // it was about the one that is connected now
     connecting = null;
     if (asked) goal = null;
@@ -2544,9 +2565,9 @@ async function connectTool(tool) {
     $('notice').scrollIntoView({ block: 'nearest' });
   }, 'Connecting…');
   if (key && still() && shown === 'tools' && tools?.open) {
-    if (opened !== 'new') askKey(tool); // it came from the list, or from the chat
+    if (opened !== 'new' || (code === 'tool_needs_app' && $('tool-app').hidden)) askKey(tool); // it came from the list, or from the chat, or its address was typed
     show('notice', true);
-    $('tool-key').focus();
+    $($('tool-app').hidden || code === 'tool_bad_key' ? 'tool-key' : 'tool-client').focus();
   }
 }
 
@@ -2718,7 +2739,7 @@ for (const id of ['tool-name', 'tool-url']) $(id).oninput = () => show('tool-key
 $('tool-form').onsubmit = (e) => {
   e.preventDefault();
   if (working) return;
-  const tool = { name: $('tool-name').value.trim(), url: $('tool-url').value.trim(), key: $('tool-key').value.trim() };
+  const tool = { name: $('tool-name').value.trim(), url: $('tool-url').value.trim(), key: $('tool-key').value.trim(), ...(!$('tool-app').hidden && { clientId: $('tool-client').value.trim() }) };
   $('tool-key').value = '';
   connectTool(tool);
 };

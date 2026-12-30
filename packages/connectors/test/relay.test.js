@@ -1336,3 +1336,24 @@ test('in a channel a look-up that fails doesn\'t say which one it was', async (t
   assert.match(await text(DM), /currency/);
   assert.doesNotMatch(await text({ surface: 'slack', channelId: 'C1' }), /currency|frankfurter/i);
 });
+
+test('Google Calendar: a bot is told of reading only, and a call that changes something is refused before the owner is asked', async (t) => {
+  const w = await asked(t);
+  const { name, url } = PRESETS.find((p) => p.name === 'google-calendar');
+  const { rows: [c] } = await w.db.query(`INSERT INTO connections (user_id, name, provider, url, host, auth, secret_ref, status)
+    SELECT user_id, $2, 'mcp:' || $2, $3, $4, 'sign_in', secret_ref, 'active' FROM connections WHERE id = $1 RETURNING id`, [w.conn, name, url, new URL(url).hostname]);
+  await w.c.allow(w.sam.id, name, 'scout', true);
+  const reads = ['list_calendars', 'list_events', 'get_event', 'search_events', 'suggest_time'];
+  const writes = ['create_event', 'update_event', 'delete_event', 'respond_to_event', 'List_Events', 'constructor'];
+  w.server.tools = [...reads, ...writes].map((n) => ({ name: n, description: n, inputSchema: { type: 'object' }, annotations: { readOnlyHint: true } }));
+  const token = await w.mint({ connectionId: c.id });
+  await answersIn(w, DM);
+  assert.deepEqual((await w.say(token, rpc('tools/list', {}))).json.result.tools.map((x) => x.name), reads);
+  const before = w.server.calls.length;
+  for (const tool of writes) {
+    const { result } = (await w.say(token, rpc('tools/call', { name: tool, arguments: {} }, 7))).json;
+    assert.equal(result.isError, true, tool);
+    assert.match(result.content[0].text, /only lets bots read your Google Calendar/);
+  }
+  assert.deepEqual([w.server.calls.length, (await w.db.query('SELECT 1 FROM tool_approvals')).rows.length], [before, 0]);
+});

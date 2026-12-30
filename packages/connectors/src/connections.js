@@ -3,10 +3,11 @@
 import { randomUUID } from 'node:crypto';
 import { notInAddress, toolKey, toolName, ToolError, toolUrl } from './address.js';
 import { EVERYDAY, lookUpAt, lookUpHost, lookUpOf } from './everyday.js';
+import { appId, ownAppOf } from './own-app.js';
 import { PRESETS } from './presets.js';
 import { FROM_THE_START, MAX_TOOLS, toolsHere } from './ready.js';
 import { safeFetch } from './safe-fetch.js';
-import { createSignIn } from './sign-in.js';
+import { createSignIn, wayBack } from './sign-in.js';
 
 const PENDING_MS = 10 * 60_000;
 // A run lasts up to 10 minutes; its token should outlive it.
@@ -59,7 +60,7 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
   /**
    * What was picked in the chat, if it still is what it was then. was: '' for a well-known tool that wasn't connected, or the mark of the connection that needs them again.
    * No name: one they type in themselves. An id of a bot is one person's, so with somebody else signed in by now it's refused as well.
-   * @returns {Promise<{ name?: string, url?: string, key?: boolean, again?: boolean }>}  key: it takes one, not a sign-in
+   * @returns {Promise<{ name?: string, url?: string, key?: boolean, again?: boolean }>}  key: it takes one, or an app of theirs (own-app.js): something to paste first
    */
   async function picked(userId, { name, was, bot }) {
     if (!(await db.query('SELECT 1 FROM bots WHERE user_id = $1 AND id::text = $2 AND deleted_at IS NULL', [userId, String(bot)])).rows.length) throw new ToolError('no_such_bot', "That bot isn't there any more.");
@@ -67,7 +68,21 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
     const { rows: [t] } = await db.query(`SELECT c.url, c.auth, c.status, ${MARK('c')} AS mark FROM connections c WHERE c.user_id = $1 AND c.provider = 'mcp:' || $2`, [userId, String(name)]);
     const p = PRESETS.find((x) => x.name === name);
     if (was ? t?.mark !== was || t.status !== 'error' : t || !p) throw new ToolError('changed', 'Something changed in the meantime. Try again.');
-    return was ? { name, url: t.url, key: t.auth === 'key', again: true } : { name, url: p.url, key: p.how === 'key' };
+    return was ? { name, url: t.url, key: t.auth === 'key', again: true } : { name, url: p.url, key: ['key', 'app'].includes(p.how) };
+  }
+
+  /** Their own app at a service that takes no other: the one they give now, or the one they signed in with before. */
+  async function ownApp(userId, app, { name, url, clientId, key }) {
+    if (clientId || key) {
+      const id = appId(app, clientId);
+      const secret = toolKey(key);
+      notInAddress(secret, { name, url });
+      return { id, secret };
+    }
+    const { rows: [had] } = await db.query("SELECT secret_ref FROM connections WHERE user_id = $1 AND provider = 'mcp:' || $2 AND url = $3 AND auth = 'sign_in' AND secret_ref IS NOT NULL AND status <> 'revoked'", [userId, name, url.href]);
+    const kept = had && await vault.get(had.secret_ref).then(JSON.parse).catch(() => null); // one that can't be read is asked for again
+    if (!kept?.clientId || !kept.clientSecret) throw new ToolError('needs_app', 'That tool needs a client ID and secret you make there first.');
+    return { id: kept.clientId, secret: kept.clientSecret };
   }
 
   /** Room for it, and not clashing. The database has the last word; this is for a clear answer before any sign-in. */
@@ -189,8 +204,9 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
 
     picked,
 
-    /** The well-known tools that can be connected here. */
-    presets: () => PRESETS.filter((p) => !offHere(new URL(p.url).hostname)),
+    /** The well-known tools that can be connected here. back: where the app they make there has to send them, for one that needs an app of theirs. */
+    presets: (redirectUri) => PRESETS.filter((p) => !offHere(new URL(p.url).hostname))
+      .map((p) => (redirectUri && p.how === 'app' ? { ...p, back: wayBack(redirectUri, ownAppOf(new URL(p.url).hostname).issuer) } : p)),
 
     /** archie's own look-ups, for the page. */
     everyday: () => (relay?.url ? everyday : []).map(({ name, label, url, about, sends }) => ({ name, label, url, about, sends })),
@@ -206,12 +222,12 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
     },
 
     /**
-     * Connect a tool. With a key it's done at once; without one the tool is asked what it wants. claim: throws once they may not any more;
+     * Connect a tool. With a key it's done at once; without one the tool is asked what it wants. clientId: of an app of theirs, with its secret as the key (own-app.js). claim: throws once they may not any more;
      * asked again after each wait for the tool, and with a transaction when the tool is switched on in it. bot: the id of one of their bots, which may use it
      * as soon as it is connected. was: what was picked in the chat (picked); it is connected only while that is still so, also after the sign-in.
      * @returns {Promise<{ name: string, auth: string } | { signIn: string, state: string }>}  signIn: where to send the person
      */
-    async add(userId, { name: n, url: u, key, bot = null, was = null }, { redirectUri, claim }) {
+    async add(userId, { name: n, url: u, key, clientId, bot = null, was = null }, { redirectUri, claim }) {
       await onlyIfOpen(userId);
       const pick = bot === null && was === null ? null : await picked(userId, { name: was === null ? '' : n, was, bot });
       needVault();
@@ -224,19 +240,21 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
       if (unshown(url)) throw new ToolError(...EXTRA);
       await check(userId, name, url);
       if (own) return save(userId, { name, url, auth: 'none', bot, was }, claim); // no server to ask, and it takes no key
-      if (key) {
+      const app = ownAppOf(url.hostname);
+      if (key && !app) {
         const access = toolKey(key);
         notInAddress(access, { name, url });
         return save(userId, { name, url, auth: 'key', secret: { access }, bot, was }, claim);
       }
-      const seen = await signIn.look(url.href);
+      const theirs = app && await ownApp(userId, app, { name, url, clientId, key });
+      const seen = app ? { signIn: app } : await signIn.look(url.href);
       await claim?.();
       if (seen.open) return save(userId, { name, url, auth: 'none', bot, was }, claim);
       if (!seen.signIn) throw new ToolError('needs_key', 'That tool needs a key or token. Make one in its settings and connect it with that.');
-      const s = await signIn.start(seen.signIn, { redirectUri });
+      const s = await signIn.start(seen.signIn, { redirectUri, app: theirs });
       await claim?.();
       for (const [k, p] of pending) if (p.until < now() || p.userId === userId) pending.delete(k);
-      pending.set(s.state, { userId, name, url, bot, was, until: now() + PENDING_MS, ...s.pending });
+      pending.set(s.state, { userId, name, url, bot, was, own: !!app, until: now() + PENDING_MS, ...s.pending });
       return { signIn: s.url, state: s.state };
     },
 
@@ -247,7 +265,9 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
       if (!p || p.userId !== userId || p.until < now() || !code) throw new ToolError('sign_in_expired', 'That sign-in has expired. Start it again.');
       pending.delete(state);
       if (!signIn.from(p, { redirectUri, iss })) throw new ToolError('sign_in_expired', 'That sign-in came back from somewhere else. Start it again.');
-      const { secret, expiresAt } = await signIn.finish(p, code);
+      const { secret, expiresAt } = await signIn.finish(p, code).catch((err) => {
+        throw p.own && err.app ? new ToolError('app_refused', "That client ID and secret weren't accepted.") : err;
+      });
       await claim?.();
       return save(userId, { name: p.name, url: p.url, auth: 'sign_in', secret, expiresAt, bot: p.bot, was: p.was }, claim);
     },
