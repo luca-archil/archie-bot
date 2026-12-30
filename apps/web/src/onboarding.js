@@ -6,10 +6,11 @@ import { botNamesLock, CHECK_INS, dbError, defaultPictureId, GUEST_TOOL_HOSTS, G
 // gate. Otherwise signIn, check and setKey are refused. The provisioner checks the user's own sandbox again.
 
 import { MachineLimitError, forgetting } from '@archie/provision';
-import { zoneOf } from '@archie/triggers';
+import { createTriggerStore, zoneOf } from '@archie/triggers';
+import { botFile, broughtBy } from './moving.js';
 import { VaultWriteUncertain } from './vault.js';
 import { randomBytes } from 'node:crypto';
-import { personaProblem, personaValue, renderAgents, PERSONA_FIELDS } from '@archie/core';
+import { nameProblem, personaProblem, personaValue, renderAgents, PERSONA_FIELDS } from '@archie/core';
 import { processAvatar, ImageRefused } from './avatar.js';
 import { defaultDrawing, drawnAvatar, drawnSums } from './drawn.js';
 
@@ -512,6 +513,23 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, relay
       return { places: [...places.values()], more: found.length > TALK_SHOWN };
     }),
 
+    /**
+     * A bot as a file (moving.js), and what is not in it. Wakes its machine for its notes, like looking at them. By its id, as in botMemory.
+     * Throws Refused: no_such_bot.
+     */
+    exportBot: (userId, botId, { claim } = {}) => only(userId, 'memory', async () => {
+      await claim?.();
+      const bot = typeof botId === 'string' && await one(`SELECT id, name, display_name AS "displayName", personality, greeting, job,
+        CASE WHEN avatar_background IS NOT NULL AND avatar_drawn_id = avatar_id THEN json_strip_nulls(json_build_object('figure', avatar_figure, 'background', avatar_background)) END AS drawing
+        FROM bots WHERE user_id = $1 AND id::text = $2 AND deleted_at IS NULL AND ready_at IS NOT NULL`, [userId, botId]);
+      if (!bot) throw new Refused('no_such_bot');
+      await needMachine(userId);
+      const memory = await provisioner.botMemory(userId, bot.id, null, { claim, whole: true });
+      const plans = await createTriggerStore(db).list(userId, undefined, bot.id);
+      await claim?.(); // as in botMemory: nothing for a session that ended meanwhile
+      return botFile(bot, memory, plans);
+    }),
+
     /** Bots from before they came with a drawing get one. Only where there is no picture: one that somebody chose stays. */
     async drawMissing() {
       const { rows } = await db.query(`SELECT id, place FROM (SELECT b.id, b.avatar_id, (row_number() OVER (PARTITION BY b.user_id ORDER BY b.created_at, b.id) - 1)::int AS place
@@ -560,7 +578,7 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, relay
 
     /** Make a bot from a template or a described job. Calling it again with the name finishes one that broke off; without a personality that one keeps its own. */
     /** home: where it posts when it runs unasked; without it, a private message to the account the person has had longest. */
-    createBot: (userId, { name, template, job, personality }, { claim, home = null } = {}) => only(userId, 'bot', async () => {
+    createBot: (userId, { name, template, job, personality, from = null }, { claim, home = null } = {}) => only(userId, 'bot', async () => {
       await claim?.();
       await needMachine(userId);
       if (typeof name !== 'string' || !NAME_RE.test(name)) throw new Refused('bad_name');
@@ -568,8 +586,12 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, relay
       if (!text || text.length > JOB_MAX) throw new Refused('bad_job');
       const problem = personality === undefined ? null : personaProblem('personality', personality);
       if (problem) throw new Refused(problem);
+      const { time_zone: zone } = await one('SELECT time_zone FROM users WHERE id = $1', [userId]);
+      const brings = from && broughtBy(from, zone, Date.now());
+      if (typeof brings === 'string') throw new Refused(brings);
       let bot = await one('SELECT id, ready_at, personality FROM bots WHERE user_id = $1 AND name = $2 AND deleted_at IS NULL', [userId, name]);
       if (bot?.ready_at) throw new Refused('name_taken');
+      const again = !!bot;
       const voice = personality === undefined ? bot?.personality ?? null : personaValue(personality);
       if (bot) await db.query('UPDATE bots SET job = $2, personality = $3 WHERE id = $1', [bot.id, text, voice]);
       else {
@@ -581,8 +603,26 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, relay
           WHERE (SELECT count(*) FROM bots WHERE user_id = $1 AND deleted_at IS NULL) < $4 RETURNING id`, [userId, name, text, MAX_BOTS, home && JSON.stringify(home), drawnAvatar(figure, background), defaultPictureId(), voice, figure, background]);
         if (!bot) throw new Refused('too_many_bots');
       }
-      await provisioner.addBot(userId, bot.id, { agents: renderAgents({ name, personality: voice, job: text }), claim });
-      await db.query('UPDATE bots SET ready_at = now() WHERE id = $1', [bot.id]);
+      let shown = null; // the name it shows in its file, unless another bot here has it, or one like it
+      const greeting = brings ? personaValue(brings.greeting) : null;
+      await db.transaction(async (tx) => {
+        await tx.query(`SELECT ${botNamesLock('$1')}`, [userId]);
+        const others = (await tx.query('SELECT name, display_name FROM bots WHERE user_id = $1 AND id <> $2 AND deleted_at IS NULL', [userId, bot.id])).rows.flatMap((b) => [b.name, b.display_name].filter(Boolean));
+        if (brings?.displayName && !nameProblem(brings.displayName, others)) shown = brings.displayName;
+        await tx.query('UPDATE bots SET display_name = $2, greeting = $3 WHERE id = $1', [bot.id, shown, greeting]);
+      });
+      await provisioner.addBot(userId, bot.id, { agents: renderAgents({ name, displayName: shown, personality: voice, greeting, job: text }), claim });
+      // One made again after it failed may have the notes of a file on its disk by now: it gets those of this request, or none.
+      if (brings?.write.write.length || again) await provisioner.botMemory(userId, bot.id, brings?.write ?? { write: [] }, { claim });
+      await db.transaction(async (tx) => {
+        const store = createTriggerStore(tx);
+        for (const { kind, ...plan } of brings?.plans ?? []) { // paused: the bot in the file may still be at work itself
+          const { id } = await store.create(userId, bot.id, kind, plan);
+          await store.pause(userId, kind, id);
+        }
+        await tx.query('UPDATE bots SET ready_at = now() WHERE id = $1', [bot.id]);
+      });
+      return { shown };
     }),
   };
 }

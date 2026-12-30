@@ -18,6 +18,7 @@ import { createAccounts } from './accounts.js';
 import { ToolError } from '@archie/connectors';
 import { drawnAvatar } from './drawn.js';
 import { Refused } from './onboarding.js';
+import { FILE_BODY_MAX } from './moving.js';
 
 const SESSION = '__Host-archie_session';
 const STATE = '__Host-archie_state';
@@ -44,6 +45,7 @@ const FILES = new Map(Object.entries({
   '/how-to': [own('how-to.html'), 'text/html; charset=utf-8'], // the same for everybody, so without a sign-in, like the page itself
   '/app.js': [own('app.js'), JS],
   '/figures.js': [own('figures.js'), JS],
+  '/move.js': [own('move.js'), JS],
   '/personalities.js': [own('personalities.js'), JS],
   '/chat.js': [own('chat.js'), JS],
   '/phone.js': [own('phone.js'), JS],
@@ -444,7 +446,7 @@ export function createWeb({ db, origin, oauth, onboarding, connections = null, d
     }
     const run = Object.hasOwn(api, at) && api[at];
     if (!run) return send(res, 404, { error: 'not_found' });
-    const body = at === 'POST /api/bots/avatar' ? await json(req, AVATAR_BODY_MAX, 'image_too_big') : await json(req, ['POST /api/bots', 'POST /api/bots/persona'].includes(at) ? TEXTS_BODY_MAX : BODY_MAX);
+    const body = at === 'POST /api/bots/avatar' ? await json(req, AVATAR_BODY_MAX, 'image_too_big') : at === 'POST /api/bots/import' ? await json(req, FILE_BODY_MAX, 'bad_file') : await json(req, ['POST /api/bots', 'POST /api/bots/persona'].includes(at) ? TEXTS_BODY_MAX : BODY_MAX);
     const claim = (tx) => still(id, tx);
     await claim(); // the body can take its time
     return send(res, 200, await run({ id: user }, body, { db, onboarding, connections, discordApps, slackApps, origin, claim, pageChat, phoneKey, allowed }));

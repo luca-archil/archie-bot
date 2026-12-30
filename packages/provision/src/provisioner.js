@@ -918,10 +918,10 @@ export function createProvisioner({
 
     /**
      * What a bot remembers (see memory-files.js), after forgetting some of it if `forget` says so. Wakes the sandbox. The
-     * bot may be running: this neither waits for it nor stops it. claim: as for addBot.
+     * bot may be running: this neither waits for it nor stops it. claim: as for addBot. whole: every file with all of its text, the index as one of them.
      * @param {ReturnType<typeof import('./memory-files.js').forgetting>} [forget]
      */
-    botMemory: (userId, botId, forget = null, { claim } = {}) => locks.run(userId, async (lease) => {
+    botMemory: (userId, botId, forget = null, { claim, whole = false } = {}) => locks.run(userId, async (lease) => {
       await claim?.();
       const user = await loadUser(userId);
       refuseDeletion(user);
@@ -936,7 +936,7 @@ export function createProvisioner({
       let failure = null;
       try {
         await whileHeld(lease, async () => {
-          const proc = await api.run(s.id, [groupBin, 'start', handle, ...memoryArgv(names.botPath(botId))], { user: 'root', cwd: '/', timeoutSeconds: MEMORY_MAX_S, input: memoryInput(forget) });
+          const proc = await api.run(s.id, [groupBin, 'start', handle, ...memoryArgv(names.botPath(botId))], { user: 'root', cwd: '/', timeoutSeconds: MEMORY_MAX_S, input: memoryInput(forget, { whole }) });
           const dec = new TextDecoder();
           for await (const { stream, data } of proc.output) if (stream === 'stdout' && stdout.length < 8e6) stdout += dec.decode(data, { stream: true });
           ({ exitCode } = await proc.wait());

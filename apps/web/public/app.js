@@ -5,6 +5,7 @@ import * as figures from '/figures.js';
 import { PERSONALITIES, SAMPLES } from '/personalities.js';
 import { createChat } from '/chat.js';
 import { createPhone } from '/phone.js';
+import { broughtWords, FILE_MAX, leftWords, planWords, readBotFile } from '/move.js';
 
 const $ = (id) => document.getElementById(id);
 const show = (id, on) => { $(id).hidden = !on; };
@@ -68,6 +69,7 @@ const PROBLEMS = {
   slack_reserved_app: 'That is archie’s own Slack app. Make a new one for your bot from the link here.',
   slack_other_workspace: 'That app is in a Slack workspace where archie doesn’t know you. Install it in the workspace where you already talk to archie.',
   changed: 'Something changed in the meantime. Try again.',
+  bad_file: 'That isn’t a file archie can make a bot from. Use one you saved with Save as a file, unchanged.',
   name_taken: 'You already have a bot with that name.',
   memory_full: 'You have the most facts you can have. Forget one first.',
   too_many_bots: "You've reached the limit of 3 bots.",
@@ -392,6 +394,7 @@ function dropTyped() {
   dropped = unasked;
   for (const id of ['adding-yes', 'adding-no']) $(id).disabled = true; // until it is
   made = finishing = failure = offer = tools = goal = connecting = null;
+  dropFile();
   if (want === 'ready') want = null;
   for (const id of ['key', 'bot-name', 'bot-job', 'tool-name', 'tool-url', 'tool-key', 'tool-find']) $(id).value = '';
   $('tool-key-where').textContent = '';
@@ -444,6 +447,7 @@ function forget() {
   closing = false;
   working = offline = looking = unsure = false;
   held = newPicture = newVoice = null;
+  dropFile();
   openFolds.clear();
   closeNotes.clear();
   chat.drop();
@@ -844,20 +848,23 @@ function renderBot() {
   $('bot-name').readOnly = again >= 0;
   $('bot-cancel').textContent = bots.length ? 'Cancel' : 'Back to Claude account';
   if (!$('bot-templates').children.length) {
-    startFrom = pickRow($('bot-templates'), [...templates, { id: '', title: 'Describe it myself' }].map((t) => [t.id, t.title]), () => fillBot(startFrom.value));
+    startFrom = pickRow($('bot-templates'), [...templates, { id: '', title: 'Describe it myself' }].map((t) => [t.id, t.title]), () => { if (brought) { dropFile(); newPicture = newVoice = null; render(); } fillBot(startFrom.value); });
     fillBot(templates[0].id);
   }
+  drawFile();
   if (!newPicture) {
     $('bot-pictures').replaceChildren();
     const names = Object.keys(figures.avatars);
-    newPicture = picturePicker($('bot-pictures'), { figure: names[bots.length % names.length], colour, onpick: (picked) => draw('bot-figure', figures.avatars[picked][1]), onbehind: render });
+    const its = brought?.picture;
+    newPicture = picturePicker($('bot-pictures'), { figure: Object.hasOwn(figures.avatars, its?.figure ?? '') ? its.figure : names[bots.length % names.length], colour: Object.hasOwn(figures.backgrounds, its?.background ?? '') ? its.background : colour, onpick: (picked) => draw('bot-figure', figures.avatars[picked][1]), onbehind: render });
   }
   if (!newVoice) {
     const voice = newVoice = {};
-    const field = voice.field = Object.assign(document.createElement('textarea'), { id: 'bot-personality', value: bots[again]?.personality ?? '', maxLength: 4000, rows: 3, placeholder: 'Warm, short and a little funny.' });
+    const field = voice.field = Object.assign(document.createElement('textarea'), { id: 'bot-personality', value: brought?.personality ?? bots[again]?.personality ?? '', maxLength: 4000, rows: 3, placeholder: 'Warm, short and a little funny.' });
     $('bot-voice').replaceChildren(Object.assign(document.createElement('label'), { textContent: 'Personality', htmlFor: field.id }));
     readyMade($('bot-voice'), field, { choices: PERSONALITIES, none: 'Nothing special', always: true, row: true, title: 'Personality to start from', onset: () => { voice.text = field.value; sample(); grow(field); } });
     $('bot-voice').append(field);
+    if (brought) { voice.text = field.value; grow(field); }
   }
   $('bot-tag').textContent = $('bot-name').value || 'No name yet';
   sample();
@@ -869,6 +876,68 @@ function sample() {
   const [name] = PERSONALITIES.find(([, text]) => text === newVoice.field.value.trim()) ?? [];
   $('bot-sample').textContent = SAMPLES[name] ?? '';
   show('bot-sample', !!name);
+}
+// A bot from a file, while it is on the form for a new one: what readBotFile gives, and the file's name.
+let brought = null;
+let fileReads = 0;
+function dropFile() {
+  fileReads++; // one still being read doesn't come back
+  brought = null;
+  $('bot-file').replaceChildren();
+  delete $('bot-file').dataset.drawn;
+}
+/** The button to pick a file with, or what the one picked brings along besides what the form shows. */
+function drawFile() {
+  const box = $('bot-file');
+  if (box.dataset.drawn) return; // keeps what somebody has unfolded
+  box.dataset.drawn = 'yes';
+  const make = (tag, more) => Object.assign(document.createElement(tag), more);
+  if (!brought) {
+    const input = make('input', { type: 'file', accept: '.json,application/json', hidden: true, ariaLabel: 'A bot’s file', onchange: () => { const [file] = input.files; input.value = ''; if (file) pickFile(file); } });
+    box.replaceChildren(input, make('button', { type: 'button', className: 'quiet small', textContent: 'Import from a file', onclick: () => input.click() }));
+    return;
+  }
+  const words = broughtWords(brought);
+  const said = make('p', { className: 'job', tabIndex: -1, textContent: `From ${brought.file}. ${words ? `Besides what you see here it brings ${words}.` : 'All of it is in the fields here.'} Read it before you create the bot, above all if the file isn’t your own: it is what the bot will go by.${brought.plans.length ? ' The plans start paused. Turn on the ones you want under Plans.' : ''}` });
+  const parts = [['Its greeting', brought.greeting ? [['', brought.greeting]] : []], ['Its notes', brought.notes.map((n) => [n.file, n.text])], ['Its plans', brought.plans.map((p) => ['', planWords(p)])]].filter(([, rows]) => rows.length);
+  box.replaceChildren(said, ...parts.map(([title, rows]) => {
+    const fold = make('details', {});
+    const ul = make('ul', {});
+    for (const [name, text] of rows) {
+      const li = make('li', {});
+      if (name) li.append(make('p', { className: 'from', textContent: name }));
+      li.append(make('p', { className: 'fact', textContent: text, tabIndex: text.length > 400 ? 0 : -1 }));
+      ul.append(li);
+    }
+    fold.append(make('summary', { textContent: title }), ul);
+    return fold;
+  }), make('button', { type: 'button', className: 'quiet small', textContent: 'Don’t use this file', onclick: () => { startAfresh(); $('bot-title').focus(); } }));
+}
+/** The form as it is before anything is on it. An unfinished bot keeps its name. */
+function startAfresh() {
+  dropFile();
+  newPicture = newVoice = null;
+  if (!$('bot-name').readOnly) $('bot-name').value = '';
+  $('bot-templates').replaceChildren();
+  render();
+}
+/** Puts what is in a file on the form. Nothing is made until the person presses the button there. */
+async function pickFile(file) {
+  const mine = ++fileReads;
+  notice();
+  const found = file.size <= FILE_MAX ? readBotFile(await file.text().catch(() => '')) : null;
+  if (mine !== fileReads) return;
+  if (!found) { problem('bad_file'); return; }
+  dropFile();
+  brought = { ...found, file: file.name };
+  newPicture = newVoice = null;
+  startFrom.value = 'file'; // none of them
+  const name = $('bot-name');
+  if (!name.readOnly) name.value = state.bots.some((b) => b.name === found.name) ? '' : found.name;
+  $('bot-job').value = found.job;
+  render();
+  typed();
+  $('bot-file').children[0].focus();
 }
 let startFrom = null; // the row of templates on the form for a new bot
 const option = (value, textContent) => Object.assign(document.createElement('option'), { value, textContent });
@@ -1815,6 +1884,7 @@ function makeBot(bot = null) {
   formFor = bot?.id ?? null;
   want = 'bot';
   newPicture = newVoice = null;
+  dropFile();
   notice();
   $('bot-name').value = '';
   render();
@@ -2159,6 +2229,31 @@ function renderAccount() {
   return 'paper';
 }
 
+/** A bot as a file for its owner. Its notes are only on its machine, so making one wakes that. */
+function fileBox(to, b) {
+  const box = panel(to, 'What goes into the file', undefined, 'How it looks and talks, its job, all of its own notes, and its schedules and watches. To make a bot from it, here or on another archie, press Import from a file on the page for a new bot.');
+  const make = (tag, more) => Object.assign(document.createElement(tag), more);
+  const said = make('p', { className: 'job', role: 'status' });
+  const save = make('button', { className: 'small', textContent: 'Save the file' });
+  save.onclick = async () => {
+    const mine = session;
+    wait([save], true);
+    said.textContent = 'Getting its notes… This can take a moment if its machine is asleep.';
+    try {
+      const { file, left } = await call('/api/bots/export', { id: b.id });
+      if (mine !== session) return; // signed out meanwhile
+      const url = URL.createObjectURL(new Blob([`${JSON.stringify(file, null, 2)}\n`], { type: 'application/json' }));
+      make('a', { href: url, download: `${b.name}.archie.json` }).click();
+      setTimeout(() => URL.revokeObjectURL(url), 60_000);
+      said.textContent = ['Saved. Its notes can be private, so keep the file to yourself.', leftWords(left)].filter(Boolean).join(' ');
+    } catch (err) {
+      if (err.code !== 'signed_out') said.textContent = PROBLEMS[err.code] ?? PROBLEMS.failed;
+    }
+    wait([save], false);
+  };
+  box.append(make('p', { className: 'job', textContent: 'Not in it: its tools, your chats and conversations, its own Slack or Discord app, who may talk to it, one-time tasks, its work files, and a picture you uploaded.' }), save, said);
+}
+
 /** The page about one bot: a row for each part of its settings, under headings. A row opens its part in a small window over the page. */
 function renderSettings() {
   const { bots } = state;
@@ -2183,6 +2278,7 @@ function renderSettings() {
         botMemoryBox(notes, b, talkBox(panel(to, 'Your latest conversations', undefined, 'What it remembers of what you said to each other: up to 50 exchanges in your direct messages and in each channel, for at most 30 days.'), b));
       }],
       ['activity', 'Activity', 'How much it’s used, and why it was quiet', (to) => { useBox(panel(to, 'How much it’s used', undefined, 'How often it answered you and others lately. Only numbers, never what anybody wrote.'), b); quietBox(panel(to, 'When it’s quiet', undefined, 'What holds it back right now, and what it did in the last day.'), b); }],
+      ['file', 'Save as a file', 'To keep, or to make another bot from', (to) => fileBox(to, b)],
     ]],
     ['What it may do', [
       ['may', 'Everything in one list', [othersCanTalk(b) ? 'Others can talk to it' : 'Others can’t talk to it', joinsIn(b) && 'it joins in'].filter(Boolean).join(', '), (to) => mayBox(to, b, (key) => drawn.find((p) => p.key === key).open())],
@@ -2702,13 +2798,18 @@ $('key-form').onsubmit = (e) => {
 $('bot-first').onclick = () => { want = 'bot'; notice(); render(); }; // what was typed before going back is still there
 $('bot-name').oninput = typed;
 $('bot-job').oninput = typed;
-$('bot-cancel').onclick = () => { if (state.bots.length) home(); else toClaude(); };
+$('bot-cancel').onclick = () => { if (brought) startAfresh(); if (state.bots.length) home(); else toClaude(); };
 $('bot-form').onsubmit = (e) => {
   e.preventDefault();
   const bot = { name: $('bot-name').value, template: startFrom?.value ?? '', job: $('bot-job').value, personality: newVoice?.text };
   const picture = newPicture;
+  const file = brought;
   act(async () => {
-    await call('/api/bots', bot);
+    if (file) {
+      const { greeting, displayName, notes, plans } = file;
+      const { shown } = await call('/api/bots/import', { name: bot.name, job: bot.job, personality: bot.personality, greeting, displayName, notes, plans });
+      if (displayName && !shown) notice(`${bot.name} is made. It doesn’t show the name in its file, ${displayName}: another of your bots goes by that name, or it can’t be used. Give it one in About, under Look and personality.`);
+    } else await call('/api/bots', bot);
     // The bot is made. Without its picture it still has its figure, and the picture can be set again in About.
     if (picture?.picked()) {
       try { await call('/api/bots/avatar', { bot: bot.name, ...picture.choice() }); } catch (err) {
@@ -2717,6 +2818,7 @@ $('bot-form').onsubmit = (e) => {
       }
     }
     made = bot;
+    dropFile();
     want = 'ready';
     finishing = null;
     $('bot-name').value = '';
