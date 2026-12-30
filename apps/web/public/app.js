@@ -165,7 +165,7 @@ async function call(path, body, signal) {
   const ended = () => { if (mine !== session) throw Object.assign(new Error(), { code: 'signed_out' }); };
   let res;
   try {
-    res = await fetch(path, body ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal } : { signal });
+    res = await fetch(path, body ? { method: 'POST', headers: { 'content-type': body instanceof Blob ? 'application/octet-stream' : 'application/json' }, body: body instanceof Blob ? body : JSON.stringify(body), signal } : { signal });
   } catch {
     ended();
     throw Object.assign(new Error(), { code: 'failed' });
@@ -2172,7 +2172,7 @@ function renderChat() {
   draw('chat-figure', character(b, index));
   const letters = [...name];
   $('chat-text').placeholder = `Message ${letters.length > 18 ? `${letters.slice(0, 16).join('').trimEnd()}…` : name}`; // one line on a phone
-  $('chat-empty').textContent = `Write to ${name} here like in Slack or Discord. It has the same memory and tools. You can’t send it files here yet.`;
+  $('chat-empty').textContent = `Write to ${name} here like in Slack or Discord. It has the same memory and tools, and you can send it pictures and files.`;
   if (known) chat.show({ id: b.id, name }); else chat.hide(known === false); // what is in it may be somebody else's by now
   return colourOf(b, index);
 }

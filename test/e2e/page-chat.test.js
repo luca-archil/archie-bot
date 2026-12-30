@@ -42,6 +42,16 @@ scenario('the owner picks a bot on the page, writes to it and reads the answer t
   assert.deepEqual(rows, [{ status: 'succeeded' }]);
 });
 
+scenario('the owner sends a file on the page: the bot answers, and what was in it is gone', { needs }, async () => {
+  const about = { bot, text: 'hello, look at this', files: [{ name: 'plan.txt', type: 'text/plain', size: 11 }] };
+  const { id } = await page.post('/api/chat/send', new Blob([`${JSON.stringify(about)}\n`, 'SECRET-PLAN']));
+  await until(async () => { const c = await open(); return !c.waiting && c.messages.some((m) => !m.mine && BigInt(m.id) > BigInt(id)); }, 'an answer to the file');
+  assert.deepEqual((await open()).messages.find((m) => m.id === id).files.map((f) => f.name), ['plan.txt']);
+  await until(async () => !(await w.db.query('SELECT 1 FROM page_files')).rows.length, 'its contents to be deleted');
+  const { rows: [run] } = await w.db.query("SELECT status, event->'files'->0->>'name' AS name, runs::text AS whole FROM runs WHERE reply_to->'react'->>'messageId' = $1", [id]);
+  assert.deepEqual([run.status, run.name, run.whole.includes('SECRET-PLAN')], ['succeeded', 'plan.txt', false]);
+});
+
 scenario('the page and Slack share one bot: what it learned in one it knows in the other', { needs }, async () => {
   await w.say('U1', 'remember that my cat is Miso', /remember that/i);
   await say('what do you remember?', /Miso/);
