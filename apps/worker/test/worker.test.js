@@ -281,6 +281,55 @@ test('slack: "is thinking…" is cleared when the run is lost mid-way, which is 
   assert.deepEqual(w.fake.texts(`D${who}`, '4.2').map((x) => /interrupted/.test(x)), [true]);
 });
 
+test('what a run sent without asking is said under its answer, and also when the bot failed, was stopped or its run was lost; it is not kept as the bot\'s words', async (t) => {
+  let go;
+  let long;
+  let account;
+  const w = await start(t, { bot: async ({ text }) => {
+    if (text !== 'nothing') {
+      await db.query(`WITH r AS (SELECT * FROM runs WHERE user_id = $1 AND status = 'running'), c AS (SELECT id FROM connections WHERE user_id = $1)
+        INSERT INTO tool_approvals (user_id, bot_id, run_id, connection_id, tool, args_json, digest, expires_at, shown, status, rule_id, dispatched_at, outcome) SELECT r.user_id, r.bot_id, r.id, c.id, 'comment', '{}', 'd', now(), '{"name":"Linear"}', 'consumed', gen_random_uuid(), now(), 'sent' FROM r, c`, [account]);
+    }
+    if (text === 'lost') await new Promise((r) => { go = r; });
+    if (text === 'long') { long = true; await new Promise(() => {}); }
+    return text === 'crash' ? null : text === 'look' ? { reply: '[quiet]' } : undefined;
+  }, worker: { stopMs: 20 } });
+  const { who, id } = await w.person('notes');
+  account = id;
+  await db.query("INSERT INTO connections (user_id, provider, name, url, host, auth) VALUES ($1, 'mcp:Linear', 'Linear', 'https://mcp.linear.app/mcp', 'mcp.linear.app', 'none')", [id]);
+  await w.work();
+  const LINE = /Sent without asking you: comment on Linear\. You can stop that/;
+  let ts = 0;
+  for (const text of ['hello', 'crash', 'nothing', 'lost']) {
+    const at = `${ts += 1}.2`;
+    await w.send(w.fake.dmFrom(who, text, { ts: at }));
+    if (text === 'lost') {
+      await until(() => go, 'the bot started');
+      await db.query("UPDATE runs SET claim_id = $2 WHERE user_id = $1 AND status = 'running'", [id, randomUUID()]);
+      go();
+    }
+    const said = await until(() => { const all = w.fake.texts(`D${who}`, at).join('\n'); return (text === 'lost' ? /interrupted/ : text === 'crash' ? /^(?!On it…$)[^]*\S/ : /did: /).test(all) && all; }, text);
+    if (text === 'nothing') assert.doesNotMatch(said, LINE); else assert.match(said, LINE, text);
+    if (text !== 'lost') await idle();
+  }
+  await idle();
+  await w.send(w.fake.dmFrom(who, 'long', { ts: '9.2' }));
+  await until(() => long, 'the bot started');
+  await w.send(w.fake.dmFrom(who, 'stop', { ts: '9.3' }));
+  const stopped = await until(() => w.fake.texts(`D${who}`, '9.2').find((x) => x.startsWith(STOPPED)), 'it says it stopped');
+  assert.match(stopped, LINE, 'stopped');
+  await idle();
+  // A watch with nothing to tell: only what it sent.
+  const before = TALK.slack(w).alone(who).length;
+  await db.query("INSERT INTO runs (user_id, bot_id, trigger_kind, event) SELECT user_id, id, 'watch', $2 FROM bots WHERE user_id = $1", [id, JSON.stringify({ kind: 'watch', text: 'look' })]);
+  const told = await until(() => TALK.slack(w).alone(who).slice(before).at(-1), 'what the watch sent is said');
+  assert.match(told, /^Sent without asking you: comment on Linear\./);
+  await idle();
+  const kept = (await db.query('SELECT answer FROM talk WHERE user_id = $1', [id])).rows;
+  assert.ok(kept.length);
+  assert.ok(kept.every((k) => !/without asking/.test(k.answer)));
+});
+
 test('slack: "is thinking…" is set again before Slack drops it after two minutes, and not after the answer', async (t) => {
   const w = await start(t, { bot: () => sleep(150) });
   w.fake.statusShown = true;
@@ -2561,8 +2610,16 @@ test('what a bot is doing is kept with its run while it goes, only for a surface
 
 for (const on of ['slack', 'discord']) test(`${on}: what a schedule finds before the morning digest is kept for it with the end of its run, and the bot knows it said it`, async (t) => {
   let quiet = false;
-  const w = await start(t, { on, bot: async () => (quiet ? { reply: '[quiet]' } : undefined) });
+  let sends = false;
+  let account;
+  const w = await start(t, { on, bot: async () => {
+    if (sends) await db.query(`INSERT INTO tool_approvals (user_id, bot_id, run_id, connection_id, tool, args_json, digest, expires_at, shown, status, rule_id, dispatched_at, outcome)
+      SELECT r.user_id, r.bot_id, r.id, c.id, 'comment', '{}', 'd', now(), '{"name":"Linear"}', 'consumed', gen_random_uuid(), now(), 'sent' FROM runs r JOIN connections c ON c.user_id = r.user_id WHERE r.user_id = $1 AND r.status = 'running'`, [account]);
+    return quiet ? { reply: '[quiet]' } : undefined;
+  } });
   const { who, id } = await w.person('notes');
+  account = id;
+  await db.query("INSERT INTO connections (user_id, provider, name, url, host, auth) VALUES ($1, 'mcp:Linear', 'Linear', 'https://mcp.linear.app/mcp', 'mcp.linear.app', 'none')", [id]);
   w.fake.allowed?.push(`slack:${who}`);
   await w.work();
   await db.query("INSERT INTO digests (user_id, enabled, minute, surface, time_zone) VALUES ($1, true, 1439, $2, 'UTC')", [id, on]);
@@ -2583,9 +2640,14 @@ for (const on of ['slack', 'discord']) test(`${on}: what a schedule finds before
   quiet = true;
   await wake('watch');
   assert.deepEqual([await kept(), alone()], [1, before], 'a watch that found nothing: not sent, and not in the digest');
+  sends = true;
+  await wake('watch');
+  assert.deepEqual([await kept(), alone()], [2, before], 'it did something without asking: that is told with the digest');
+  assert.equal((await db.query("SELECT 1 FROM digest_answers WHERE user_id = $1 AND said LIKE 'Sent without asking you: comment on Linear.%'", [id])).rows.length, 1);
+  sends = false;
   quiet = false;
   await wake('task');
-  assert.deepEqual([await kept(), alone()], [1, before + 1], 'a task comes when it is due');
+  assert.deepEqual([await kept(), alone()], [2, before + 1], 'a task comes when it is due');
   await db.query("UPDATE digest_answers SET due_at = now() - interval '16 minutes'");
   await until(async () => await kept() === 0);
   await until(() => alone() === before + 2);

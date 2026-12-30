@@ -2920,6 +2920,55 @@ test('the page is told what a bot is doing: of a run of this chat that is runnin
   for (const other of ['my notes.txt', 'secret', '']) await assert.rejects(db.query('UPDATE runs SET doing = $1', [other]), { code: '23514' }, other);
 });
 
+test('on the page the owner says not to ask again, on that card only; the bot\'s settings list it and stop it, and nobody else can', async (t) => {
+  const w = await chatting(t);
+  const { owner, ann } = w;
+  await owner.open();
+  const one = async (sql, params) => (await db.query(sql, params)).rows[0];
+  const run = await one("INSERT INTO runs (user_id, bot_id, trigger_kind, status, reply_to, claim_id, lease_until) VALUES ($1, $2, 'message', 'running', '{\"surface\":\"web\",\"private\":true}', gen_random_uuid(), now() + interval '1 hour') RETURNING id, claim_id", [owner.id, owner.bot]);
+  const tool = await one("INSERT INTO connections (user_id, name, provider, url, host, auth, status) VALUES ($1, 'x', 'mcp:x', 'https://mcp.linear.app/mcp', 'mcp.linear.app', 'none', 'active') RETURNING id, conn_gen, url", [owner.id]);
+  const access = await one('INSERT INTO bot_connections (bot_id, connection_id, user_id) VALUES ($1, $2, $3) RETURNING access_gen', [owner.bot, tool.id, owner.id]);
+  const grant = await one("INSERT INTO relay_grants (user_id, bot_id, run_id, connection_id, token_hash, url, access_gen, conn_gen, expires_at, claim_id) VALUES ($1, $2, $3, $4, gen_random_uuid(), $5, $6, $7, now() + interval '1 hour', $8) RETURNING id", [owner.id, owner.bot, run.id, tool.id, tool.url, access.access_gen, tool.conn_gen, run.claim_id]);
+  const dm = await one("INSERT INTO owner_dms (user_id, surface, workspace_id, external_user_id, channel_id, app) VALUES ($1::uuid, 'web', '', $1::text, $1::text, '') RETURNING verif", [owner.id]);
+  const { id } = await one(`INSERT INTO tool_approvals (user_id, bot_id, run_id, connection_id, grant_id, tool, args_json, digest, expires_at, shown, card_surface, card_workspace, card_actor, card_dm)
+    VALUES ($1::uuid, $2, $3, $4, $6, 'save_issue', '{"title":"Old","n":1}', 'd', now() + interval '5 minutes', '{"name":"x","host":"mcp.linear.app","url":"https://mcp.linear.app/mcp"}', 'web', '', $1::text, $5) RETURNING id`, [owner.id, owner.bot, run.id, tool.id, dm.verif, grant.id]);
+  const action = `tool:always:${id}`;
+  const cardOf = async () => (await one("INSERT INTO page_messages (user_id, text, buttons) VALUES ($1, 'Allow?', $2) RETURNING id::text", [owner.id, JSON.stringify([{ action, label: 'x' }])])).id;
+  const message = await cardOf();
+  await db.query('UPDATE tool_approvals SET card_ref = $1', [JSON.stringify({ channelId: owner.id, messageId: message })]);
+  const ask = async (path, body, who = owner.me) => { const res = await w.post(path, body, who); return { status: res.status, ...await res.json() }; };
+  const yes = { message, action, covers: 'words', days: '30' };
+  const rules = async () => (await db.query('SELECT id, covers FROM standing_approvals WHERE user_id = $1', [owner.id])).rows;
+
+  const shown = await ask('/api/chat/always', { message, action });
+  assert.deepEqual([shown.status, shown.covers, shown.days[0]], [200, 'words', { id: '30', label: '30 days' }]);
+  for (const path of ['/api/chat/always', '/api/chat/stand']) {
+    assert.equal((await ask(path, yes, ann.me)).error, 'owner_only');
+    assert.equal((await ask(path, yes, '')).status, 401);
+    assert.equal((await ask(path, { ...yes, message: await cardOf() })).error, 'no_such_button', 'a copy of the card');
+    for (const bad of [{ action: `tool:edit:${id}` }, { action: null }, { message: 'x' }]) assert.equal((await ask(path, { ...yes, ...bad })).error, 'bad_field');
+  }
+  for (const bad of [{ days: '31' }, { days: 30 }, { covers: null }]) assert.equal((await ask('/api/chat/stand', { ...yes, ...bad })).error, 'bad_field');
+  assert.equal((await ask('/api/chat/stand', { ...yes, covers: 'reading' })).error, 'no_such_button', 'not what was shown');
+  assert.deepEqual(await rules(), []);
+  assert.deepEqual(await ask('/api/chat/stand', yes), { status: 200, made: 'made' });
+  assert.equal((await one('SELECT status FROM tool_approvals WHERE id = $1', [id])).status, 'approved');
+  assert.equal((await ask('/api/chat/stand', yes)).error, 'no_such_button');
+
+  const list = (body, who) => ask(`/api/bots/without-asking/${body.rule === undefined ? 'list' : 'stop'}`, { id: owner.bot, ...body }, who);
+  const { most, rules: [rule, ...more] } = await list({});
+  assert.deepEqual([most, more, rule.used, rule.today, rule.last, rule.same], [20, [], 0, 0, null, [{ name: 'n', value: '1' }]]);
+  assert.match(rule.says, /any text in title/);
+  assert.ok(!('args' in rule));
+  for (const body of [{}, { rule: rule.id }]) assert.equal((await list(body, ann.me)).error, 'no_such_bot');
+  for (const bad of [null, '', [rule.id], `${rule.id}' OR true`]) assert.equal((await list({ rule: bad })).error, 'bad_field');
+  assert.equal((await ask('/api/bots/without-asking/stop', { id: owner.bot })).error, 'bad_field');
+  assert.equal((await list({ rule: id })).rules.length, 1, 'one that isn\'t there');
+  assert.deepEqual((await list({ rule: rule.id })).rules, []);
+  assert.deepEqual(await rules(), []);
+  await db.query('DELETE FROM tool_approvals');
+});
+
 test('a bot can be saved as a file by its owner and made again from it, with its plans paused', async (t) => {
   const w = await start(t);
   const me = await w.signIn();
