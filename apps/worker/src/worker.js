@@ -1,4 +1,4 @@
-import { dbError } from '@archie/db';
+import { dbError, tokensOf, weightOf } from '@archie/db';
 // Worker: takes runs off the queue (the runs table), runs the bot in its user's sandbox and puts the reply in the
 // thread it came from, or, if nobody asked for it, in the bot's home channel. Also makes and deletes bots asked for in chat (the chores table). Any number of workers can run.
 //
@@ -60,7 +60,6 @@ const SAY = {
   no_room: "I'm busy, I'll start as soon as there's room.",
   key_pending: "Your API key is still being changed on your machine. Open this to finish that:",
 };
-const tokensOf = (result) => ['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheCreationTokens'].reduce((n, k) => n + (Number(result?.usage?.[k]) || 0), 0);
 const NEW_BOT = {
   name_taken: (n) => `You already have a bot called ${n}.`, too_many_bots: () => 'You have the most bots you can have. Delete one first with /archie delete <name>.',
   no_machine: () => 'You need a machine first. Write to me and I\'ll send you a link.', bad_name: () => 'That name can\'t be used.', bad_job: () => 'Say what the bot should do.',
@@ -505,7 +504,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     let readThere = typeof context === 'string' && !!context;
     let event = withContext(lately, context);
     let session = thread?.session_id ?? null;
-    const before = { tokens: 0, suggestions: [] }; // of the starts that only asked for channels
+    const before = { tokens: 0, weight: 0, suggestions: [] }; // of the starts that only asked for channels
     let again = {}; // for a start after the first
     // What it is doing, for a surface that shows it: the newest step, one write at a time. Nothing waits for it, and nothing fails with it.
     let step = null;
@@ -558,7 +557,8 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
           readThere = true;
           lately = ''; // the session has it already
           session = result.sessionId ?? session;
-          before.tokens += tokensOf(result);
+          before.tokens += tokensOf(result.usage);
+          before.weight += weightOf(result.usage);
           before.suggestions.push(...(Array.isArray(result.suggestions) ? result.suggestions : []));
           const had = waited ? await waited(run.id) : 0; // what it waited for the person before isn't time of this start
           again = { logId: `${run.id}-${round}`, maxMs: ROUND_MS, ...(waited ? { waited: async (id) => await waited(id) - had } : {}) };
@@ -684,7 +684,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     // an answer that was left out: that session holds what may not be read any more. And so it does once it was told of channels in another service: that account may be
     // unlinked, or reading switched off, before the next message, which would go on with everything that was read.
     const keep = result && !gone && !reader?.apart && !recalled?.forgot && result.reason !== 'error' ? result.sessionId ?? null : null;
-    const tokens = before.tokens + tokensOf(result);
+    const tokens = before.tokens + tokensOf(result?.usage);
     // All of it or nothing: once the run is someone else's, its thread and its owner's sign-in may have moved on.
     // Deletion locks the owner before cancelling runs. Save in the same order.
     const saved = await rows(`WITH owner AS (
@@ -697,11 +697,11 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       t AS (UPDATE threads SET session_id = ${sessionSince('$6')}, updated_at = now() FROM mine WHERE ${THREAD} AND threads.bot_id = mine.bot_id),
       k AS (INSERT INTO talk (user_id, bot_id, place, thread, said, answer, tools) SELECT user_id, bot_id, $17, $18, $19, $20, since.tooled
           FROM mine JOIN since ON since.id = mine.bot_id WHERE $17::text IS NOT NULL AND $20::text <> ''),
-      n AS (INSERT INTO usage_events (user_id, bot_id, run_id, kind, quantity) SELECT user_id, bot_id, id, 'model_tokens', $12::bigint FROM mine WHERE $12::bigint > 0)
+      n AS (INSERT INTO usage_events (user_id, bot_id, run_id, kind, quantity, weight) SELECT user_id, bot_id, id, 'model_tokens', $12::bigint, $22::bigint FROM mine WHERE $12::bigint > 0)
       SELECT save_claude_outcome(user_id, started_at, $13, $11, $14, $15, $16) FROM mine`,
     [...key, keep, ok ? 'succeeded' : 'failed', ok ? undelivered : result?.reason ?? 'no result', run.id, claim.id,
       signedOut, tokens, now, quota?.until ?? null, quota?.known ?? false, ok,
-      ok && !undelivered && !reader?.looked && !recalled?.forgot ? saidAt() : null, asked ? threadOf(to) : null, asked && run.event?.kind === 'message' ? forTalk(saidWith(run.event)) : null, forTalk(recalled ? spoken : words), era]);
+      ok && !undelivered && !reader?.looked && !recalled?.forgot ? saidAt() : null, asked ? threadOf(to) : null, asked && run.event?.kind === 'message' ? forTalk(saidWith(run.event)) : null, forTalk(recalled ? spoken : words), era, before.weight + weightOf(result?.usage)]);
     if (!saved.length) throw new ClaimLost();
     await each('afterRun', run, result ?? { status: 'failed', reason: 'no result' });
   }

@@ -27,7 +27,7 @@ async function world() {
 }
 
 test('a job is queued for the other bot as a run nobody asked for, and counts in its day', async () => {
-  assert.equal(readFileSync(new URL('../migrations/0063_hand_offs.up.sql', import.meta.url), 'utf8'), handOffsSql());
+  assert.equal(readFileSync(new URL('../migrations/0064_hand_offs.up.sql', import.meta.url), 'utf8'), handOffsSql());
   const w = await world();
   const [a, b] = [await w.bot('a'), await w.bot('b', { on: false })];
   const run = await w.message(a);

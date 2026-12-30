@@ -18,7 +18,7 @@ export const STOP_HANDED = `UPDATE runs SET handed_stopped = true, status = CASE
     error = CASE status WHEN 'queued' THEN 'hand-offs switched off' ELSE error END, finished_at = CASE status WHEN 'queued' THEN now() ELSE finished_at END
   WHERE user_id = $2 AND status IN ('queued', 'running') AND handed_from IN (SELECT id FROM runs WHERE bot_id = $1)`;
 
-/** Migration 0063. */
+/** Migration 0064. */
 export function handOffsSql() {
   return `-- May this bot hand work to its owner's other bots? Off until the owner turns it on, on their page.
 ALTER TABLE bots ADD COLUMN hands_off boolean NOT NULL DEFAULT false;

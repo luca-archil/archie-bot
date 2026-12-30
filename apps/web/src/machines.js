@@ -1,6 +1,7 @@
 // The parts that work on people's machines, put together from the settings. archie web and the worker share them.
 import { allowList, ownAppsOn } from '@archie/core';
 import { approveHook, createApprovals, createConnections, createEveryday, createGrants, createRelay, IN_DATABASE } from '@archie/connectors';
+import { keepUse } from '@archie/db';
 import { inspectToken } from '@archie/discord';
 import { inspectTokens } from '@archie/slack';
 import { createArchilApi, createPgLocks, createPgRoom, createPgStore, createProvisioner } from '@archie/provision';
@@ -36,7 +37,7 @@ export async function createMachines({ config, env, db, log, serves = false, peo
     return provisioner.applyTools(user);
   } });
   const provisioner = env.ARCHIL_API_KEY && region && imageId
-    ? createProvisioner({ api: await createArchilApi({ region }), store: createPgStore(db), locks: createPgLocks(db), room: createPgRoom(db, { max: maxMachines }), imageId, approvedImageId: gatePassedImageId, claudeKey: claudeKeyFrom({ db, vault }), tools: connections }) : null;
+    ? createProvisioner({ api: await createArchilApi({ region }), store: createPgStore(db), locks: createPgLocks(db), room: createPgRoom(db, { max: maxMachines }), imageId, approvedImageId: gatePassedImageId, claudeKey: claudeKeyFrom({ db, vault }), tools: connections, onUse: keepUse(db), log }) : null;
   // Discord tokens have their own key and file. Only the web process writes there; the gateway and worker are given less.
   const discordVault = env.ARCHIE_DISCORD_KEY && env.ARCHIE_DISCORD_FILE ? openVault({ file: env.ARCHIE_DISCORD_FILE, key: env.ARCHIE_DISCORD_KEY, group: groupOf(env.ARCHIE_DISCORD_GROUP) }) : null;
   const discordApps = createDiscordApps({ db, vault: discordVault, attach: ownAppsOn(env), inspect: inspectToken, reserved: { appIds: config.discord.appId ? [String(config.discord.appId)] : [] }, log });
