@@ -160,6 +160,14 @@ also change these on the web page: press the bot. You see everything there is to
 greetings and jobs to pick from, or you write your own. Every bot comes with one of archie's own
 drawings as its picture. Under **Change its picture** you pick another, on a background you choose, or a file of yours. archie never replaces one you chose.
 
+**Share a bot as a template.** In its **About**, **Share as a template** makes a link that gives somebody else its name, personality and job to start from.
+You see those three texts first. Take out anything private: the job can hold answers and rules you taught the bot. What you change there is only for the
+link. Its memory, your chats, its greeting, picture, tools, plans and files are never in it. The texts are in the link itself, archie keeps no copy, so whoever has the link can
+read them and it can't be taken back. A long job makes a link too long for one Discord message; the page tells you.
+
+Whoever opens it must be allowed to use this archie. They sign in if they have to, and get the form for a new bot, filled in. They read it, change what they
+like and press **Create bot**; before that nothing is made. It is their own bot from then on: what you do to yours later doesn't change it, and it counts as one of their three.
+
 A way of talking you want everywhere belongs in **personality**. You can also ask the bot for it in a direct message, "talk like a pirate from
 now on": you get a card, and it is saved once you press **Allow**. Until then it may talk that way in that chat, but in channels, with other people and when
 it joins in it only has what is saved here.
@@ -318,6 +326,12 @@ your operator has turned approvals on. Other people can't have your bots use it 
 **Notion is read-only too.** You sign in with your own Notion account, and your bots can search its pages and open the ones you can see, and nothing else: no changes, no comments or meeting transcripts, no looking up people,
 and nothing from apps connected to Notion, such as Slack. Notion's own sign-in page may ask for more than that, because it has no read-only choice. Like GitHub, it is offered only once your
 operator has turned approvals on, and your bots can't use it for other people.
+
+**Google Calendar is read-only too.** Your bots can list your calendars and events, open or search for one, and find a free time, and nothing else: they can't add, change or delete an event. Google lets only apps it knows read a
+calendar, so the first time you make a small app that is just yours. Pick Google Calendar on the Tools page: it has the link to Google's setup page and the address to paste there. Then paste the client ID and client secret Google
+shows into archie's page, never into a chat, and sign in. Only the Google account that made the app can use it, and a work account may need its admin. If
+you make a new secret at Google later, press **Use a new client ID or secret** at the tool. Like GitHub, it is offered only once your operator has turned approvals on, each
+look at your calendar waits for your Allow, and your bots can't use it for other people. Then ask, for example, "What's on my calendar tomorrow?"
 
 **Everyday look-ups.** The Tools page also lists things archie can look up itself, with no account and no key: books, TV shows and exchange rates, and also
 weather, Wikipedia and films if your operator has given a contact for them. They are there once your operator has turned approvals on. Press **Add**, then

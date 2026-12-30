@@ -9,6 +9,9 @@ const parse = (text) => { try { const j = JSON.parse(text); return j && typeof j
 const code = (j) => (/^[a-z_]{1,40}$/.test(j.error ?? '') ? `: ${j.error}` : '');
 const same = (a, b) => String(a).replace(/\/$/, '') === String(b).replace(/\/$/, '');
 
+/** Where a sign-in service sends them back to: its own way for each, so a code from one is never taken to another. */
+export const wayBack = (base, issuer) => `${base}/${b64(createHash('sha256').update(issuer).digest()).slice(0, 22)}`;
+
 /** @param {{ fetch: typeof import('./safe-fetch.js').safeFetch, now?: () => number }} o */
 export function createSignIn({ fetch, now = Date.now }) {
   async function getJson(url) {
@@ -48,11 +51,25 @@ export function createSignIn({ fetch, now = Date.now }) {
     return { open: false, signIn: null };
   }
 
-  /** @returns {Promise<{ url: string, state: string, pending: object }>}  keep pending (it has secrets) until they're back */
-  async function start(signIn, { redirectUri: base }) {
-    // Its own way back for each sign-in service, so a code from one is never taken to another.
-    const redirectUri = `${base}/${b64(createHash('sha256').update(signIn.issuer).digest()).slice(0, 22)}`;
+  /**
+   * @param {object} signIn  from look, or ownAppOf (own-app.js)
+   * @param {{ redirectUri: string, app?: { id: string, secret: string } }} o  app: their own one there; without it archie registers itself
+   * @returns {Promise<{ url: string, state: string, pending: object }>}  keep pending (it has secrets) until they're back
+   */
+  async function start(signIn, { redirectUri: base, app }) {
+    const redirectUri = wayBack(base, signIn.issuer);
     if (!signIn.says) throw new ToolError('no_issuer', "That tool's sign-in doesn't say where you're coming back from, so archie can't use it safely. Connect it with a key or token from the tool instead.");
+    const client = app ? { client_id: app.id, client_secret: app.secret } : await register(signIn, redirectUri);
+    const verifier = b64(randomBytes(32));
+    const state = b64(randomBytes(24));
+    const to = new URL(signIn.authorize);
+    const q = { response_type: 'code', client_id: client.client_id, redirect_uri: redirectUri, state, ...(signIn.resource ? { resource: signIn.resource } : {}),
+      code_challenge: b64(createHash('sha256').update(verifier).digest()), code_challenge_method: 'S256', ...(signIn.scopes.length ? { scope: signIn.scopes.join(' ') } : {}), ...signIn.more };
+    for (const [k, v] of Object.entries(q)) to.searchParams.set(k, v);
+    return { url: to.href, state, pending: { issuer: signIn.issuer, verifier, redirectUri, clientId: client.client_id, clientSecret: client.client_secret ?? null, token: signIn.token, resource: signIn.resource } };
+  }
+
+  async function register(signIn, redirectUri) {
     if (!signIn.register) throw new ToolError('no_sign_in', "That tool only lets apps it has approved in advance sign in, and archie isn't one of them. Connect it with a key or token from the tool instead.");
     let r;
     try {
@@ -61,26 +78,20 @@ export function createSignIn({ fetch, now = Date.now }) {
     } catch { throw new ToolError('no_answer', "That tool's sign-in didn't answer."); }
     const client = parse(r.text);
     if (r.status >= 300 || typeof client.client_id !== 'string') throw new ToolError('not_accepted', `That tool turned archie's sign-in away (${r.status}${code(client)}). Connect it with a key or token from the tool instead.`);
-    const verifier = b64(randomBytes(32));
-    const state = b64(randomBytes(24));
-    const to = new URL(signIn.authorize);
-    const q = { response_type: 'code', client_id: client.client_id, redirect_uri: redirectUri, state, resource: signIn.resource,
-      code_challenge: b64(createHash('sha256').update(verifier).digest()), code_challenge_method: 'S256', ...(signIn.scopes.length ? { scope: signIn.scopes.join(' ') } : {}) };
-    for (const [k, v] of Object.entries(q)) to.searchParams.set(k, v);
-    return { url: to.href, state, pending: { issuer: signIn.issuer, verifier, redirectUri, clientId: client.client_id, clientSecret: client.client_secret ?? null, token: signIn.token, resource: signIn.resource } };
+    return client;
   }
 
   async function ask(p, form) {
     let r;
     try {
       r = await fetch(p.token, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
-        body: new URLSearchParams({ ...form, client_id: p.clientId, resource: p.resource, ...(p.clientSecret ? { client_secret: p.clientSecret } : {}) }).toString() });
+        body: new URLSearchParams({ ...form, client_id: p.clientId, ...(p.resource ? { resource: p.resource } : {}), ...(p.clientSecret ? { client_secret: p.clientSecret } : {}) }).toString() });
     } catch { throw new ToolError('no_answer', "That tool's sign-in didn't answer."); }
     const j = parse(r.text);
     if (r.status !== 200 || typeof j.access_token !== 'string' || !/^[\x21-\x7e]{8,}$/.test(j.access_token)) {
       // Only a clear no ends the sign-in; a service that's down may be back for the next run.
       const no = r.status === 401 || (r.status === 400 && ['invalid_grant', 'invalid_client', 'unauthorized_client'].includes(j.error));
-      throw new ToolError(no ? 'sign_in_over' : 'no_answer', `That tool's sign-in failed (${r.status}${code(j)}).`);
+      throw Object.assign(new ToolError(no ? 'sign_in_over' : 'no_answer', `That tool's sign-in failed (${r.status}${code(j)}).`), { app: j.error === 'invalid_client' });
     }
     const seconds = Number(j.expires_in);
     return {
