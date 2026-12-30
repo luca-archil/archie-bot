@@ -25,7 +25,7 @@ export function createPageChat({ db, log = () => {}, pollMs = 1000 }) {
     const [made] = await rows(`INSERT INTO page_messages (user_id, bot_id, text, buttons, look)
       SELECT i.user_id, (SELECT b.id FROM bots b WHERE b.id::text = $2 AND b.user_id = i.user_id AND b.deleted_at IS NULL), $3, $4::jsonb, $5::jsonb
       FROM identities i WHERE i.surface = 'web' AND i.workspace_id = '' AND i.external_user_id = $1 RETURNING id::text`,
-    [channelId, to.threadId ?? null, text.replaceAll('\0', ''), JSON.stringify(buttons), look && JSON.stringify(look)]);
+    [channelId, to.threadId ?? to.bot ?? null, text.replaceAll('\0', ''), JSON.stringify(buttons), look && JSON.stringify(look)]);
     if (!made) throw refused('nobody chats there');
     return { channelId, messageId: made.id };
   }
