@@ -78,6 +78,8 @@ const schema = new Map(Object.entries({
   run_launches: 'pkey bot_id_user_id_fkey',
   runs: 'pkey bot_id_user_id_fkey id_user_id_key one_running_per_bot_idx status_check trigger_id_bot_id_fkey trigger_kind_check wake_state_check',
   schema_migrations: 'pkey',
+  shared_folder_bots: 'pkey bot_id_user_id_fkey folder_id_user_id_fkey',
+  shared_folders: 'pkey id_user_id_key name_check name_idx user_id_fkey',
   slack_unlinks: 'pkey bot_id_fkey',
   standing_approvals: 'pkey args_check bot_id_fkey connection_id_fkey covers_check user_id_fkey',
   surface_events: 'pkey user_id_fkey',
@@ -86,7 +88,7 @@ const schema = new Map(Object.entries({
   triggers: 'pkey bot_id_fkey id_bot_id_key kind_check',
   usage_events: 'pkey bot_id_user_id_fkey kind_check quantity_check run_id_user_id_fkey used_for_check user_id_fkey weight_check',
   user_locks: 'pkey user_id_fkey',
-  users: 'pkey claude_auth_check home_disk_id_key profile_disk_id_key sandbox_id_key',
+  users: 'pkey claude_auth_check home_disk_id_key profile_disk_id_key sandbox_id_key shared_disk_id_key',
   wake_command_results: 'pkey user_id_fkey',
   web_sessions: 'pkey user_id_fkey',
 }).map(([table, names]) => [table, new Set(names.split(' ').map((name) => `${table}_${name}`))]));

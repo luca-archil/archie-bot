@@ -14,6 +14,7 @@ import { randomBytes } from 'node:crypto';
 import { nameProblem, personaProblem, personaValue, renderAgents, PERSONA_FIELDS } from '@archie/core';
 import { processAvatar, ImageRefused } from './avatar.js';
 import { defaultDrawing, drawnAvatar, drawnSums } from './drawn.js';
+import { sharedFolders } from './shared-folders.js';
 import { digestSettings } from './digest.js';
 
 const UUID = /^[\da-f]{8}(-[\da-f]{4}){3}-[\da-f]{12}$/;
@@ -166,9 +167,11 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, relay
     await db.query("DELETE FROM connections WHERE user_id = $1 AND provider = 'anthropic'", [userId]);
   }
 
+  const shared = sharedFolders({ db, provisioner, only, needMachine });
   const morning = digestSettings(db);
 
   return {
+    ...shared,
     ...morning,
     async state(userId) {
       const doing = busy.get(userId) ?? null; // before the rows: work that ends while they are read still counts, so the page looks again
@@ -186,6 +189,7 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, relay
         ownKeyOpen: gatePassed && !!vault,
         claude: { auth: await keyRow(userId) ? 'api_key' : u.claude_auth, signedIn: u.claude_signed_in, checkedAt: u.claude_checked_at },
         bots: rows,
+        folders: await shared.folders(userId),
         digest: await morning.digest(userId),
         paused: u.paused_at, // since when all of them are
         chats,

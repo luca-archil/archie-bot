@@ -1787,7 +1787,7 @@ async function withGmail(t) {
   await w.c.allow(w.sam.id, name, 'scout', true);
   await answersIn(w, DM);
   w.gmail = await w.mint({ connectionId: c.id });
-  w.mail = [{ id: '18c-a_1', messageCount: 3, messages: [{ sender: 'old@shop.example', subject: 'first' }, { sender: 'news@shop.example', subject: 'Your\n parcel `now` \u202e<@U1>' }] }];
+  w.mail = [{ id: 'xyz-a_1', messageCount: 3, messages: [{ sender: 'old@shop.example', subject: 'first' }, { sender: 'news@shop.example', subject: 'Your\n parcel `now` \u202e<@U1>' }] }];
   const post = w.server.post;
   w.server.post = async (u, o) => {
     const m = o.body ? JSON.parse(o.body) : {};
@@ -1860,7 +1860,7 @@ test('Gmail: a bot is told of three calls that read, and anything else is refuse
 
 test('Gmail: only a conversation a search of the same run found can be opened, and its card says whose it is', async (t) => {
   const w = await withGmail(t);
-  const open = { threadId: '18c-a_1' };
+  const open = { threadId: 'xyz-a_1' }; // letters no random id has, as the logs are searched for it below
   const refused = async (args = open, token = w.gmail) => {
     const asks = await w.asks();
     const { result } = (await w.use('get_thread', args, token)).json;
@@ -1878,8 +1878,8 @@ test('Gmail: only a conversation a search of the same run found can be opened, a
   assert.ok(card.look.after.includes(`This opens the whole conversation as it is now, also mail that came later. The search last showed: ${words}`));
   assert.ok(!card.buttons.some((b) => b.action.startsWith('tool:edit')), 'which one it opens can\'t be changed');
   // What it was about goes with what was asked, and no log has it.
-  assert.deepEqual((await w.db.query("SELECT 1 FROM tool_approvals WHERE shown ? 'about' OR args_json LIKE '%18c%'")).rows, []);
-  assert.doesNotMatch(JSON.stringify(w.logs), /parcel|shop\.example|18c/);
+  assert.deepEqual((await w.db.query("SELECT 1 FROM tool_approvals WHERE shown ? 'about' OR args_json LIKE '%xyz%'")).rows, []);
+  assert.doesNotMatch(JSON.stringify(w.logs), /parcel|shop\.example|xyz/);
   await refused({ threadId: 'other' });
   // Another run of the same bot has to search again.
   await w.db.query("UPDATE runs SET status = 'succeeded' WHERE id = $1", [w.runId]);
