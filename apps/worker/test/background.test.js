@@ -4,6 +4,7 @@ import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { allowList } from '@archie/core';
+import { PRESSES } from '../../gateway/src/presses/index.js';
 import { createRouter } from '@archie/gateway/router';
 import { migrateUp } from '@archie/db';
 import { createWorker } from '@archie/worker';
@@ -270,6 +271,72 @@ test('a plain reminder is only its words, where it was asked for: no Claude, and
   assert.deepEqual(w.ran, []);
   assert.deepEqual((await placesOf(w)).map((k) => k.answer), ['You asked me to remind you: water the plants', 'You asked me to remind you: pills']);
   assert.deepEqual((await db.query('SELECT status, wake_state FROM runs WHERE id = ANY($1)', [ids])).rows, Array(2).fill({ status: 'succeeded', wake_state: 'dispatched' }));
+});
+
+test('a reminder in its owner\'s own messages has buttons: once more in an hour or tomorrow, or done; only they can press, and only once', async (t) => {
+  const w = await start(t);
+  w.surface.parts = (x) => (x.length > 300 ? [x.slice(0, 300), x.slice(300)] : [x]);
+  const cards = [];
+  w.surface.card = async (to, text, buttons, o) => { await o.check(); cards.push({ to: to.externalUserId, text, buttons, single: o.single }); return {}; };
+  const remind = async (text, spec = {}, next = null) => {
+    const id = await woken(w, { say: true, ...spec }, text);
+    if (next) await db.query("UPDATE triggers t SET kind = 'schedule', enabled = true, next_run_at = now() + $2::interval FROM runs r WHERE r.id = $1 AND t.id = r.trigger_id", [id, next]);
+    await w.over(id);
+    return id;
+  };
+  await w.worker.start();
+  const gateway = asService(db, 'gateway');
+  const press = async (action, user = w.user) => PRESSES.find((p) => p.handles(action)).run({ user: { id: user }, action, db: gateway });
+  const planned = async () => (await db.query("SELECT kind, spec, enabled, next_run_at AS next FROM triggers WHERE bot_id = $1 AND enabled ORDER BY created_at", [w.bot])).rows;
+  const labels = () => cards.at(-1).buttons.map((b) => b.label);
+
+  const tea = await remind('tea');
+  assert.deepEqual(cards, [{ to: w.who, text: 'You asked me to remind you: tea', single: true, buttons: [
+    { action: `remind:hour:${tea}`, label: 'In 1 hour' }, { action: `remind:tomorrow:${tea}`, label: 'Tomorrow' }, { action: `remind:done:${tea}`, label: 'Done' }] }]);
+  const other = (await one('INSERT INTO users DEFAULT VALUES RETURNING id')).id;
+  assert.equal(await press(`remind:hour:${tea}`, other), null, 'somebody else');
+  assert.equal(await press(`remind:hour:${await w.queue('no reminder')}`), null, 'a run that was none');
+  assert.deepEqual(await planned(), []);
+
+  // Two quick clicks on different buttons: the first decides, and the second is told the same.
+  const said = await press(`remind:hour:${tea}`);
+  assert.match(said, /^You asked me to remind you: tea\n\nI'll remind you again on \w{3}, \w{3} \d+, \d{4} at \d\d:\d\d \(UTC\)\.$/);
+  assert.equal(await press(`remind:tomorrow:${tea}`), said);
+  const [again, ...none] = await planned();
+  assert.deepEqual([none, again.kind, again.spec], [[], 'task', { due: again.next.toISOString(), prompt: 'tea', say: true }]);
+  assert.ok(Math.abs(again.next - Date.now() - 60 * 60_000) <= 61_000);
+  // It comes again as a reminder with buttons of its own.
+  const twice = await one("INSERT INTO runs (user_id, bot_id, trigger_id, trigger_kind, event) SELECT $1, $2, id, 'task', $3 FROM triggers WHERE bot_id = $2 AND enabled RETURNING id", [w.user, w.bot, { kind: 'task', text: 'tea' }]);
+  await db.query('UPDATE triggers SET enabled = false WHERE bot_id = $1', [w.bot]);
+  await w.over(twice.id);
+  assert.deepEqual([cards.at(-1).text, labels()], ['You asked me to remind you: tea', ['In 1 hour', 'Tomorrow', 'Done']]);
+  assert.equal(await press(`remind:done:${twice.id}`), 'You asked me to remind you: tea\n\nDone.');
+  assert.equal(await press(`remind:hour:${twice.id}`), 'You asked me to remind you: tea\n\nDone.');
+  assert.deepEqual(await planned(), []);
+
+  // Tomorrow, by their own clock, at the time of day it came.
+  await db.query("UPDATE users SET time_zone = 'Asia/Tokyo' WHERE id = $1", [w.user]);
+  const pills = await remind('pills');
+  await db.query("UPDATE runs SET created_at = (date_trunc('day', now() AT TIME ZONE 'Asia/Tokyo') + interval '8 hours 5 minutes 7 seconds') AT TIME ZONE 'Asia/Tokyo' WHERE id = $1", [pills]);
+  assert.match(await press(`remind:tomorrow:${pills}`), /at 08:05\.$/);
+  assert.equal((await one("SELECT (next_run_at AT TIME ZONE 'Asia/Tokyo')::text = (((now() AT TIME ZONE 'Asia/Tokyo')::date + 1)::text || ' 08:05:00') AS ok FROM triggers WHERE bot_id = $1 AND enabled", [w.bot])).ok, true);
+  await db.query('UPDATE triggers SET enabled = false WHERE bot_id = $1', [w.bot]);
+
+  // One that repeats offers only what comes before its next time.
+  for (const [next, has] of [['50 minutes', ['Done']], ['1 day', ['In 1 hour', 'Done']], ['3 days', ['In 1 hour', 'Tomorrow', 'Done']]]) {
+    await remind('stretch', {}, next);
+    assert.deepEqual(labels(), has, next);
+  }
+  // No buttons where they wouldn't be on all of it, or where others are.
+  const n = cards.length;
+  await remind('x'.repeat(250));
+  await remind('here', { to: { surface: 'discord', workspaceId: '', channelId: 'c9', externalUserId: w.who } });
+  assert.deepEqual([cards.length, w.posted.map((p) => p.how)], [n, ['dm', 'dm', 'post']]);
+  // A bot that was deleted since.
+  const late = await remind('late');
+  await db.query('UPDATE bots SET deleted_at = now() WHERE id = $1', [w.bot]);
+  assert.match(await press(`remind:hour:${late}`), /That bot isn't there any more, so this won't come again\.$/);
+  for (const service of ['web', 'worker']) await assert.rejects(asService(db, service).query("SELECT reminder_press($1, $1, 'done')", [w.user]), /permission denied/);
 });
 
 test('a background run whose worker died is closed, its home is told, and steps hear of it', async (t) => {

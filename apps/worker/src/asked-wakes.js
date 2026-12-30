@@ -7,7 +7,7 @@
 // The bot's settings are changed the same way (asked-settings.js).
 import { dbError } from '@archie/db';
 import { textsOf, settingChanges, settingsList, settingsNow, settingLines, SETTINGS_HELP } from './asked-settings.js';
-import { askedCard, cardLine, clockAt, momentOf, TriggerError, wakeDetails, zoneOf } from '@archie/triggers';
+import { askedCard, cardLine, clockAt, dayAndTime, momentOf, TriggerError, wakeDetails, zoneOf } from '@archie/triggers';
 
 export const CHANGES_MAX = 5; // for one message
 const EARLIER = 5; // messages the owner wrote there in the last hour, for "make that 10" and "9 o'clock"
@@ -74,7 +74,6 @@ const NO_RULE = {
 
 const DAYS = { sun: 'Sunday', mon: 'Monday', tue: 'Tuesday', wed: 'Wednesday', thu: 'Thursday', fri: 'Friday', sat: 'Saturday' };
 export const short = (text, max) => { const all = [...text.replace(/\s+/g, ' ').trim()]; return all.length > max ? `${all.slice(0, max - 1).join('')}…` : all.join(''); };
-export const dayAndTime = (moment, zone) => `${new Intl.DateTimeFormat('en-US', { timeZone: zone ?? 'UTC', weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' }).format(new Date(moment))} at ${clockAt(new Date(moment), zone).slice(11)}`;
 
 /** In words: "every weekday at 09:00: “…”". */
 export function inWords({ kind, spec }, zone, max = SHORT) {

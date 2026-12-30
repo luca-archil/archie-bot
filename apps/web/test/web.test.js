@@ -2588,6 +2588,10 @@ test('the page is told what a bot is doing: of a run of this chat that is runnin
   assert.deepEqual(await news(), ['secret', 'secret']);
   await db.query("UPDATE tool_approvals SET status = 'approved'");
   assert.deepEqual(await news(), ["Allowed. It's being sent, once.", 'secret']);
+  // A reminder's buttons ask nothing that can be over, so it doesn't come every time: there may be many.
+  await db.query(`INSERT INTO page_messages (user_id, bot_id, text, buttons, changed_at) VALUES ($1, $2, 'tea', '[{"action":"remind:done:1","label":"Done"}]', now() - interval '1 minute')`, [owner.id, owner.bot]);
+  assert.ok(!(await news()).includes('tea'));
+  assert.deepEqual((await owner.open()).messages.find((m) => m.text === 'tea').buttons, [{ action: 'remind:done:1', label: 'Done' }]);
   // Another card has taken its place while the question is still open: only that one can be answered.
   await cards(['pending', null], 'pending');
   const { rows: refs } = await db.query("SELECT id::text FROM page_messages WHERE text = 'secret' ORDER BY id");

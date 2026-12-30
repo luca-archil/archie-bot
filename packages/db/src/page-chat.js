@@ -107,8 +107,8 @@ export const endLeftCards = (db, kind) => db.query(`UPDATE page_messages m SET b
 const OVER = 'This ended when the chat on this page was turned off.';
 /**
  * For the worker while the chat is off: what was asked on the page is over, also what was allowed there but not used yet, and no card keeps its buttons or
- * what it asked. A press that still waits finds the buttons gone (page_inbox_take), so switching the chat on again brings nothing back.
+ * what it asked; a reminder keeps its words. A press that still waits finds the buttons gone (page_inbox_take), so switching the chat on again brings nothing back.
  */
 export const endPageCards = (db) => db.query(`WITH tools AS (UPDATE tool_approvals SET status = 'cancelled' WHERE card_surface = 'web' AND status IN ('pending', 'approved')),
     changes AS (UPDATE asked_changes SET status = 'expired' WHERE card_surface = 'web' AND status = 'pending')
-  UPDATE page_messages SET text = $1, buttons = '[]', changed_at = now() WHERE buttons <> '[]'`, [OVER]);
+  UPDATE page_messages SET text = CASE WHEN buttons->0->>'action' LIKE 'remind:%' THEN text ELSE $1 END, buttons = '[]', changed_at = now() WHERE buttons <> '[]'`, [OVER]);

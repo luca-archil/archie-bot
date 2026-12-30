@@ -3,8 +3,8 @@
 // [reminder]: a Claude of its own without tools decides what, from what that person wrote and nothing else. The database sees to who may, and to the limits
 // (guest_reminder_set in packages/db/src/guest-reminders.js). Sending is steps/guest-reminders.js. Nothing here reads or changes anything of the owner's.
 import { dbError, REMINDER_LIMITS, REMINDER_STANDS } from '@archie/db';
-import { clockAt, momentOf, zoneOf } from '@archie/triggers';
-import { dayAndTime, short } from './asked-wakes.js';
+import { clockAt, dayAndTime, momentOf, zoneOf } from '@archie/triggers';
+import { short } from './asked-wakes.js';
 import { channelOf } from './talk.js';
 
 const LINE = /^ {0,3}\[reminder\]\s*$/i;

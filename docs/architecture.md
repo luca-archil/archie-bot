@@ -162,6 +162,9 @@ answer, and the card says so. Such a run still counts as one nobody asked for (n
 channel and so works like any answer there: without notes, files, logs and profile. When the bot can't write there any more (its app replaced or
 gone, channels switched off, taken out of the channel), or it can't be sure that its owner is still in it (asked again right before every request; a Slack app without `channels:read` or `groups:read` never is), it goes to the bot's home, its owner's direct messages; what is meant for those never goes
 to a channel. A plain reminder (`spec.say`) is only its words: the worker posts them without starting Claude or a machine.
+In its owner's direct messages, never in a channel, it is a card with buttons (`packages/triggers/src/reminder-card.js`). The run notes that it had them
+(`runs.reminder`), and the first press by the person it reminded, and only theirs, counts: `reminder_press`, which only the gateway may call, adds a
+task with the same words for in an hour or tomorrow, or only notes that it is done. Then the card says what was pressed. The buttons have no time limit.
 That call also knows the owner's time zone, so what it asks back is only passed on in a direct message; in a channel archie says something fixed.
 
 The bot's settings can be changed the same way (`apps/worker/src/asked-settings.js`), but only in a direct message: in a channel every such request gets the same fixed answer, and nothing is read for it. They are: answering in Slack channels, others talking to it, joining in,

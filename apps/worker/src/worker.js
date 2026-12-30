@@ -9,6 +9,7 @@ import { dbError, tokensOf, weightOf } from '@archie/db';
 import { randomUUID } from 'node:crypto';
 import { botIdentity, FILE_LIMITS, previewText, previewWithoutRequests, reactionNote, REACTIONS, renderAgents, SIGN_IN_SURFACES, takeReactions } from '@archie/core';
 import { ImageNotApprovedError, MachineLimitError, UnresolvedRunError } from '@archie/provision';
+import { fitsReminder, reminderButtons, reminderText } from '@archie/triggers';
 import { Refused } from '@archie/web';
 import { createConnectLink, isInvited, isTheirs } from '@archie/web/access';
 import { createAskedMemory, memoryNote, previewWithoutMemory, takeMemory } from './asked-memory.js';
@@ -182,10 +183,10 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
   }
 
   /** What is needed of a run. `to`: where its answer goes. A run nobody asked for has no reply_to, so to the bot's home, or to the channel its wake was asked for in (wake.to): whereTo.
-   * wake.say: its words are only to be said, without Claude. */
+   * wake.say: its words are only to be said, without Claude. wake.next: when it comes again by itself. */
   const RUN = `id, user_id, bot_id, trigger_kind, trigger_id, event, reply_to, attempts, waits, claim_id, wake_unstarted,
     coalesce(reply_to, (SELECT home_channel FROM bots WHERE bots.id = runs.bot_id)) AS "to",
-    (SELECT jsonb_build_object('to', t.spec->'to', 'say', t.spec->'say') FROM triggers t WHERE t.id = runs.trigger_id) AS wake,
+    (SELECT jsonb_build_object('to', t.spec->'to', 'say', t.spec->'say', 'next', CASE WHEN t.enabled THEN t.next_run_at END) FROM triggers t WHERE t.id = runs.trigger_id) AS wake,
     (SELECT jsonb_build_object('name', name, 'displayName', display_name, 'icon', icon, 'avatarId', avatar_id) FROM bots WHERE bots.id = runs.bot_id) AS bot`;
   /** The channel a wake was asked for in, while the bot may write there and can keep its notes out of it. Otherwise it is for its owner alone, at the bot's home; never the other way round. */
   async function whereTo(run) {
@@ -339,6 +340,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     };
     const over = (err) => err instanceof ClaimLost || err instanceof ChannelsOver;
     /** o: what is asked before each request (guarded below). */
+    let buttons = null; // those of a reminder, in its owner's own messages
     let begun = false; // some of the answer is there, or may be
     const answer = async (text, o = claim) => {
       begun = false;
@@ -364,7 +366,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
           } };
         }
         await claim.check();
-        await post(to, part, how).catch((err) => {
+        await (buttons ? surface.card(to, part, buttons, { ...how, single: true }) : post(to, part, how)).catch((err) => {
           if (over(err) || err.refused) throw err;
           failure ??= err;
         });
@@ -425,7 +427,13 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     const saidAt = () => (elsewhere ? placeOf(home) : place); // for what is kept of the conversation there
     if (reminder) {
       await dispatch();
-      const text = `You asked me to remind you: ${run.event.text}`;
+      const text = reminderText(run.event.text);
+      // Not where others could press them. Noted first: a press can come as soon as it is there.
+      if (!wokenThere && surface.card && fitsReminder(surface, elsewhere ? `${SAY.not_there}\n${text}` : text)) {
+        const noted = await rows("UPDATE runs SET reminder = 'open' WHERE id = $1 AND claim_id = $2 AND status = 'running' RETURNING 1", [run.id, claim.id]);
+        if (!noted.length) throw new ClaimLost();
+        buttons = reminderButtons(run.id, run.wake.next);
+      }
       const delivery = await tell(text);
       // Kept like all it says there, so that it knows what an answer to it is about.
       if (!delivery) await rows(`WITH since AS (${botSince('$2', '$5')}) INSERT INTO talk (user_id, bot_id, place, answer, tools) SELECT $1, since.id, $3, $4, since.tooled FROM since`, [run.user_id, run.bot_id, saidAt(), forTalk(text), era]).catch((err) => log('reminder not kept', { run: run.id, ...dbError(err) }));
