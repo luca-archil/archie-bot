@@ -8,6 +8,7 @@ import { PERSONALITIES, SAMPLES } from '../public/personalities.js';
 import { createChat, written } from '../public/chat.js';
 import { unpack } from '../src/api/chat.js';
 import { createFeed } from '../public/feed.js';
+import { createLinks } from '../public/links.js';
 import { broughtWords, FILE_MAX, leftWords, planWords, readBotFile, visible } from '../public/move.js';
 import { readShared, shareLink, tidy } from '../public/share.js';
 
@@ -65,8 +66,8 @@ async function open(answers, browser = new Set()) {
   }
   const show = (visible) => { document.hidden = !visible; on.visibilitychange(); };
   answers.opened?.({ show, $, been, walk, at: () => at }); // for a test that acts before the page has finished opening
-  await new AsyncFunction('readShared', 'shareLink', 'tidy', 'broughtWords', 'FILE_MAX', 'leftWords', 'planWords', 'readBotFile', 'visible', 'createPhone', 'PERSONALITIES', 'SAMPLES', 'createChat', 'createFeed', 'window', 'figures', 'requestAnimationFrame', 'document', 'BroadcastChannel', 'location', 'history', 'fetch', 'setTimeout', 'clearTimeout', 'AbortSignal', 'navigator', 'sessionStorage', 'performance', script)(
-    readShared, shareLink, tidy, broughtWords, FILE_MAX, leftWords, planWords, readBotFile, visible, () => ({ look: async () => 'none', on: async () => {}, off: async () => {}, leave() {}, onOpen() {}, ...answers.phone }), PERSONALITIES, SAMPLES, createChat, createFeed, window, figures, () => {}, document, BroadcastChannel,
+  await new AsyncFunction('createLinks', 'readShared', 'shareLink', 'tidy', 'broughtWords', 'FILE_MAX', 'leftWords', 'planWords', 'readBotFile', 'visible', 'createPhone', 'PERSONALITIES', 'SAMPLES', 'createChat', 'createFeed', 'window', 'figures', 'requestAnimationFrame', 'document', 'BroadcastChannel', 'location', 'history', 'fetch', 'setTimeout', 'clearTimeout', 'AbortSignal', 'navigator', 'sessionStorage', 'performance', script)(
+    createLinks, readShared, shareLink, tidy, broughtWords, FILE_MAX, leftWords, planWords, readBotFile, visible, () => ({ look: async () => 'none', on: async () => {}, off: async () => {}, leave() {}, onOpen() {}, ...answers.phone }), PERSONALITIES, SAMPLES, createChat, createFeed, window, figures, () => {}, document, BroadcastChannel,
     { hash: answers.hash ?? '', search: answers.search ?? '', origin: 'https://archie.test', assign: (to) => { went.push(to); } }, history, fetch, (fn, ms, ...args) => { waits.set(++n, { ms, fn: () => fn(...args) }); return n; }, (id) => { waits.delete(id); }, AbortSignal, { locks: { request: async (...args) => args.at(-1)() } }, sessionStorage, { getEntriesByType: () => [{ type: answers.arrived ?? 'navigate' }] });
   const due = () => [...waits.values()].map((w) => w.ms);
   const clock = () => { const now = [...waits.values()]; waits.clear(); for (const w of now) w.fn(); };
@@ -4061,4 +4062,84 @@ test('sharing a bot shows what goes out, and the bot stays as it is', async () =
   field('Its job').value = ' ';
   await form.onsubmit({ preventDefault() {} });
   assert.match(textOf(form), /Its job is empty/);
+});
+
+test('a private link of a bot is made, shown once, replaced, paused and put away with the session', async () => {
+  const asked = [];
+  let list = [];
+  let links = true;
+  let answer = { body: { ok: true, id: 'h1', url: 'https://archie.test/hook/ONE' } };
+  const page = await open({ state: () => { const s = stateOf('Sam'); s.body.links = links; return s; }, other: async (path, body) => {
+    if (path === '/api/triggers/list') return { body: { triggers: list } };
+    if (path.startsWith('/api/hooks/') || path === '/api/triggers/pause') { asked.push([path, body]); return answer; }
+    return {};
+  } });
+  const box = page.$('plans-links');
+  await settle();
+  openSettings(page);
+  page.$('tab-plans').onclick();
+  const button = (text, at = 'plans-links') => within(page.$(at)).find((el) => el.textContent === text);
+  const form = () => within(box).find((el) => el.onsubmit);
+  const link = () => within(box).find((el) => el.readOnly);
+  const prompt = () => within(box).find((el) => el.maxLength === 4000);
+  for (const el of [form(), link(), prompt(), box]) el.scrollIntoView ??= () => {};
+  for (const el of within(box)) { el.focus ??= () => {}; el.scrollIntoView ??= () => {}; }
+  assert.equal(box.hidden, false);
+  prompt().value = 'Tell me <b>who</b>';
+  answer = { body: { error: 'bad_trigger', message: 'A bot can have 5 of these links. Cancel one first.' } };
+  await form().onsubmit({ preventDefault() {} });
+  await settle();
+  assert.match(textOf(box), /A bot can have 5/);
+  assert.deepEqual([prompt().value, link().value], ['Tell me <b>who</b>', ''], 'what was typed stays');
+  answer = { body: { ok: true, id: 'h1', url: 'https://archie.test/hook/ONE' } };
+  list = [{ id: 'h1', kind: 'hook', botId: 'b-notes', enabled: true, nextRunAt: null, spec: { prompt: 'Tell me <b>who</b>' } }];
+  await form().onsubmit({ preventDefault() {} });
+  await settle();
+  assert.deepEqual(asked.at(-1), ['/api/hooks/create', { botId: 'b-notes', prompt: 'Tell me <b>who</b>' }]);
+  assert.deepEqual([link().value, prompt().value], ['https://archie.test/hook/ONE', '']);
+  const shown = () => textOf(page.$('plans-list'));
+  assert.match(shown(), /Tell me <b>who<\/b>[^]*When something arrives at its private link[^]*Arrives in your direct messages/);
+  assert.doesNotMatch(shown(), /hook\/ONE/);
+
+  list = [{ ...list[0], enabled: false }];
+  answer = { body: { ok: true } };
+  await button('Pause', 'plans-list').onclick();
+  await settle();
+  assert.deepEqual(asked.at(-1), ['/api/triggers/pause', { id: 'h1', kind: 'hook' }]);
+  assert.match(shown(), /Paused/);
+  list = [{ ...list[0], enabled: true }];
+  await button('Turn on', 'plans-list').onclick();
+  await settle();
+  assert.deepEqual(asked.at(-1), ['/api/hooks/resume', { id: 'h1' }]);
+
+  answer = { body: { ok: true, id: 'h1', url: 'https://archie.test/hook/TWO' } };
+  const before = asked.length;
+  button('New link', 'plans-list').onclick();
+  assert.equal(asked.length, before, 'it asks first: the old one stops at once');
+  button('Yes, new link', 'plans-list').onclick();
+  await settle();
+  assert.deepEqual([asked.at(-1), link().value], [['/api/hooks/renew', { id: 'h1' }], 'https://archie.test/hook/TWO']);
+  button('Done').onclick();
+  assert.equal(link().value, '', 'gone for good');
+
+  await form().onsubmit({ preventDefault() {} });
+  await settle();
+  assert.equal(link().value, 'https://archie.test/hook/TWO');
+  page.show(false);
+  assert.equal(box.hidden, true, 'out of sight, so are the facts');
+  page.show(true);
+  await settle();
+  assert.deepEqual([box.hidden, link().value], [false, 'https://archie.test/hook/TWO'], 'the same person still has it');
+  links = false;
+  await refresh(page);
+  assert.equal(box.children.length, 0, 'switched off: nothing to make one with');
+  assert.match(shown(), /Switched off here for now/);
+  assert.equal(button('New link', 'plans-list'), undefined);
+  links = true;
+  await refresh(page);
+  await form().onsubmit({ preventDefault() {} });
+  await settle();
+  assert.ok(link().value);
+  page.$('logout').onclick();
+  assert.equal(box.children.length, 0, 'and none of it outlives the session');
 });
