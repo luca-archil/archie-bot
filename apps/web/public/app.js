@@ -56,6 +56,7 @@ const PROBLEMS = {
   image_too_big: 'That picture is too big: at most 1 MB, and not larger than about 4000 by 4000 pixels.',
   bad_field: 'That can’t be changed.',
   no_such_bot: 'You don’t have that bot any more.',
+  no_digest_bot: 'Tick at least one bot for the digest, or turn it off.',
   tool_not_connected: 'That tool isn’t connected to this bot any more. Connect it first.',
   bad_token: 'Discord doesn’t accept that token. Copy the bot token again (Bot tab, Reset Token) and paste it whole.',
   discord_unreachable: 'Couldn’t reach Discord just now. Try again in a minute.',
@@ -219,7 +220,7 @@ let unsure = false; // an account deletion was asked for and no answer came back
 let offline = false; // the last look at the server failed
 let known = null; // whose session this is. null: being asked. false: no answer came
 /** The bots are drawn afresh the next time, on their cards and on the settings page. */
-const stale = () => { for (const id of ['bots', 'rail-bots', 'coming-list', 'bot-parts', 'account-bots']) delete $(id).dataset.drawn; };
+const stale = () => { for (const id of ['bots', 'rail-bots', 'coming-list', 'bot-parts', 'account-bots', 'account-digest']) delete $(id).dataset.drawn; };
 /** Buttons that wait for an answer. A look at the server in between leaves them waiting (render). */
 const wait = (buttons, on) => { for (const b of buttons) { b.disabled = on; if (on) b.dataset.waits = 'yes'; else delete b.dataset.waits; } };
 const closeNotes = new Set(); // takes away the notes of a bot that are on the page, or on their way to it
@@ -468,6 +469,7 @@ function forget() {
   for (const id of ['key', 'bot-name', 'bot-job', 'tool-name', 'tool-url', 'tool-client', 'tool-key', 'tool-find', 'delete-words']) $(id).value = '';
   railOpen(false);
   for (const id of ['bot-templates', 'bot-voice', 'bots', 'rail-bots', 'coming-list', 'part-list', 'bot-parts', 'account-bots', 'claude-use', 'chat-figure', 'plans-figure', 'settings-figure', 'terminal', 'delete-chats', 'delete-again', 'chat-accounts', 'people-list']) $(id).replaceChildren();
+  for (const id of ['account-digest', 'digest-status']) $(id).replaceChildren();
   for (const id of ['chat-accounts', 'delete-again']) delete $(id).dataset.drawn;
   for (const id of ['doing', 'sheet-title', 'settings-title', 'settings-wakes', 'plans-name', 'plans-title', 'plans-wakes', 'chat-title', 'chat-name', 'chat-empty', 'adding-text', 'claude-text', 'bot-title', 'bot-unfinished', 'bot-tag', 'bot-sample', 'ready-title', 'ready-text', 'ready-say', 'delete-bots', 'delete-posts', 'delete-claude', 'delete-tools']) $(id).textContent = '';
   $('ready-open').removeAttribute('href');
@@ -570,11 +572,12 @@ function seat(id) {
     if ($('doing').parentElement !== room) room.append($('doing'));
   } else if ($('doing').nextElementSibling !== $(id)) $(id).before($('notice'), $('doing'));
   if (!key) return;
-  const inside = id === 'settings' ? 'bot-parts' : { accounts: 'account-chats', claude: 'account-claude', new: 'tool-new' }[key] ?? 'tool-parts';
-  for (const one of ['bot-parts', 'tool-parts', 'tool-new', 'account-claude', 'account-chats']) show(one, one === inside);
+  const inside = id === 'settings' ? 'bot-parts' : { accounts: 'account-chats', claude: 'account-claude', digest: 'account-digest', new: 'tool-new' }[key] ?? 'tool-parts';
+  for (const one of ['bot-parts', 'tool-parts', 'tool-new', 'account-claude', 'account-chats', 'account-digest']) show(one, one === inside);
   $('sheet-note').textContent = id === 'tools' ? $('tools-text').textContent : '';
   show('sheet-note', !!$('sheet-note').textContent);
   if (key === 'accounts') $('sheet-title').textContent = 'Your chat accounts';
+  if (key === 'digest') $('sheet-title').textContent = 'Morning digest';
   if (id === 'settings') choosePart(); // its title: another page may have had the window since
   const moved = seated !== `${id} ${key}`;
   seated = `${id} ${key}`;
@@ -608,7 +611,7 @@ function shut() {
 }
 /** The keyboard goes back to the row whose window was open, or to the heading if that is gone or out of sight. */
 function toRow() {
-  const row = pressed === 'claude' ? $('to-claude') : pressed === 'accounts' ? $(state.bots.length ? 'to-accounts' : 'to-chats') : pressed === 'new' ? $('tool-own')
+  const row = pressed === 'claude' ? $('to-claude') : pressed === 'digest' ? $('to-digest') : pressed === 'accounts' ? $(state.bots.length ? 'to-accounts' : 'to-chats') : pressed === 'new' ? $('tool-own')
     : [['connected', 'tool-list'], ['everyday', 'everyday-list'], ['available', 'tool-more']].flatMap(([box, id]) => ($(box).hidden ? [] : [...$(id).children])).find((li) => li.dataset.key === pressed && !li.hidden)?.querySelector('button');
   (row ?? $(shown).querySelector('h1')).focus({ preventScroll: !row });
 }
@@ -2285,6 +2288,61 @@ function renderPhone() {
   show('phone-row', phoneIs !== 'none');
   $('phone-status').textContent = PHONE[phoneIs] ?? '';
 }
+const timeOf = (minute) => `${String(Math.floor(minute / 60)).padStart(2, '0')}:${String(minute % 60).padStart(2, '0')}`;
+/** The morning digest: its row in Settings, and its window. What somebody is choosing there stays until what is saved changes. */
+function renderDigest() {
+  const { digest: d, bots, chats } = state;
+  const ready = bots.filter((b) => b.ready);
+  const from = d?.bots.length === 1 ? '1 bot' : `${d?.bots.length} bots`;
+  show('digest-row', ready.length > 0);
+  $('digest-status').textContent = !d?.on ? 'Off. One message with what your bots found, instead of one from each' : !d.bots.length ? 'On, but no bot is in it' : `${d.weekdays ? 'Weekdays' : 'Every day'} at ${timeOf(d.minute)}, from ${from}`;
+  const to = $('account-digest');
+  if (opened !== 'digest') { to.replaceChildren(); delete to.dataset.drawn; return; }
+  if (!ready.length) { if (!working) { opened = null; placed = null; } return; }
+  const drawn = JSON.stringify([d, chats.map((c) => c.surface), ready.map((b) => [b.id, b.name, b.displayName, b.avatarId])]);
+  if (to.dataset.drawn === drawn) return;
+  to.dataset.drawn = drawn;
+  to.replaceChildren();
+  const add = (into, tag, className, textContent = '', o = {}) => into.appendChild(Object.assign(document.createElement(tag), { className, textContent, ...o }));
+  const box = panel(to, 'One message in the morning', !!d?.on, 'What your bots’ schedules and page watches find from midnight on waits, and comes as one direct message from archie, with a part for each bot. After that, everything comes by itself again.');
+  const form = add(box, 'form', '');
+  const field = (title, el) => { const label = add(form, 'label', 'level', title); label.append(el); return el; };
+  const choice = (title, value, choices) => {
+    const pick = document.createElement('select');
+    for (const [v, textContent] of choices) pick.append(Object.assign(document.createElement('option'), { value: v, textContent }));
+    pick.value = value;
+    return field(title, pick);
+  };
+  const time = field('Send it at', Object.assign(document.createElement('input'), { type: 'time', required: true, min: '00:01', value: timeOf(d?.minute ?? 510) }));
+  add(form, 'p', 'hint', `Time in ${d?.zone ?? zoneHere()}.`);
+  const days = choice('On', d?.weekdays ? 'weekdays' : 'all', [['all', 'Every day'], ['weekdays', 'Monday to Friday']]);
+  const services = [...new Set(chats.map((c) => c.surface))].filter((s) => CHATS[s]);
+  const where = services.includes(d?.surface) ? d.surface : services[0];
+  const service = services.length > 1 ? choice('In', where, services.map((s) => [s, CHATS[s].title])) : { value: where };
+  const set = add(form, 'fieldset', '');
+  add(set, 'legend', '', 'Bots in it');
+  const pick = add(set, 'div', 'pick');
+  const ticks = ready.map((b) => {
+    const label = add(pick, 'label', '');
+    const tick = add(label, 'input', '', '', { type: 'checkbox', value: b.id, checked: d ? d.bots.includes(b.id) : true });
+    label.append(smallFace(b, bots.indexOf(b)), b.displayName || b.name);
+    return tick;
+  });
+  const save = (body) => act(async () => { await call('/api/digest', { ...body, zone: zoneHere() }); opened = placed = null; });
+  const row = add(form, 'div', 'row');
+  add(row, 'button', '', d?.on ? 'Save' : 'Turn it on');
+  if (d?.on) add(row, 'button', 'quiet', 'Turn it off', { type: 'button', onclick: () => save({ on: false, minute: d.minute, weekdays: d.weekdays, surface: where, bots: d.bots }) });
+  form.onsubmit = (e) => {
+    e.preventDefault();
+    const [hour, minute] = time.value.split(':').map(Number);
+    return save({ on: true, minute: hour * 60 + minute, weekdays: days.value === 'weekdays', surface: service.value, bots: ticks.filter((t) => t.checked).map((t) => t.value) });
+  };
+  const more = fold(box, 'digest', 'What to know');
+  for (const text of ['Reminders, tasks for an exact time, approval cards, check-ins and answers to you never wait. Neither does anything that goes to a channel.',
+    'A schedule for later than the digest comes by itself, so set the ones you want in it earlier. If a bot is still working when it is time, the digest waits for it for up to 15 minutes.',
+    'If there is nothing to tell you, nothing is sent. It takes nothing extra from your Claude plan: these are your bots’ own words.',
+    'To answer something in it, write to that bot itself. A new bot isn’t in the digest until you tick it here.']) add(more, 'p', 'job', text);
+}
 function renderAccount() {
   renderPhone();
   const { claude, bots } = state;
@@ -2293,6 +2351,7 @@ function renderAccount() {
   if (opened === 'claude') $('sheet-title').textContent = $('claude-title').textContent;
   $('claude-status').textContent = !claude.signedIn ? 'Not signed in' : claude.auth === 'api_key' ? 'Your API key' : 'Your Claude plan';
   $('accounts-status').textContent = all(state.chats.map((c) => CHATS[c.surface]?.title ?? c.surface));
+  renderDigest();
   const ready = bots.filter((b) => b.ready);
   if (!$('claude-use').children.length) planUseBox($('claude-use'));
   show('account-apps', ready.length > 0);
@@ -2903,6 +2962,7 @@ $('to-home').onclick = () => fromRail(home);
 $('to-tools').onclick = () => fromRail(toPage('tools'));
 $('to-account').onclick = () => fromRail(toPage('account'));
 $('to-claude').onclick = toClaude;
+$('to-digest').onclick = () => openWindow('digest');
 $('to-accounts').onclick = $('to-chats').onclick = () => {
   if (want === 'delete') want = null; // over the step they are at, not over that page
   notice();
