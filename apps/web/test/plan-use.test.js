@@ -44,8 +44,8 @@ test('by bot, and within it by what it was for, the most first; nobody else’s,
   assert.ok(got.since instanceof Date);
   assert.deepEqual(got.bots, [
     { bot: owl, share: 0.8, for: [
-      { kind: 'schedule', plan: trigger, text: 'tell me the news', times: 3, share: 0.6 }, { kind: 'message', times: 1, share: 0.1 }, { kind: 'guest', times: 1, share: 0.06 }, { kind: 'task', times: 1, share: 0.04 }] },
-    { bot: fox, share: 0.15, for: [{ kind: 'check_in', times: 1, share: 0.15 }] },
+      { kind: 'schedule', plan: trigger, text: 'tell me the news', times: 3, share: 0.6 }, { kind: 'message', times: 1, share: 0.1 }, { kind: 'guest', share: 0.06 }, { kind: 'task', times: 1, share: 0.04 }] },
+    { bot: fox, share: 0.15, for: [{ kind: 'check_in', share: 0.15 }] },
     { bot: null, share: 0.05, for: [] },
   ]);
   assert.deepEqual((await look(other)).bots, []);

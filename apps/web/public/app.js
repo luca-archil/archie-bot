@@ -528,6 +528,7 @@ function go(id, colour, inside = false) {
   document.body.className = inside ? `${colour} inside framed` : colour;
   seat(id);
   if (shown === id) return;
+  if (shown === 'account') forgetUse(); // a schedule in it may be deleted by the time they are back
   const first = shown === null;
   shown = id;
   if (first) return;
@@ -1514,6 +1515,7 @@ function useBox(card, b) {
   });
 }
 const USED_FOR = { message: 'Your messages', schedule: 'A schedule', task: 'A task', watch: 'A watch', guest: 'Other people', join: 'Joining in on its own', check_in: 'Check-ins' };
+let forgetUse = () => {}; // empties that box, and drops an answer on its way to it
 /** Which bot, and which plan of a bot, uses the person's Claude account the most, looked up when they ask. */
 function planUseBox(to) {
   const card = panel(to, 'What uses it', undefined, 'Which bot or schedule used the most in the last 7 days.');
@@ -1532,13 +1534,14 @@ function planUseBox(to) {
         const li = add(list, 'li', '', '');
         const gone = !w.plan && ['schedule', 'task', 'watch'].includes(w.kind);
         add(li, 'p', 'from', w.text ? `${USED_FOR[w.kind]}: ${w.text}` : gone ? `${USED_FOR[w.kind]} that’s gone` : USED_FOR[w.kind]);
-        add(li, 'p', 'job', `${part(w.share)}${w.kind === 'check_in' ? '' : `, ${w.times === 1 ? 'once' : `${w.times} times`}`}`);
+        add(li, 'p', 'job', `${part(w.share)}${w.times ? `, ${w.times === 1 ? 'once' : `${w.times} times`}` : ''}`);
       }
     }
-    if (use.bots.length) add(box, 'p', 'job', 'Parts of what your bots used together, worked out from how much Claude read and wrote. Claude doesn’t tell archie how much of your limit is left, and what you do in Claude yourself isn’t in here.');
+    if (use.bots.length) add(box, 'p', 'job', 'Parts of what your bots used together, worked out from how much Claude read and wrote, on your Claude plan and on an API key alike. Claude doesn’t tell archie how much of your limit is left, and what you do in Claude yourself isn’t in here.');
     add(box, 'button', 'quiet small', 'Close', { onclick: () => shut().focus({ preventScroll: true }) });
     return title;
   });
+  forgetUse = () => { if (closeNotes.has(shut)) shut(); };
 }
 /** Why a bot has been quiet, looked up when its owner asks. */
 function quietBox(card, b) {
@@ -2173,7 +2176,6 @@ function renderAccount() {
   $('claude-status').textContent = !claude.signedIn ? 'Not signed in' : claude.auth === 'api_key' ? 'Your API key' : 'Your Claude plan';
   $('accounts-status').textContent = all(state.chats.map((c) => CHATS[c.surface]?.title ?? c.surface));
   const ready = bots.filter((b) => b.ready);
-  show('claude-use', ready.length > 0);
   if (!$('claude-use').children.length) planUseBox($('claude-use'));
   show('account-apps', ready.length > 0);
   const drawn = JSON.stringify(bots);
