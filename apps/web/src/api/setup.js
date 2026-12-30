@@ -44,6 +44,9 @@ export const setup = {
   // What others are waiting to be reminded of. Cancelling one answers with what is left.
   'POST /api/bots/guest-reminders/list': async (user, { id }, { onboarding, claim }) => onboarding.waitingReminders(user.id, id, undefined, { claim }),
   'POST /api/bots/guest-reminders/cancel': async (user, { id, reminder }, { onboarding, claim }) => onboarding.waitingReminders(user.id, id, reminder ?? null, { claim }),
+  // What a bot may do without asking ("Don't ask again" on a card). Stopping one answers with what is left.
+  'POST /api/bots/without-asking/list': async (user, { id }, { onboarding, claim }) => onboarding.withoutAsking(user.id, id, undefined, { claim }),
+  'POST /api/bots/without-asking/stop': async (user, { id, rule }, { onboarding, claim }) => onboarding.withoutAsking(user.id, id, rule ?? null, { claim }),
   'POST /api/bots/use': async (user, { id }, { onboarding, claim }) => onboarding.botUse(user.id, id, { claim }),
   'POST /api/bots/quiet': async (user, { bot }, { onboarding, claim }) => {
     const why = await onboarding.whyQuiet(user.id, bot);

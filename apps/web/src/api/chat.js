@@ -2,7 +2,7 @@
 // Only for whoever this archie belongs to, and only while ARCHIE_PAGE_CHAT is on.
 import { randomUUID } from 'node:crypto';
 import { tidyPage } from '../../public/chat.js';
-import { changeCall, changesOf, closedText, openCall } from '@archie/connectors';
+import { changeCall, changesOf, closedText, HOW_LONG, openCall, openStanding, standFor } from '@archie/connectors';
 import { FILE_LIMITS, sentFiles } from '@archie/core';
 import { askedBy, ASKED_AGAIN, askStop, PAGE_CHAT } from '@archie/db';
 import { askedCardOver } from '@archie/triggers';
@@ -74,16 +74,22 @@ async function onlyOpen(tx, user, messages) {
   });
 }
 
-const EDIT = /^tool:edit:([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/;
-/** The request a card of theirs asks about, for its owner to change the text of. */
-async function toEdit(tx, user, { message, action }, o) {
-  const id = typeof action === 'string' && EDIT.exec(action)?.[1];
-  if (!isId(message) || !id) throw new Refused('bad_field');
+const OPENS = /^tool:(edit|always):([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/;
+/** The request a card of theirs asks about, for a button that opens something first: what to ask with, and what `open` makes of it. */
+async function opened(tx, user, { message, action }, o, button, open) {
+  const [, which, id] = (typeof action === 'string' && OPENS.exec(action)) || [];
+  if (!isId(message) || which !== button) throw new Refused('bad_field');
   await owner(tx, user, o);
   const who = { userId: user.id, id, surface: 'web', workspaceId: '', actor: user.id };
-  const asks = await openCall(tx, { ...who, message: { channelId: user.id, messageId: message } });
-  if (!asks?.fields.length) throw new Refused('no_such_button');
+  const asks = await open(tx, { ...who, message: { channelId: user.id, messageId: message } });
+  if (!asks) throw new Refused('no_such_button');
   return { who, asks };
+}
+/** For its owner to change the text of. */
+async function toEdit(tx, user, body, o) {
+  const to = await opened(tx, user, body, o, 'edit', openCall);
+  if (!to.asks.fields.length) throw new Refused('no_such_button');
+  return to;
 }
 
 /** @type {Record<string, import('@archie/core').ApiHandler>} */
@@ -190,5 +196,17 @@ export const chat = {
     if (errors) return { errors };
     if (to.changes.length && !await changeCall(tx, who, to)) throw new Refused('no_such_button');
     return { changed: to.changes.length > 0 };
+  }),
+
+  /** Don't ask again on a card: what the bot may do from then on without asking, and for how long. Nothing happens yet. */
+  'POST /api/chat/always': (user, body, o) => o.db.transaction(async (tx) => (await opened(tx, user, body, o, 'always', openStanding)).asks),
+
+  /** Yes to that, as it was shown (covers): the request that waits is allowed, and no more like it are asked about. made: 'made', or 'many' and nothing happened. */
+  'POST /api/chat/stand': (user, { covers, days, ...body }, o) => o.db.transaction(async (tx) => {
+    if (typeof covers !== 'string' || !HOW_LONG.some((d) => d.id === days)) throw new Refused('bad_field');
+    const { who } = await opened(tx, user, body, o, 'always', openStanding);
+    const made = await standFor(tx, who, { covers, forDays: days });
+    if (!made) throw new Refused('no_such_button');
+    return { made };
   }),
 };

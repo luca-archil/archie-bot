@@ -1,4 +1,5 @@
 import { dbError, tokensOf, weightOf } from '@archie/db';
+import { createApprovals } from '@archie/connectors';
 // Worker: takes runs off the queue (the runs table), runs the bot in its user's sandbox and puts the reply in the
 // thread it came from, or, if nobody asked for it, in the bot's home channel. Also makes and deletes bots asked for in chat (the chores table). Any number of workers can run.
 //
@@ -142,6 +143,9 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
   }
   const others = { rows, provisioner, surfaceOf, invited: (userId) => isInvited(db, userId, allowed), LEASE, log };
   const talk = createTalk({ rows });
+  const calls = createApprovals({ db });
+  /** archie's own words, or the bot's, and under them what the run sent without asking: said however the run ended. */
+  const withSent = async (run, text) => [text, await calls.withoutAsking(run.id).catch((err) => { log('not said what was sent without asking', { run: run.id, ...dbError(err) }); return ''; })].filter(Boolean).join('\n\n');
   const [guests, joins] = [createGuests({ ...others, talk, grants }), createJoins({ ...others, talk })];
   const checkIns = createCheckIns({ ...others, talk, reaches });
   const askedWakes = createAskedWakes({ rows, provisioner, log });
@@ -467,7 +471,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     const stopped = async () => {
       log('run stopped', { run: run.id });
       const text = started ? SAY.stopped : SAY.not_begun;
-      await tell(text);
+      await tell(await withSent(run, text));
       if (!await closeCut(run, claim, place, text)) throw new ClaimLost();
       await each('afterRun', run, { status: 'cancelled', reason: 'stopped' });
     };
@@ -687,7 +691,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       const link = ['old_machine', 'key_pending'].includes(why);
       if (link) await claim.check();
       const sent = link && await sendLink(run, SAY[why], claim).catch((e) => { if (e instanceof ClaimLost) throw e; log('link not sent', dbError(e)); return false; });
-      await tell(!link ? SAY[why] : `I can't work right now. ${sent ? "I've sent you a direct message about it." : 'Open archie\'s page to see what your machine needs.'}`); // said only when it was sent
+      await tell(await withSent(run, !link ? SAY[why] : `I can't work right now. ${sent ? "I've sent you a direct message about it." : 'Open archie\'s page to see what your machine needs.'}`)); // said only when it was sent
       await end(run, claim, { status: 'failed', reason: why });
       return;
     }
@@ -721,22 +725,23 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       const mayStill = async () => { await marked(); return !stop.aborted && (!reader?.looked || await guarded.last().then(() => true, (err) => { if (err instanceof ChannelsOver) return false; throw err; })); };
       handed = await hands.give(claim, jobs.jobs, mayStill);
     }
-    // A watch that found nothing its owner waits for: nothing is sent, now or with the digest, and it isn't kept as something that was said. Unless it handed something over: they are told of that alone.
+    // A watch that found nothing its owner waits for: nothing is sent but what it did without asking, now or with the digest, and it isn't kept as something that was said. Unless it handed something over: they are told of that too.
     const empty = run.trigger_kind === 'watch' && ok && saysNothing(taken.text);
     const quiet = empty && !handed;
     const spoken = [empty ? '' : taken.text, handed, changed].filter(Boolean).join('\n\n') || (mayAsk && wakes.learn && ok ? SAY.heard : '');
     const words = [spoken, recalled?.says].filter(Boolean).join('\n\n') || (reactable && result?.status === 'succeeded' && taken.names.length ? taken.names.map((n) => REACTIONS[n]).join(' ') : '');
     // For the morning digest: kept here instead of sent, and sent by steps/digest.js. What came from other channels goes by itself: whether they may still be read is asked as it is sent.
     const nothing = reader && ok && result.reply ? SAY.no_answer : SAY.failed;
-    const later = !quiet && !short && !reader?.looked && !begun && await keepForDigest(rows, run, claim, words || nothing);
+    const told = await withSent(run, quiet ? '' : short ? (asked ? short : '') : words || nothing);
+    const later = told && !short && !reader?.looked && !begun && await keepForDigest(rows, run, claim, told);
     let undelivered;
     let gone = false;
-    try { undelivered = quiet || later ? null : short ? (asked ? await tell(short) : null) : words ? await tell(words, guarded) : await tell(nothing); } catch (err) {
+    try { undelivered = later || !told ? null : await tell(told, words && !short ? guarded : undefined); } catch (err) {
       if (!(err instanceof ChannelsOver)) throw err;
       gone = true;
       log('answer from other channels left out', { run: run.id });
       result = { ...result, suggestions: [] };
-      await tell([SAY.channels_over, changed, recalled?.says].filter(Boolean).join('\n\n')); // what was set or cancelled comes from the owner's message alone
+      await tell(await withSent(run, [SAY.channels_over, changed, recalled?.says].filter(Boolean).join('\n\n'))); // what was set or cancelled comes from the owner's message alone
       undelivered = 'channels not readable any more';
     }
     if ((practice || recalled?.forgot || reader?.apart) && result) result = { ...result, suggestions: [] };
@@ -810,7 +815,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     run.to = await whereTo(run);
     const reason = await closeCut(run, claim, run.to ? placeOf(run.to) : null, SAY.stopped);
     if (!reason) return;
-    if (await surfaceOf(run.to ?? {})) await sayTo(run, (o) => post(run.to, SAY[reason], o)).catch((err) => log('could not tell', { run: run.id, ...dbError(err) }));
+    if (await surfaceOf(run.to ?? {})) await withSent(run, SAY[reason]).then((said) => sayTo(run, (o) => post(run.to, said, o))).catch((err) => log('could not tell', { run: run.id, ...dbError(err) }));
     await each('afterRun', run, { status: reason === 'stopped' ? 'cancelled' : 'failed', reason });
   }
 
