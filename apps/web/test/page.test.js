@@ -3466,7 +3466,6 @@ test('What they did: an account answer that comes while the page is out of sight
   assert.deepEqual([asked, page.$('feed-list').children], [1, []]);
 });
 
-const CALENDAR = { name: 'google-calendar', label: 'Google Calendar (your events)', url: 'https://calendarmcp.googleapis.com/mcp/v1', how: 'app', personal: true,
 const CALENDAR = { name: 'google-calendar', does: 'Your bots can only read.', label: 'Google Calendar (your events)', url: 'https://calendarmcp.googleapis.com/mcp/v1', how: 'app', personal: true,
   make: 'https://console.cloud.google.com/auth/overview/personal', back: 'https://archie.example/tools/callback/abc' };
 
