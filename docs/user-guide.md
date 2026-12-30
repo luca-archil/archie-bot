@@ -429,6 +429,12 @@ Discord or Slack user id, because archie keeps no names. Joining in on its own a
 for other people are kept for 30 days. For the time before archie began to keep them, they only cover what the bot still remembered then, so they can be
 too low. Having the bot forget its conversations leaves the numbers as they are.
 
+**What uses my Claude account?** **Settings** has **See what uses it** under your Claude account. It shows how much of what your bots used in the last 7 days
+went to each bot, and within a bot to your messages, each schedule, task and watch, check-ins, joining in, and answers to other people, most first. These are
+parts of what the bots used together, worked out from how much Claude read and wrote. If you changed between your Claude plan and an API key in those days, both are
+in there together. Claude doesn't tell archie how much of your limit is left, and what
+you do in Claude yourself isn't counted. An answer that was cut off isn't either. Counting starts with the version of archie that added this.
+
 **Why has it been quiet?** The button with that name, under **Activity** in a bot's **About**, shows what holds it back right now: your Claude sign-in or
 plan, a limit it reached and until when, or that joining in is off. Below that are the last ten times in the past day that it
 looked at a conversation or somebody else wrote to it, and what came of each: it spoke, chose to say nothing, or something went

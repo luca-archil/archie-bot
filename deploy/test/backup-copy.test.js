@@ -238,6 +238,7 @@ test('the off-disk copy of a real backup restores into an empty database, row fo
       INSERT INTO usage_events (user_id, kind, quantity) SELECT id, 'model_tokens', 12345678901234567890.123 FROM users;`);
   });
   const taken = await within(source, contents);
+  const columns = (await within(source, (db) => db.query("SELECT string_agg(quote_ident(column_name), ', ' ORDER BY ordinal_position) AS names FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'usage_events'"))).rows[0].names;
   for (const name of ['users', 'identities', 'bots', 'connections', 'triggers', 'runs', 'usage_events', 'schema_migrations']) assert.ok(taken.tables[name].length > 0, `control: rows in ${name}`);
 
   // The service's own step, as a new release's start runs it.
@@ -283,6 +284,7 @@ test('the off-disk copy of a real backup restores into an empty database, row fo
     assert.deepEqual(await migrateUp(db), marker.pending);
     await applyRuntimeLayout(db);
     assert.deepEqual(await appliedVersions(db), all.map(({ version }) => version));
-    assert.deepEqual((await contents(db)).tables.usage_events, taken.tables.usage_events);
+    // The waiting ones may have added columns; every value there was is still the same.
+    assert.deepEqual((await db.query(`SELECT ROW(${columns})::text AS row FROM usage_events ORDER BY 1`)).rows.map(({ row }) => row), taken.tables.usage_events);
   });
 });

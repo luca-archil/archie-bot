@@ -1924,6 +1924,7 @@ test('its owner asks: the bot lists the channels both are in, reads one, and ans
   const shown = w.fake.messages.filter((m) => m.channel === `D${who}`).flatMap((m) => [m.text, ...m.edits]);
   assert.ok(!/\[(channels|read)/.test(JSON.stringify(shown)));
   assert.equal((await db.query('SELECT sum(quantity)::int AS n FROM usage_events WHERE user_id = $1', [id])).rows[0].n, 21, 'every start counts');
+  assert.ok((await db.query('SELECT sum(weight)::int AS n FROM usage_events WHERE user_id = $1', [id])).rows[0].n > 21, 'also for what it took of the plan');
   assert.ok(!JSON.stringify((await db.query('SELECT * FROM runs WHERE user_id = $1', [id])).rows).includes('friday') && !w.logged.join().includes('friday'), 'not kept');
   assert.deepEqual((await db.query('SELECT answer FROM talk WHERE user_id = $1', [id])).rows, [], 'nor remembered as said lately');
   assert.equal((await db.query('SELECT had_tools FROM bots WHERE user_id = $1', [id])).rows[0].had_tools, true, 'its session has it, so what it says later is marked');

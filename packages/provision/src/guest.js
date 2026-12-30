@@ -1,7 +1,7 @@
 // One answer to somebody who isn't the owner. Claude gets the bot's own texts (name, personality, greeting, instructions) and what was
 // written in that conversation, and nothing else: no tools (but those its owner switched on for others: TOOLS), settings, MCP servers or session, no bot folder, memory or profile, and an empty
 // home folder. What they wrote is data in JSON, never an argument, a command or a file name.
-import { classify, createStreamState } from '@archie/runtime-cc';
+import { classify, createStreamState, usageOf } from '@archie/runtime-cc';
 import { KEY_PLACEHOLDER } from './claude-login.js';
 import { sharedExamples } from './examples.js';
 import { GUEST, GUEST_USER, RUN_USER } from './names.js';
@@ -197,6 +197,13 @@ export function readGuest({ stdout, exitCode }) {
   const { status, reason } = classify(state, { exitCode, signal: null, timedOut: false, overflow: null, stderr: '' });
   const reply = status === 'succeeded' && typeof state.result?.result === 'string' ? state.result.result.trim() : '';
   return reply ? { ok: true, reply } : { ok: false, reason: reason ?? 'empty', detail: detailOf(state, exitCode) };
+}
+
+/** What it used of the owner's Claude account, also when nothing came of it. */
+export function usedOf(stdout) {
+  const state = createStreamState();
+  for (const line of stdout.split('\n')) if (line.trim()) state.push(line);
+  return usageOf(state.result);
 }
 
 /** Did it choose to stay quiet? Also when it says why: that is not for the channel. In small letters only when it is all it says: "pass" is a word too. */
