@@ -87,6 +87,21 @@ test('switched off, or off and on again, before it starts, while it thinks or ri
   }
 });
 
+test('all bots of the owner paused, before it starts, while it thinks or right before it speaks: nothing is said', async () => {
+  const paused = () => db.query('UPDATE users SET paused_at = now()');
+  const w = await world();
+  await w.due();
+  await paused();
+  await w.go();
+  const thinking = await world({ reply: async () => { await paused(); return { ok: true, reply: 'late' }; } });
+  await thinking.due();
+  await thinking.go();
+  const sending = await world({ beforeSend: paused });
+  await sending.due();
+  await sending.go();
+  assert.deepEqual([w.asked.length, w.said, thinking.said, sending.said], [0, [], [], []]);
+});
+
 test('the talk moved on right before it speaks: it said nothing, so it may look again as if it had stayed quiet; what may have been said counts', async () => {
   let asked = 0;
   const moved = await world({ still: async () => { asked += 1; if (asked > 1) throw Object.assign(new Error('nothing to join in on any more'), { refused: true }); } });

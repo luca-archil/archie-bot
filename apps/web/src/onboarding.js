@@ -6,7 +6,7 @@ import { botNamesLock, CHECK_INS, dbError, defaultPictureId, GUEST_TOOL_HOSTS, G
 // gate. Otherwise signIn, check and setKey are refused. The provisioner checks the user's own sandbox again.
 
 import { MachineLimitError, forgetting } from '@archie/provision';
-import { createTriggerStore, zoneOf } from '@archie/triggers';
+import { createTriggerStore, skipSchedules, zoneOf } from '@archie/triggers';
 import { botFile, broughtBy } from './moving.js';
 import { VaultWriteUncertain } from './vault.js';
 import { randomBytes } from 'node:crypto';
@@ -92,7 +92,7 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, relay
     const b = await one('SELECT name, display_name, personality, greeting, job FROM bots WHERE id = $1', [botId]);
     return renderAgents({ name: b.name, displayName: b.display_name, personality: b.personality, greeting: b.greeting, job: b.job });
   }, { claim });
-  const userRow = (id) => one('SELECT display_name, sandbox_id, sandbox_image_id, claude_auth, claude_signed_in, claude_checked_at FROM users WHERE id = $1', [id]);
+  const userRow = (id) => one('SELECT display_name, sandbox_id, sandbox_image_id, claude_auth, claude_signed_in, claude_checked_at, paused_at FROM users WHERE id = $1', [id]);
   const keyRef = (userId) => `anthropic/${userId}`;
   /** Throws if the account is being deleted. Looked at inside the vault's own lock: the deletion of the key comes after, or nothing is written. */
   async function saveKey(userId, key, claim) {
@@ -181,6 +181,7 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, relay
         ownKeyOpen: gatePassed && !!vault,
         claude: { auth: await keyRow(userId) ? 'api_key' : u.claude_auth, signedIn: u.claude_signed_in, checkedAt: u.claude_checked_at },
         bots: rows,
+        paused: u.paused_at, // since when all of them are
         chats,
         maxBots: MAX_BOTS,
         templates: Object.entries(TEMPLATES).map(([id, t]) => ({ id, ...t })),
@@ -405,6 +406,18 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, relay
             time_zone = excluded.time_zone, next_at = CASE WHEN c.enabled THEN c.next_at ELSE now() END, status = 'waiting', claim_id = NULL, lease_until = NULL`,
         [botId, userId, on, perDay, from, to, zone]);
         if (!rowCount) throw new Refused('no_such_bot');
+        await claim?.(tx);
+      });
+    },
+
+    /** Pause all of somebody's bots, or turn them back on: while they are paused nothing starts (packages/db/migrations/0071). What one is doing already it finishes. Throws Refused: bad_field. */
+    async pauseBots(userId, on, { claim } = {}) {
+      if (typeof on !== 'boolean') throw new Refused('bad_field');
+      await db.transaction(async (tx) => {
+        // The lock on the account is what a message being taken in and a run being started wait for, or it waits for them.
+        const { rows: [was] } = await tx.query('SELECT paused_at FROM users WHERE id = $1 AND deleting_at IS NULL FOR NO KEY UPDATE', [userId]);
+        if (was && !on && was.paused_at) await skipSchedules(tx, userId);
+        if (was && on !== !!was.paused_at) await tx.query('UPDATE users SET paused_at = CASE WHEN $2 THEN now() END WHERE id = $1', [userId, on]);
         await claim?.(tx);
       });
     },
