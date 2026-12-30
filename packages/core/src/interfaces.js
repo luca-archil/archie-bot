@@ -142,6 +142,7 @@ export const SURFACE_METHODS = Object.freeze(['receive', 'answer', 'parts', 'rep
  * @property {string} answer
  * @property {boolean} [secret]   do not store the answer
  * @property {{ kind: string, args: object }} [chore]   for the worker
+ * @property {(tx: object) => Promise<{ answer: string }>} [change]   instead of an answer: what it changes here. Saved together with the delivery, or not at all, so one sent again changes nothing
  */
 
 /**

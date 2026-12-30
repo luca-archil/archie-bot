@@ -80,7 +80,8 @@ test('every command there is runs with the rights the gateway has', async () => 
     await all(`${kind} list notes`, `${kind} pause ${trigger}`, `${kind} resume ${trigger}`, `${kind} delete ${trigger}`);
     for (const [did, said] of [['pause', 'paused'], ['resume', 'resumed'], ['delete', 'deleted']]) assert.match(answers[`${kind} ${did} ${trigger}`], new RegExp(`${said}\\.$`));
   }
-  await all('delete notes', 'delete notes yes', 'delete-account');
+  await all('stop notes', 'delete notes', 'delete notes yes', 'delete-account');
+  assert.equal(answers['stop notes'], "notes isn't working on anything.");
   const { COMMANDS } = await import('../src/commands/index.js');
   assert.deepEqual([...used].sort(), COMMANDS.map((c) => c.name).sort(), 'a new command is added here');
 });

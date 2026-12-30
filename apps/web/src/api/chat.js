@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { tidyPage } from '../../public/chat.js';
 import { changeCall, changesOf, closedText, openCall } from '@archie/connectors';
 import { FILE_LIMITS, sentFiles } from '@archie/core';
-import { askedBy, ASKED_AGAIN, PAGE_CHAT } from '@archie/db';
+import { askedBy, ASKED_AGAIN, askStop, PAGE_CHAT } from '@archie/db';
 import { askedCardOver } from '@archie/triggers';
 import { Refused } from '../onboarding.js';
 import { isCommand } from '../page-chat.js';
@@ -92,6 +92,7 @@ export const chat = {
    * One bot's chat: what was said with it, and what archie itself said (bot: null), oldest first. since: what the last answer gave, for only what is new or has changed.
    * whole: the messages are the newest ones there are, instead of all that the page has: the first time, and when more has changed than fits in one answer.
    * waiting: something is still to be answered there; not what only starts once their bots are turned back on. paused: they are all paused. doing: what the bot is at just now, one of STEPS (@archie/core), or 'asks': a question of its waits for the owner's yes. null: not known.
+   * run: what it works on, or will next, to stop it. stopping: that was asked already.
    * goesOn: the next message goes on with the conversation. Not after an answer from channels or a practice run, say: the bot then doesn't have what it answered.
    */
   'POST /api/chat': (user, { bot, since }, o) => o.db.transaction(async (tx) => {
@@ -119,7 +120,9 @@ export const chat = {
         EXISTS (SELECT 1 FROM threads WHERE surface = 'web' AND workspace_id = '' AND channel_id = $1::text AND thread_id = $2::text AND user_id = $1 AND bot_id = $2 AND session_id IS NOT NULL)
         AND (SELECT r.event->>'kind' FROM runs r WHERE r.user_id = $1 AND r.bot_id = $2 AND r.reply_to->>'surface' = 'web' ORDER BY r.created_at DESC LIMIT 1) IS DISTINCT FROM 'practice' AS "goesOn"
       FROM (SELECT paused_at IS NOT NULL AS paused FROM users WHERE id = $1) p`, [user.id, id]);
-    return { messages, whole, ...now };
+    const { rows: [run] } = await tx.query(`SELECT id AS run, stop_asked_at IS NOT NULL AS stopping FROM runs WHERE user_id = $1 AND bot_id = $2 AND status IN ('queued', 'running') AND reply_to->>'surface' = 'web'
+      ORDER BY status = 'running' DESC, created_at, id LIMIT 1`, [user.id, id]);
+    return { messages, whole, ...now, run: run?.run ?? null, stopping: run?.stopping ?? false };
   }),
 
   /** page: a web page to go along with it (pageOf). */
@@ -151,6 +154,14 @@ export const chat = {
     for (const [i, f] of about.entries()) await tx.query('INSERT INTO page_files (id, message_id, bytes) VALUES ($1, $2, $3)', [f.id, made.id, files[i].bytes]);
     await tx.query('INSERT INTO page_inbox (message_id) VALUES ($1)', [made.id]);
     return { id: made.id };
+  }),
+
+  /** Stop: this very run, so that a press that comes late never stops the next one. The worker ends it and says so in the chat. One that is over needs nothing. */
+  'POST /api/chat/stop': (user, { bot, run }, o) => o.db.transaction(async (tx) => {
+    if (typeof run !== 'string') throw new Refused('bad_field');
+    await owner(tx, user, o);
+    await askStop(tx, { userId: user.id, botId: await botOf(tx, user, bot), run, surface: 'web' });
+    return {};
   }),
 
   /** A button on a card. Whether it still counts, and what it does, is for whoever made the card: this only says that the owner pressed it. */
