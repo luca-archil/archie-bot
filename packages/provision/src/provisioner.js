@@ -22,6 +22,7 @@ import { toolsNote } from './tool-trouble.js';
 import { IMAGES_WITHOUT_CHANNELS, IMAGES_WITHOUT_CONTEXT, IMAGES_WITHOUT_FILES, IMAGES_WITHOUT_RELAY } from './image.js';
 import { copiesInstructions, GUEST_ASKS_CAP_MS, GUEST_MAX_MS, GUEST_TOOLS_MAX_MS, guestArgv, guestInput, readGuest, renewArgv, staysQuiet, usedOf } from './guest.js';
 import { memoryArgv, memoryInput, readMemory } from './memory-files.js';
+import { keepingFirst, readUndo, undoArgv } from './undo-files.js';
 import { CHECK_ARGV, LOGIN_ARGV, KEY_PLACEHOLDER, networkWithKey, readCheck } from './claude-login.js';
 
 export class OwnershipError extends Error {}
@@ -542,6 +543,40 @@ export function createProvisioner({
     return out;
   }
 
+  /** One of our small programs on a bot's disk, in its owner's sandbox, which this wakes: { stdout, exitCode }. The bot may be running. argv(folder): its command; what: its name on record. */
+  async function onItsDisk(userId, botId, lease, what, argv, input, claim) {
+    await claim?.();
+    const user = await loadUser(userId);
+    refuseDeletion(user);
+    const bot = await loadBot(userId, botId);
+    if (bot.deleted || !bot.diskId) throw new Error(`bot ${botId} has no disk to look at`);
+    await settleEarlier(user, lease, { botId, claim });
+    const s = await wakeOnce(user, lease, claim);
+    const handle = randomUUID();
+    await store.addLaunch({ handle, userId, botId, sandboxId: s.id, runId: what, leaseId: lease.id });
+    let stdout = '';
+    let exitCode = null;
+    let failure = null;
+    try {
+      await whileHeld(lease, async () => {
+        const proc = await api.run(s.id, [groupBin, 'start', handle, ...argv(names.botPath(botId))], { user: 'root', cwd: '/', timeoutSeconds: MEMORY_MAX_S, ...(input && { input }) });
+        const dec = new TextDecoder();
+        for await (const { stream, data } of proc.output) if (stream === 'stdout' && stdout.length < 8e6) stdout += dec.decode(data, { stream: true });
+        ({ exitCode } = await proc.wait());
+      }, { claim, signal: AbortSignal.any([lease.signal, AbortSignal.timeout(MEMORY_MAX_S * 1000)]) });
+    } catch (err) {
+      if (err instanceof NotStarted) {
+        await store.removeLaunch(handle);
+        throw err.cause;
+      }
+      failure = err;
+    }
+    // Not confirmed over: it stays on record, and is ended before anything else of this bot starts.
+    if (await confirmEnded(s.id, handle)) await store.removeLaunch(handle).catch(() => {});
+    if (failure) throw failure;
+    return { stdout, exitCode };
+  }
+
   /** One request to Claude with no tools, in a sandbox that is up. */
   async function ask(userId, lease, s, ownKey, claim) {
     let stdout = '';
@@ -572,38 +607,7 @@ export function createProvisioner({
     await restart(s, mountsFor(user, await store.listBotDisks(userId)), send);
     return { diskId, path: names.botPath(botId) };
   }, { claim });
-  const inMemory = async (userId, botId, lease, forget, { claim, whole = false } = {}) => {
-    await claim?.();
-    const user = await loadUser(userId);
-    refuseDeletion(user);
-    const bot = await loadBot(userId, botId);
-    if (bot.deleted || !bot.diskId) throw new Error(`bot ${botId} has no disk to look at`);
-    await settleEarlier(user, lease, { botId, claim });
-    const s = await wakeOnce(user, lease, claim);
-    const handle = randomUUID();
-    await store.addLaunch({ handle, userId, botId, sandboxId: s.id, runId: 'memory', leaseId: lease.id });
-    let stdout = '';
-    let exitCode = null;
-    let failure = null;
-    try {
-      await whileHeld(lease, async () => {
-        const proc = await api.run(s.id, [groupBin, 'start', handle, ...memoryArgv(names.botPath(botId))], { user: 'root', cwd: '/', timeoutSeconds: MEMORY_MAX_S, input: memoryInput(forget, { whole }) });
-        const dec = new TextDecoder();
-        for await (const { stream, data } of proc.output) if (stream === 'stdout' && stdout.length < 8e6) stdout += dec.decode(data, { stream: true });
-        ({ exitCode } = await proc.wait());
-      }, { claim, signal: AbortSignal.any([lease.signal, AbortSignal.timeout(MEMORY_MAX_S * 1000)]) });
-    } catch (err) {
-      if (err instanceof NotStarted) {
-        await store.removeLaunch(handle);
-        throw err.cause;
-      }
-      failure = err;
-    }
-    // Not confirmed over: it stays on record, and is ended before anything else of this bot starts.
-    if (await confirmEnded(s.id, handle)) await store.removeLaunch(handle).catch(() => {});
-    if (failure) throw failure;
-    return readMemory({ stdout, exitCode });
-  };
+  const inMemory = async (userId, botId, lease, forget, { claim, whole = false } = {}) => readMemory(await onItsDisk(userId, botId, lease, 'memory', memoryArgv, memoryInput(forget, { whole }), claim));
 
   return {
     names,
@@ -818,7 +822,7 @@ export function createProvisioner({
         const handle = randomUUID();
         // With cards, the run's own time stops while it waits for an answer (clock.js); the sandbox is told the longest it may take.
         const longest = waited ? CAP_MS : maxMs;
-        const argv = [groupBin, 'start', handle, RUN_USER.name, runnerBin, '--bot-dir', botDir, '--user-dir', GUEST.user, '--home-dir', GUEST.home,
+        const argv = [runnerBin, '--bot-dir', botDir, '--user-dir', GUEST.user, '--home-dir', GUEST.home,
           '--event', JSON.stringify(outside?.note || last ? { ...event, text: `${event.text ?? ''}${outside?.note ?? ''}${last}` } : event), '--max-ms', String(longest), '--run-id', logId];
         if (inChannel) argv.push('--channel-dir', `${CHANNEL_ROOT}/${botId}`);
         // Always, so that a run that is given none can't look at another bot's either.
@@ -830,6 +834,9 @@ export function createProvisioner({
         if (claudeBin) argv.push('--claude', claudeBin);
         if (ownKey) argv.push('--own-api-key', KEY_PLACEHOLDER);
         if (outside?.dir) argv.push('--tools-dir', outside.dir, '--tools-down', '', ...(outside.asks ? ['--tools-ask'] : []));
+
+        // For undo: how its files are now. Not kept for a channel, where it can't write to them.
+        const command = keepingFirst(botDir, inChannel ? null : runId, argv);
 
         let result = null;
         let exitCode = null;
@@ -856,7 +863,7 @@ export function createProvisioner({
         const stopped = AbortSignal.any([lease.signal, ...(signal ? [signal] : []), ...(clock ? [clock.signal] : [])]);
         try {
           await whileHeld(lease, async () => {
-            const proc = await api.run(s.id, argv, {
+            const proc = await api.run(s.id, [groupBin, 'start', handle, RUN_USER.name, ...command], {
               user: 'root', cwd: '/', timeoutSeconds: Math.ceil(longest / 1000) + RESULT_GRACE_S, ...(input && { input }), // run-group drops to RUN_USER
             });
             for await (const { stream, data } of proc.output) {
@@ -973,6 +980,16 @@ export function createProvisioner({
      * @param {ReturnType<typeof import('./memory-files.js').forgetting>} [forget]
      */
     botMemory: (userId, botId, forget = null, { claim, whole = false } = {}) => locks.run(userId, (lease) => inMemory(userId, botId, lease, forget, { claim, whole })),
+
+    /**
+     * The earlier states of a bot's files (undo-files.js), what going back to one would change, or going back to it. That last one waits
+     * for whatever runs for this person, and nothing runs until it is over. claim: as for addBot.
+     * @param {ReturnType<typeof import('./undo-files.js').undoing>} ask
+     */
+    botUndo: async (userId, botId, ask, { claim } = {}) => {
+      const go = (lease) => onItsDisk(userId, botId, lease, 'undo', (dir) => undoArgv(dir, ask), undefined, claim);
+      return readUndo(await (ask.undo === undefined ? locks.run(userId, go) : exclusive(userId, go, { claim })));
+    },
 
     /**
      * Open Anthropic's own sign-in (`claude auth login`, nothing else) on a terminal in the user's sandbox. It holds
