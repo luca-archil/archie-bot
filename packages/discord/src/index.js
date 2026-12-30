@@ -460,6 +460,7 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
   return {
     name: 'discord',
     appId,
+    chatUrl: ({ channelId }) => `https://discord.com/channels/@me${channelId ? `/${encodeURIComponent(channelId)}` : ''}`,
     paths: own ? [] : ['/discord/interactions'],
     via, file, filesAt,
     ...(own ? { recent, current: async (to) => (to?.channelId && to.channelId === to.threadId ? own.fence() : current()), listenIn, linkTo, fence: own.fence } : {}), // the shared archie reads nothing by itself before a mention: Message Content is one switch for everybody's bots

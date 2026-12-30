@@ -11,7 +11,8 @@ import { once } from 'node:events';
 import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { createECDH, createHash, randomBytes, randomUUID } from 'node:crypto';
+import { phoneTurn } from '../src/phone.js';
 import { WebSocket } from 'ws';
 import { STEPS } from '@archie/core';
 import { botNamesLock, connect, isDefaultPicture, createPeople, migrateUp, startPeople } from '@archie/db';
@@ -66,7 +67,7 @@ function fakeProviders(seen) {
 }
 
 const sleep = (ms) => new Promise((r) => { setTimeout(r, ms); });
-async function start(t, { gatePassed = true, withVault = true, configured = true, recheckMs, allowed = () => true, people = null, owner = null, pageChat = false, slackTeam = null } = {}) {
+async function start(t, { gatePassed = true, withVault = true, configured = true, recheckMs, allowed = () => true, people = null, owner = null, pageChat = false, slackTeam = null, phoneKey = null } = {}) {
   const claude = { signedIn: false, acceptKeys: true, refusal: null };
   const typed = [];
   const archil = createFakeArchil({
@@ -109,7 +110,7 @@ async function start(t, { gatePassed = true, withVault = true, configured = true
   const origin = `http://127.0.0.1:${port}`;
   const oauth = createOAuth({ redirectUri: `${origin}/auth/callback`, fetch: fakeProviders(seen),
     slack: { clientId: 'slack-id', clientSecret: 'slack-client-secret' }, discord: { clientId: 'discord-id', clientSecret: 'discord-client-secret' } });
-  const server = createWeb({ db, origin, oauth, onboarding, log, recheckMs, allowed, people, owner, pageChat, slackTeam });
+  const server = createWeb({ db, origin, oauth, onboarding, log, recheckMs, allowed, people, owner, pageChat, slackTeam, phoneKey });
   server.listen(port, '127.0.0.1');
   await once(server, 'listening');
   const terminals = new Set();
@@ -2468,6 +2469,68 @@ test('a phone can put the page on its home screen: name, icon and where it opens
     const { width, height } = PNG.sync.read(Buffer.from(await icon.arrayBuffer()));
     assert.ok(app.icons.every((i) => i.src !== src || i.sizes === `${width}x${height}`));
   }
+});
+
+test('notifications: a browser\'s address is kept with its sign-in, goes along to that person\'s next one there, and is gone with it', async (t) => {
+  const w = await start(t, { phoneKey: 'the-public-key' });
+  const who = { surface: 'slack', workspaceId: 'T1', externalUserId: `U${randomBytes(4).toString('hex').toUpperCase()}` };
+  const device = (n) => { const ecdh = createECDH('prime256v1'); return { endpoint: `https://fcm.googleapis.com/fcm/send/${n}`, p256dh: ecdh.generateKeys('base64url'), auth: randomBytes(16).toString('base64url') }; };
+  const of = async (me) => (await w.state(me)).phone;
+  const set = async (how, body, who) => (await w.post(`/api/phone/${how}`, { ...body, as: (await of(who)).as }, who)).json();
+  const id = async (me) => (await (await fetch(`${w.origin}/api/phone`, { headers: me })).json()).id;
+  const [me, them] = [await w.signIn(who), await w.signIn()];
+  const { as, ...rest } = await of(me);
+  assert.deepEqual([rest, as === (await of(them)).as, me.cookie.includes(as)], [{ key: 'the-public-key', id: null, endpoint: null }, false, false]);
+  const [one, two] = [device(1), device(2)];
+  for (const bad of [{}, { ...one, endpoint: 'https://example.com/x' }, { ...one, endpoint: 'http://fcm.googleapis.com/x' }, { ...one, auth: 'x' }]) assert.deepEqual(await (await w.post('/api/phone/on', bad, me)).json(), { error: 'phone_unknown' });
+  assert.equal((await w.post('/api/phone/on', one)).status, 401);
+  for (const how of ['on', 'off']) assert.deepEqual(await (await w.post(`/api/phone/${how}`, { ...one, as }, them)).json(), { error: 'phone_moved' }, 'pressed in an earlier sign-in');
+  assert.deepEqual([await set('on', one, me), await id(me), await id({}), await id(them)], [{ ok: true }, await id(me), null, null]);
+  const first = await id(me);
+  await set('on', two, me);
+  const second = await id(me);
+  assert.deepEqual([await set('on', { ...one, was: first }, me), await id(me)], [{ error: 'phone_moved' }, second], 'a tab that looked before it was switched again');
+  assert.deepEqual(await set('on', { ...one, was: second }, me), { ok: true });
+  await set('off', {}, me);
+  assert.deepEqual([await set('on', { ...one, was: second }, me), await id(me)], [{ error: 'phone_moved' }, null], 'and one that looked before it was switched off');
+  await set('on', two, me);
+  assert.ok(first && second && first !== second);
+  assert.equal((await of(me)).endpoint, two.endpoint, 'one for each sign-in');
+
+  // An address that is just being replaced, held open: switching off waits for it, and ends the new one too.
+  const { user_id: owner, session_hash: hash } = (await db.query('SELECT user_id, session_hash FROM push_devices WHERE endpoint = $1', [two.endpoint])).rows[0];
+  let ending;
+  await db.transaction(async (tx) => {
+    await phoneTurn(tx, owner);
+    await tx.query('DELETE FROM push_devices WHERE session_hash = $1', [hash]);
+    await tx.query('INSERT INTO push_devices (session_hash, user_id, endpoint, p256dh, auth) VALUES ($1, $2, $3, $4, $5)', [hash, owner, one.endpoint, one.p256dh, one.auth]);
+    ending = set('off', {}, me);
+    assert.equal(await Promise.race([ending, sleep(200)]), undefined);
+  });
+  assert.deepEqual([await ending, await id(me)], [{ ok: true }, null]);
+  await Promise.all([set('on', one, me), set('on', two, me)]);
+  await set('on', two, me);
+  const last = await id(me);
+
+  const { cookie: again } = await (async () => { const b = await w.begin(await w.link(who)); return { cookie: (await w.back({ ...b, cookie: `${b.cookie}; ${me.cookie}` }, `code.T1.${who.externalUserId}`)).session }; })();
+  assert.equal((await fetch(`${w.origin}/api/state`, { headers: me })).status, 401);
+  const moved = await id({ cookie: again });
+  assert.deepEqual([(await of({ cookie: again })).endpoint, !!moved && moved !== last, await id(me)], [two.endpoint, true, null], 'with a new id: the sign-in may be with another chat account');
+  await set('on', two, them);
+  assert.deepEqual([(await of({ cookie: again })).endpoint, (await of(them)).endpoint], [null, two.endpoint], 'the browser is somebody else\'s now');
+  await set('off', {}, them);
+  assert.equal((await of(them)).endpoint, null);
+  await set('on', one, them);
+  await w.post('/api/logout', {}, them);
+  assert.equal((await db.query('SELECT 1 FROM push_devices WHERE endpoint = $1', [one.endpoint])).rows.length, 0);
+
+  const page = await fetch(w.origin);
+  assert.match(page.headers.get('content-security-policy'), /; worker-src 'self';/);
+  assert.equal((await fetch(`${w.origin}/push.js`)).status, 200);
+  const off = await start(t);
+  const mine = await off.signIn();
+  assert.equal((await off.state(mine)).phone, null);
+  assert.deepEqual(await (await off.post('/api/phone/on', one, mine)).json(), { error: 'phone_unknown' }, 'without a key there are none');
 });
 
 test('the page is told whether the next message goes on with the conversation: only this chat, with this bot, counts', async (t) => {

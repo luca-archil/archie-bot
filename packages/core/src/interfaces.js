@@ -104,6 +104,8 @@ export class NotFromSurface extends Error {}
  *   would give, looked up again, as background text of at most about `room` characters; null: nothing there
  * @property {(to: object, ids: string[], o?: { check?: () => Promise<void> }) => Promise<void>} [stillReads]   right before Claude is given them, and before each request
  *   that sends what it made of them (as o.last there): throws unless all can still be read
+ * @property {(to: { workspaceId?: string, channelId?: string, bot: string }) => string} [chatUrl]   the address that opens the direct message with the bot there, for a notification on a
+ *   phone (apps/worker/src/steps/push.js). From archie's own page if it begins with /. Without it the page opens
  */
 export const SURFACE_METHODS = Object.freeze(['receive', 'answer', 'parts', 'reply', 'post', 'card', 'edit', 'whisper', 'dm']);
 

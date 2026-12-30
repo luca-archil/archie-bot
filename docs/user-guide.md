@@ -47,6 +47,12 @@ and choose **Add to home screen** or **Install app**. archie then opens from its
 sign in first and add it then: a recent iPhone takes that sign-in along. After that the two are apart, so a link that you open in Safari later doesn't sign you in
 there: this is most useful where the page itself has a sign-in button.
 
+**Notifications on your phone or computer.** On archie's web page, open **Settings** and press **Notifications on this device**. Your browser asks whether that is
+fine. From then on you hear when a bot needs your OK, and when a bot writes to you by itself (its check-ins). The notification says which bot it is, never what it
+asks or wrote; press it to go to that chat. On an iPhone they work only from the home screen: put archie there first, open it from its icon, and switch them on there.
+Switch them on once on each device. They stop when you sign out there, or when you haven't opened the page for 30 days. If Slack or Discord also notifies you on
+that device, you hear about the same thing twice.
+
 ## 2. Make and talk to a bot
 
 Make a bot with a name and a job:
@@ -115,7 +121,7 @@ Each bot has one conversation here that goes on, and the page keeps its newest 3
   approved only on the page, and what you ask for in Slack or Discord only there.
 - **Your sign-in counts for more.** Whoever has a device that is signed in to the page can read these chats, write as you and press those buttons, for up
   to 30 days. So sign in only on your own devices, keep them locked, and if you lose one, sign in on another and press **Sign out everywhere** under **Settings**.
-- **What it doesn't do yet.** You can't send pictures or files here, and your phone isn't told when there is an answer: it waits on the page.
+- **What it doesn't do yet.** You can't send pictures or files here, and no notification tells you about an ordinary answer: it waits on the page.
 
 To have this as an app on your phone, put the page on your home screen (section 1).
 

@@ -38,7 +38,7 @@ export function contract(label, make) {
       });
 
       test('optional methods are functions when present', () => {
-        for (const m of ['defer', 'finish', 'listen', 'working', 'react']) assert.ok(s[m] === undefined || typeof s[m] === 'function', m);
+        for (const m of ['defer', 'finish', 'listen', 'working', 'react', 'chatUrl']) assert.ok(s[m] === undefined || typeof s[m] === 'function', m);
         assert.ok(s.whispersByDm === undefined || typeof s.whispersByDm === 'boolean');
         assert.equal(Boolean(s.opens), Boolean(s.open), 'opens and open go together: a form (apps/gateway/src/forms)');
         assert.equal(Boolean(s.defer), Boolean(s.finish), 'defer and finish go together: finish() is how a deferred answer is given');

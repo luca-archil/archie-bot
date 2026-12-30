@@ -13,6 +13,7 @@ import { SIGN_IN_SURFACES } from '@archie/core';
 import { createMemoryStore } from '@archie/memory';
 import { API } from './api/index.js';
 import { accountPlace, addAccount, closeSession, closeSessions, disconnectAccount, dropOffer, findSession, isInvited, linkOf, moveAccount, nameAccount, offerAccount, offeredAccount, openSession, redeemLink, renewSession, startSignIn, takeState, SESSION_TTL_MS, STATE_TTL_MS } from './access.js';
+import { movePhone, phoneOf, signInName } from './phone.js';
 import { createAccounts } from './accounts.js';
 import { ToolError } from '@archie/connectors';
 import { drawnAvatar } from './drawn.js';
@@ -45,6 +46,8 @@ const FILES = new Map(Object.entries({
   '/figures.js': [own('figures.js'), JS],
   '/personalities.js': [own('personalities.js'), JS],
   '/chat.js': [own('chat.js'), JS],
+  '/phone.js': [own('phone.js'), JS],
+  '/push.js': [own('push.js'), JS],
   '/style.css': [own('style.css'), CSS],
   '/chat.css': [own('chat.css'), CSS],
   '/manifest.webmanifest': [own('manifest.webmanifest'), 'application/manifest+json'],
@@ -76,18 +79,18 @@ function cookies(req) {
 /**
  * @param {{ db: object, origin: string, oauth: object, onboarding: object, allowed?: (who: { surface: string, externalUserId: string }) => boolean, api?: Record<string, import('@archie/core').ApiHandler>, log?: (event: string, fields?: Record<string, string>) => void, recheckMs?: number }} o
  *   allowed: allowList() in packages/core; without it, nobody. people: createPeopleChange(db); without it, the list can't be changed here. owner: createOwnerSignIn(db); without it, signing in takes a link.
- *   slackTeam: the Slack workspace archie is in
+ *   slackTeam: the Slack workspace archie is in. phoneKey: the public half of the key notifications are signed with; without it there are none
  */
 const RELAY_AT_ONCE = 32;
 const RELAY_BODY_MS = 10_000;
 const RELAY_STREAM = { afterMs: 10_000, everyMs: 15_000 };
 
-export function createWeb({ db, origin, oauth, onboarding, connections = null, discordApps = null, slackApps = null, relay = null, people = null, owner = null, slackTeam = null, pageChat = false, allowed = () => false, api = API, log = () => {}, recheckMs = RECHECK_MS, relayStream = RELAY_STREAM }) {
+export function createWeb({ db, origin, oauth, onboarding, connections = null, discordApps = null, slackApps = null, relay = null, people = null, owner = null, slackTeam = null, pageChat = false, phoneKey = null, allowed = () => false, api = API, log = () => {}, recheckMs = RECHECK_MS, relayStream = RELAY_STREAM }) {
   const accounts = createAccounts(db, { slackTeam, people: !!people });
   let relaying = 0; // relay requests being read or answered
   const terminals = new Set(); // every terminal connection, from its upgrade on: { session, end }
   const headers = {
-    'content-security-policy': `default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; font-src 'self'; manifest-src 'self'; connect-src 'self' ${origin.replace(/^http/, 'ws')}; `
+    'content-security-policy': `default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; font-src 'self'; manifest-src 'self'; worker-src 'self'; connect-src 'self' ${origin.replace(/^http/, 'ws')}; `
       + "base-uri 'none'; form-action 'none'; frame-ancestors 'none'", // xterm adds its own <style>
     'referrer-policy': 'no-referrer',
     'x-content-type-options': 'nosniff',
@@ -175,6 +178,7 @@ export function createWeb({ db, origin, oauth, onboarding, connections = null, d
     const signIn = async (user, by, next, withoutLink = false) => {
       const session = await openSession(db, user, by, { withoutLink });
       if (!session) return null;
+      if (had?.user === user) await movePhone(db, user, had.id, session);
       if (had) await end(had.id);
       log('signed in', { user });
       return () => back(null, [cookie(SESSION, session, SESSION_TTL_MS)], next);
@@ -262,7 +266,12 @@ export function createWeb({ db, origin, oauth, onboarding, connections = null, d
       // In one answer, so that the page can't show one person's facts with another's account.
       return send(res, 200, { ...await onboarding.state(session.user), memory: await createMemoryStore(db).list(session.user),
         accounts: { ...await accounts.waysIn(session.user, SIGN_IN_SURFACES.filter((s) => oauth.configured?.(s))), kept: await accounts.recorded(session.user),
-          here: session.by && `${session.by.surface}:${session.by.externalUserId}`, fresh: session.fresh }, chat: pageChat && await ownsArchie(session.user) });
+          here: session.by && `${session.by.surface}:${session.by.externalUserId}`, fresh: session.fresh }, chat: pageChat && await ownsArchie(session.user),
+        phone: phoneKey && { key: phoneKey, id: null, endpoint: null, ...await phoneOf(db, session.id), as: signInName(session.id) } });
+    }
+    if (at === 'GET /api/phone') { // push.js, before it shows one: is it for who is signed in here now? This is no visit
+      const session = await sessionOf(req);
+      return send(res, 200, { id: session && ((await phoneOf(db, session.id))?.id ?? null) });
     }
     if (at === 'GET /api/sign-in') return send(res, 200, { with: owner ? SIGN_IN_SURFACES.filter(oauth.configured) : [] });
     if (at === 'GET /api/adding') {
@@ -438,7 +447,7 @@ export function createWeb({ db, origin, oauth, onboarding, connections = null, d
     const body = at === 'POST /api/bots/avatar' ? await json(req, AVATAR_BODY_MAX, 'image_too_big') : await json(req, ['POST /api/bots', 'POST /api/bots/persona'].includes(at) ? TEXTS_BODY_MAX : BODY_MAX);
     const claim = (tx) => still(id, tx);
     await claim(); // the body can take its time
-    return send(res, 200, await run({ id: user }, body, { db, onboarding, connections, discordApps, slackApps, origin, claim, pageChat, allowed }));
+    return send(res, 200, await run({ id: user }, body, { db, onboarding, connections, discordApps, slackApps, origin, claim, pageChat, phoneKey, allowed }));
   }
 
   const server = http.createServer((req, res) => {

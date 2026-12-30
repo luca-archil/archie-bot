@@ -630,6 +630,7 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
     recent, file, filesAt, channels, readChannel, stillReads,
     ...(own ? { current, listenIn, saidThere, linkTo, fence: own.fence } : {}),
     appId, workspaceId: teamId,
+    chatUrl: ({ workspaceId }) => `https://slack.com/app_redirect?${new URLSearchParams({ app: appId, team: workspaceId ?? teamId })}`, // the direct message with this app, in Slack itself where it is installed
     paths: own ? [] : ['/slack/events', '/slack/commands', '/slack/interactions'],
 
     /**
