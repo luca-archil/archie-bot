@@ -7,6 +7,7 @@ import { GUEST_TOOL_HOSTS } from '@archie/db';
 
 export const GRANT_MS = 45 * 60_000; // a run ends at 40 minutes at the latest (provision/clock.js), waits for cards included; the grant dies with its run, claim and lease long before that in practice
 const hash = (token) => createHash('sha256').update(token).digest('hex');
+const MAIL_HOST = 'gmailmcp.googleapis.com'; // Gmail, as the Tools page connects it
 export const TOKEN = /^[A-Za-z0-9_-]{43}$/;
 /** Is what this grant (g) was made for still going on, under the claim it was made with: the run, unless its owner asked for it to be stopped, or the message from somebody else (guest_grant_live, migration 0039)? */
 export const GOING = `(CASE WHEN g.run_id IS NULL THEN guest_grant_live(g.id) ELSE EXISTS (SELECT 1 FROM runs r
@@ -58,7 +59,12 @@ export function createGrants({ db, ttlMs = GRANT_MS, eligible = async () => true
       if (!await eligible(userId)) return null;
       const token = randomBytes(32).toString('base64url');
       let rows;
-      try { ({ rows } = await db.query('SELECT mint_relay_grant($1, $2, $3, $4, $5, $6, $7) AS id', [hash(token), userId, botId, runId, connectionId, claimId, ttlMs])); } catch (err) {
+      try {
+        // First, so a run that has Gmail is always known to have it, also once Gmail is disconnected and its grants are gone (readsMail).
+        await db.query(`UPDATE runs SET had_mail = true WHERE id = $1 AND user_id = $2 AND NOT had_mail
+          AND EXISTS (SELECT 1 FROM connections c WHERE c.id = $3 AND c.user_id = $2 AND c.host = $4)`, [runId, userId, connectionId, MAIL_HOST]);
+        ({ rows } = await db.query('SELECT mint_relay_grant($1, $2, $3, $4, $5, $6, $7) AS id', [hash(token), userId, botId, runId, connectionId, claimId, ttlMs]));
+      } catch (err) {
         if (err.code === '23505' || err.code === '22P02') return null; // another grant for this run and tool was made at the same moment (that one stands), or not an id
         throw err;
       }
@@ -100,6 +106,16 @@ export function createGrants({ db, ttlMs = GRANT_MS, eligible = async () => true
       if (!r || !await eligible(r.user_id)) return null;
       return { grantId: r.grant_id, userId: r.user_id, botId: r.bot_id, runId: r.run_id, guestId: r.guest_id, alone: r.alone === true, accessGen: r.access_gen,
         connection: { id: r.id, conn_gen: r.conn_gen, name: r.name, url: r.url, host: r.host, auth: r.auth, secret_ref: r.secret_ref, expires_at: r.expires_at } };
+    },
+
+    /**
+     * Has this bot the person's mail: is Gmail on for it, or did this run get it, and may have read some before it was turned off or disconnected?
+     * Whether Gmail works just now makes no difference. Then the owner is asked before the bot opens a page (relay.js).
+     */
+    async readsMail({ userId, botId, runId }) {
+      const { rows: [r] } = await db.query(`SELECT EXISTS (SELECT 1 FROM bot_connections bc JOIN connections c ON c.id = bc.connection_id WHERE bc.bot_id = $1 AND bc.user_id = $2 AND c.host = $4)
+        OR EXISTS (SELECT 1 FROM runs r WHERE r.id = $3 AND r.had_mail) AS yes`, [botId, userId, runId, MAIL_HOST]);
+      return r.yes === true;
     },
 
     /** Of these grants, the ones that would still pass check: for the relay to let go of sessions whose run has ended. */
