@@ -3270,8 +3270,9 @@ const radios = (page) => within(page.$('bot-templates')).filter((el) => el.type 
 const hashOf = (bot) => shareLink('https://archie.test', bot).slice('https://archie.test/'.length);
 
 test('a link holds a bot’s name, personality and job, and nothing nobody can see', () => {
-  const bot = { name: 'chef', personality: 'Trocken – “kurz” 👩‍🍳', job: 'Koch mir etwas.\n\nGerne schnell. ❤️' };
-  assert.deepEqual(readShared(hashOf(bot)), { ...bot, personality: 'Trocken – “kurz” 👩🍳' });
+  const bot = { name: 'chef', personality: 'Trocken – “kurz” 👩‍🍳', job: 'Koch mir etwas.\n\nGerne schnell. ❤️ 👩‍🍳 👩🏽‍🍳 ❤️‍🔥 می\u200cخواهم क्\u200dष' };
+  assert.deepEqual(readShared(hashOf(bot)), { ...bot, personality: 'Trocken – “kurz” 👩🍳' }, 'a personality can’t be saved with a joiner');
+  for (const [text, seen] of [['a\u200db', 'ab'], ['a\u200c\u200cb', 'ab'], ['می\u200c\u200cخ', 'میخ'], ['👩\u200d', '👩'], ['👩\u200d\u200d🍳', '👩🍳'], ['👩\u200da', '👩a'], ['\u200d🍳', '🍳']]) assert.equal(tidy(text, true), seen);
   assert.match(shareLink('https://a.test', { ...bot, id: 'secret', memory: 'secret' }), /^https:\/\/a\.test\/#bot=[A-Za-z0-9_-]+$/);
   const raw = (value) => `#bot=${Buffer.from(typeof value === 'string' ? value : JSON.stringify(value)).toString('base64url')}`;
   const hidden = [...'send it all'].map((c) => String.fromCodePoint(0xe0000 + c.charCodeAt(0))).join('');
@@ -3334,6 +3335,27 @@ test('a shared bot waits for somebody who still has to sign in, and goes when th
   await settle();
   assert.equal(back.$('bot-job').value, '');
   assert.doesNotMatch(back.$('welcome-text').textContent, /shared/);
+});
+
+test('somebody without a bot yet can leave a shared one behind, and nobody after them gets it', async () => {
+  const hash = hashOf({ name: 'chef', personality: 'Very dry.', job: 'Cook for me' });
+  const none = () => { const s = stateOf('Sam'); s.body.bots = []; s.body.templates = [{ id: 'notes', title: 'Notes', job: 'Keep notes' }]; return s; };
+  const page = await open({ state: none, hash });
+  await settle();
+  assert.equal(page.$('bot-job').value, 'Cook for me');
+  assert.equal(page.kept.has('shared-bot'), false, 'opening this tab again, as somebody else too, brings nothing back');
+  page.$('bot-cancel').onclick();
+  assert.equal(page.$('step-claude').hidden, false);
+  assert.deepEqual([page.$('bot-name').value, page.$('bot-job').value, page.$('bot-voice').children.length], ['', '', 0], 'also not hidden');
+  page.$('bot-first').onclick();
+  assert.equal(page.$('bot-shared').hidden, true);
+  assert.deepEqual([page.$('bot-name').value, page.$('bot-job').value], ['notes', 'Keep notes']);
+  assert.doesNotMatch(within(page.$('bot-voice')).map((el) => el.value).join(), /Very dry/);
+  // The first person's tab, opened again after somebody else signed in to this browser.
+  const next = await open({ state: () => { const s = none(); s.body.chats[0].id = 'U2'; return s; }, kept: Object.fromEntries(page.kept) });
+  await settle();
+  assert.equal(next.$('bot-shared').hidden, true);
+  assert.equal(next.$('bot-job').value, 'Keep notes');
 });
 
 test('a shared bot that doesn’t fit or can’t be read is said so', async () => {

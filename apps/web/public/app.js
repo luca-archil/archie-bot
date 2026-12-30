@@ -884,8 +884,8 @@ let sharedOpen = false;
 const SHARED = 'shared-bot';
 function dropShared() {
   if (shared) { // none of it stays on the form
-    $('bot-templates').replaceChildren();
-    $('bot-name').value = '';
+    for (const id of ['bot-templates', 'bot-voice']) $(id).replaceChildren();
+    for (const id of ['bot-name', 'bot-job']) $(id).value = '';
     newVoice = null;
   }
   shared = null;
@@ -901,7 +901,7 @@ function openShared() {
     return;
   }
   sharedOpen = true;
-  if (state.bots.length) sessionStorage.removeItem(SHARED); // the first bot may take a few steps, and opening the page again
+  sessionStorage.removeItem(SHARED); // it is this person's now: the next one to open this tab doesn't get it
   finishing = formFor = null;
   newPicture = newVoice = null;
   $('bot-name').value = '';
@@ -1024,7 +1024,7 @@ function shareBox(to, b) {
   const done = make('div', { hidden: true });
   const name = field('Name', b.name, 0, { maxLength: 40, pattern: '[a-z0-9][a-z0-9\\-]*', required: true, autocapitalize: 'none', spellcheck: false });
   const personality = field('Personality', tidy(b.personality), 4, { maxLength: 4000 });
-  const job = field('Its job', tidy(b.instructions ?? b.job), 8, { maxLength: 4000, required: true });
+  const job = field('Its job', tidy(b.instructions ?? b.job, true), 8, { maxLength: 4000, required: true });
   const row = make('div', { className: 'row' });
   row.append(make('button', { type: 'submit', className: 'small', textContent: 'Copy link' }));
   const link = make('input', { readOnly: true, ariaLabel: 'The link', onfocus: () => link.select() });
@@ -2780,7 +2780,7 @@ $('key-form').onsubmit = (e) => {
 $('bot-first').onclick = () => { want = 'bot'; notice(); render(); }; // what was typed before going back is still there
 $('bot-name').oninput = typed;
 $('bot-job').oninput = typed;
-$('bot-cancel').onclick = () => { if (state.bots.length) { dropShared(); home(); } else toClaude(); };
+$('bot-cancel').onclick = () => { dropShared(); if (state.bots.length) home(); else toClaude(); };
 $('bot-form').onsubmit = (e) => {
   e.preventDefault();
   const bot = { name: $('bot-name').value, template: startFrom?.value ?? '', job: $('bot-job').value, personality: newVoice?.text };
