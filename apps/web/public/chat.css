@@ -116,6 +116,8 @@ main:has(> #bot-tabs:not([hidden])) { position: relative; }
   #chat-form { padding-bottom: 10px; }
   main:has(> #chat:not([hidden])) > #bot-tabs.typing { display: none; }
 }
+@media (max-height: 480px) { #chat-log { padding-block: 6px; } #chat-files { flex-wrap: nowrap; max-height: none; } #chat-files li { flex: none; max-width: 60%; } } /* picked files are one row that scrolls sideways, so what sends them stays on the screen */
+@media (max-width: 900px) and (max-height: 480px) { main:has(> #chat:not([hidden]) #chat-files:not([hidden])) > #bot-tabs { display: none; } }
 @media (max-width: 599px) and (max-height: 480px), (max-width: 900px) and (max-height: 260px) { main:has(#chat-text:focus) > #bot-tabs { display: none; } } /* the keyboard is open */
 
 #plans, #settings { width: 100%; max-width: 780px; margin: 0 auto; }
