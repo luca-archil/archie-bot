@@ -92,7 +92,7 @@ export function createGuests({ rows, provisioner, surfaceOf, invited, talk, gran
       // One that can only search isn't given those (guestReply), so its answer can't come from them.
       derived = [...remembered, ...before].some((e) => e.private) && (!bot.tools.includes('web_search') || bot.tools.includes('linear'));
       const ask = ({ noTools, ...more } = {}) => provisioner.guestReply(g.user_id, g.bot_id, {
-        id: g.id, bot: noTools ? { ...bot, tools: [] } : bot, ...(remembered.length && { remembered }), earlier: before, message: { from: who(g.guest), text: g.text }, claim: check, signal: claim.signal, ...(reminders && { reminders }),
+        id: g.id, usedFor: 'guest', bot: noTools ? { ...bot, tools: [] } : bot, ...(remembered.length && { remembered }), earlier: before, message: { from: who(g.guest), text: g.text }, claim: check, signal: claim.signal, ...(reminders && { reminders }),
         ...(grants && { grants: {
           mint: async (connectionId) => (await grants.mintForGuest({ userId: g.user_id, botId: g.bot_id, guestId: g.id, connectionId, claimId: claim.id, rev: toolsRev }))?.token ?? null,
           revoke: () => grants.revokeGuest(g.id, claim.id),

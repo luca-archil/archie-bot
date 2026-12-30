@@ -90,7 +90,7 @@ export function createAskedReminders({ rows, provisioner, log, clock = Date.now 
     const at = clockAt(now, before);
     const when = (r, zone) => `${dayAndTime(r.due, zone)} (${zone ?? 'UTC'})`;
     const out = await provisioner.guestReply(g.user_id, g.bot_id, {
-      id: g.id, claim: check, signal, plan: { system: SYSTEM, input: { message: g.text, earlier, waiting: here.map((r, i) => ({ number: i + 1, at: when(r, before), words: r.words })), now: at,
+      id: g.id, usedFor: 'guest', claim: check, signal, plan: { system: SYSTEM, input: { message: g.text, earlier, waiting: here.map((r, i) => ({ number: i + 1, at: when(r, before), words: r.words })), now: at,
         weekday: new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', weekday: 'long' }).format(new Date(`${at}Z`)), time_zone: before } },
     });
     const plan = out.ok ? readPlan(out.reply) : null;

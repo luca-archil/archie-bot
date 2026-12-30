@@ -6,6 +6,7 @@ export { defaultPictureId, isDefaultPicture } from './default-picture.js';
 export { requireSlackManagedLogin } from './slack-managed.js';
 export { RUNTIME_ROLES, RUNTIME_RIGHTS, RUNTIME_WRITES, RUNTIME_ROUTINES, requireRuntimeLogin, applyRuntimeLayout, routineGrantsSql, runtimeLayoutSql, runtimeRoutinesSql, accountDeletionGuardSql, toolApprovalPressSql, GATEWAY_READS } from './runtime.js';
 export { guestDaysSql, USE_LIMITS } from './guest-days.js';
+export { keepUse, planUseSql, tokensOf, USED_FOR, weightOf } from './plan-use.js';
 export { CHECK_INS, checkInsSql } from './check-ins.js';
 export { pushSql } from './push.js';
 export { askedBy, ASKED_AGAIN, dmFits, DM_ORDER, endLeftCards, endPageCards, PAGE_CHAT, pageChatSql } from './page-chat.js';
