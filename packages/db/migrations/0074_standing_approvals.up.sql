@@ -97,7 +97,7 @@ $f$;
 -- A call a rule covers, put down as allowed without a card, and counted. Null: no rule covers it, so its owner is asked.
 CREATE FUNCTION use_standing_approval(p_user uuid, p_bot uuid, p_run uuid, p_conn uuid, p_grant uuid, p_tool text, p_args text, p_digest text, p_shown text)
 RETURNS uuid LANGUAGE plpgsql SECURITY DEFINER AS $f$
-DECLARE v_rule uuid; v_made uuid; v_args jsonb;
+DECLARE v_rule uuid; v_made uuid; v_args jsonb; v_at timestamptz; v_day date;
 BEGIN
   v_args := p_args::jsonb;
   IF jsonb_typeof(v_args) IS DISTINCT FROM 'object' THEN RETURN NULL; END IF;
@@ -111,15 +111,18 @@ BEGIN
     JOIN connections c ON c.id = s.connection_id AND c.user_id = s.user_id AND c.status = 'active' AND c.taken_off_at IS NULL AND c.conn_gen = s.conn_gen AND c.url = s.url AND c.secret_ref IS NOT DISTINCT FROM g.secret_ref AND g.conn_gen = s.conn_gen
     WHERE s.user_id = p_user AND s.bot_id = p_bot AND s.connection_id = p_conn AND s.tool = p_tool AND s.expires_at > clock_timestamp()
       AND (s.covers = 'reading' OR standing_shape(v_args, s.free) = s.args)
-      AND (s.used_on IS DISTINCT FROM (now() AT TIME ZONE 'UTC')::date OR s.used_today < 20)
       AND (g.guest_id IS NULL AND EXISTS (SELECT 1 FROM runs r WHERE r.id = g.run_id AND r.user_id = g.user_id
       AND r.trigger_kind IN ('message', 'schedule', 'task', 'watch') AND to_jsonb(r)->>'handed_from' IS NULL
       AND (r.reply_to->'private' = 'true'::jsonb OR (coalesce(r.reply_to->>'externalUserId', '') <> '' AND coalesce(r.reply_to->>'channelId', '') = ''))))
     ORDER BY s.created_at LIMIT 1 FOR UPDATE OF s;
   IF v_rule IS NULL THEN RETURN NULL; END IF;
-  UPDATE standing_approvals s SET used_today = CASE WHEN s.used_on = (now() AT TIME ZONE 'UTC')::date THEN s.used_today + 1 ELSE 1 END, used_on = (now() AT TIME ZONE 'UTC')::date, used_total = s.used_total + 1, last_used_at = now() WHERE s.id = v_rule;
-  INSERT INTO tool_approvals (user_id, bot_id, run_id, connection_id, grant_id, tool, args_json, digest, expires_at, shown, status, decided_at, rule_id)
-    VALUES (p_user, p_bot, p_run, p_conn, p_grant, p_tool, p_args, p_digest, now() + interval '2 minutes', p_shown::jsonb, 'approved', now(), v_rule)
+  -- The time once both locks are held, one for the count and for the row: the row goes out only on the day it was counted on. The count never goes back a day.
+  v_at := clock_timestamp(); v_day := (v_at AT TIME ZONE 'UTC')::date;
+  UPDATE standing_approvals s SET used_today = CASE WHEN s.used_on = v_day THEN s.used_today + 1 ELSE 1 END, used_on = v_day, used_total = s.used_total + 1, last_used_at = v_at
+    WHERE s.id = v_rule AND s.expires_at > v_at AND (s.used_on IS NULL OR s.used_on < v_day OR (s.used_on = v_day AND s.used_today < 20));
+  IF NOT FOUND THEN RETURN NULL; END IF;
+  INSERT INTO tool_approvals (user_id, bot_id, run_id, connection_id, grant_id, tool, args_json, digest, created_at, expires_at, shown, status, decided_at, rule_id)
+    VALUES (p_user, p_bot, p_run, p_conn, p_grant, p_tool, p_args, p_digest, v_at, v_at + interval '2 minutes', p_shown::jsonb, 'approved', v_at, v_rule)
     RETURNING id INTO v_made;
   RETURN v_made;
 EXCEPTION WHEN data_exception THEN RETURN NULL;

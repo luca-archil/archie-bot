@@ -520,12 +520,18 @@ test('a call counted on one day is not sent on the next, so no day has more than
   w.approvals.dispatch = async (id) => { await yesterday(id); return dispatch.call(w.approvals, id); };
   await call('midnight at the last look');
   w.approvals.dispatch = dispatch;
-  assert.equal(sent(w).length, 1, 'neither went');
+  // Midnight while the last look itself waits: every condition held when it was read, the day is over when it is done.
+  await w.db.exec(`CREATE FUNCTION midnight() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN NEW.created_at := OLD.created_at - interval '1 day'; RETURN NEW; END $$;
+    CREATE TRIGGER midnight BEFORE UPDATE OF dispatched_at ON tool_approvals FOR EACH ROW EXECUTE FUNCTION midnight()`);
+  await call('midnight during the last look');
+  await w.db.exec('DROP TRIGGER midnight ON tool_approvals; DROP FUNCTION midnight()');
+  assert.equal(sent(w).length, 1, 'none of them went');
+  assert.equal(await w.approvals.withoutAsking(w.runId), '', 'and none is said to have gone');
   await call('today');
   assert.equal(sent(w).length, 2, 'the rule itself still stands');
 
   const [rule] = await ruleRows(w);
-  assert.equal(rule.used_today, 3);
+  assert.equal(rule.used_today, 4);
   await w.db.query('UPDATE standing_approvals SET used_today = 18');
   const rest = Promise.all(['b', 'c', 'd'].map(call));
   await w.approvals.cancel((await w.waitFor()).id);

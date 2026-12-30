@@ -447,7 +447,7 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, relay
         await tx.query(`DELETE FROM standing_approvals s WHERE s.bot_id = $1 AND (s.id = $2 OR s.expires_at <= now() OR NOT EXISTS (SELECT 1 FROM bot_connections bc JOIN connections c ON c.id = bc.connection_id
           WHERE bc.bot_id = s.bot_id AND bc.connection_id = s.connection_id AND bc.access_gen = s.access_gen AND c.conn_gen = s.conn_gen AND c.url = s.url))`, [bot.id, stop ?? null]);
         const { rows } = await tx.query(`SELECT s.id, s.covers, s.free, s.tool, s.args, c.name, s.expires_at AS ends, s.used_total AS used, s.last_used_at AS last,
-            CASE WHEN s.used_on = (now() AT TIME ZONE 'UTC')::date THEN s.used_today ELSE 0 END AS today
+            CASE WHEN s.used_on = (clock_timestamp() AT TIME ZONE 'UTC')::date THEN s.used_today ELSE 0 END AS today
           FROM standing_approvals s JOIN connections c ON c.id = s.connection_id WHERE s.bot_id = $1 ORDER BY s.created_at DESC, s.id`, [bot.id]);
         await claim?.(tx);
         return { most: STANDING.day, rules: rows.map(({ id, ends, used, last, today, ...rule }) => ({ id, ends, used, last, today, ...standingLook(rule) })) };

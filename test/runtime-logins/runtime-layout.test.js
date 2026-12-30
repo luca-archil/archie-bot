@@ -455,6 +455,20 @@ test('only its owner, on the card that waits, says not to ask again; the rule co
     assert.ok(await use(at, args), 'the next day');
     assert.deepEqual((await rules()).map((r) => [r.used_today, r.used_total]), [[1, STANDING.day + 1]]);
 
+    // The day is the clock's once the locks are held, not the day the transaction began; and the count never goes back a day.
+    await db.query('BEGIN');
+    const { began } = await one('SELECT now() AS began, pg_sleep(0.1)');
+    const waited = await one('SELECT use_standing_approval($1, $2, $3, $4, $5, $6, $7, $8, $9) AS id', [user, bot, at.run, conn.id, at.grant, 'save_issue', JSON.stringify(args), 'd', JSON.stringify(shown)]);
+    const counted = await one('SELECT a.created_at, a.created_at = s.last_used_at AS same FROM tool_approvals a JOIN standing_approvals s ON s.id = a.rule_id WHERE a.id = $1', [waited.id]);
+    await db.query('COMMIT');
+    assert.ok(counted.created_at - began >= 90, 'the time after the wait');
+    assert.equal(counted.same, true, 'one time for the count and the row');
+    await db.query('UPDATE standing_approvals SET used_on = used_on + 1');
+    const ahead = await rules();
+    assert.equal(await use(at, args), null, 'counted on a later day already');
+    assert.deepEqual(await rules(), ahead);
+    await db.query('UPDATE standing_approvals SET used_on = used_on - 1');
+
     // It ends by itself.
     await db.query("UPDATE standing_approvals SET expires_at = now() - interval '1 second'");
     assert.equal(await use(at, args), null, 'its days are over');

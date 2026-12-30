@@ -8,7 +8,7 @@
 //    goes the rest of the way like any other.
 //  - Anything that can't be shown whole and safely is not asked: the call is refused instead.
 import { createHash } from 'node:crypto';
-import { dmFits, DM_ORDER, mayStand, ruleStands } from '@archie/db';
+import { countedToday, dmFits, DM_ORDER, mayStand, ruleStands } from '@archie/db';
 import { editable } from './edit.js';
 import { GOING, listedSql, listParams } from './grants.js';
 
@@ -197,8 +197,10 @@ export function createApprovals({ db, eligible = async () => true, lists = [], s
     async dispatch(id) {
       const [owner] = await rows('SELECT a.user_id FROM tool_approvals a JOIN users u ON u.id = a.user_id AND u.deleting_at IS NULL WHERE a.id = $1', [id]);
       if (!owner || (!lists.length && !await eligible(owner.user_id))) return false;
-      return (await rows(`UPDATE tool_approvals SET dispatched_at = now() WHERE id = $1 AND status = 'consumed' AND outcome IS NULL AND dispatched_at IS NULL AND expires_at > now()
-      AND EXISTS (SELECT 1 FROM users u WHERE u.id = tool_approvals.user_id AND u.deleting_at IS NULL) AND ${LIVE('tool_approvals')} AND ${ALLOWED('tool_approvals')}${listedSql('tool_approvals.user_id', 2, lists)} RETURNING id`, [id, ...listParams(lists)])).length > 0; // the identities are looked at in this same statement
+      // This may wait for somebody changing the lists, and midnight may pass meanwhile: the day is looked at again when all of that is over.
+      const [r] = await rows(`UPDATE tool_approvals SET dispatched_at = now() WHERE id = $1 AND status = 'consumed' AND outcome IS NULL AND dispatched_at IS NULL AND expires_at > now()
+      AND EXISTS (SELECT 1 FROM users u WHERE u.id = tool_approvals.user_id AND u.deleting_at IS NULL) AND ${LIVE('tool_approvals')} AND ${ALLOWED('tool_approvals')}${listedSql('tool_approvals.user_id', 2, lists)} RETURNING rule_id IS NULL OR ${countedToday('tool_approvals')} AS goes`, [id, ...listParams(lists)]); // the identities are looked at in this same statement
+      return r?.goes === true;
     },
     /** A restarted service has no one waiting: what was pending or approved but unused ends, and a call that was sent without a receipt is unknown. Presses after it fail closed. */
     /** How long this run has spent waiting for the person's answer on cards, ms: from the card's receipt to the moment the approval left pending, never past its deadline (run_waited_ms in the database, shared with the worker). */
