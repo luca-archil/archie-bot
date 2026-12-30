@@ -6,6 +6,7 @@ import { dbError, PAGE_CHAT } from '@archie/db';
 const refused = (message) => Object.assign(new Error(message), { refused: true });
 /** A command, as in Slack: "/archie list". Everything else is a message, also "/list" (the router knows its own words in a private message). */
 const COMMAND = /^\s*\/archie(?:\s+([\s\S]*))?$/i;
+export const isCommand = (text) => COMMAND.test(text);
 const LATE = "archie wasn't listening for a while, so I didn't do anything with your last message or click here. Please send it again.";
 
 /**
