@@ -215,7 +215,13 @@ export function createRelay({ grants, key, post = defaultPost, approve = refuseC
       // What the tool says went wrong can name it, and why: only for the owner alone. What it found is passed on either way.
       if (!row.alone && a.error) return { status: 200, json: { jsonrpc: '2.0', id, error: { code: -32003, message: OPENLY } } };
       if (!row.alone && a.result.isError) return reply({ isError: true, content: [{ type: 'text', text: OPENLY }] });
-      return a.error ? { status: 200, json: { jsonrpc: '2.0', id, error: a.error } } : reply(a.result);
+      if (a.error) return { status: 200, json: { jsonrpc: '2.0', id, error: a.error } };
+      if (!ok.changed) return reply(a.result);
+      // The bot would otherwise go on telling what it had asked for. What others read is not told what the owner took out or put in.
+      const text = `Your user changed the text of this request before allowing it, and only that was sent${row.alone ? `: ${JSON.stringify(ok.args)}` : '. Don\'t say here what your own request said'}. This is the answer to it.`;
+      const { structuredContent, content, ...rest } = a.result; // a client that is given both may show the bot only the first, without our words
+      const said = Array.isArray(content) && content.length ? content : structuredContent === undefined ? [] : [{ type: 'text', text: JSON.stringify(structuredContent) }];
+      return reply({ ...rest, content: [{ type: 'text', text }, ...said] });
     } catch (err) {
       if (err.ended) return { status: 401, json: { error: 'no' } };
       if (!(err instanceof Refused)) { log('relay', { grant: row.grantId, call: 'failed', error: err?.name ?? 'error' }); return { status: 200, json: { jsonrpc: '2.0', id, error: { code: -32603, message: 'Something went wrong.' } } }; }

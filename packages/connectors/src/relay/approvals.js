@@ -1,11 +1,13 @@
 // Approve before write. A bot's tool call waits here until its owner presses Allow on a card in their direct messages.
 //  - The request (tool and arguments, as text) is stored once and never changes. The card is drawn from that text, a press
-//    approves that row, and what is sent is that same text. Nothing is built again from the request.
+//    approves that row, and what is sent is that same text. Nothing is built again from the request. When the owner changes the text
+//    (edit.js), that is another request with another card, and this one ends.
 //  - A press counts only from the owner, on the card that was sent for it, while it is pending and before it expires. One
 //    statement does that, and one statement consumes an approval, so each is used once, whatever the timing.
 //  - Anything that can't be shown whole and safely is not asked: the call is refused instead.
 import { createHash } from 'node:crypto';
 import { dmFits, DM_ORDER } from '@archie/db';
+import { editable } from './edit.js';
 import { GOING, listedSql, listParams } from './grants.js';
 
 /** The same things the relay's own grant check needs, so a card is only sent while the approval could still be used. */
@@ -21,7 +23,7 @@ export const WAIT_MS = 10 * 60_000;
 export const GUEST_WAIT_MS = 4 * 60_000; // somebody waits in a channel, and the owner's other bots answer nobody else meanwhile
 export const MAX_PENDING = 5;          // per person
 export const MAX_PENDING_BOT = 3;      // per bot
-const MAX_STRING = 600;
+export const MAX_STRING = 600;
 const MAX_TEXT = 1200;
 const MAX_CARD = 1800; // the whole card, with the buttons on the same message: within both Slack's and Discord's limit
 const HIDDEN = /pass(word)?|secret|token|api[-_]?key|authorization|credential|cookie|private[-_]?key/i;
@@ -51,10 +53,10 @@ export function show(args) {
 const kind = (x) => (Array.isArray(x) ? (x.length ? `list of ${x.length}:` : '[] (an empty list)') : Object.keys(x).length ? 'object:' : '{} (an empty object)');
 const textOf = (all) => (all.length ? all.map(({ deep, key, at, value, inside }) => `${'  '.repeat(deep + 1)}${key === undefined ? `[${at}]` : `${quote(key)}:`} ${inside ?? scalar(value)}`).join('\n') : '  (no arguments)');
 const scalar = (x) => (typeof x === 'string' ? quote(x) : String(x));
-/** Every argument in its order, those inside another one under it: { deep, key or at (its place in a list), value or inside (what kind of container) }. Null as for show(). */
-function walked(args) {
+/** Every argument in its order, those inside another one under it: { deep, path, key or at (its place in a list), value or inside (what kind of container) }. Null as for show(). */
+export function walked(args) {
   const all = [];
-  const walk = (v, deep) => {
+  const walk = (v, deep, path) => {
     if (v === null || typeof v !== 'object') return;
     if (deep > 3) throw new Cant();
     const keys = Object.keys(v);
@@ -64,13 +66,13 @@ function walked(args) {
       // Never approve blind: what looks private is not hidden from the owner, the call is not asked at all.
       if (!list && (k.length > 60 || HIDDEN.test(k))) throw new Cant();
       const x = v[k];
-      const place = { deep, ...(list ? { at: Number(k) } : { key: k }) };
-      if (x !== null && typeof x === 'object') { all.push({ ...place, inside: kind(x) }); walk(x, deep + 1); continue; }
+      const place = { deep, path: [...path, list ? Number(k) : k], ...(list ? { at: Number(k) } : { key: k }) };
+      if (x !== null && typeof x === 'object') { all.push({ ...place, inside: kind(x) }); walk(x, deep + 1, place.path); continue; }
       if (typeof x === 'string' && x.length > MAX_STRING) throw new Cant();
       all.push({ ...place, value: x });
     }
   };
-  try { walk(args, 0); return textOf(all).length <= MAX_TEXT ? all : null; } catch (err) { if (err instanceof Cant) return null; throw err; }
+  try { walk(args, 0, []); return textOf(all).length <= MAX_TEXT ? all : null; } catch (err) { if (err instanceof Cant) return null; throw err; }
 }
 /**
  * For a card in parts, where every value has its own place: without the quotes, but only what can't be mistaken for anything else. A number or a yes
@@ -78,7 +80,7 @@ function walked(args) {
  * Here also what looks like a plain space, or like nothing, is written as an escape, and so is every accent or part of a letter in a text that another
  * one, spelled differently, would look the same as (not NFC).
  */
-const bare = (s) => {
+export const bare = (s) => {
   const escaped = (c) => { const n = c.codePointAt(0).toString(16); return n.length > 4 ? `\\u{${n}}` : `\\u${n.padStart(4, '0')}`; };
   const twin = s.normalize('NFC') !== s;
   const seen = quote(s).replace(/(?! )[\p{Zs}\p{Default_Ignorable_Code_Point}\u2800]/gu, escaped)
@@ -86,30 +88,34 @@ const bare = (s) => {
   return seen === `"${s}"` && /^[\p{L}\p{N}](?:.*\S)?$/u.test(s) && Number.isNaN(Number(s)) && !/^(?:true|false|null|(?:object|list of \d+):)$/.test(s) ? s : seen;
 };
 
-/** @param {{ tool: string, args: object, bot?: string, connection: { name: string, host: string }, where?: string|null }} o   where: for somebody else's question, the link to it. The arguments are in a code block, so nothing in them is formatted (quote writes every ` as an escape) */
-export function cardText({ tool, args, bot, connection, where = null }) {
+/** "in the next 4 minutes": until when a card can be answered. leftMs: for one that has less than the whole time, as after an edit. */
+const inTime = (where, leftMs) => { const n = Math.ceil(Math.min(where ? GUEST_WAIT_MS : WAIT_MS, leftMs ?? Infinity) / 60_000); return n > 1 ? `in the next ${n} minutes` : 'in the next minute'; };
+
+/** @param {{ tool: string, args: object, bot?: string, connection: { name: string, host: string }, where?: string|null, leftMs?: number }} o   where: for somebody else's question, the link to it. The arguments are in a code block, so nothing in them is formatted (quote writes every ` as an escape) */
+export function cardText({ tool, args, bot, connection, where = null, leftMs }) {
   const body = show(args);
   if (body === null) return null;
   let name;
   try { name = quote(tool); } catch { return null; }
-  const text = `${where ? `Somebody else asked this bot something in a channel: ${where}\n` : ''}${plain(bot ?? 'One of your bots')} wants to use \`${name}\` on ${plain(connection.name)} (${plain(connection.url ?? connection.host)}). It will send:\n\`\`\`\n${body}\n\`\`\`\n${where ? 'If you press Allow, it can tell everybody in that channel what comes back. ' : ''}This is not sent unless you press Allow, and then only once, in the next ${(where ? GUEST_WAIT_MS : WAIT_MS) / 60_000} minutes.`;
+  const text = `${where ? `Somebody else asked this bot something in a channel: ${where}\n` : ''}${plain(bot ?? 'One of your bots')} wants to use \`${name}\` on ${plain(connection.name)} (${plain(connection.url ?? connection.host)}). It will send:\n\`\`\`\n${body}\n\`\`\`\n${where ? 'If you press Allow, it can tell everybody in that channel what comes back. ' : ''}This is not sent unless you press Allow, and then only once, ${inTime(where, leftMs)}.`;
   return text.replaceAll('](', ']\\(').length <= MAX_CARD ? text : null; // as the chat service writes it
 }
 /** The same card in parts (CardLook in @archie/core), for a place that draws one itself. Only of what cardText() shows whole. */
-export function cardLook({ tool, args, bot, connection, where = null }) {
+export function cardLook({ tool, args, bot, connection, where = null, leftMs }) {
   return {
     title: `Can ${plain(bot ?? 'one of your bots')} use ${bare(tool)} on ${plain(connection.name)}?`,
     ...(where && { before: `Somebody else asked this bot something in a channel: ${where}` }),
     box: walked(args).map(({ deep, key, at, value, inside }) => ({ name: key === undefined ? `${at + 1}.` : bare(key), value: inside ?? (typeof value === 'string' ? bare(value) : String(value)), ...(deep && { deep }) })),
     after: [`It goes to ${connection.url ?? connection.host}`, // the address itself, to the letter (URL has written it, so it is plain ASCII): nothing here is formatted
        ...(where ? ['If you press Allow, it can tell everybody in that channel what comes back.'] : []),
-      `This is not sent unless you press Allow, and then only once, in the next ${(where ? GUEST_WAIT_MS : WAIT_MS) / 60_000} minutes.`],
+      `This is not sent unless you press Allow, and then only once, ${inTime(where, leftMs)}.`],
   };
 }
 /** A link to where somebody else asked, as the chat service gives it: nothing else gets on the card. */
 const LINK = /^https:\/\/[a-z0-9.-]+\/[\w./?=&-]*$/i;
-const LONGEST = `https://${'x'.repeat(192)}`; // the most room it may take, known before the link is
-export const cardButtons = (id) => [{ action: `tool:ok:${id}`, label: 'Allow once', style: 'primary' }, { action: `tool:no:${id}`, label: 'Decline' }];
+export const LONGEST = `https://${'x'.repeat(192)}`; // the most room it may take, known before the link is
+/** Allow comes first: by it the page knows which request a card is for (askedBy in packages/db). args: with them there is an Edit button, if something in them can be changed. */
+export const cardButtons = (id, args) => [{ action: `tool:ok:${id}`, label: 'Allow once', style: 'primary' }, ...(args && editable(args).length ? [{ action: `tool:edit:${id}`, label: 'Edit' }] : []), { action: `tool:no:${id}`, label: 'Decline' }];
 export const hashOf = (tool, argsJson) => createHash('sha256').update(`${tool}\n${argsJson}`).digest('hex');
 
 /** @param {{ db: { query: Function }, sleep?: (ms: number) => Promise<void>, pollMs?: number, waitMs?: number }} o */
@@ -137,13 +143,14 @@ export function createApprovals({ db, eligible = async () => true, lists = [], s
     },
 
     /**
-     * Until the owner answers, it expires, or `live()` says the run or tool is gone.
+     * Until the owner answers, it expires, or `live()` says the run or tool is gone. When they change it, it goes on with the request that took its place: moved gets the id of that one.
      * @returns {Promise<'approved'|'declined'|'expired'|'cancelled'>}
      */
-    async wait(id, live = async () => true) {
+    async wait(id, live = async () => true, moved = () => {}) {
       for (;;) {
-        const [r] = await rows('SELECT status, expires_at < now() AS late FROM tool_approvals WHERE id = $1', [id]);
+        const [r] = await rows('SELECT status, changed_to, expires_at < now() AS late FROM tool_approvals WHERE id = $1', [id]);
         if (!r) return 'cancelled';
+        if (r.changed_to) { id = r.changed_to; moved(id); continue; }
         if (r.status !== 'pending') return r.status;
         if (r.late) { await rows("UPDATE tool_approvals SET status = 'expired' WHERE id = $1 AND status = 'pending'", [id]); continue; }
         if (!await live()) { await rows("UPDATE tool_approvals SET status = 'cancelled' WHERE id = $1 AND status = 'pending'", [id]); continue; }
@@ -211,15 +218,15 @@ export function createApprovals({ db, eligible = async () => true, lists = [], s
             AND ${LIVE('p')} AND p.shown IS NOT NULL
           ORDER BY p.created_at LIMIT 1 FOR UPDATE OF p SKIP LOCKED)
         RETURNING a.id, a.card_tries AS try, a.tool, a.args_json, a.shown AS connection, a.guest_id IS NOT NULL AS guest, (SELECT m.reply_to || jsonb_build_object('botId', m.bot_id, 'userId', m.user_id, 'gen', m.gen) FROM guest_messages m WHERE m.id = a.guest_id) AS place,
-          (SELECT name FROM bots WHERE id = a.bot_id) AS bot,
+          (SELECT name FROM bots WHERE id = a.bot_id) AS bot, (EXTRACT(EPOCH FROM a.expires_at - now()) * 1000)::float8 AS left_ms,
           (SELECT jsonb_agg(jsonb_build_object('surface', d.surface, 'workspaceId', d.workspace_id, 'externalUserId', d.external_user_id, 'channelId', d.channel_id, 'app', d.app, 'verif', d.verif) ORDER BY ${DM_ORDER})
              FROM owner_dms d WHERE d.user_id = a.user_id AND ${dmFits('a')}) AS "to"`);
       if (!r) return null;
       const where = r.place && await linkTo(r.place).catch(() => null);
       const known = !r.guest || (typeof where === 'string' && where.length <= LONGEST.length && LINK.test(where));
-      const call = { tool: r.tool, args: JSON.parse(r.args_json), bot: r.bot, connection: r.connection, where };
+      const call = { tool: r.tool, args: JSON.parse(r.args_json), bot: r.bot, connection: r.connection, where, leftMs: r.left_ms };
       const text = known ? cardText(call) : null;
-      return { id: r.id, try: r.try, to: r.to ?? [], text, look: text === null ? null : cardLook(call), buttons: cardButtons(r.id) };
+      return { id: r.id, try: r.try, to: r.to ?? [], text, look: text === null ? null : cardLook(call), buttons: cardButtons(r.id, call.args) };
     },
     /** Still pending, and this is the latest try? An older one that hung must not add a second card. */
     stillToSend: async ({ id, try: n }, to) => (await rows(`SELECT 1 FROM tool_approvals a JOIN users u ON u.id = a.user_id AND u.deleting_at IS NULL WHERE a.id = $1 AND a.card_tries = $2 AND a.card_ref IS NULL AND a.status = 'pending' AND a.expires_at > now() AND ${LIVE('a')}
@@ -231,7 +238,7 @@ export function createApprovals({ db, eligible = async () => true, lists = [], s
 
     /** Cards whose request is over but still show buttons. @returns {Promise<{ id: string, surface: string, ref: object, status: string }[]>} */
     async toClose() {
-      return (await rows("SELECT id, card_surface AS surface, card_ref AS ref, status, outcome FROM tool_approvals WHERE card_ref IS NOT NULL AND card_closed_at IS NULL AND (status IN ('expired', 'cancelled', 'declined') OR (status = 'consumed' AND outcome IS NOT NULL) OR (status = 'approved' AND expires_at < now())) LIMIT 20"));
+      return (await rows("SELECT id, card_surface AS surface, card_ref AS ref, status, outcome, changed_to IS NOT NULL AS changed FROM tool_approvals WHERE card_ref IS NOT NULL AND card_closed_at IS NULL AND (status IN ('expired', 'cancelled', 'declined') OR (status = 'consumed' AND outcome IS NOT NULL) OR (status = 'approved' AND expires_at < now())) LIMIT 20"));
     },
     closed: (id) => rows('UPDATE tool_approvals SET card_closed_at = now() WHERE id = $1', [id]),
     /** Old rows go. */
@@ -253,16 +260,17 @@ export const ENDED = {
   declined: 'Declined. Nothing was sent.',
   expired: 'It ran out of time. Nothing was sent.',
   cancelled: 'That request ended before you answered. Nothing was sent.',
+  changed: 'You changed this request, so nothing was sent. The new one has its own card.',
   over: 'That request is over. Nothing was sent.',
 };
 
 /** The ENDED key for a used-up approval, by what happened to it; null for anything else. */
 const endedKey = ({ status, outcome }) => (status === 'consumed' ? outcome ?? 'approved' : status === 'approved' ? 'approved' : null);
 /** What a card says once it is over, by how it ended. */
-export const closedText = ({ status, outcome }) => ENDED[endedKey({ status, outcome }) ?? status] ?? ENDED.over;
+export const closedText = ({ status, outcome, changed }) => ENDED[changed ? 'changed' : endedKey({ status, outcome }) ?? status] ?? ENDED.over;
 
 /**
- * The relay's approve hook: ask, wait, then use the approval once and hand back the stored text to send.
+ * The relay's approve hook: ask, wait, then use the approval once and hand back the stored text to send. changed: it isn't what the bot asked for, the owner changed it.
  * @param {{ approvals: ReturnType<typeof createApprovals>, log?: Function }} o
  */
 export function approveHook({ approvals, log = () => {} }) {
@@ -270,12 +278,13 @@ export function approveHook({ approvals, log = () => {} }) {
   return async ({ userId, botId, runId, guestId, grantId, connection, tool, args, live }) => {
     const asked = await approvals.request({ userId, botId, runId, guestId, grantId, connectionId: connection.id, tool, args, connection });
     if (asked.refused) return { ok: false, message: asked.refused };
-    const status = await approvals.wait(asked.id, live);
-    log('relay approval', { approval: asked.id, status });
+    let { id } = asked;
+    const status = await approvals.wait(id, live, (next) => { id = next; });
+    log('relay approval', { approval: id, status });
     if (status !== 'approved') return { ok: false, message: SAID[status] ?? SAID.cancelled };
     // Still the same run and tool? Checked before the approval is used up, so a call that does not go leaves no used approval.
-    if (!await live()) { await (guestId ? approvals.cancel(asked.id) : approvals.cancelRun(runId)); return { ok: false, message: SAID.cancelled }; }
-    const used = await approvals.consume(asked.id);
-    return used ? { ok: true, tool: used.tool, args: used.args, approval: asked.id, go: () => approvals.dispatch(asked.id), done: (outcome) => approvals.finish(asked.id, outcome) } : { ok: false, message: SAID.cancelled };
+    if (!await live()) { await (guestId ? approvals.cancel(id) : approvals.cancelRun(runId)); return { ok: false, message: SAID.cancelled }; }
+    const used = await approvals.consume(id);
+    return used ? { ok: true, tool: used.tool, args: used.args, changed: id !== asked.id, approval: id, go: () => approvals.dispatch(id), done: (outcome) => approvals.finish(id, outcome) } : { ok: false, message: SAID.cancelled };
   };
 }

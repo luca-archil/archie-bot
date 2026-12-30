@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createPeople, migrateUp, startPeople } from '@archie/db';
 import { asService, openTestDb } from '../../db/test/helpers.js';
-import { approveHook, createApprovals, createConnections, createEveryday, createGrants, createRelay, IN_DATABASE, cardLook, cardText, closedText, offered } from '../src/index.js';
+import { approveHook, changeCall, changesOf, createApprovals, createConnections, createEveryday, createGrants, createRelay, IN_DATABASE, cardLook, cardText, closedText, offered, openCall } from '../src/index.js';
+import { editable as textsIn } from '../src/relay/edit.js';
 import { events } from '../src/relay/upstream.js';
 import { readRequest, strictJson } from '../src/relay/protocol.js';
 import { fakeTool } from './fake-tool.js';
@@ -309,7 +310,7 @@ test('a write waits for the owner, shows the exact arguments, goes once, and onl
   const card = await w.deliver();
   assert.match(card.text, /"title": "Fix it"/);
   assert.match(card.text, /write_note/);
-  assert.equal(card.buttons.length, 2);
+  assert.deepEqual(card.buttons.map((b) => b.action), ['ok', 'edit', 'no'].map((x) => `tool:${x}:${row.id}`));
   assert.equal(await w.approvals.decide({ userId: w.kim.id, id: row.id, yes: true, message: msg, surface: 'slack', workspaceId: 'T1', actor: 'USAM' }), null, 'not Kim\'s');
   assert.equal(await w.approvals.decide({ userId: w.sam.id, id: row.id, yes: true, message: { channelId: 'D1', messageId: 'other' }, surface: 'slack', workspaceId: 'T1', actor: 'USAM' }), null, 'not that card');
   assert.equal((await w.pending()).length, 1);
@@ -324,6 +325,86 @@ test('a write waits for the owner, shows the exact arguments, goes once, and onl
   assert.deepEqual(sent(w)[0].m.params.arguments, JSON.parse(row.args_json));
   assert.equal(await w.approvals.consume(row.id), null, 'an approval is used once');
   assert.equal((await w.db.query('SELECT outcome FROM tool_approvals WHERE id = $1', [row.id])).rows[0].outcome, 'sent');
+});
+
+/** What a form in chat does: opens the call on its card, and saves what was typed. */
+async function editing(w, id, values, db = w.db) {
+  const who = { userId: w.sam.id, id, surface: 'slack', workspaceId: 'T1', actor: 'USAM' };
+  const call = await openCall(db, { ...who, message: msg });
+  const to = changesOf(call, values);
+  return to.errors ?? await changeCall(db, who, to);
+}
+
+test('a write whose owner changes its text goes out once with that text, after a yes on a card that shows it; the bot is told', async (t) => {
+  const w = await asked(t);
+  await answersIn(w, DM);
+  const done = callOf(w, { title: 'Fix it', n: 1e21, to: ['Sam', 'Kim'] });
+  const row = await w.waitFor();
+  await w.deliver();
+  await w.db.query("UPDATE tool_approvals SET expires_at = now() + interval '90 seconds'");
+  assert.equal(await editing(w, row.id, { a: 'Fix it now', c: 'Ann' }), true);
+  const [next] = await w.pending();
+  assert.equal(sent(w).length, 0, 'saving sends nothing');
+  assert.equal(await w.approvals.decide({ userId: w.sam.id, id: row.id, yes: true, message: msg, surface: 'slack', workspaceId: 'T1', actor: 'USAM' }), 'over', 'the old card allows nothing');
+  const [old] = await w.approvals.toClose();
+  assert.deepEqual([old.id, closedText(old)], [row.id, 'You changed this request, so nothing was sent. The new one has its own card.']);
+  const card = await w.deliver();
+  assert.equal(card.id, next.id);
+  assert.match(card.text, /"title": "Fix it now"[^]*"Sam"[^]*"Ann"[^]*in the next 2 minutes/);
+  assert.doesNotMatch(card.text, /Kim/);
+  assert.match(card.look.after.join(' '), /in the next 2 minutes/);
+  assert.equal(await editing(w, next.id, { b: 'Bo' }), true, 'and once more');
+  const last = await w.deliver();
+  assert.equal(await w.approvals.decide({ userId: w.sam.id, id: last.id, yes: true, message: msg, surface: 'slack', workspaceId: 'T1', actor: 'USAM' }), 'approved');
+  const { json: { result } } = await done;
+  const args = { title: 'Fix it now', n: 1e21, to: ['Bo', 'Ann'] };
+  assert.deepEqual(sent(w).map((c) => c.m.params), [{ name: 'write_note', arguments: args }]);
+  assert.ok(result.content[0].text.startsWith('Your user changed the text of this request before allowing it, and only that was sent: {') && result.content[0].text.includes('"Fix it now"'));
+  assert.ok(result.content.length > 1, 'what the tool said comes after it');
+  assert.deepEqual((await w.db.query('SELECT status, outcome FROM tool_approvals ORDER BY created_at, status')).rows.filter((r) => r.outcome), [{ status: 'consumed', outcome: 'sent' }]);
+});
+
+test('a changed write that is declined, or whose run ends, is not sent', async (t) => {
+  for (const [end, said] of [
+    [(w, card) => w.approvals.decide({ userId: w.sam.id, id: card.id, yes: false, message: msg, surface: 'slack', workspaceId: 'T1', actor: 'USAM' }), 'declined'],
+    [(w) => w.db.query("UPDATE runs SET status = 'cancelled' WHERE id = $1", [w.runId]), 'cancelled'],
+  ]) {
+    const w = await asked(t);
+    const done = callOf(w);
+    const row = await w.waitFor();
+    await w.deliver();
+    assert.equal(await editing(w, row.id, { a: 'Other' }), true);
+    const card = await w.deliver();
+    await end(w, card);
+    await done;
+    assert.equal(sent(w).length, 0);
+    assert.equal((await w.db.query('SELECT status FROM tool_approvals WHERE id = $1', [card.id])).rows[0].status, said);
+  }
+});
+
+test('what can be changed in a call: up to five texts a person would write, the longest, in the order of the card', () => {
+  const of = (args) => textsIn(args).map((f) => [f.label, f.value]);
+  assert.deepEqual(of({ id: '0f8fad5b-d9cb-469f-a165-70867728950e', key: 'abcdefghij1234567890', n: 1, yes: true, none: null, empty: ' ', title: 'Hi', hidden: 'a\u200bb', bell: 'a\u0007', half: '\ud800x', text: 'one\r\ntwo' }), [['title', 'Hi'], ['text', 'one\ntwo']]);
+  assert.deepEqual(of({ a: '1', b: '22', c: '333', d: '4444', e: '55555', f: '666666' }).map(([l]) => l), ['b', 'c', 'd', 'e', 'f']);
+  assert.deepEqual(of({ to: [{ name: 'Sam' }, { name: 'Kim' }] }), [['to 1. name', 'Sam'], ['to 2. name', 'Kim']]);
+  assert.ok(of({ ['x'.repeat(40)]: { ['y'.repeat(40)]: 'a' } })[0][0].length <= 45);
+  assert.deepEqual(of({}), []);
+});
+
+test('what was typed: tidied, refused when the card could not show it, and the rest of the call stays to the letter', () => {
+  const args = { title: ' Old ', text: 'a\r\nb', n: 2 };
+  const call = { tool: 'send', args, connection: { name: 'x', host: 'x.example' }, guest: false, fields: textsIn(args) };
+  assert.deepEqual(changesOf(call, { a: 'Old', b: 'a\r\nb ', c: 'no such field' }), { changes: [], args }, 'untouched: also the space and the line end a text box takes away');
+  assert.deepEqual(changesOf(call, { a: 'N\0ew \ud800' }).args, { ...args, title: 'New \ufffd' });
+  assert.deepEqual(args.title, ' Old ', 'the call itself is left alone');
+  assert.deepEqual(changesOf(call, {}), { changes: [], args });
+  assert.deepEqual(changesOf(call, null), { changes: [], args });
+  assert.match(changesOf(call, { a: '  ' }).errors.a, /empty/);
+  assert.match(changesOf(call, { a: 'x'.repeat(601) }).errors.a, /600/);
+  const big = { a: 'x'.repeat(500), b: 'x'.repeat(500), c: 'short' };
+  assert.match(changesOf({ ...call, args: big, fields: textsIn(big) }, { c: 'y'.repeat(400) }).errors.c, /can't show/, 'too much for one card');
+  const turned = changesOf(call, { b: 'a\u202eb' }).args;
+  assert.match(cardText({ ...call, args: turned }), /a\\u202eb/, 'what a card can only show as an escape is shown as one');
 });
 
 test('the Exa preset shows its complete endpoint for approval before calling the tool', async (t) => {
@@ -1059,6 +1140,23 @@ test('for somebody else\'s question the owner sees who it is for and each reques
   assert.equal(await w.press(again.id, false), 'declined');
   assert.equal((await second).json.result.isError, true);
   assert.equal(sent(w).length, 1);
+});
+
+test('somebody else\'s question whose text the owner changed: the bot is told that, but not what it said, as others read its answer', async (t) => {
+  const w = await forOthers(t);
+  const done = w.ask(await w.mintGuest());
+  const row = await w.waitFor();
+  await w.deliver();
+  assert.equal(await editing(w, row.id, { a: 'ABC-2' }, asService(w.db, 'gateway')), true);
+  const [next] = await w.pending();
+  assert.deepEqual([next.guest_id, next.expires_at], [w.guest.id, row.expires_at]);
+  const card = await w.deliver();
+  assert.match(card.text, /^Somebody else asked this bot[^]*ABC-2/);
+  assert.equal(await w.press(next.id, true), 'approved');
+  const { json: { result } } = await done;
+  assert.deepEqual(sent(w).map((c) => c.m.params), [{ name: 'get_issue', arguments: { id: 'ABC-2' } }]);
+  assert.match(result.content[0].text, /^Your user changed the text of this request/);
+  assert.doesNotMatch(result.content[0].text, /ABC/);
 });
 
 test('before the owner says yes, and after a no, Linear only hears three fixed messages', async (t) => {

@@ -1,0 +1,50 @@
+// The owner's own words in a tool call, before they allow it (packages/connectors/src/relay/edit.js). A stored request never changes, not even here: an edit ends
+// it and puts another one in its place, which gets its own card and needs its own Allow. Migration 0062 is built from this text, and a test keeps them equal.
+export const EDIT_APPROVALS_ROUTINES = Object.freeze(['tool_approval_open(uuid, uuid, text, text, text, text, text)', 'tool_approval_change(uuid, uuid, text, text, text, text, jsonb)']);
+
+/** The same person, service and direct message as tool_approval_press asks for, and still in time. */
+const THEIRS = `a.id = p_approval AND a.user_id = p_user AND a.status = 'pending' AND a.expires_at > now()
+      AND a.card_surface = p_surface AND a.card_workspace = p_workspace AND a.card_actor = p_actor
+      AND EXISTS (SELECT 1 FROM users u WHERE u.id = a.user_id AND u.deleting_at IS NULL)
+      AND EXISTS (SELECT 1 FROM owner_dms d WHERE d.user_id = a.user_id AND d.surface = a.card_surface AND d.workspace_id = a.card_workspace
+        AND d.external_user_id = a.card_actor AND d.channel_id = a.card_ref->>'channelId' AND d.verif = a.card_dm)`;
+
+export const editApprovalsSql = () => `-- The request that came in the place of this one, when its owner changed the text of it.
+ALTER TABLE tool_approvals ADD COLUMN changed_to uuid;
+
+-- What a request that still waits would send, for the one person who can answer it, where they were asked. p_channel and p_message: the card that was pressed;
+-- both null when the form that press opened is sent.
+CREATE FUNCTION tool_approval_open(p_user uuid, p_approval uuid, p_surface text, p_workspace text, p_actor text, p_channel text, p_message text)
+RETURNS TABLE (tool text, args_json text, shown jsonb, guest boolean, left_ms double precision) LANGUAGE sql STABLE SECURITY DEFINER AS $f$
+  SELECT a.tool, a.args_json, a.shown, a.guest_id IS NOT NULL, (EXTRACT(EPOCH FROM a.expires_at - now()) * 1000)::float8 FROM tool_approvals a
+    WHERE ${THEIRS}
+      AND ((p_channel IS NULL AND p_message IS NULL) OR (a.card_ref->>'channelId' = p_channel AND a.card_ref->>'messageId' = p_message));
+$f$;
+
+-- Ends that request and puts one in its place that differs only in the texts of p_changes: [{ path, value }], where a text stands now. p_args is the whole new
+-- request as it will be sent. The tool, where it goes, whose question it is and until when it can be answered stay as they were. True: done. False: it doesn't
+-- wait any more, or p_args is not the old request with only those texts changed, and then nothing is.
+CREATE FUNCTION tool_approval_change(p_user uuid, p_approval uuid, p_surface text, p_workspace text, p_actor text, p_args text, p_changes jsonb)
+RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER AS $f$
+DECLARE old tool_approvals; v_args jsonb; c jsonb; v_path text[]; v_new uuid := gen_random_uuid();
+BEGIN
+  PERFORM pg_advisory_xact_lock(hashtextextended('tool_approvals:' || p_user::text, 0)); -- as ask_tool_approval
+  SELECT a.* INTO old FROM tool_approvals a
+    WHERE ${THEIRS}
+    FOR UPDATE;
+  IF NOT FOUND THEN RETURN false; END IF;
+  v_args := old.args_json::jsonb;
+  FOR c IN SELECT * FROM jsonb_array_elements(p_changes) LOOP
+    v_path := ARRAY(SELECT p.name FROM jsonb_array_elements_text(c->'path') WITH ORDINALITY p (name, nr) ORDER BY p.nr);
+    IF jsonb_typeof(v_args #> v_path) IS DISTINCT FROM 'string' OR jsonb_typeof(c->'value') IS DISTINCT FROM 'string' THEN RETURN false; END IF;
+    v_args := jsonb_set(v_args, v_path, c->'value', false);
+  END LOOP;
+  IF v_args IS DISTINCT FROM p_args::jsonb OR v_args = old.args_json::jsonb THEN RETURN false; END IF;
+  UPDATE tool_approvals SET status = 'cancelled', decided_at = now(), changed_to = v_new, args_json = '' WHERE id = old.id;
+  INSERT INTO tool_approvals (id, user_id, bot_id, run_id, guest_id, connection_id, grant_id, tool, args_json, digest, expires_at, shown)
+    VALUES (v_new, old.user_id, old.bot_id, old.run_id, old.guest_id, old.connection_id, old.grant_id, old.tool, p_args,
+      encode(sha256(convert_to(old.tool || E'\\n' || p_args, 'UTF8')), 'hex'), old.expires_at, old.shown);
+  RETURN true;
+END
+$f$;
+`;

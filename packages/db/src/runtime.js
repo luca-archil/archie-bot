@@ -145,6 +145,8 @@ export const RUNTIME_ROUTINES = Object.freeze({
   'discord_app_sync_note(uuid, integer, text)': ['gateway'],
   ...SLACK_APP_ROUTINES, // migrations 0032 to 0036
   'tool_approval_press(uuid, uuid, boolean, text, text, text, text, text)': ['gateway'],
+  // migration 0062: the text of a call, for its owner to change before they allow it: in a form in chat, or on the page
+  'tool_approval_open(uuid, uuid, text, text, text, text, text)': ['gateway', 'web'], 'tool_approval_change(uuid, uuid, text, text, text, text, jsonb)': ['gateway', 'web'],
   'people_may(text, boolean)': ['gateway', 'web', 'worker'],
   'people_propose(text, text, text, text, text, text, boolean, text)': ['gateway'],
   'people_open(uuid)': [],

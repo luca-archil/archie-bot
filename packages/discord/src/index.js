@@ -455,7 +455,7 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
 
   const tokens = new WeakMap(); // incoming -> what lets us answer it. Kept apart, so it can't end up in a log or the database
   const remember = (incoming, token) => { tokens.set(incoming, token); return incoming; };
-  const commands = new WeakSet(); // a form can only be the first answer to one of these
+  const canOpen = new WeakSet(); // commands and presses: a form can only be the first answer to one of these
 
   return {
     name: 'discord',
@@ -488,7 +488,7 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
         if (only !== undefined && (!only || typeof only !== 'object' || Array.isArray(only) || only.name !== 'text' || typeof only.value !== 'string')) return null;
         const said = only?.value;
         const command = remember({ kind: 'command', dedupeKey: `discord:command:${i.id}`, ...from, ...(typeof i.channel_id === 'string' ? { channelId: i.channel_id } : {}), text: String(said ?? '').trim().slice(0, TEXT_IN) }, i.token);
-        commands.add(command);
+        canOpen.add(command);
         return command;
       }
       if (i.type === 5) {
@@ -498,12 +498,14 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
       }
       const action = i.data?.custom_id;
       if (i.type !== 3 || i.data?.component_type !== 2 || typeof action !== 'string' || !action || action.length > ACTION_MAX || !i.message?.id || !i.message.channel_id) return null;
-      return remember({ kind: 'press', dedupeKey: `discord:press:${i.id}`, ...from, action, message: { channelId: i.message.channel_id, messageId: i.message.id, card: true } }, i.token);
+      const pressed = remember({ kind: 'press', dedupeKey: `discord:press:${i.id}`, ...from, action, message: { channelId: i.message.channel_id, messageId: i.message.id, card: true } }, i.token);
+      canOpen.add(pressed);
+      return pressed;
     },
     /** Only for what we ignore. The rest has three seconds to be answered, so that is done first. */
     answer: (text, incoming, errors, link) => ({ type: 4, data: body(fit(text || FAILED), { flags: NO_EMBEDS | ONLY_THEM, ...linkButton(link) }) }),
-    opens: (incoming) => commands.has(incoming),
-    /** A form over the chat (see apps/gateway/src/forms). Nothing is asked of Discord: the form is the answer to the command. */
+    opens: (incoming) => canOpen.has(incoming),
+    /** A form over the chat (see apps/gateway/src/forms). Nothing is asked of Discord: the form is the answer to the command or press. */
     async open(incoming, { id: form, title, fields, note }) {
       const several = (f) => ({ type: 3, custom_id: f.id, required: false, min_values: 0, max_values: f.options.length,
         options: f.options.map((o) => ({ label: o.label, value: o.id, ...(o.hint ? { description: o.hint } : {}), default: f.value.split(' ').includes(o.id) })) });

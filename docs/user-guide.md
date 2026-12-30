@@ -340,6 +340,9 @@ What the card covers, exactly:
 - **Allow once** allows at most one matching call. It can still go unsent: if the run ends, or the 10 minutes pass,
   before it is sent. The card then says it was not sent.
 - The 10 minutes start when archie records the request, not when the card arrives, so a late card can leave you less time.
+- **Edit** lets you fix the text first, so you don't have to decline and ask again. It opens a form with the texts of the request (up to
+  five, the longest ones); the tool, where it goes and everything else stay. Saving sends nothing: that card is over, and a new one with your text comes, to allow
+  or decline. The time to answer doesn't start again. The bot is told that you changed it. A request with no text to change has no **Edit**.
 - **Decline** sends nothing. If you do nothing for 10 minutes, nothing is sent.
 - Turning a tool on for a bot is your OK for archie's own requests to it: archie contacts it with your key or sign-in,
   without a card, to start up, list what it offers, and finish. The card guards the calls a bot makes with it.
@@ -384,7 +387,7 @@ people may still talk it into it. **Stop searching the web for others** ends it:
 and isn't sent, though a search it had already started may still count. The bot is told to search at most three times for an answer, which isn't a hard limit.
 
 The second is **Let it use Linear for others**. It is only there while Linear is connected to that bot and archie asks you before a connected tool
-is used. When somebody's question needs Linear, archie sends you a direct message with the exact request, a link to their message and the buttons **Allow once** and **Decline**.
+is used. When somebody's question needs Linear, archie sends you a direct message with the exact request, a link to their message and the buttons **Allow once**, **Edit** and **Decline**.
 No request is made in Linear unless you press Allow within 4 minutes, and each one is asked separately, reading included. Before that, archie only signs in and fetches
 the list of what Linear can do. Without a yes, the bot answers without Linear. A bot that can use Linear for others doesn't search the web for them, even with both on,
 so that nothing from Linear ends up in a search. What Linear sends back can end up in the bot's answer, where everybody in that channel can read it, so allow only what they may see. While the bot waits

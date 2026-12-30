@@ -15,7 +15,7 @@ function element() {
     hidden: false, disabled: false, textContent: '', value: '', className: '', children: [], dataset: {}, style: { setProperty() {} },
     classList: { toggle() {} }, open: false, showModal() { this.open = true; }, close() { this.open = false; },
     append(...kids) { for (const kid of kids) this.appendChild(kid); },
-    appendChild(kid) { this.children.push(kid); if (typeof kid !== 'string') kid.remove = () => { this.children = this.children.filter((k) => k !== kid); }; return kid; },
+    appendChild(kid) { this.children.push(kid); if (typeof kid !== 'string') kid.remove = () => { this.children = this.children.filter((k) => k !== kid); }; if (typeof kid !== 'string') kid.after = (next) => this.insertBefore(next, this.children[this.children.indexOf(kid) + 1]); return kid; },
     replaceChildren(...kids) { this.children = kids; },
     insertBefore(kid, next) { kid.remove = () => { this.children = this.children.filter((k) => k !== kid); }; const at = this.children.indexOf(next); this.children.splice(at < 0 ? this.children.length : at, 0, kid); return kid; }, prepend(...kids) { this.children.unshift(...kids); }, before() {}, get lastChild() { return this.children.at(-1); }, get firstChild() { return this.children[0]; }, setAttribute() {}, removeAttribute() {}, focus() {}, scrollIntoView() {}, getClientRects: () => [1],
     contains: () => false, closest: () => null, getBoundingClientRect: () => ({ top: 0, bottom: 0, height: 0 }), querySelector: () => element(), querySelectorAll: () => [],
@@ -2663,6 +2663,61 @@ const message = (id, text, more = {}) => ({ id, bot: 'b1', mine: false, text, bu
 const chatWith = async (page, nth = 0) => { within(page.$('bots')).filter((el) => el.className === 'open')[nth].onclick(); await settle(); };
 const type = (page, text) => { page.$('chat-text').value = text; page.$('chat-text').oninput(); };
 const sendIt = async (page) => { page.$('chat-form').onsubmit({ preventDefault() {} }); await settle(); };
+
+test('Edit on a card puts its texts in a form in that card; saving asks for a new card, and what is wrong is said at its field', async () => {
+  let said = { body: { errors: { b: 'This can’t be empty.' } } };
+  let fields = { body: { fields: [{ id: 'a', label: 'title', value: 'Old' }, { id: 'b', label: 'text', value: '<b>two\nlines' }] } };
+  const chat = chatty({ '/api/chat/edit': () => fields, '/api/chat/change': () => said });
+  const buttons = [{ action: 'tool:ok:1', label: 'Allow once', style: 'primary' }, { action: 'tool:edit:1', label: 'Edit' }, { action: 'tool:no:1', label: 'Decline' }];
+  chat.said.messages = [message('4', 'Allow this?', { bot: null, buttons })];
+  const page = await open(chat.answers);
+  await chatWith(page);
+  const all = () => within(page.$('chat-log'));
+  const button = (label) => all().find((el) => el.textContent === label && el.onclick);
+  const form = () => all().find((el) => el.className === 'change');
+  const texts = () => within(form()).filter((el) => el.rows === 1);
+  const row = () => all().find((el) => el.className === 'row' && within(el).some((k) => k.textContent === 'Allow once'));
+  const to = (path) => chat.asked.filter(([x]) => x === path).map(([, body]) => body);
+  const save = async () => { form().onsubmit({ preventDefault() {} }); await settle(); };
+
+  fields = { status: 400, body: { error: 'no_such_button' } };
+  await button('Edit').onclick();
+  assert.ok(!form() && !row().hidden, 'that question is over');
+  fields = { body: { fields: [{ id: 'a', label: 'title', value: 'Old' }, { id: 'b', label: 'text', value: '<b>two\nlines' }] } };
+  await button('Edit').onclick();
+  assert.deepEqual(to('/edit').at(-1), { message: '4', action: 'tool:edit:1' });
+  assert.deepEqual(texts().map((el) => el.value), ['Old', '<b>two\nlines']);
+  assert.ok(row().hidden, 'Allow is not there meanwhile: it would send the old text');
+  assert.match(textOf(form()), /title[^]*text[^]*Saving sends nothing yet/);
+  button('Cancel').onclick();
+  assert.ok(!form() && !row().hidden);
+  assert.deepEqual(to('/change'), []);
+
+  await button('Edit').onclick();
+  texts()[0].value = 'New';
+  texts()[1].value = '';
+  await save();
+  assert.deepEqual(to('/change'), [{ message: '4', action: 'tool:edit:1', values: { a: 'New', b: '' } }]);
+  assert.match(textOf(form()), /This can’t be empty/);
+  assert.equal(texts()[0].value, 'New', 'what was typed stays');
+  said = { status: 500, body: {} };
+  await save();
+  assert.match(textOf(form()), /couldn’t tell if that was saved/);
+  assert.doesNotMatch(textOf(form()), /This can’t be empty/);
+  said = { body: { changed: false } };
+  await save();
+  assert.ok(!form() && !row().hidden, 'nothing changed: the card still counts');
+
+  await button('Edit').onclick();
+  said = { body: { changed: true } };
+  chat.said = { messages: [message('4', 'You changed this request.', { bot: null }), message('5', 'Allow New?', { bot: null, buttons: buttons.map((b) => ({ ...b, action: b.action.replace('1', '2') })) })], whole: false, since: 's2', waiting: false };
+  await save();
+  page.clock();
+  await settle();
+  assert.match(textOf(page.$('chat-log')), /You changed this request[^]*Allow New\?/);
+  assert.ok(!form());
+  assert.deepEqual(to('/press'), []);
+});
 
 test('the chat: only where it is switched on, for bots that are ready, asking for what is new, and sooner while something is to be answered', async () => {
   let page = await open({ state: () => stateOf('Sam') });
