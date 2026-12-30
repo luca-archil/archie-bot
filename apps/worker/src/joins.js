@@ -51,7 +51,7 @@ export function createJoins({ rows, provisioner, surfaceOf, invited, talk, LEASE
       derived = lately.some((e) => e.tools);
       const people = [...new Set(lately.filter((e) => e.said).map((e) => e.who))];
       const remembered = lately.map((e) => ({ at: e.at.toISOString().slice(0, 16), ...(e.said && { from: `person ${people.indexOf(e.who) + 1}`, text: e.said }), answer: e.answer }));
-      const out = await provisioner.guestReply(j.user_id, j.bot_id, { id: j.id, bot, ...(remembered.length && { remembered }), chat: heard.chat, claim: check, ready, signal: claim.signal });
+      const out = await provisioner.guestReply(j.user_id, j.bot_id, { id: j.id, usedFor: 'join', bot, ...(remembered.length && { remembered }), chat: heard.chat, claim: check, ready, signal: claim.signal });
       if (!out.ok) {
         why = whyOf(out.reason);
         if (out.reason === 'quiet') status = 'done';

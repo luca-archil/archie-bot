@@ -19,7 +19,7 @@ import { createWeb } from '../../../apps/web/src/index.js';
 const BOT = { name: 'scout', displayName: 'Scout', personality: 'Dry humour.', greeting: 'Ahoy', job: 'Talk like Ada.' };
 const ANSWER = `${JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: ' hi there ', session_id: randomUUID(), usage: {} })}\n`;
 
-async function setup({ claudeKey = async () => 'their-key', onRun = async () => ({ stdout: ANSWER }), onRenew = async () => ({}) } = {}) {
+async function setup({ claudeKey = async () => 'their-key', onRun = async () => ({ stdout: ANSWER }), onRenew = async () => ({}), onUse } = {}) {
   const [seen, given, renewed] = [[], [], []];
   const api = createFakeArchil({ onRun: async (x) => { if (x.argv.some((a) => a.includes('claude -p /cost'))) { renewed.push(x); return onRenew(x); } if (!x.argv.includes('--system-prompt')) return {}; seen.push(x.argv); given.push(x.opts.input); return onRun(x); } });
   const store = createMemoryStore();
@@ -27,7 +27,7 @@ async function setup({ claudeKey = async () => 'their-key', onRun = async () => 
   store.addUser(userId);
   store.addBot(botId, userId);
   const { imageId } = await api.buildImage({ dockerfile: 'FROM x' });
-  const prov = createProvisioner({ api, store, imageId, approvedImageId: imageId, settle: { waitMs: 40, retryMs: 5, callMs: 20 }, claudeKey });
+  const prov = createProvisioner({ api, store, imageId, approvedImageId: imageId, settle: { waitMs: 40, retryMs: 5, callMs: 20 }, claudeKey, onUse });
   await prov.provisionUser(userId);
   const ask = (more) => prov.guestReply(userId, botId, { id: randomUUID(), bot: BOT, message: { from: 'person 1', text: 'hello' }, ...more });
   return { api, prov, store, seen, given, renewed, ask, userId, botId };
@@ -486,4 +486,20 @@ test('a question of archie\'s own: its instructions instead of the bot\'s, its i
   const same = guestArgv({ bot: BOT, joining: true, ownKey: true });
   assert.deepEqual(argv.slice(4), same.with(same.indexOf('--system-prompt') + 1, 'Write JSON.'), 'the same call without tools as for joining in');
   assert.ok(!argv.join(' ').includes('Dry humour'));
+});
+
+test('what an answer used is told, also when nothing came of it, and an answer doesn’t fail with that', async () => {
+  const line = (more) => `${JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'hi', usage: { input_tokens: 3, output_tokens: 2, cache_read_input_tokens: 7, cache_creation_input_tokens: 1 }, ...more })}\n`;
+  const told = [];
+  let stdout = line();
+  let keep = async (u) => { told.push(u); };
+  const { ask, userId, botId } = await setup({ onRun: async () => ({ stdout }), onUse: (u) => keep(u) });
+  assert.deepEqual(await ask({ id: 'g1', usedFor: 'guest' }), { ok: true, reply: 'hi' });
+  stdout = line({ result: '' });
+  assert.equal((await ask({ id: 'g2' })).ok, false);
+  assert.deepEqual(told.map(({ usage, ...u }) => [u, usage.inputTokens, usage.outputTokens, usage.cacheReadTokens, usage.cacheCreationTokens]),
+    [[{ userId, botId, id: 'g1', usedFor: 'guest' }, 3, 2, 7, 1], [{ userId, botId, id: 'g2', usedFor: undefined }, 3, 2, 7, 1]]);
+  stdout = line();
+  keep = async () => { throw new Error('no database'); };
+  assert.equal((await ask({ id: 'g3' })).ok, true);
 });

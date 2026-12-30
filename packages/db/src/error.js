@@ -79,7 +79,7 @@ const schema = new Map(Object.entries({
   threads: 'pkey bot_id_user_id_fkey surface_check',
   tool_approvals: 'pkey bot_id_user_id_fkey for_one guest_id_fkey one_pending_guest_idx one_pending_idx outcome_check run_id_user_id_fkey status_check',
   triggers: 'pkey bot_id_fkey id_bot_id_key kind_check',
-  usage_events: 'pkey bot_id_user_id_fkey kind_check quantity_check run_id_user_id_fkey user_id_fkey',
+  usage_events: 'pkey bot_id_user_id_fkey kind_check quantity_check run_id_user_id_fkey used_for_check user_id_fkey weight_check',
   user_locks: 'pkey user_id_fkey',
   users: 'pkey claude_auth_check home_disk_id_key profile_disk_id_key sandbox_id_key',
   wake_command_results: 'pkey user_id_fkey',

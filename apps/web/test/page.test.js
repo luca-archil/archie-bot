@@ -1405,6 +1405,57 @@ test('how much a bot is used: numbers for its owner, itself and each other perso
   assert.doesNotMatch(shown(), /in 30 days/, 'out of sight, somebody else may sign in');
 });
 
+test('what uses the Claude plan is looked up when its owner asks, under Settings: by bot and what it was for, and gone when they go elsewhere', async () => {
+  let use = { days: 7, since: '2026-12-29T10:00:00Z', bots: [
+    { bot: 'b1', share: 0.796, for: [{ kind: 'schedule', plan: 't1', text: 'the <b>news</b>', times: 3, share: 0.7 }, { kind: 'message', times: 1, share: 0.09 }, { kind: 'task', times: 2, share: 0.004 }, { kind: 'check_in', share: 0.002 }] },
+    { bot: null, share: 0.204, for: [] }] };
+  const asked = [];
+  let bots = [{ id: 'b1', name: 'owl', displayName: 'Owl', job: 'x', ready: true }];
+  const page = await open({ state: () => { const s = stateOf('Sam'); s.body.bots = structuredClone(bots); return s; }, other: (path, body) => { if (path !== '/api/plan-use') return {}; asked.push(body); return { body: use }; } });
+  await settle();
+  page.$('to-account').onclick();
+  const box = page.$('claude-use');
+  const button = (text) => within(box).find((el) => el.textContent === text);
+  assert.equal(asked.length, 0);
+  await button('See what uses it').onclick();
+  assert.equal(asked.length, 1);
+  assert.match(textOf(box), /The last 7 days[^]*Counted since [^]*Owl: 80%[^]*A schedule: the <b>news<\/b>[^]*70%, 3 times[^]*Your messages[^]*9%, once[^]*A task that’s gone[^]*under 1%, 2 times[^]*Check-ins[^]*under 1%[^]*Bots you deleted: 20%[^]*Claude doesn’t tell archie/);
+  page.show(false);
+  assert.doesNotMatch(textOf(box), /news/, 'out of sight, somebody else may sign in');
+  use = { days: 7, since: null, bots: [] };
+  page.show(true);
+  await settle();
+  await button('See what uses it').onclick();
+  assert.match(textOf(box), /Nothing counted yet/);
+  assert.doesNotMatch(textOf(box), /Counted since|Claude doesn’t tell/);
+});
+
+test('what the breakdown of the Claude account shows goes with leaving Settings, also an answer still on its way, and it is there without a bot that is ready', async () => {
+  const give = [];
+  const body = { days: 7, since: null, bots: [{ bot: 'b1', share: 1, for: [{ kind: 'schedule', plan: 't1', text: 'SECRET plan', times: 1, share: 1 }] }] };
+  const page = await open({ state: () => { const s = stateOf('Sam'); s.body.bots = [{ id: 'b1', name: 'owl', job: 'x', ready: false }]; return s; }, other: (path) => (path === '/api/plan-use' ? new Promise((done) => { give.push(() => done({ body })); }) : {}) });
+  await settle();
+  page.$('to-account').onclick();
+  const box = page.$('claude-use');
+  assert.equal(box.hidden, false);
+  const press = () => within(box).find((el) => el.textContent === 'See what uses it').onclick();
+  press();
+  give[0]();
+  await settle();
+  assert.match(textOf(box), /SECRET plan/);
+  page.$('to-home').onclick();
+  assert.doesNotMatch(textOf(box), /SECRET/);
+  page.$('to-account').onclick();
+  assert.doesNotMatch(textOf(box), /SECRET/);
+  press();
+  page.$('to-home').onclick();
+  give[1]();
+  await settle();
+  page.$('to-account').onclick();
+  assert.doesNotMatch(textOf(box), /SECRET/);
+  assert.equal(give.length, 2, 'asked for only with a press');
+});
+
 test('reminders for others: a switch, and while it is on the list of what is waiting, cancelled after a second press', async () => {
   const bot = { id: 'b1', name: 'owl', job: 'x', ready: true, guestTools: ['web_search'], guestReminders: false, discordApp: { id: 'b1', version: 7, name: 'Owl app', status: 'ok', permissions: { guests: true } } };
   const asked = [];
