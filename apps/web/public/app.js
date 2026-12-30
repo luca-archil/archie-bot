@@ -2190,9 +2190,11 @@ function renderPlans() {
   const on = (t) => t.enabled && t.nextRunAt && t.kind !== 'watch';
   const list = comingShown && wakes?.filter((t) => t.botId === b.id && (t.kind !== 'task' || t.enabled || t.nextRunAt)) // a task that has run is over
     .sort((x, y) => (on(x) && on(y) ? new Date(x.nextRunAt) - new Date(y.nextRunAt) : on(y) - on(x))) // what comes first, then watches and what is paused
-    .map(({ id, kind, spec, enabled, nextRunAt }) => ({ id, kind, prompt: spec.prompt, paused: !enabled,
+    .map(({ id, kind, spec, enabled, nextRunAt, lookedAt, failedLooks }) => ({ id, kind, prompt: spec.prompt, paused: !enabled,
       what: kind === 'schedule' ? `Repeats: ${spec.when}` : kind === 'task' ? `Once: ${at(spec.due)}` : kind === 'hook' ? 'When something arrives at its private link' : `Watches ${spec.url}, every ${spec.intervalMinutes} minutes`,
       next: enabled && kind === 'schedule' && nextRunAt ? `Next: ${whenText(nextRunAt)}` : '',
+      // So that a watch with nothing to tell can be told from one that sees nothing.
+      looks: kind !== 'watch' || !enabled ? '' : failedLooks ? `Can’t read the page right now. ${lookedAt ? `Last read ${at(lookedAt)}` : 'It hasn’t been read yet'}` : lookedAt ? `Last looked ${at(lookedAt)}` : '',
       where: spec.to ? `Arrives in the ${spec.to.surface === 'slack' ? 'Slack' : 'Discord'} channel where you asked for it` : 'Arrives in your direct messages' }));
   if (comingShown) links.render(b.id, !!state.links); else links.hide();
   const now = JSON.stringify([b.id, name, comingShown, list, plan, !!state.chat, !!state.links, !!state.paused]);
@@ -2215,7 +2217,7 @@ function renderPlans() {
       const li = add(rows, 'li', '', '');
       const words = add(li, 'div', 'plan', '');
       add(words, 'p', 'name', t.prompt || t.what);
-      const facts = [t.prompt && t.what, t.kind === 'hook' && !state.links ? 'Switched off here for now' : t.paused ? 'Paused' : state.paused ? 'Paused with all your bots' : t.next, t.where].filter(Boolean);
+      const facts = [t.prompt && t.what, t.kind === 'hook' && !state.links ? 'Switched off here for now' : t.paused ? 'Paused' : state.paused ? 'Paused with all your bots' : t.next, t.looks, t.where].filter(Boolean);
       for (const text of facts) add(words, 'p', 'status', text);
       const button = (to, className, textContent, key, onclick) => {
         const made = add(to, 'button', className, textContent, { onclick });

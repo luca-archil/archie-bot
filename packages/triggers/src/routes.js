@@ -16,7 +16,7 @@ export function triggerRoutes() {
   });
   return {
     'POST /api/triggers/list': handle(async (store, user, { kind, botId }) => {
-      return { triggers: await store.list(user, kind, botId) };
+      return { triggers: await store.list(user, kind, botId, { looks: true }) };
     }),
     'POST /api/triggers/create': handle(async (store, user, { botId, kind, ...input }) => {
       if (!UUID.test(botId)) throw new TriggerError('Bot not found.');
