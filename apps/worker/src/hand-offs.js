@@ -4,6 +4,7 @@
 //
 // Only where the owner alone reads the answer. What a bot hands over can hold what it read in a page or a tool, so the other one is told whose words they
 // are, and nothing the owner alone may ask for (schedules, settings, memory) works from there: such a run has no message of theirs.
+import { noteMail } from '@archie/connectors';
 import { dbError, HAND_OFFS } from '@archie/db';
 import { RUNS_PER_DAY } from '@archie/triggers';
 import { short } from './asked-wakes.js';
@@ -87,6 +88,7 @@ export function createHandOffs({ rows, unasked = async () => false, log = () => 
           if (!await may()) break; // last: the claim can take a while, and the routine looks at it itself
           let how;
           try {
+            await noteMail(rows, run.id);
             [{ how }] = await rows('SELECT bot_hand_off($1, $2, $3, $4, $5) AS how', [run.id, claim.id, bot.id, JSON.stringify({ kind: 'task', text: handedText(from, job.replaceAll('\0', '')) }), RUNS_PER_DAY]);
           } catch (err) {
             log('job not handed over', { run: run.id, ...dbError(err) });
