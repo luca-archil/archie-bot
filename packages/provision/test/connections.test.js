@@ -349,19 +349,6 @@ test('a tool that can\'t be used: the owner alone is told which, why and where; 
   assert.equal(await w.run('scout', { note: true, othersRead: false }), '');
 });
 
-test('a run without tools gets none, though its bot has some: nothing is mounted, no grant is made, and it is told nothing of them', async (t) => {
-  const w = await setup(t);
-  await w.connect();
-  const mounts = (from) => w.api.calls.slice(from).filter(([m, , a]) => m === 'run' && /mount-tools \{"bot"/.test(a.join(' '))).length;
-  assert.ok(await w.run('scout'), 'it has one');
-  assert.ok(mounts(0) > 0);
-  const from = w.api.calls.length;
-  let minted = 0;
-  assert.equal(await w.run('scout', { noTools: true, inChannel: true, grants: { mint: async () => { minted += 1; return 'g'; }, revoke: async () => {} } }), null);
-  assert.equal(mounts(from), 0, 'none is mounted for it');
-  assert.equal(minted, 0);
-});
-
 test('disconnecting takes away key, rule and mount, also during a run, asleep, and after a failure', async (t) => {
   const w = await setup(t);
   await w.connect();
@@ -476,6 +463,21 @@ test('at the relay: each run mounts its tools anew, and another bot\'s run is le
   assert.equal(new Set(w.minted.map((m) => m.token)).size, 5, 'never one from before');
 });
 
+test('a run without tools leaves those of another bot that is at work', async (t) => {
+  const w = await atRelay(t);
+  let start;
+  w.during = async () => {
+    w.during = async () => { w.both = [...w.mounts]; };
+    ({ start } = await w.go('writer', { noTools: true, inChannel: true }));
+    w.after = [...w.mounts];
+  };
+  const { out } = await w.go('scout');
+  const own = ['linear', 'notes'].map((x) => `/mcp/${w.bot.scout}/${x}`);
+  assert.ok(start, 'it ran in the meantime');
+  assert.equal(out.result.status, 'succeeded');
+  assert.deepEqual([w.both, w.after, w.minted.length], [own, own, 2]);
+});
+
 test('at the relay: grants and mounts also end when the run fails, isn\'t started, or its text can\'t be shown', async (t) => {
   const w = await atRelay(t);
   for (const more of [{ ready: async () => { throw new Error('not now'); } }, { onText: () => { throw new Error('chat is down'); } }, { resumeSessionId: 'x', during: async () => { throw new Error('lost'); } }]) {
@@ -499,6 +501,25 @@ test('at the relay: no grant, no tool; a refused or failed one is never replaced
   assert.equal(await run(undefined), 'linear: no answer,notes: no answer', 'a caller that brings none');
   assert.equal(await run({ ...w.grants, mint: async () => { throw new Error('database away'); } }), undefined, 'not started');
   assert.ok(!JSON.stringify([w.api.calls, [...w.api.sandboxes.values()]]).includes('of-sam'));
+});
+
+test('a run without tools gets none, on the way in or out, and the next has them again', async (t) => {
+  const w = await atRelay(t);
+  await w.go('scout');
+  const before = w.minted.length;
+  w.during = async () => { w.seen = [...w.mounts]; };
+  const { out, start, mounting } = await w.go('scout', { noTools: true, inChannel: true });
+  assert.equal(out.result.status, 'succeeded');
+  assert.deepEqual([w.seen, w.minted.length, JSON.parse(mounting[0].input)], [[], before, {}], 'no mount, no grant, though it brought a way to get one');
+  assert.match(start.join(' '), /none of the user's outside tools in this run/);
+  assert.doesNotMatch(start.join(' '), /linear|notes\.dev|didn't answer/);
+  await w.go('scout');
+  assert.equal(w.seen.length, 2);
+  const direct = await setup(t);
+  await direct.tools.add(direct.user, { name: 'linear', url: LINEAR, key: 'key-of-sam' }, back);
+  await direct.tools.allow(direct.user, 'linear', 'scout', true);
+  await assert.rejects(direct.make().runBot(direct.user, direct.bot.scout, { event, noTools: true }), /needs the relay/, 'there the way out adds the key by itself');
+  assert.ok(!direct.api.calls.some(([m, , a]) => m === 'run' && a[1] === 'start'));
 });
 
 test('at the relay: an image from before it, or no https address for it, means no tools rather than keys', async (t) => {

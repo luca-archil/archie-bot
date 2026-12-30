@@ -53,6 +53,7 @@ const SAY = {
   no_channels: "I can't answer you in channels right now. Send me a direct message instead.",
   not_there: "I can't post this where you asked for it, so here it is:",
   practice: 'A practice run, without my notes and connected tools:',
+  practice_tools: "I can't do a practice run, because the tools you connected can't be switched off for just one run here. You can still allow or decline the schedule.",
   no_practice: "I can't do a practice run right now. You can still allow or decline the schedule.",
   no_room: "I'm busy, I'll start as soon as there's room.",
   key_pending: "Your API key is still being changed on your machine. Open this to finish that:",
@@ -441,6 +442,8 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     // (after a rollback) isn't started for that at all: the logs hold what was said in direct messages.
     const inChannel = practice || place !== PRIVATE;
     if (inChannel && provisioner.closesNotes !== true) { await onlySay(practice ? SAY.no_practice : SAY.no_channels); return; }
+    // Without the relay the sandbox's way out adds the keys of their tools by itself. The provisioner refuses such a run too (noTools).
+    if (practice && await tools?.direct(run.user_id)) { await onlySay(SAY.practice_tools); return; }
     // Where the surface can show it is at work, that and no message; where it can't, or that failed, "On it…".
     // They know already if it had to wait for room.
     if (asked && surface.working) working.stop = await aside(() => surface.working(to, claim));

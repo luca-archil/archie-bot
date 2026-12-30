@@ -1522,6 +1522,19 @@ test('a practice run of a schedule: done as one, answered under its card, told n
   assert.deepEqual(w.fake.reactions, []);
 });
 
+test('a practice run is not started where the tools of its owner work without the relay: it says so', async (t) => {
+  const w = await start(t, { worker: { tools: { open: async () => true, direct: async () => true, catchUp: async () => {} } } });
+  const { who, id } = await w.person('notes');
+  const [{ id: bot }] = (await db.query('SELECT id FROM bots WHERE user_id = $1', [id])).rows;
+  await w.work();
+  await db.query("INSERT INTO runs (user_id, bot_id, trigger_kind, event, reply_to) VALUES ($1, $2, 'schedule', $3::jsonb, $4::jsonb)", [id, bot, JSON.stringify({ kind: 'practice', prompt: 'Say what is new.' }),
+    JSON.stringify({ surface: 'slack', workspaceId: 'T1', channelId: `D${who}`, threadId: '7.1', externalUserId: who, private: true })]);
+  await until(() => w.fake.texts(`D${who}`, '7.1').length > 0);
+  await idle();
+  assert.match(w.fake.texts(`D${who}`, '7.1').join(), /can't do a practice run, because the tools you connected/);
+  assert.equal(w.runs.length, 0);
+});
+
 test('a run nobody asked for has no message to react to: no note, and a directive is only removed', async (t) => {
   const w = await start(t, { bot: async () => ({ reply: '[react: fire]\nReport' }) });
   const { id } = await w.person('notes');
