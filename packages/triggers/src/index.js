@@ -6,3 +6,4 @@ export { triggerRoutes } from './routes.js';
 export { createTriggerStore, TriggerError, wakeDetails } from './store.js';
 export { clockAt, momentOf, zoneOf } from './time.js';
 export { createWakeStep } from './worker.js';
+export { QUIET, saysNothing } from './words.js';
