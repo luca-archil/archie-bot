@@ -82,7 +82,7 @@ export const chat = {
     const whole = !changed || changed.length > FIRST;
     const messages = await onlyOpen(tx, user, whole ? await read(null, FIRST) : changed);
     const { rows: [now] } = await tx.query(`SELECT now() AS since,
-        EXISTS (SELECT 1 FROM page_inbox i JOIN page_messages m ON m.id = i.message_id WHERE m.user_id = $1 AND m.bot_id = $2)
+        EXISTS (SELECT 1 FROM page_inbox i JOIN page_messages m ON m.id = i.message_id WHERE m.user_id = $1 AND (m.bot_id = $2 OR m.bot_id IS NULL))
         OR EXISTS (SELECT 1 FROM runs WHERE user_id = $1 AND bot_id = $2 AND status IN ('queued', 'running') AND reply_to->>'surface' = 'web') AS waiting,
         (SELECT CASE WHEN EXISTS (SELECT 1 FROM tool_approvals a WHERE a.run_id = r.id AND a.status = 'pending' AND a.expires_at > now() AND a.card_ref IS NOT NULL) THEN 'asks' ELSE r.doing END
           FROM runs r WHERE r.user_id = $1 AND r.bot_id = $2 AND r.status = 'running' AND r.reply_to->>'surface' = 'web' ORDER BY r.created_at LIMIT 1) AS doing,

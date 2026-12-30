@@ -2550,6 +2550,12 @@ test('the page is told what a bot is doing: of a run of this chat that is runnin
   const { owner } = await chatting(t);
   const { doing } = await owner.open();
   assert.equal(doing, null);
+  // A reminder's message is of no bot, as the worker sends it. A press on it is waited for as any other.
+  const { rows: [milk] } = await db.query(`INSERT INTO page_messages (user_id, text, buttons) VALUES ($1, 'milk', '[{"action":"remind:done:2","label":"Done"}]') RETURNING id::text AS id`, [owner.id]);
+  assert.equal((await owner.open()).waiting, false);
+  assert.equal((await owner.press(milk.id, 'remind:done:2')).error, undefined);
+  assert.equal((await owner.open()).waiting, true);
+  await db.query('DELETE FROM page_messages WHERE id = $1', [milk.id]);
   const run = async (surface, status, what) => (await db.query(`INSERT INTO runs (user_id, bot_id, trigger_kind, event, reply_to, status, doing) VALUES ($1, $2, 'message', '{}', $3, $4, $5) RETURNING id`,
     [owner.id, owner.bot, { surface, channelId: owner.id }, status, what])).rows[0].id;
   await run('slack', 'running', 'web');
