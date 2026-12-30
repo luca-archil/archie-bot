@@ -132,6 +132,7 @@ export const RUNTIME_ROUTINES = Object.freeze({
   'bot_talk_remove(uuid, uuid, text, bigint)': ['web'],
   'asked_changes_propose(uuid, uuid, jsonb, text, integer)': ['worker'], // what the owner asked a bot in chat to set or cancel
   'asked_changes_press(uuid, uuid, boolean, text, text, text, text, text)': ['gateway'], // and their Allow, which does it
+  'asked_changes_practice(uuid, uuid, text, text, text, text, text)': ['gateway'], // migration 0073: or their Try it now, which saves nothing
   'bot_switches(uuid, uuid)': ['gateway'], // migration 0051: the form with a bot's switches, for its owner in chat
   'bot_switches_set(uuid, uuid, jsonb)': ['gateway'],
   'bot_tools(uuid, uuid)': ['gateway'], 'bot_tools_set(uuid, uuid, boolean, jsonb)': ['gateway'], // migration 0052: the form with a bot's tools, for its owner in chat

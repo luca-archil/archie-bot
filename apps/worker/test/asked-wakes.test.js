@@ -50,7 +50,7 @@ async function world({ zone = LA, home = true, dm = true } = {}) {
       log: (...a) => { logged.push(a); if (a[0] === 'wake cards failed') through(); },
       db: { async query(sql, params) { const r = await worker.query(sql, params); if (sql.startsWith('DELETE FROM asked_changes')) through(); return r; } } }).tick();
   });
-  const press = (yes, { card = cards.at(-1), n: at = cards.indexOf(card) + 1, user = userId, who = actor, channel = `D${actor}`, workspace = 'T1' } = {}) => wakesPress.run({ user: { id: user }, action: card.buttons[yes ? 0 : 1].action,
+  const press = (yes, { card = cards.at(-1), n: at = cards.indexOf(card) + 1, user = userId, who = actor, channel = `D${actor}`, workspace = 'T1' } = {}) => wakesPress.run({ user: { id: user }, action: card.buttons[yes === 'try' ? 2 : yes ? 0 : 1].action,
     message: { channelId: channel, messageId: `m${at}` }, surface: 'slack', workspaceId: workspace, actor: who, db: asService(db, 'gateway') });
   /** One message and the owner's Allow. Returns what the card says then. */
   const allow = async (...a) => { assert.match(await say(...a), ASKED); await tick(); return press(true); };
@@ -81,9 +81,10 @@ test('"remind me every weekday at 9": a card says exactly what would be set, not
   assert.match(said, ASKED);
   await w.tick();
   const line = `Set: every weekday at 09:00: “Remind the user to stretch.” (first on Fri, Jan 15, 2027 at 09:00) (${LA}). It arrives in your direct messages.`;
-  assert.deepEqual([w.cards.length, w.cards[0].to.channelId, w.cards[0].buttons.map((b) => b.label)], [1, `D${w.actor}`, ['Allow', 'Decline']]);
-  assert.equal(w.cards[0].text, `scout understood that you want this:\n\`\`\`\n${line}\n\`\`\`\nNothing is saved unless you press Allow.`);
-  assert.deepEqual(w.cards[0].look, { title: 'Is this what you want?', before: 'scout understood that you want this:', box: [{ value: line }], after: ['Nothing is saved unless you press Allow.'] }, 'and in parts, for the page');
+  assert.deepEqual([w.cards.length, w.cards[0].to.channelId, w.cards[0].buttons.map((b) => b.label)], [1, `D${w.actor}`, ['Allow', 'Decline', 'Try it now']]);
+  const after = ['Try it now does it once, right away, and shows you the result here.', 'Nothing is saved unless you press Allow.'];
+  assert.equal(w.cards[0].text, `scout understood that you want this:\n\`\`\`\n${line}\n\`\`\`\n${after.join('\n')}`);
+  assert.deepEqual(w.cards[0].look, { title: 'Is this what you want?', before: 'scout understood that you want this:', box: [{ value: line }], after }, 'and in parts, for the page');
   assert.equal((await w.set()).length, 0);
   assert.equal(await w.press(true), `Done, scout has saved it:\n\`\`\`\n${line}\n\`\`\``);
   const [one] = await w.set();
@@ -93,6 +94,68 @@ test('"remind me every weekday at 9": a card says exactly what would be set, not
   await w.tick();
   assert.match(w.cards[0].shown, /^Done/, 'closed also when the gateway could not');
   assert.equal(w.cards.length, 1);
+});
+
+test('Try it now: the schedule is done once, for its owner alone, and the card can still be answered', async () => {
+  const w = await world();
+  const stranger = await world();
+  const runs = async () => (await db.query("SELECT id, bot_id, trigger_kind, trigger_id, event, reply_to, status FROM runs WHERE user_id = $1 AND trigger_kind = 'schedule' ORDER BY created_at", [w.userId])).rows;
+  await w.say('every day at 9 tell the team what is new', { ...none, do: [{ add: 'schedule', when: 'daily 09:00', prompt: 'Say what is new.' }] }, { to: { surface: 'slack', workspaceId: 'T1', channelId: 'C1', threadId: '1' } });
+  await w.tick();
+  for (const o of [{ user: stranger.userId }, { user: stranger.userId, who: stranger.actor }, { who: stranger.actor }, { n: 7 }, { channel: 'C1' }, { workspace: 'T2' }]) assert.equal(await w.press('try', o), undefined, JSON.stringify(Object.keys(o)));
+  assert.deepEqual(await runs(), [], "nobody else's press starts anything");
+  assert.equal(await w.press('try'), null, 'the card stays');
+  assert.equal(await w.press('try'), null);
+  const [one, ...more] = await runs();
+  assert.equal(more.length, 0, 'pressed again while it waits is once');
+  assert.deepEqual([one.bot_id, one.trigger_id, one.status, one.event], [w.botId, null, 'queued', { kind: 'schedule', text: 'Say what is new.', practice: true }]);
+  assert.deepEqual(one.reply_to, { surface: 'slack', workspaceId: 'T1', channelId: `D${w.actor}`, threadId: 'm1', externalUserId: w.actor, private: true }, 'under the card, never in the channel it is for');
+  assert.equal((await db.query("SELECT bot_id FROM threads WHERE channel_id = $1 AND thread_id = 'm1'", [`D${w.actor}`])).rows[0].bot_id, w.botId);
+  assert.deepEqual([(await w.set()).length, (await w.waiting())[0].status], [0, 'pending'], 'nothing is saved');
+  await db.query("UPDATE runs SET status = 'succeeded' WHERE id = $1", [one.id]);
+  assert.equal(await w.press('try'), null);
+  assert.equal((await runs()).length, 2, 'and again once it is through');
+  assert.match(await w.press(true), /^Done/);
+  assert.equal((await w.set()).length, 1);
+  assert.match(await w.press('try'), /^Done/, 'a card that is over says how it ended');
+  assert.equal((await runs()).length, 2);
+});
+
+test('Try it now does nothing for a card that ran out of time, a bot that is gone or an account that is going', async () => {
+  for (const [what, sql, says, status] of [
+    ['time', "UPDATE asked_changes SET expires_at = now() - interval '1 second' WHERE user_id = $1", /^It ran out of time/, 'expired'],
+    ['bot', 'UPDATE bots SET deleted_at = now() WHERE user_id = $1', /./, 'stale'],
+    ['account', 'UPDATE users SET deleting_at = now() WHERE id = $1', undefined, 'pending'],
+  ]) {
+    const w = await world();
+    await w.say('daily at 9', { ...none, do: [{ add: 'schedule', when: 'daily 09:00', prompt: 'Say what is new.' }] });
+    await w.tick();
+    await db.query(sql, [w.userId]);
+    const said = await w.press('try');
+    if (says) assert.match(said, says, what); else assert.equal(said, undefined, what);
+    assert.equal((await w.waiting())[0].status, status, what);
+    assert.equal((await db.query("SELECT 1 FROM runs WHERE user_id = $1 AND trigger_kind = 'schedule'", [w.userId])).rows.length, 0, what);
+  }
+});
+
+test('Try it now is only on the card for one schedule that the bot does something for', async () => {
+  const schedule = { add: 'schedule', when: 'daily 09:00', prompt: 'Say what is new.' };
+  for (const [what, plan, there] of [
+    ['two', [schedule, { ...schedule, when: 'daily 10:00' }], false],
+    ['a reminder', [{ add: 'schedule', when: 'daily 09:00', say: 'Stretch.' }], false],
+    ['a watch', [{ add: 'watch', url: 'https://example.com/', prompt: 'x' }], false],
+    ['one and a watch', [schedule, { add: 'watch', url: 'https://example.com/', prompt: 'x' }], false],
+    ['one', [schedule], true],
+  ]) {
+    const w = await world();
+    assert.match(await w.say('do that', { ...none, do: plan }), ASKED, what);
+    await w.tick();
+    assert.equal(w.cards[0].buttons.length, there ? 3 : 2, what);
+    if (there) continue;
+    const [{ id }] = await w.waiting();
+    assert.equal(await w.press(true, { card: { buttons: [{ action: `wake:try:${id}` }] }, n: 1 }), undefined, `${what}, pressed anyway`);
+    assert.equal((await db.query("SELECT 1 FROM runs WHERE user_id = $1 AND trigger_kind = 'schedule'", [w.userId])).rows.length, 0, what);
+  }
 });
 
 test('a proposal changes nothing by itself, whatever the message was: not on Decline, not when it ran out of time', async () => {

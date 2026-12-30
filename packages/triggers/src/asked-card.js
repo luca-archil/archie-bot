@@ -2,7 +2,7 @@
 // says once it is over. The gateway answers the press and the worker sends and closes the card, so both write it from here.
 export const CARD_MAX = 1800; // the whole card, with the buttons on the same message: within both Slack's and Discord's limit
 
-const ACTION = /^wake:(ok|no):([0-9a-f-]{36})$/;
+const ACTION = /^wake:(ok|no|try):([0-9a-f-]{36})$/;
 /** Characters that could mention, format, hide or reorder are written as a \u escape, so that what is shown is what is saved. */
 const clear = (s) => String(s).replace(/[`<>@\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Co}\p{Cn}]/gu, (c) => `\\u{${c.codePointAt(0).toString(16)}}`).replaceAll('](', ']\\u{28}');
 /** One change as a line of the card, whole. */
@@ -16,19 +16,24 @@ const idsOf = (places) => [...new Set((places ?? []).map((p) => p?.channelId).fi
 const linksTo = (ids) => ids.map((c) => `${c} is <#${c}>\n`).join('');
 
 const NOTHING = 'Nothing is saved unless you press Allow.';
+const TRY = 'Try it now does it once, right away, and shows you the result here.';
 
-/** @param {{ id: string, bot?: string, says: string, places?: object[] }} o   places: in the chat app the card goes to @returns {{ text: string, look: object, channels: string[], buttons: object[] }|null}   null: too long to show whole */
-export function askedCard({ id, bot, says, places }) {
+/** @param {{ id: string, bot?: string, says: string, places?: object[], practice?: boolean }} o   places: in the chat app the card goes to. practice: it can be tried (canPractise in
+ * packages/db/src/asked-practice.js); not offered where that would make the card too long @returns {{ text: string, look: object, channels: string[], buttons: object[] }|null}   null: too long to show whole */
+export function askedCard({ practice, ...o }) {
+  const { id, bot, says, places } = o;
   const channels = idsOf(places);
   const understood = `${clear(bot ?? 'One of your bots')} understood that you want this:`;
-  const text = `${understood}\n${block(says)}\n${linksTo(channels)}${NOTHING}`;
-  return text.length > CARD_MAX ? null : { text, look: { title: 'Is this what you want?', before: understood, box: [{ value: says }], after: [NOTHING] }, channels, buttons: [{ action: `wake:ok:${id}`, label: 'Allow', style: 'primary' }, { action: `wake:no:${id}`, label: 'Decline' }] };
+  const after = [...(practice ? [TRY] : []), NOTHING];
+  const text = `${understood}\n${block(says)}\n${linksTo(channels)}${after.join('\n')}`;
+  if (practice && text.length > CARD_MAX) return askedCard(o);
+  return text.length > CARD_MAX ? null : { text, look: { title: 'Is this what you want?', before: understood, box: [{ value: says }], after }, channels, buttons: [{ action: `wake:ok:${id}`, label: 'Allow', style: 'primary' }, { action: `wake:no:${id}`, label: 'Decline' }, ...(practice ? [{ action: `wake:try:${id}`, label: 'Try it now' }] : [])] };
 }
 
-/** @returns {{ id: string, yes: boolean }|null} */
+/** @returns {{ id: string, yes: boolean, practice: boolean }|null} */
 export function askedPress(action) {
   const [, what, id] = ACTION.exec(action) ?? [];
-  return id ? { id, yes: what === 'ok' } : null;
+  return id ? { id, yes: what === 'ok', practice: what === 'try' } : null;
 }
 
 /** What the card says once it is over. */

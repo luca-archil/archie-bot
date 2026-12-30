@@ -1501,6 +1501,25 @@ test('what is remembered is not looked at for a failed run, or one its owner did
   assert.ok(w.runs[1].raw.startsWith('tick') && !w.runs[1].raw.includes('[memory]'), 'not told how either');
 });
 
+test('a practice run of a schedule: done as one, answered under its card, told not to change anything, and apart from the conversation there', async (t) => {
+  const w = await start(t, { bot: async () => ({ reply: '[react: fire]\nThree new things.\n[wakes]' }) });
+  const { who, id } = await w.person('notes');
+  const [{ id: bot }] = (await db.query('SELECT id FROM bots WHERE user_id = $1', [id])).rows;
+  await w.work();
+  const session = randomUUID();
+  await db.query("INSERT INTO threads (surface, workspace_id, channel_id, thread_id, user_id, bot_id, session_id) VALUES ('slack', 'T1', $1, '7.1', $2, $3, $4)", [`D${who}`, id, bot, session]);
+  await db.query("INSERT INTO runs (user_id, bot_id, trigger_kind, event, reply_to) VALUES ($1, $2, 'schedule', $3::jsonb, $4::jsonb)", [id, bot, JSON.stringify({ kind: 'schedule', text: 'Say what is new.', practice: true }),
+    JSON.stringify({ surface: 'slack', workspaceId: 'T1', channelId: `D${who}`, threadId: '7.1', externalUserId: who, private: true })]);
+  await until(() => w.fake.texts(`D${who}`, '7.1').some((text) => text.includes('Three new things.')));
+  await idle();
+  assert.deepEqual(w.fake.texts(`D${who}`, '7.1'), ['A practice run of the schedule you were asked about:\nThree new things.']);
+  assert.match(w.runs[0].raw, /^Say what is new\.\n\n\(archie: This is a practice run\..* change nothing and send nothing to anyone/s);
+  assert.deepEqual([w.runs.length, w.runs[0].resume], [1, null]);
+  assert.equal((await db.query("SELECT session_id FROM threads WHERE thread_id = '7.1' AND user_id = $1", [id])).rows[0].session_id, session, 'the conversation goes on with its own');
+  assert.equal((await db.query('SELECT 1 FROM asked_changes WHERE user_id = $1', [id])).rows.length, 0, 'it asks for no changes');
+  assert.deepEqual(w.fake.reactions, []);
+});
+
 test('a run nobody asked for has no message to react to: no note, and a directive is only removed', async (t) => {
   const w = await start(t, { bot: async () => ({ reply: '[react: fire]\nReport' }) });
   const { id } = await w.person('notes');

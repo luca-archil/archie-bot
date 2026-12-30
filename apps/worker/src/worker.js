@@ -52,9 +52,12 @@ const SAY = {
   channels_over: "I can't read one of the channels I looked at any more, so I left out my answer. Ask me again.",
   no_channels: "I can't answer you in channels right now. Send me a direct message instead.",
   not_there: "I can't post this where you asked for it, so here it is:",
+  practice: 'A practice run of the schedule you were asked about:',
   no_room: "I'm busy, I'll start as soon as there's room.",
   key_pending: "Your API key is still being changed on your machine. Open this to finish that:",
 };
+// To a bot doing a schedule its owner is only trying out (packages/db/src/asked-practice.js). It asks: what a tool may do isn't any different than on the day.
+const PRACTICE_NOTE = `\n\n(archie: This is a practice run. Your user is about to set this as a schedule and wants to see what they would get. Do it now and write exactly the answer you would send on the day. But change nothing and send nothing to anyone: use tools only to look things up, and leave your notes and files as they are. If the task includes changing or sending something, say in one line what you would have done.)`;
 const NEW_BOT = {
   name_taken: (n) => `You already have a bot called ${n}.`, too_many_bots: () => 'You have the most bots you can have. Delete one first with /archie delete <name>.',
   no_machine: () => 'You need a machine first. Write to me and I\'ll send you a link.', bad_name: () => 'That name can\'t be used.', bad_job: () => 'Say what the bot should do.',
@@ -276,6 +279,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     const to = shownAs(run.to);
     const asked = !!run.reply_to;
     const wokenThere = run.to !== home; // a wake, in the channel it was asked for in: its owner is told by name
+    const practice = asked && run.event?.practice === true; // of a schedule that isn't saved: as on the day, but where its owner pressed Try it now
     let elsewhere = !!(!asked && run.wake?.to && !wokenThere); // it comes to the bot's home instead
     const surface = await surfaceOf(to);
     if (!surface || !await hears(run)) {
@@ -293,7 +297,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
         WHERE id = $1 AND claim_id = $2 AND status = 'running'`, [run.id, claim.id, at, decision.quotaEpoch ?? null]);
       return;
     }
-    const key = asked ? [to.surface, to.via ? `${to.via}#${to.gen}` : to.workspaceId, to.channelId, to.threadId, run.user_id] : [null, null, null, null, run.user_id];
+    const key = asked && !practice ? [to.surface, to.via ? `${to.via}#${to.gen}` : to.workspaceId, to.channelId, to.threadId, run.user_id] : [null, null, null, null, run.user_id];
     const THREAD = 'threads.surface = $1 AND threads.workspace_id = $2 AND threads.channel_id = $3 AND threads.thread_id = $4 AND threads.user_id = $5';
     const era = await talk.era(run.bot_id); // before anything is read for it, its session too
     const [thread] = await rows(`SELECT session_id FROM threads WHERE ${THREAD} AND bot_id = $6`, [...key, run.bot_id]);
@@ -345,7 +349,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       await stopWorking();
       wanted = null;
       await editing;
-      const [head, ...more] = surface.parts(elsewhere ? `${SAY.not_there}\n${text}` : text);
+      const [head, ...more] = surface.parts(elsewhere ? `${SAY.not_there}\n${text}` : practice ? `${SAY.practice}\n${text}` : text);
       let failure = null;
       // The claim is looked at before everything that is sent: waiting for Slack can take longer than it lasts.
       // Without a clear answer the part may be there already, so it isn't sent again, and the rest is still worth posting.
@@ -479,7 +483,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     }
     let still = surface.current && (() => surface.current(to)); // may Claude be given the context?
     const notes = `${reactable ? reactionNote() : ''}${mayAsk ? `${wakesNote()}${memoryNote()}` : ''}`; // with every start: only the last reply counts for them
-    const bare = { ...run.event, ...(written && { text: wrote }), files: undefined };
+    const bare = { ...run.event, ...(written && { text: wrote }), ...(practice && { text: `${run.event.text}${PRACTICE_NOTE}`, practice: undefined }), files: undefined };
     let said = notes || reader ? { ...bare, text: `${bare.text}${notes}${reader?.note ?? ''}` } : bare; // without what was read
     // And what was said with the bot there lately: every message starts from that, a new conversation too. In one that goes on, only what its session doesn't have.
     const remembers = asked && provisioner.takesContext && run.event?.kind === 'message' && place;
