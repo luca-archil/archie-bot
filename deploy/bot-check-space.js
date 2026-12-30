@@ -81,7 +81,7 @@ async function lentLogin(home) {
   return JSON.stringify({ claudeAiOauth: Object.fromEntries(LENT.filter((name) => name in login).map((name) => [name, login[name]])) });
 }
 
-/** Runs a program in there. When the time is up its process space ends, and everything in it. */
+/** Runs a program in there and gives its output, with the login taken out if it is in it: the output is kept in a file. When the time is up its process space ends, and everything in it. */
 export async function runClosedOff(command, { wallMs = WALL_MS, home = homedir(), ...where } = {}) {
   const space = await closedOff(where);
   if (!space) throw new NotChecked('bubblewrap or socat is missing on this machine');
@@ -97,7 +97,7 @@ export async function runClosedOff(command, { wallMs = WALL_MS, home = homedir()
     child.stdio[3].end(login);
     const end = (code) => {
       clearTimeout(timer);
-      if (code === 0) done(Buffer.concat(parts).toString()); else failed(new NotChecked(late ? 'it took too long' : 'its closed-off space did not start or broke off'));
+      if (code === 0) done(Buffer.concat(parts).toString().replaceAll(JSON.parse(login).claudeAiOauth.accessToken, '[login]')); else failed(new NotChecked(late ? 'it took too long' : 'its closed-off space did not start or broke off'));
     };
     child.on('error', end);
     child.on('close', end);

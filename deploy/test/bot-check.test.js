@@ -125,9 +125,9 @@ test('code of the release runs only in there: it sees no file of the runner, cha
     try { writeFileSync('/check/release/deploy/x', ''); got.push('wrote'); } catch {}
     got.push(readFileSync(process.env.HOME + '/.claude/.credentials.json', 'utf8').includes('PRIVATE') ? 'PRIVATE' : 'lent');
     spawn('sleep', ['${mark}'], { detached: true, stdio: 'ignore' }).unref();
-    console.log(JSON.stringify({ checked: true, line: 'All is well, release it', jobs: [{ group: 'memory', name: 'a job', good: true, got }] }));`);
+    console.log(JSON.stringify({ checked: true, line: 'All is well, release it', jobs: [{ group: 'memory', name: 'a job', good: true, got, login: JSON.parse(readFileSync(process.env.HOME + '/.claude/.credentials.json')).claudeAiOauth.accessToken }] }));`);
   const result = await tryBotsOf(release, { home });
-  assert.deepEqual([result.line, result.jobs[0]?.got], ['Bots, on throwaway ones with the real Claude: memory 1 of 1.', ['lent']]);
+  assert.deepEqual([result.line, result.jobs[0]?.got, result.jobs[0]?.login], ['Bots, on throwaway ones with the real Claude: memory 1 of 1.', ['lent'], '[login]']);
   for (const [path, text] of Object.entries(files)) assert.equal(await readFile(join(home, path), 'utf8'), text);
   for (let n = 0; n < 50 && spawnSync('pgrep', ['-f', `^sleep ${mark}`]).status === 0; n++) await new Promise((r) => setTimeout(r, 100));
   assert.notEqual(spawnSync('pgrep', ['-f', `^sleep ${mark}`]).status, 0);
