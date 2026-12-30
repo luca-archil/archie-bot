@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { connect, migrateDown, migrateUp } from '@archie/db';
 import { asService, openTestDb } from '../../db/test/helpers.js';
-import { createDuePicker, createPageFetcher, createTriggerStore, createWakeStep, triggerCommand, triggerRoutes } from '../src/index.js';
+import { createDuePicker, createPageFetcher, createTriggerStore, createWakeStep, skipSchedules, triggerCommand, triggerRoutes } from '../src/index.js';
 
 async function fixture(t, time = '2027-03-12T17:00:00Z') {
   const db = await openTestDb();
@@ -503,4 +503,41 @@ test('the cap notice goes with the chat account it is for, asked again before ea
   await step.tick();
   await tried.promise;
   await failed.promise;
+});
+
+test('while all bots are paused nothing is started; turned back on, schedules go on with their next time and what is due once comes', async (t) => {
+  const f = await fixture(t);
+  const pause = () => f.db.query('UPDATE users SET paused_at = $2 WHERE id = $1', [f.user, new Date(f.clock())]);
+  const resume = () => f.db.transaction(async (tx) => { await skipSchedules(tx, f.user, f.clock()); await tx.query('UPDATE users SET paused_at = NULL WHERE id = $1', [f.user]); });
+  const schedules = [];
+  for (let i = 0; i < 40; i++) { // more than one tick takes
+    schedules.push(await f.store.create(f.user, f.bot, 'schedule', { when: 'weekdays 09:00', prompt: `Review the inbox ${i}` }));
+  }
+  const later = await f.store.create(f.user, f.bot, 'schedule', { when: 'weekdays 17:00', prompt: 'Later' });
+  const task = await f.store.create(f.user, f.bot, 'task', { due: '2027-03-15T09:00-07:00', prompt: 'Remind me' });
+  await f.store.create(f.user, f.bot, 'watch', { url: 'https://pages.foo.com/' });
+  const { rows: [theirs] } = await f.db.query("INSERT INTO bots (user_id, name, ready_at) VALUES ($1, 'other', now()) RETURNING id", [f.other]);
+  const other = await f.store.create(f.other, theirs.id, 'schedule', { when: 'every 1h', prompt: 'x' });
+  const nextOf = async (id) => (await f.db.query('SELECT next_run_at FROM triggers WHERE id = $1', [id])).rows[0].next_run_at.toISOString();
+  const [laterAt, otherAt] = [await nextOf(later.id), await nextOf(other.id)];
+  let looked = 0;
+  const picker = f.picker({ fetchPage: async () => { looked += 1; return { hash: 'a', text: 'one' }; } });
+  f.move('2027-03-12T17:01:00Z');
+  await pause();
+  await picker.tick();
+  assert.deepEqual([await f.runs(), looked], [[], 0]);
+  f.move('2027-03-15T16:01:00Z'); // back on a minute after nine, before any tick
+  await resume();
+  await picker.tick();
+  await picker.tick();
+  const runs = await f.runs();
+  assert.ok(runs.some((r) => r.trigger_id === task.id), 'the reminder comes');
+  assert.ok(!runs.some((r) => schedules.some((x) => x.id === r.trigger_id)), 'no schedule from the time they were paused');
+  assert.equal(looked, 1);
+  for (const x of schedules) assert.equal(await nextOf(x.id), '2027-03-16T16:00:00.000Z', "the next time, in its owner's time zone");
+  assert.equal(await nextOf(other.id), otherAt, "nobody else's");
+  assert.notEqual(laterAt, await nextOf(later.id), 'also one that came due on the first day');
+  f.move('2027-03-16T16:00:00Z');
+  await picker.tick();
+  assert.ok((await f.runs()).some((r) => schedules.some((x) => x.id === r.trigger_id)));
 });
