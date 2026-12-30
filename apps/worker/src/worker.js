@@ -556,6 +556,8 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     const opens = written && !!surface.file && provisioner.takesFiles === true;
     const attached = opens ? sent.slice(0, FILE_LIMITS.count).map((f) => ({ ...f, own: true })) : [];
     const context = written && surface.recent && provisioner.takesContext ? await aside(() => surface.recent(to, { ...claim, ...(opens && { files: attached }) })) : null;
+    // Its session holds that from now on, so whatever it says later is marked as with a tool (talk.js).
+    if (context && surface.recentIsOutside) await rows('UPDATE bots SET had_tools = true WHERE id = $1 AND user_id = $2 AND NOT had_tools', [run.bot_id, run.user_id]);
     // Not one of the others' if their messages couldn't be read after all.
     let files = attached.length ? await fetchFiles({ surface, to, files: context ? attached : attached.filter((f) => f.own), claim, over: (err) => err instanceof ClaimLost, log: (err) => log('file not fetched', { run: run.id, ...dbError(err) }) }) : [];
     const wrote = written ? `${wordsOf(run.event)}${opens ? tooMany(sent) : cantOpen(sent)}` : null;

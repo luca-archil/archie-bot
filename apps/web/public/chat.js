@@ -33,7 +33,7 @@ const STEPS = {
   asks: 'Waiting for your OK',
 };
 /** Answers to press instead of typing. The bot has no part in what they say. */
-const QUICK = { first: ['What can you do?', 'Remind me of something'], question: ['Yes', 'No', 'You choose'], said: ['Tell me more', 'Make it shorter'] };
+const QUICK = { page: ['Sum this up', 'What matters most here?', 'Explain it simply'], first: ['What can you do?', 'Remind me of something'], question: ['Yes', 'No', 'You choose'], said: ['Tell me more', 'Make it shorter'] };
 const OVER = ['chat_off', 'owner_only', 'no_such_bot']; // asking again doesn't help
 
 const LINK = String.raw`https?:\/\/[^\s<>"]{1,2000}`;
@@ -97,6 +97,30 @@ export function written(text, make) {
   return out;
 }
 
+/** The address of a page as it is shown: the site, or nothing if it is no address. */
+export function siteOf(url) {
+  try { const at = new URL(url); return ['http:', 'https:'].includes(at.protocol) ? at.host.replace(/^www\./, '') : ''; } catch { return ''; }
+}
+
+/** The most that is taken of a page: PAGE_CHAT.page in packages/db/src/page-chat.js. */
+export const PAGE_MOST = 30_000;
+/**
+ * A web page to send along with a message, as it is shown before that and as it is sent: { title, url, text, part?, cut? }, or null if it is none. Both this page
+ * and the server (api/chat.js) go by it, so what the person sees is what a bot gets. An address with a name and password in it loses them.
+ */
+export function tidyPage(page) {
+  const words = (v) => (typeof v === 'string' ? v.replaceAll('\0', '').toWellFormed().trim() : '');
+  const text = words(page?.text);
+  let url;
+  try { url = new URL(words(page?.url)); } catch { return null; }
+  if (!text || !['http:', 'https:'].includes(url.protocol)) return null;
+  url.username = url.password = '';
+  if (url.href.length > 2000) url.search = url.hash = '';
+  if (url.href.length > 2000) return null;
+  const title = words(page.title).replace(/\s+/g, ' ').slice(0, 200).toWellFormed().trim();
+  return { title: title || url.host, url: url.href, text: text.slice(0, PAGE_MOST).toWellFormed(), ...(page.part === true && { part: true }), ...((page.cut === true || text.length > PAGE_MOST) && { cut: true }) };
+}
+
 /** A number too long for a number: which of two came first. */
 const later = (a, b) => (a.length === b.length ? a > b : a.length > b.length);
 
@@ -127,6 +151,7 @@ export function createChat({ $, call, wait, over, touch, storage, document, setT
   let forgot = false; // the next message starts a new conversation: the bot no longer has what it said last
   let toEnd = true; // the newest message is to be in sight, wherever the person has scrolled
   let trouble = ''; // with what they did last
+  let page = null; // from the browser extension, to go with the next message, whichever bot that is to: { title, url, text, part?, cut? }
   let lost = false; // the last look failed
   let works = null; // what the bot works on: { id, stopping }. stopping: that was asked, here or elsewhere
   let line = null; // the one above what came since the chat was last open here: { el, over }
@@ -148,7 +173,7 @@ export function createChat({ $, call, wait, over, touch, storage, document, setT
     const row = $('chat-quick');
     const last = shown.size ? shown.get([...shown.keys()].reduce((a, b) => (later(a, b) ? a : b))).m : null;
     const fits = !bot || since === undefined || lost || waits || sending || field.value.trim() || files().length ? null
-      : !last ? 'first' : last.mine || !last.bot || last.buttons.length || forgot || last.text.startsWith('Stopped') ? null : /[?？؟][\s*_"”’)\p{Extended_Pictographic}\uFE0F]*$/u.test(last.text) ? 'question' : 'said';
+      : page ? 'page' : !last ? 'first' : last.mine || !last.bot || last.buttons.length || forgot || last.text.startsWith('Stopped') ? null : /[?？؟][\s*_"”’)\p{Extended_Pictographic}\uFE0F]*$/u.test(last.text) ? 'question' : 'said';
     if ((row.dataset.fits || null) === fits) return;
     const low = atEnd();
     const had = row.contains(document.activeElement);
@@ -196,6 +221,20 @@ export function createChat({ $, call, wait, over, touch, storage, document, setT
   const status = () => { $('chat-problem').textContent = trouble || (lost ? 'Can’t reach archie just now. Trying again…' : uploading && uploading === bot?.id ? 'Sending your files…' : ''); };
   const grow = () => { field.style.height = 'auto'; if (field.scrollHeight) field.style.height = `${field.scrollHeight}px`; };
 
+  /** A web page to go with the next message: what it is, and all of what is sent. null: none. */
+  function attach(sent) {
+    page = sent;
+    const box = $('chat-page');
+    box.hidden = !page;
+    box.replaceChildren();
+    if (page) {
+      const all = make('details', '', '');
+      all.append(make('summary', '', `${page.part ? 'The part you selected' : 'The page'} on ${siteOf(page.url)}${page.cut ? ', only the beginning' : ''}. See what is sent`), make('pre', '', `${page.url}\n\n${page.text}`));
+      const off = Object.assign(make('button', '', '×'), { type: 'button', ariaLabel: 'Don’t send this page', onclick: () => { attach(null); field.focus({ preventScroll: true }); } });
+      box.append(make('strong', '', page.title), all, off);
+    }
+    quick();
+  }
   /** The files to send, above where the person writes. */
   function drawFiles() {
     const low = atEnd();
@@ -261,6 +300,7 @@ export function createChat({ $, call, wait, over, touch, storage, document, setT
     uploading = null;
     wait([$('chat-send')], false);
     hide();
+    attach(null);
     drafts.clear();
     picked.clear();
     missed.clear();
@@ -378,6 +418,11 @@ export function createChat({ $, call, wait, over, touch, storage, document, setT
     say.append(make('span', m.mine || m.bot ? 'unseen' : 'from', m.mine ? 'You: ' : m.bot ? `${bot.name}: ` : 'archie'));
     // A question is shown as it was written, to the letter: what is allowed there must be what is read there.
     if (m.look) say.append(...asked(m.look)); else if (m.mine || m.buttons.length) { if (m.text) say.append(make('p', '', m.text)); } else say.append(...written(m.text, make));
+    if (m.page && siteOf(m.page.url)) {
+      const from = make('p', 'sent-page', m.page.part ? 'With part of ' : 'With ');
+      from.append(Object.assign(make('a', '', m.page.title), { href: m.page.url, target: '_blank', rel: 'noopener noreferrer' }), ` (${siteOf(m.page.url)})`);
+      say.append(from);
+    }
     for (const f of m.files ?? []) {
       const p = make('p', 'file', '');
       p.append(make('span', 'unseen', 'File: '), f.name);
@@ -534,6 +579,7 @@ export function createChat({ $, call, wait, over, touch, storage, document, setT
     if ((!text && !sent.length) || sending || !bot) return;
     const who = person;
     const to = bot.id;
+    const along = page;
     sending = true;
     quick();
     wait([$('chat-send')], true);
@@ -542,7 +588,8 @@ export function createChat({ $, call, wait, over, touch, storage, document, setT
     status();
     let code = null;
     // With files: a line that says what they are, then what is in them (unpack in apps/web/src/api/chat.js).
-    const body = sent.length ? new Blob([`${JSON.stringify({ bot: to, text, files: sent.map(({ name, type, size }) => ({ name, type, size })) })}\n`, ...sent]) : { bot: to, text };
+    const said = { bot: to, text, ...(along && { page: along }) };
+    const body = sent.length ? new Blob([`${JSON.stringify({ ...said, files: sent.map(({ name, type, size }) => ({ name, type, size })) })}\n`, ...sent]) : said;
     try { await call('/api/chat/send', body, AbortSignal.timeout(sent.length ? FILES_MS : ANSWER_MS)); } catch (err) { code = err.code ?? 'failed'; }
     // A browser doesn't send a file that is not as it was when it was added, and doesn't say so either.
     let changed = null;
@@ -551,6 +598,7 @@ export function createChat({ $, call, wait, over, touch, storage, document, setT
     sending = false;
     uploading = null;
     wait([$('chat-send')], false);
+    if (!code && along && page === along) attach(null);
     if (!code && sent.length) picked.delete(to);
     if (sent.length) drawFiles();
     if (!code && answer === undefined) {
@@ -581,11 +629,11 @@ export function createChat({ $, call, wait, over, touch, storage, document, setT
     e.preventDefault();
     add(list);
   };
-  const page = $('chat');
-  const dragged = (on) => page.classList.toggle('dropping', on);
-  page.ondragover = (e) => { if (e.dataTransfer?.types.includes('Files')) { e.preventDefault(); dragged(true); } };
-  page.ondragleave = (e) => { if (!page.contains(e.relatedTarget)) dragged(false); };
-  page.ondrop = (e) => {
+  const room = $('chat');
+  const dragged = (on) => room.classList.toggle('dropping', on);
+  room.ondragover = (e) => { if (e.dataTransfer?.types.includes('Files')) { e.preventDefault(); dragged(true); } };
+  room.ondragleave = (e) => { if (!room.contains(e.relatedTarget)) dragged(false); };
+  room.ondrop = (e) => {
     dragged(false);
     if (!e.dataTransfer?.types.includes('Files')) return;
     e.preventDefault(); // the browser would open it
@@ -593,5 +641,5 @@ export function createChat({ $, call, wait, over, touch, storage, document, setT
     add([...e.dataTransfer.files]);
   };
   $('chat-form').onsubmit = (e) => { e.preventDefault(); field.focus({ preventScroll: true }); send(); }; // for the next one: a phone's keyboard stays open
-  return { show, hide, drop };
+  return { show, hide, drop, attach };
 }

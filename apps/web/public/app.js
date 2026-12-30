@@ -3,7 +3,7 @@ import { FitAddon } from '/xterm-fit.js';
 import { WebLinksAddon } from '/xterm-links.js';
 import * as figures from '/figures.js';
 import { PERSONALITIES, SAMPLES } from '/personalities.js';
-import { createChat } from '/chat.js';
+import { createChat, tidyPage } from '/chat.js';
 import { createFeed } from '/feed.js';
 import { createPhone } from '/phone.js';
 import { createLinks } from '/links.js';
@@ -213,6 +213,40 @@ let closing = false; // while the browser goes back to the bot's page
 let choosePart = () => {}; // shows the part that is open in a bot's settings, and what that takes the focus to
 let offer = null; // another chat account that just signed in here: { id, surface, name }
 let dropped = false; // the question was for whoever was signed in before another tab changed that
+/** A page from the browser extension (extension/), which hands it to this tab once it is open. It waits here, also while the tab is away to sign in, until it is in a chat. */
+let sent = null;
+const SENT = 'sent-page';
+const OPEN_SENT = 'Your page is here. Sign in first and keep this tab open: then you can send it to a bot. To sign in, open the link archie sent you in a direct message, or write /archie sign-in in Slack or Discord.';
+function dropSent() { sent = null; sessionStorage.removeItem(SENT); }
+/** Only what is in this very window can say this: no other site can open it in a frame or hold on to it. Nothing is sent to a bot until the person does it. */
+window.addEventListener('message', ({ source, origin, data }) => {
+  if (source !== window || origin !== location.origin) return;
+  const id = data?.archiePage?.id;
+  const page = tidyPage(data?.archiePage);
+  if (typeof id !== 'string' || !page) return;
+  window.postMessage({ archiePageTaken: id }, origin); // or it is given again
+  if (sent?.id === id || lastSent === id) return;
+  lastSent = id;
+  sent = { id, ...page };
+  try { sessionStorage.setItem(SENT, JSON.stringify(sent)); } catch { /* it doesn't outlast a sign-in then */ }
+  if (state) openSent(); else if (shown === 'welcome' && !looking) refresh();
+});
+let lastSent = null;
+/** To the chat with the bot, if there is only one; otherwise they pick it. */
+function openSent() {
+  if (!sent || !state || working || offer) return; // the next look tries again
+  const page = { ...sent, id: undefined };
+  const ready = state.bots.filter((b) => b.ready);
+  dropSent();
+  if (!state.chat) { notice('Only the person who runs this archie can send a page to a bot for now, and only while chatting on this page is on. Your page went nowhere.'); return; }
+  if (!ready.length) { notice('You don’t have a bot yet to send that page to. Make one first, then press the button on the page again.'); return; }
+  chat.attach(page);
+  if (ready.length === 1) { openChat(ready[0]); return; }
+  want = null;
+  setting = null;
+  render();
+  notice(`Pick the bot to send “${page.title}” to.`, true);
+}
 let unasked = location.hash === '#add'; // the server may have an offer this page has yet to fetch, or to check again
 let failure = null; // why the last sign-in or key didn't work
 let made = null; // the bot just made: { name, template }
@@ -309,7 +343,7 @@ async function refresh(quiet = false) {
     if (err.code === 'signed_out') answered(); // the account it was to be added to is gone from this browser
     if (quiet && !state && !unsure) return; // nobody is signed in here still, so the screen keeps its words
     if (err.code === 'signed_out') {
-      if (!unsure) { signedOut(shared ? OPEN_SHARED : OPEN_LINK); return 'signed_out'; }
+      if (!unsure) { signedOut(sent ? OPEN_SENT : shared ? OPEN_SHARED : OPEN_LINK); return 'signed_out'; }
       welcome(`Your account may be on its way out. Send archie a direct message to check: it tells you if the account is being deleted. ${signOutOfClaude({})}`, 'You’re signed out.');
       tabs.postMessage('ended');
       return;
@@ -335,6 +369,7 @@ async function refresh(quiet = false) {
   if (state.bots.length) lookAtWakes(mine);
   lookAtTools();
   lookAtPhone(mine);
+  openSent();
 }
 
 /** Whether this browser gets notifications. Nothing else on the page depends on it. */
@@ -406,7 +441,7 @@ function hideMemory() {
 /** What was typed, made or asked may be an earlier person's: it doesn't stay for the next one. */
 function dropTyped() {
   changes++;
-  if (state) dropShared();
+  if (state) { dropShared(); dropSent(); }
   hideNotes();
   chat.drop();
   links.drop();
@@ -459,7 +494,7 @@ function hear(news) {
 
 /** Nothing of the person stays on the page, and nothing still on its way can bring it back. */
 function forget() {
-  if (state) dropShared();
+  if (state) { dropShared(); dropSent(); }
   session++;
   asked++;
   clearTimeout(timer);
@@ -3426,6 +3461,7 @@ const account = location.hash === '#account'; // from /archie delete-account
 const accountsFirst = location.hash === '#accounts'; // back from signing in again
 const code = location.hash.startsWith('#bot=') ? location.hash : sessionStorage.getItem(SHARED); // a bot somebody shared
 if (code) { shared = readShared(code); if (shared) sessionStorage.setItem(SHARED, code); }
+sent ??= JSON.parse(sessionStorage.getItem(SENT) ?? 'null'); // back from signing in
 const fromNotice = location.hash; // '#chat=' and a bot: a notification was pressed
 const toolsFirst = location.hash === '#tools'; // back from a tool's sign-in
 const [atTool, wellKnown] = sessionStorage.getItem(AT_TOOL)?.split(' ') ?? [];

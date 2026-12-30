@@ -6,8 +6,9 @@ import { routineGrantsSql } from './runtime.js';
 /**
  * said: the longest message the owner can send. part: where a long answer is cut. text: the longest message there can be (an approval card is never cut).
  * keep: how many messages with one bot are kept, the newest ones (page_messages_sweep).
+ * page: the most that is kept of a web page the owner sent along (sentPagesSql). pageDays: for how long its text is.
  */
-export const PAGE_CHAT = Object.freeze({ said: 4000, part: 4000, text: 40_000, keep: 300 });
+export const PAGE_CHAT = Object.freeze({ said: 4000, part: 4000, text: 40_000, keep: 300, page: 30_000, pageDays: 7 });
 
 /** files: also what came with the message (migration 0061). */
 const takeSql = (files = false) => `CREATE FUNCTION page_inbox_take() RETURNS TABLE (id text, action text, late boolean, message text, "user" uuid, bot uuid, text text${files ? ', files jsonb' : ''})
@@ -137,6 +138,23 @@ ${takeSql()}
 ${sweepSql()}
 
 ${routineGrantsSql(['page_inbox_take()', 'page_messages_sweep()'])}`;
+
+/** Migration 0067. */
+export const sentPagesSql = () => `-- A web page the owner sent along with a message, from the browser extension: { title, url, text, part?, cut? }. The gateway never sees it: the worker
+-- gives it to the bot as background, and archie's page shows its title and address. None of the services can change it once it is written.
+ALTER TABLE page_messages ADD COLUMN page jsonb CHECK (page IS NULL OR (mine AND bot_id IS NOT NULL AND jsonb_typeof(page) = 'object'));
+CREATE INDEX page_messages_pages_idx ON page_messages (created_at) WHERE page ? 'text';
+-- What the page said is kept for ${PAGE_CHAT.pageDays} days, for a run that had to wait. Its title and address stay with the message.
+CREATE FUNCTION page_texts_sweep() RETURNS void LANGUAGE sql SECURITY DEFINER AS $f$
+  UPDATE page_messages SET page = page - 'text' WHERE page ? 'text' AND created_at < now() - interval '${PAGE_CHAT.pageDays} days';
+$f$;
+
+${routineGrantsSql(['page_texts_sweep()']).trimEnd()}
+`;
+/** And its undoing: what was sent along goes. */
+export const sentPagesDownSql = () => `DROP FUNCTION page_texts_sweep();
+ALTER TABLE page_messages DROP COLUMN page;
+`;
 
 /**
  * Where a card for the owner may go, for a WHERE over owner_dms d: what a bot asks about something said on the page is asked there and nowhere else, also when

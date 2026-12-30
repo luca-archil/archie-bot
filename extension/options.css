@@ -1,0 +1,16 @@
+:root { color-scheme: light dark; --ink: #1d1430; --on-ink: #fff; --back: #c9b8ff; --paper: #fff; }
+@media (prefers-color-scheme: dark) { :root { --ink: #fff6e6; --on-ink: #1d1430; --back: #3d2d80; --paper: #1b142b; } }
+* { box-sizing: border-box; margin: 0; }
+body { background: var(--back); color: var(--ink); font: 18px/1.45 system-ui, sans-serif; }
+main { max-width: 640px; margin: 0 auto; padding: 48px 24px; display: grid; gap: 20px; }
+h1 { font-size: 42px; letter-spacing: -.03em; line-height: 1; }
+h2 { font-size: 22px; }
+#why { padding: 12px 18px; border-radius: 16px; background: var(--ink); color: var(--on-ink); font-weight: 600; }
+form { display: grid; gap: 10px; justify-items: start; padding: 22px; border-radius: 24px; background: var(--paper); }
+label { font-weight: 700; }
+input { width: 100%; min-height: 52px; padding: 8px 16px; border: 2.5px solid var(--ink); border-radius: 14px; background: none; color: inherit; font: inherit; }
+button { min-height: 52px; padding: 8px 26px; border: 0; border-radius: 99px; background: var(--ink); color: var(--on-ink); font: inherit; font-weight: 700; cursor: pointer; }
+#said:empty { display: none; }
+ul { padding-left: 1.2em; display: grid; gap: 8px; }
+:focus-visible { outline: 3px solid var(--ink); outline-offset: 3px; }
+[hidden] { display: none; }
