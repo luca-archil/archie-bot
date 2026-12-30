@@ -2118,7 +2118,7 @@ test('a web page goes along with a message: checked, kept as it was, shown by it
   assert.ok(Buffer.byteLength(JSON.stringify(most)) < 40_000);
   assert.match(most, /part of a web page[^]*the end is missing/);
   await db.query("UPDATE page_messages SET created_at = now() - interval '8 days' WHERE id = $1", [id]);
-  await asService(db, 'worker').query('SELECT page_messages_sweep()');
+  await asService(db, 'worker').query('SELECT page_texts_sweep()');
   assert.deepEqual(await kept(id), { title: 'A title', url: 'https://food.example/soup#x' });
   assert.ok((await kept(long)).text);
   assert.match(await about(), /no longer kept/);

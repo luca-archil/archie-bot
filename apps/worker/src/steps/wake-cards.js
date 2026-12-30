@@ -52,6 +52,7 @@ export default function createWakeCardsStep({ db, surfaces, log, allowed }) {
       // Every card on archie's page, also the tool cards: without the chat nobody else can end what they still show. Not only once, for a worker that was slower to stop.
       if (!surfaces.web) await endPageCards(db);
       await rows('SELECT page_messages_sweep()');
+      await rows('SELECT page_texts_sweep()');
       pageAt = Date.now() + PAGE_MS;
     }
     await rows("UPDATE asked_changes SET status = 'expired' WHERE status = 'pending' AND expires_at <= now()");

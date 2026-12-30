@@ -137,6 +137,7 @@ export const RUNTIME_ROUTINES = Object.freeze({
   'bot_tools(uuid, uuid)': ['gateway'], 'bot_tools_set(uuid, uuid, boolean, jsonb)': ['gateway'], // migration 0052: the form with a bot's tools, for its owner in chat
   'page_inbox_take()': ['gateway'], // migration 0055: its one way to what the owner says on the page
   'page_messages_sweep()': ['worker'],
+  'page_texts_sweep()': ['worker'], // migration 0067
   'push_targets(uuid)': ['worker'], 'push_gone(uuid)': ['worker'], // migration 0060: its one way to the browsers that get notifications
   'guest_reminder_set(uuid, uuid, timestamp with time zone, text)': ['worker'], // migration 0045: the one way to a reminder for somebody else
   'discord_app_mark_broken(uuid, integer)': ['gateway'],

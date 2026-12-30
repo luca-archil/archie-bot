@@ -97,7 +97,8 @@ test('a page sent along: only with what the owner said to a bot; nobody changes 
   for (const who of [web, worker, gateway]) await assert.rejects(who.query("UPDATE page_messages SET page = '{}'"), { code: '42501' });
   await assert.rejects(gateway.query('SELECT page FROM page_messages'), { code: '42501' });
   await db.query("UPDATE page_messages SET created_at = now() - make_interval(days => $2, mins => 1) WHERE id = $1", [old, PAGE_CHAT.pageDays]);
-  await worker.query('SELECT page_messages_sweep()');
+  for (const who of [web, gateway]) await assert.rejects(who.query('SELECT page_texts_sweep()'), { code: '42501' });
+  await worker.query('SELECT page_texts_sweep()');
   const left = async (id) => (await worker.query('SELECT page FROM page_messages WHERE id = $1', [id])).rows[0].page;
   assert.deepEqual([await left(old), await left(fresh)], [{ title: 't', url: 'https://x.example/' }, page]);
 });
