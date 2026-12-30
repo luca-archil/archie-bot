@@ -14,7 +14,8 @@ RETURNS TABLE (tool text, args_json text, shown jsonb, guest boolean, left_ms do
       AND ((p_channel IS NULL AND p_message IS NULL) OR (a.card_ref->>'channelId' = p_channel AND a.card_ref->>'messageId' = p_message));
 $f$;
 
--- Ends that request and puts one in its place that differs only in the texts of p_changes: [{ path, value }], where a text stands now. p_args is the whole new
+-- Ends that request and puts one in its place that differs only in the texts of p_changes: [{ path, value }], where a text stands now that can be
+-- changed (EDITABLE in packages/db/src/edit-approvals.js). p_args is the whole new
 -- request as it will be sent. The tool, where it goes, whose question it is and until when it can be answered stay as they were. True: done. False: it doesn't
 -- wait any more, or p_args is not the old request with only those texts changed, and then nothing is.
 CREATE FUNCTION tool_approval_change(p_user uuid, p_approval uuid, p_surface text, p_workspace text, p_actor text, p_args text, p_changes jsonb)
@@ -33,10 +34,13 @@ BEGIN
   v_args := old.args_json::jsonb;
   FOR c IN SELECT * FROM jsonb_array_elements(p_changes) LOOP
     v_path := ARRAY(SELECT p.name FROM jsonb_array_elements_text(c->'path') WITH ORDINALITY p (name, nr) ORDER BY p.nr);
+    IF cardinality(v_path) <> 1 OR NOT ((old.tool ~ '^(create|send|post|draft|add|save|write|update|edit|append|reply)([-_A-Z]|$)' AND v_path[1] IN ('body', 'content', 'description', 'summary', 'text'))
+      OR (old.tool ~ '^((create|send|post|draft)([-_A-Z]|$)|save_issue$)' AND v_path[1] IN ('message', 'subject', 'title'))) THEN RETURN false; END IF;
     IF jsonb_typeof(v_args #> v_path) IS DISTINCT FROM 'string' OR jsonb_typeof(c->'value') IS DISTINCT FROM 'string' THEN RETURN false; END IF;
     v_args := jsonb_set(v_args, v_path, c->'value', false);
   END LOOP;
   IF v_args IS DISTINCT FROM p_args::jsonb OR v_args = old.args_json::jsonb THEN RETURN false; END IF;
+  IF old.expires_at <= clock_timestamp() THEN RETURN false; END IF; -- now() is when this began, before it waited for the lock
   UPDATE tool_approvals SET status = 'cancelled', decided_at = now(), changed_to = v_new, args_json = '' WHERE id = old.id;
   INSERT INTO tool_approvals (id, user_id, bot_id, run_id, guest_id, connection_id, grant_id, tool, args_json, digest, expires_at, shown)
     VALUES (v_new, old.user_id, old.bot_id, old.run_id, old.guest_id, old.connection_id, old.grant_id, old.tool, p_args,

@@ -346,9 +346,10 @@ What the card covers, exactly:
 - **Allow once** allows at most one matching call. It can still go unsent: if the run ends, or the 10 minutes pass,
   before it is sent. The card then says it was not sent.
 - The 10 minutes start when archie records the request, not when the card arrives, so a late card can leave you less time.
-- **Edit** lets you fix the text first, so you don't have to decline and ask again. It opens a form with the texts of the request (up to
-  five, the longest ones); the tool, where it goes and everything else stay. Saving sends nothing: that card is over, and a new one with your text comes, to allow
-  or decline. The time to answer doesn't start again. The bot is told that you changed it. A request with no text to change has no **Edit**.
+- **Edit** lets you fix the text first, so you don't have to decline and ask again. It opens a form with the words of the request, such as its
+  title and text; who and what it is about, and everything else, stay. Saving sends nothing: that card is over, and a new one with your text comes, to allow
+  or decline. The time to answer doesn't start again. The bot is told that you changed it. Only requests that write something and that archie
+  can tell the words of have **Edit**: not a search, for example.
 - **Decline** sends nothing. If you do nothing for 10 minutes, nothing is sent.
 - Turning a tool on for a bot is your OK for archie's own requests to it: archie contacts it with your key or sign-in,
   without a card, to start up, list what it offers, and finish. The card guards the calls a bot makes with it.

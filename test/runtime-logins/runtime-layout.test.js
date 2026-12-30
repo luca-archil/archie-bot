@@ -360,7 +360,7 @@ test('the text of a request is changed only by its owner, where its card is, whi
     const dm = await one("INSERT INTO owner_dms (user_id, surface, workspace_id, external_user_id, channel_id, app) VALUES ($1, 'slack', 'T1', 'U1', 'D1', 'A1') RETURNING verif", [user]);
     const run = await one("INSERT INTO runs (user_id, bot_id, trigger_kind, event) VALUES ($1, $2, 'message', '{}') RETURNING id", [user, bot]);
     const conn = await one("INSERT INTO connections (user_id, provider, secret_ref, url, name, host, auth) VALUES ($1, 'mcp:x', 'r', 'https://x.example', 'x', 'x.example', 'none') RETURNING id", [user]);
-    const args = { title: 'Old', n: 1, to: [{ name: 'Sam' }] };
+    const args = { title: 'Old', n: 1, text: 5, to: [{ name: 'Sam' }], cc: 'Sam' };
     const asked = await one(`INSERT INTO tool_approvals (user_id, bot_id, run_id, connection_id, tool, args_json, digest, expires_at, card_surface, card_workspace, card_actor, card_dm, card_ref, shown)
       VALUES ($1, $2, $3, $4, 'send', $6, 'd', now() + interval '1 hour', 'slack', 'T1', 'U1', $5, '{"channelId":"D1","messageId":"M1"}', '{"name":"x","host":"x.example"}') RETURNING id`, [user, bot, run.id, conn.id, dm.verif, JSON.stringify(args)]);
     const who = { userId: user, id: asked.id, surface: 'slack', workspaceId: 'T1', actor: 'U1' };
@@ -370,13 +370,15 @@ test('the text of a request is changed only by its owner, where its card is, whi
     for (const wrong of [...others, { message: { channelId: 'D1', messageId: 'M2' } }, { message: { channelId: 'D2', messageId: 'M1' } }, { message: null }]) assert.equal(await openCall(gateway, { ...who, message, ...wrong }), null, JSON.stringify(wrong));
     for (const service of ['gateway', 'web']) assert.deepEqual((await openCall(asService(db, service), { ...who, message })).args, args);
     const to = (path, value, whole) => ({ changes: [{ path, value }], args: whole });
-    const good = to(['to', '0', 'name'], 'Kim', { ...args, to: [{ name: 'Kim' }] });
+    const good = to(['title'], 'New', { ...args, title: 'New' });
     for (const wrong of others) assert.equal(await changeCall(gateway, { ...who, ...wrong }, good), false, JSON.stringify(wrong));
     for (const [what, bad] of Object.entries({
       'more than it says': to(['title'], 'New', { ...args, title: 'New', n: 2 }),
       'nothing': to(['title'], 'Old', args),
-      'no text there': to(['n'], '2', { ...args, n: '2' }),
-      'a new name': to(['cc'], 'Kim', { ...args, cc: 'Kim' }),
+      'no text there': to(['text'], '2', { ...args, text: '2' }),
+      'a new name': to(['body'], 'Kim', { ...args, body: 'Kim' }),
+      'whom it is for': to(['cc'], 'Kim', { ...args, cc: 'Kim' }),
+      'further in': to(['to', '0', 'name'], 'Kim', { ...args, to: [{ name: 'Kim' }] }),
       'a whole part': to(['to'], 'Kim', { ...args, to: 'Kim' }),
       'no text put there': to(['title'], { a: 1 }, { ...args, title: { a: 1 } }),
       'the whole request': to([], 'Kim', 'Kim'),

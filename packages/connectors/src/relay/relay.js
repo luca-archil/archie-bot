@@ -2,7 +2,7 @@
 // and every message goes through here: who is asking (grants.js), whether it is allowed to be said (protocol.js), then a
 // request of ours to the tool's recorded address with the key from the vault. The bot cannot choose the tool, the address, the
 // session or any header: only the method and its parameters, from a short list.
-import { limitOf } from '../limits.js';
+import { limitOf, mayCall } from '../limits.js';
 import { post as defaultPost } from './upstream.js';
 import { readAnswer, readRequest, Refused, withoutKey } from './protocol.js';
 
@@ -176,11 +176,12 @@ export function createRelay({ grants, key, post = defaultPost, approve = refuseC
         log('relay', { grant: row.grantId, call: said ? 'looked_up' : 'error' });
         return reply({ ...(said && !said.wrong ? {} : { isError: true }), content: [{ type: 'text', text: said?.text ?? (row.alone ? TROUBLE.silent(row.connection) : OPENLY) }] });
       }
-      const limit = limitOf(row.connection.host);
-      if (limit && !(limit.calls.includes(name) && (limit.asks?.[name]?.(args) ?? true))) { // before the person is asked: their yes couldn't allow it either
+      const notAllowed = () => {
+        const limit = limitOf(row.connection.host);
         log('relay', { grant: row.grantId, call: 'not_allowed' });
         return reply({ isError: true, content: [{ type: 'text', text: row.alone ? limit.no : limit.openly }] });
-      }
+      };
+      if (!mayCall(row.connection.host, name, args)) return notAllowed(); // before the person is asked: their yes couldn't allow it either
       const ok = await approve({ userId: row.userId, botId: row.botId, runId: row.runId, guestId: row.guestId, grantId: row.grantId, connection: row.connection, tool: name, args,
         live: async () => !(gone?.() ?? false) && Boolean(await grants.check(token)) });
       if (!ok.ok || typeof ok.tool !== 'string' || !ok.args) {
@@ -190,7 +191,8 @@ export function createRelay({ grants, key, post = defaultPost, approve = refuseC
       }
       // An approval can take minutes: the run and the tool must still be the ones it was for.
       if (!await grants.check(token)) { await ok.done?.('not_sent').catch(() => {}); return { status: 401, json: { error: 'no' } }; }
-      // What is sent is the approved copy, as it was stored: never the request again.
+      // What is sent is the approved copy, as it was stored: never the request again. The owner may have changed it, so it is held to the same limits.
+      if (!mayCall(row.connection.host, ok.tool, ok.args)) { await ok.done?.('not_sent').catch(() => {}); return notAllowed(); }
       // If it throws, the tool may have taken the call: that is recorded as unknown, and it is never sent again.
       // Whether the request could have left is known only at the last step (the gate): before it, nothing was sent; after it, an error means we can't tell.
       let gated = false;

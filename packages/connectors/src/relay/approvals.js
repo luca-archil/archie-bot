@@ -114,8 +114,8 @@ export function cardLook({ tool, args, bot, connection, where = null, leftMs }) 
 /** A link to where somebody else asked, as the chat service gives it: nothing else gets on the card. */
 const LINK = /^https:\/\/[a-z0-9.-]+\/[\w./?=&-]*$/i;
 export const LONGEST = `https://${'x'.repeat(192)}`; // the most room it may take, known before the link is
-/** Allow comes first: by it the page knows which request a card is for (askedBy in packages/db). args: with them there is an Edit button, if something in them can be changed. */
-export const cardButtons = (id, args) => [{ action: `tool:ok:${id}`, label: 'Allow once', style: 'primary' }, ...(args && editable(args).length ? [{ action: `tool:edit:${id}`, label: 'Edit' }] : []), { action: `tool:no:${id}`, label: 'Decline' }];
+/** Allow comes first: by it the page knows which request a card is for (askedBy in packages/db). call: with it there is an Edit button, if something in them can be changed. */
+export const cardButtons = (id, call) => [{ action: `tool:ok:${id}`, label: 'Allow once', style: 'primary' }, ...(call && editable(call.tool, call.args).length ? [{ action: `tool:edit:${id}`, label: 'Edit' }] : []), { action: `tool:no:${id}`, label: 'Decline' }];
 export const hashOf = (tool, argsJson) => createHash('sha256').update(`${tool}\n${argsJson}`).digest('hex');
 
 /** @param {{ db: { query: Function }, sleep?: (ms: number) => Promise<void>, pollMs?: number, waitMs?: number }} o */
@@ -226,7 +226,7 @@ export function createApprovals({ db, eligible = async () => true, lists = [], s
       const known = !r.guest || (typeof where === 'string' && where.length <= LONGEST.length && LINK.test(where));
       const call = { tool: r.tool, args: JSON.parse(r.args_json), bot: r.bot, connection: r.connection, where, leftMs: r.left_ms };
       const text = known ? cardText(call) : null;
-      return { id: r.id, try: r.try, to: r.to ?? [], text, look: text === null ? null : cardLook(call), buttons: cardButtons(r.id, call.args) };
+      return { id: r.id, try: r.try, to: r.to ?? [], text, look: text === null ? null : cardLook(call), buttons: cardButtons(r.id, call) };
     },
     /** Still pending, and this is the latest try? An older one that hung must not add a second card. */
     stillToSend: async ({ id, try: n }, to) => (await rows(`SELECT 1 FROM tool_approvals a JOIN users u ON u.id = a.user_id AND u.deleting_at IS NULL WHERE a.id = $1 AND a.card_tries = $2 AND a.card_ref IS NULL AND a.status = 'pending' AND a.expires_at > now() AND ${LIVE('a')}
