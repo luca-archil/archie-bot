@@ -12,6 +12,7 @@ import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createECDH, createHash, randomBytes, randomUUID } from 'node:crypto';
+import { phoneTurn } from '../src/phone.js';
 import { WebSocket } from 'ws';
 import { STEPS } from '@archie/core';
 import { botNamesLock, connect, isDefaultPicture, createPeople, migrateUp, startPeople } from '@archie/db';
@@ -2493,13 +2494,27 @@ test('notifications: a browser\'s address is kept with its sign-in, goes along t
   await set('off', {}, me);
   assert.deepEqual([await set('on', { ...one, was: second }, me), await id(me)], [{ error: 'phone_moved' }, null], 'and one that looked before it was switched off');
   await set('on', two, me);
-  const third = await id(me);
   assert.ok(first && second && first !== second);
   assert.equal((await of(me)).endpoint, two.endpoint, 'one for each sign-in');
 
+  // An address that is just being replaced, held open: switching off waits for it, and ends the new one too.
+  const { user_id: owner, session_hash: hash } = (await db.query('SELECT user_id, session_hash FROM push_devices WHERE endpoint = $1', [two.endpoint])).rows[0];
+  let ending;
+  await db.transaction(async (tx) => {
+    await phoneTurn(tx, owner);
+    await tx.query('DELETE FROM push_devices WHERE session_hash = $1', [hash]);
+    await tx.query('INSERT INTO push_devices (session_hash, user_id, endpoint, p256dh, auth) VALUES ($1, $2, $3, $4, $5)', [hash, owner, one.endpoint, one.p256dh, one.auth]);
+    ending = set('off', {}, me);
+    assert.equal(await Promise.race([ending, sleep(200)]), undefined);
+  });
+  assert.deepEqual([await ending, await id(me)], [{ ok: true }, null]);
+  await Promise.all([set('on', one, me), set('on', two, me)]);
+  await set('on', two, me);
+  const last = await id(me);
+
   const { cookie: again } = await (async () => { const b = await w.begin(await w.link(who)); return { cookie: (await w.back({ ...b, cookie: `${b.cookie}; ${me.cookie}` }, `code.T1.${who.externalUserId}`)).session }; })();
   assert.equal((await fetch(`${w.origin}/api/state`, { headers: me })).status, 401);
-  assert.deepEqual([(await of({ cookie: again })).endpoint, await id({ cookie: again }), await id(me)], [two.endpoint, third, null]);
+  assert.deepEqual([(await of({ cookie: again })).endpoint, await id({ cookie: again }), await id(me)], [two.endpoint, last, null]);
   await set('on', two, them);
   assert.deepEqual([(await of({ cookie: again })).endpoint, (await of(them)).endpoint], [null, two.endpoint], 'the browser is somebody else\'s now');
   await set('off', {}, them);

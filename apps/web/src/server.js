@@ -178,7 +178,7 @@ export function createWeb({ db, origin, oauth, onboarding, connections = null, d
     const signIn = async (user, by, next, withoutLink = false) => {
       const session = await openSession(db, user, by, { withoutLink });
       if (!session) return null;
-      if (had?.user === user) await movePhone(db, had.id, session);
+      if (had?.user === user) await movePhone(db, user, had.id, session);
       if (had) await end(had.id);
       log('signed in', { user });
       return () => back(null, [cookie(SESSION, session, SESSION_TTL_MS)], next);
