@@ -619,6 +619,15 @@ $f$;
 `;
 }
 
+/** Migration 0065's account_deletion_finish: as before, and the disk of the shared folders counts too. `before`: the one it replaces. */
+export function sharedDeletionSql({ before = false } = {}) {
+  const sql = accountDeletionSql();
+  const at = sql.indexOf('CREATE FUNCTION account_deletion_finish(');
+  const old = sql.slice(at, sql.indexOf('$f$;\n', at) + 5).replace('CREATE FUNCTION', 'CREATE OR REPLACE FUNCTION');
+  const routine = before ? old : old.replace('u.home_disk_id IS NOT NULL)', 'u.home_disk_id IS NOT NULL OR u.shared_disk_id IS NOT NULL)');
+  return `${routine}${routineGrantsSql(['account_deletion_finish(uuid, uuid, uuid)'])}`;
+}
+
 /**
  * Migration 0027's guards, for the rows a program has table or column rights near but may not touch. They let through the tables' owner,
  * which is who the routines above run as (and the admin login), and nobody else.

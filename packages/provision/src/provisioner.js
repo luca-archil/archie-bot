@@ -12,6 +12,7 @@
 //   - The home disk (the user's Claude login) is only ever mounted by that user's sandbox, at GUEST.home:
 //     mountsFor() is the one place that puts it in a mount list, and this package has no other way to mount
 //     a disk. Deleting a user deletes the home disk by id without reading it.
+import { isDeepStrictEqual } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { packFiles, STEPS } from '@archie/core';
 import { createLocalLocks, saidNo, sending } from './locks.js';
@@ -281,10 +282,19 @@ export function createProvisioner({
    * The folders this bot may use, attached for the run about to start (shared-folders.js), and what the run is told of them. Read inside
    * act(), after its earlier runs are over. Also for a bot with none: one it was taken out of may still be attached.
    */
-  const attachFolders = (user, s, lease, botId, claim) => (user.sharedDiskId ? lease.act((send) => send(async () => {
-    const want = await store.listBotFolders(botId);
-    return foldersNote(want, readAttached(await printed(s, attachArgv(names.botPath(botId), GUEST.shared, want))));
-  }), { claim }) : '');
+  const attachFolders = async (user, s, lease, botId, claim) => {
+    if (!user.sharedDiskId) return { note: '', same: async () => {} };
+    let want;
+    const note = await lease.act((send) => send(async () => {
+      want = await store.listBotFolders(botId);
+      return foldersNote(want, readAttached(await printed(s, attachArgv(names.botPath(botId), GUEST.shared, want))));
+    }), { claim });
+    // Asked right before the start: the owner may have taken the bot out of one meanwhile. It doesn't start then, and the next try attaches what holds by then.
+    const same = async () => {
+      if (!isDeepStrictEqual(await store.listBotFolders(botId), want)) throw new UnresolvedRunError(`the shared folders of bot ${botId} changed while its run was being prepared`);
+    };
+    return { note, same };
+  };
   /** fn(used), and however that ends: this run's grants, then its mounts (used.s: the sandbox they were made in). */
   async function endingGrants(lease, botId, { grants, claim }, fn) {
     const used = { s: null };
@@ -812,7 +822,7 @@ export function createProvisioner({
         const wakeMs = Date.now() - t0;
         if (grants) used.s = s;
         const outside = await syncTools(user, s, lease, { botId, claim, grant: grants?.mint, othersRead });
-        const folders = await attachFolders(user, s, lease, botId, claim);
+        const { note: folders, same } = await attachFolders(user, s, lease, botId, claim);
         const botDir = names.botPath(botId);
         const handle = randomUUID();
         // With cards, the run's own time stops while it waits for an answer (clock.js); the sandbox is told the longest it may take.
@@ -867,7 +877,7 @@ export function createProvisioner({
             }
             take(pending);
             ({ exitCode } = await proc.wait());
-          }, { claim, ready, signal: stopped });
+          }, { claim, ready: async () => { await same(); await ready?.(); }, signal: stopped });
         } catch (err) {
           if (err instanceof NotStarted) {
             await store.removeLaunch(handle);

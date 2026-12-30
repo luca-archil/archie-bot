@@ -2708,6 +2708,10 @@ test('Settings: a shared folder is made with ticks for the bots, changed one tic
 
   press(0);
   assert.deepEqual([page.$('sheet').open, page.$('account-folder').hidden, page.$('tool-parts').hidden, page.$('sheet-title').textContent], [true, false, true, 'New shared folder']);
+  page.$('sheet-close').onclick();
+  assert.equal(page.$('sheet').open, false);
+  page.walk(1);
+  assert.deepEqual([page.$('sheet').open, page.$('sheet-title').textContent], [true, 'New shared folder'], 'Forward');
   assert.deepEqual(ticks().map((t) => [t.value, !!t.checked]), [['b1', false], ['b2', false]], 'bots that are ready, and none is ticked');
   assert.match(textOf(page.$('account-folder')), /the others read[\s\S]*no bot can open it/);
   box().find((el) => el.id === 'folder-name').value = ' plans ';

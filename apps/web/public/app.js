@@ -767,7 +767,7 @@ function comeBack(kept) {
     if (kept.at.part) pressed = kept.opener ?? null;
     if (steps || ['tools', 'account'].includes(want)) opened = kept.at.part ?? null;
     if (opened?.startsWith('tool:') && !tools?.list?.some((t) => opened === `tool:${t.name}`)) opened = null; // gone since, or an earlier person's
-    if (opened?.startsWith('folder:') && !folderOpen()) opened = null;
+    if (opened?.startsWith('folder:') && folderOpen() === undefined) opened = null;
     if (want === 'delete') $('delete-words').value = '';
     if (want === 'settings') {
       const before = setting;

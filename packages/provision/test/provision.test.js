@@ -6,6 +6,7 @@ import { userInfo } from 'node:os';
 import {
   createProvisioner, createMemoryStore, OwnershipError, UnresolvedRunError, gateVerdict, channelVerdict, CHANNEL_DENIED, CHANNEL_PROBES, toolsVerdict, TOOLS_CHECKS, AFTER_PAUSE, HOLDING, hasOldTool, withOldTool, pauseVerdict, GATE_ALLOWED, GATE_DENIED, GATE_PROBES, GUEST, RUN_USER, DEFAULT_NETWORK, namesFor, shellQuote,
 } from '../src/index.js';
+import { sending } from '../src/locks.js';
 import { createFakeArchil } from '../src/fake-archil.js';
 
 const IMAGE = 'img-test';
@@ -264,6 +265,38 @@ test('shared folders: what a bot may no longer use can\'t be taken away: it does
   await prov.addBot(userId, a);
   await prov.addShared(userId);
   await assert.rejects(prov.runBot(userId, a, { event: { kind: 'message', text: 'hi' } }), /attaching shared folders exited 1/);
+  assert.equal(seen.some((x) => x[1] === 'start'), false);
+});
+
+test('shared folders: a bot taken out of one while its run is being prepared doesn\'t start with it; the next try goes without', async () => {
+  const seen = [];
+  let meanwhile = () => {};
+  const { store, userId, botIds: [a], prov } = await setup({ onRun: async ({ argv }) => {
+    if (argv[1] === 'start') await sending.getStore().check(); // as archil.js does right before the request
+    seen.push(argv);
+    if (!isAttach(argv)) return { stdout: lines({ type: 'result', status: 'succeeded' }) };
+    meanwhile(); // the list was read, and the program is at work
+    return { stdout: JSON.stringify({ failed: [] }) };
+  } });
+  await prov.provisionUser(userId);
+  await prov.addBot(userId, a);
+  await prov.addShared(userId);
+  store.folders.set(a, [FOLDER]);
+  const run = (o) => prov.runBot(userId, a, { event: { kind: 'message', text: 'hi' }, ...o });
+  meanwhile = () => store.folders.set(a, []);
+  const refused = (err) => err instanceof UnresolvedRunError && !err.started; // what the worker tries again
+  await assert.rejects(run(), refused);
+  assert.equal(seen.some((x) => x[1] === 'start'), false);
+  assert.deepEqual(await store.listLaunches(userId), []);
+  meanwhile = () => {};
+  seen.length = 0;
+  assert.equal((await run()).result.status, 'succeeded');
+  assert.deepEqual(seen.filter(isAttach).map((x) => JSON.parse(x[5])), [[]]);
+
+  // As late as the caller's own last question: still seen by the check right before the request.
+  store.folders.set(a, [FOLDER]);
+  seen.length = 0;
+  await assert.rejects(run({ ready: async () => { store.folders.set(a, []); } }), refused);
   assert.equal(seen.some((x) => x[1] === 'start'), false);
 });
 

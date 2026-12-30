@@ -135,6 +135,7 @@ test('an account stays while anything of it is left, and each thing left is name
     ['a sandbox', 'resources', "UPDATE users SET sandbox_id = 's' WHERE id = $1", 'UPDATE users SET sandbox_id = NULL WHERE id = $1'],
     ['a home disk', 'resources', "UPDATE users SET home_disk_id = 'h' WHERE id = $1", 'UPDATE users SET home_disk_id = NULL WHERE id = $1'],
     ['a profile disk', 'resources', "UPDATE users SET profile_disk_id = 'p' WHERE id = $1", 'UPDATE users SET profile_disk_id = NULL WHERE id = $1'],
+    ['the disk of the shared folders', 'resources', "UPDATE users SET shared_disk_id = 'f' WHERE id = $1", 'UPDATE users SET shared_disk_id = NULL WHERE id = $1'],
     ['a bot\'s disk', 'resources', "UPDATE bots SET disk_id = 'd' WHERE user_id = $1", 'UPDATE bots SET disk_id = NULL WHERE user_id = $1'],
     ['a change under way', 'resources', "INSERT INTO user_locks (user_id, change_id, change_until) VALUES ($1, gen_random_uuid(), now() + interval '1 minute')", 'DELETE FROM user_locks WHERE user_id = $1'],
     ['a change nobody answered', 'resources', "INSERT INTO user_locks (user_id, busy_id, busy_until) VALUES ($1, gen_random_uuid(), now() - interval '1 minute')", 'DELETE FROM user_locks WHERE user_id = $1'],

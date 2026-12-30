@@ -24,7 +24,8 @@ function attach(fs, spawnSync, bot, disk, want, owner) {
     return inner;
   };
   const here = () => fs.readFileSync('/proc/self/mounts', 'utf8').split('\n').map((l) => l.split(' ')[1]).filter((p) => p?.startsWith(`${bot}/`));
-  for (const p of here().reverse()) spawnSync('umount', ['-l', '--no-canonicalize', p]);
+  const before = here();
+  for (const p of before.toReversed()) spawnSync('umount', ['-l', '--no-canonicalize', p]);
   // Nothing may stay that it may not use any more: then this bot doesn't start.
   if (here().length) throw new Error('still attached');
   const top = open(bot);
@@ -39,10 +40,10 @@ function attach(fs, spawnSync, bot, disk, want, owner) {
       if (r.status !== 0) throw new Error('mount');
     } catch { failed.push(name); }
   }
-  // The empty places of folders it had before.
+  // The empty places of the folders just taken away, and of no others: an empty directory of the bot's own stays.
   try {
     const left = shared ?? open(at(top, 'shared'));
-    for (const name of fs.readdirSync(`/proc/self/fd/${left}`)) if (!want.some((w) => w.name === name)) try { fs.rmdirSync(at(left, name)); } catch { /* the bot's own, with something in it */ }
+    for (const name of new Set(before.filter((p) => p.startsWith(`${bot}/shared/`)).map((p) => p.slice(`${bot}/shared/`.length)))) if (!name.includes('/') && !want.some((w) => w.name === name)) try { fs.rmdirSync(at(left, name)); } catch { /* gone, or the bot put something there */ }
   } catch { /* it has none */ }
   return { failed };
 }

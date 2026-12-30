@@ -56,8 +56,11 @@ test('what a bot wrote itself where a folder was stays', { skip }, (t) => {
   const p = place(t);
   mkdirSync(path.join(p.bot, 'shared', 'mine'), { recursive: true });
   writeFileSync(path.join(p.bot, 'shared', 'mine', 'x'), 'x');
+  mkdirSync(path.join(p.bot, 'shared', 'drafts'));
   p.run([]);
   assert.ok(existsSync(path.join(p.bot, 'shared', 'mine', 'x')));
+  p.run([{ id: A, name: 'plans' }], [{ id: B, name: 'notes' }], []);
+  assert.deepEqual(readdirSync(path.join(p.bot, 'shared')).toSorted(), ['drafts', 'mine'], 'an empty directory of its own too; only the places of folders it had go');
 });
 
 test('one that can\'t be taken away stops the run', { skip }, (t) => {
