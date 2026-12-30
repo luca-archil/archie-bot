@@ -18,10 +18,10 @@ try() { # three times, a little longer apart each time
 
 fingerprint() { # name tag: asks for the headers only, which isn't a download
   local token digest
-  token=$(curl -fsS -m 20 "https://public.ecr.aws/token/?scope=repository:docker/library/$1:pull" | sed -n 's/.*"token" *: *"\([^"]*\)".*/\1/p')
+  token=$(curl -fsS -m 20 "https://public.ecr.aws/token/?scope=repository:docker/library/$1:pull" | sed -n 's/.*"token" *: *"\([^"]*\)".*/\1/p') || return 1
   digest=$(curl -fsSI -m 20 -H "Authorization: Bearer $token" \
     -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json' \
-    "https://public.ecr.aws/v2/docker/library/$1/manifests/$2" | tr -d '\r' | sed -n 's/^docker-content-digest: *//Ip')
+    "https://public.ecr.aws/v2/docker/library/$1/manifests/$2" | tr -d '\r' | sed -n 's/^docker-content-digest: *//Ip') || return 1 # an answer that isn't a yes names nothing
   [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || return 1
   printf '%s' "$digest"
 }

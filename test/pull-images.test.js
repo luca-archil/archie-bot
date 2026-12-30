@@ -11,8 +11,8 @@ const NODE = 'public.ecr.aws/docker/library/node:22-trixie-slim';
 const DIGEST = `sha256:${'a1'.repeat(32)}`;
 const HUB = `docker.io/library/node@${DIGEST}`;
 
-/** The script with a docker and a curl that only write down what they were asked. refuses: { image: how often }; digest: what Amazon's registry names. */
-function pull(t, images, { refuses = {}, digest = DIGEST } = {}) {
+/** The script with a docker and a curl that only write down what they were asked. refuses: { image: how often }; digest: what Amazon's registry names; answers: how curl ends then. */
+function pull(t, images, { refuses = {}, digest = DIGEST, answers = 0 } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'pull-images-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const put = (name, text) => { writeFileSync(join(dir, name), text); chmodSync(join(dir, name), 0o755); };
@@ -23,7 +23,7 @@ echo "$*" >> "${dir}/log"
 case "$3" in ${Object.entries(refuses).map(([image, n]) => `"${image}") [ "$(grep -cxF "pull -q ${image}" "${dir}/log")" -gt ${n} ];;`).join(' ')} *) true;; esac
 `);
   put('curl', `#!/usr/bin/env bash
-case "$*" in *"/token/"*) echo '{"token":"t"}';; *) printf 'HTTP/2 200\\r\\nDocker-Content-Digest: ${digest}\\r\\n';; esac
+case "$*" in *"/token/"*) echo '{"token":"t"}';; *) printf 'HTTP/2 200\\r\\nDocker-Content-Digest: ${digest}\\r\\n'; exit ${answers};; esac
 `);
   const r = spawnSync('bash', [join(root, 'scripts/pull-images.sh'), ...images], { encoding: 'utf8', env: { PATH: `${dir}:${process.env.PATH}`, PULL_WAIT_SECONDS: '0' } });
   return { status: r.status, said: r.stdout + r.stderr, asked: readFileSync(join(dir, 'log'), 'utf8').trim().split('\n').filter(Boolean) };
@@ -48,6 +48,7 @@ test('nothing else stands in: no fingerprint, or no such image there, and the ch
     assert.equal(r.status, 1);
     assert.deepEqual(r.asked, from(NODE, 3), 'Docker Hub isn\'t asked');
   }
+  assert.deepEqual(pull(t, [NODE], { refuses: { [NODE]: 9 }, answers: 22 }).asked, from(NODE, 3), 'nor for a fingerprint that came with a refusal');
   const gone = pull(t, [NODE], { refuses: { [NODE]: 9, [HUB]: 9 } });
   assert.equal(gone.status, 1);
   assert.deepEqual(gone.asked, [...from(NODE, 3), ...from(HUB, 3)]);
