@@ -326,7 +326,7 @@ export function createChat({ $, call, wait, over, touch, storage, document, setT
       const row = make('div', 'row', '');
       const buttons = m.buttons.map(({ action, label, style }) => {
         const b = make('button', style === 'primary' ? 'small' : 'small quiet', label);
-        b.onclick = () => press(m.id, action, buttons);
+        b.onclick = () => (action.startsWith('tool:edit:') ? change(m.id, action, row, buttons, b) : press(m.id, action, buttons));
         return b;
       });
       row.append(...buttons);
@@ -354,6 +354,66 @@ export function createChat({ $, call, wait, over, touch, storage, document, setT
       status();
     }
     look();
+  }
+
+  /** The words of a request, to change before it is allowed: a form in its card, in place of the buttons. Saved, that card is over and a new one asks. */
+  async function change(message, action, row, buttons, button) {
+    const who = person;
+    const from = bot;
+    const card = shown.get(message);
+    const key = card?.key;
+    const gone = () => who !== person || bot?.id !== from.id || shown.get(message) !== card || card.key !== key; // the card may be over by now
+    const ask = async (path, more) => {
+      try { return await call(path, { message, action, ...more }, AbortSignal.timeout(ANSWER_MS)); } catch (err) { return { code: err.code ?? 'failed' }; }
+    };
+    wait(buttons, true);
+    trouble = '';
+    status();
+    const got = await ask('/api/chat/edit');
+    if (gone()) return;
+    wait(buttons, false);
+    if (got.code) { trouble = WORDS[got.code] ?? 'That didn’t open. Press Edit again in a moment.'; status(); look(); button.focus({ preventScroll: true }); return; }
+
+    const form = make('form', 'change', '');
+    const fits = (text) => { text.style.height = 'auto'; if (text.scrollHeight) text.style.height = `${text.scrollHeight + 5}px`; }; // its border too
+    const fields = got.fields.map(({ id, label, value }) => {
+      const text = Object.assign(make('textarea', '', ''), { id: `change-${message}-${id}`, value, rows: 1 });
+      const wrong = Object.assign(make('p', 'wrong', ''), { id: `${text.id}-wrong`, hidden: true });
+      text.oninput = () => fits(text);
+      text.setAttribute('aria-describedby', wrong.id);
+      form.append(Object.assign(make('label', '', label), { htmlFor: text.id }), text, wrong);
+      return { id, text, wrong };
+    });
+    const save = Object.assign(make('button', 'small', 'Save'), { type: 'submit' });
+    const back = Object.assign(make('button', 'small quiet', 'Cancel'), { type: 'button' });
+    const problem = make('p', 'wrong', '');
+    problem.setAttribute('role', 'alert');
+    const both = make('div', 'row', '');
+    both.append(save, back);
+    form.append(make('p', '', 'Saving sends nothing yet. You get a new card to allow or decline.'), problem, both);
+    const close = () => { form.remove(); row.hidden = false; button.focus(); };
+    back.onclick = close;
+    form.onsubmit = async (e) => {
+      e.preventDefault();
+      if (save.disabled) return;
+      wait([save, back], true);
+      problem.textContent = '';
+      const said = await ask('/api/chat/change', { values: Object.fromEntries(fields.map(({ id, text }) => [id, text.value])) });
+      if (gone()) return;
+      wait([save, back], false);
+      for (const { id, text, wrong } of fields) {
+        wrong.textContent = said.errors?.[id] ?? '';
+        wrong.hidden = !wrong.textContent;
+        text.setAttribute('aria-invalid', String(!wrong.hidden));
+      }
+      if (said.errors) { fields.find(({ wrong }) => !wrong.hidden)?.text.focus(); return; }
+      if (said.code) { problem.textContent = WORDS[said.code] ?? 'We couldn’t tell if that was saved. If this card doesn’t change in a moment, save it again.'; look(); save.focus({ preventScroll: true }); return; }
+      if (said.changed) { wait([save, back], true); pressed.set(message, { buttons: [save, back], at: Date.now(), focus: true }); toEnd = true; waits = true; quick(); look(); } else close();
+    };
+    row.hidden = true;
+    row.after(form);
+    for (const { text } of fields) fits(text);
+    fields[0].text.focus();
   }
 
   /** What was typed, or a quick answer. */

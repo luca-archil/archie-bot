@@ -259,7 +259,7 @@ export function createRouter({ db, surfaces, origin, botsOn, allowed = () => fal
     };
     const before = await seen(m);
     if (before) return linked({ answer: before.answer });
-    const { answer, errors, chore, save } = await asked.submit({ user, id: m.form, values: m.values, bots: await bots(user.id), db, tools });
+    const { answer, errors, chore, save } = await asked.submit({ user, id: m.form, values: m.values, bots: await bots(user.id), db, tools, surface: m.surface, workspaceId: m.workspaceId, actor: m.externalUserId });
     if (errors) return { answer, errors }; // not kept: it can be put right and sent again
     if (save) {
       const done = await saved(m, user.id, asked, save) ?? { answer: (await seen(m))?.answer ?? DELETING };
@@ -275,8 +275,10 @@ export function createRouter({ db, surfaces, origin, botsOn, allowed = () => fal
     const user = asked && !await refusal(m) ? await userOf(m) : null;
     if (!user) return {};
     if (user.deleting_at) return { later: (o) => surfaces[m.surface].dm(m, DELETING, o) };
+    const o = { user, action: m.action, message: m.message, surface: m.surface, workspaceId: m.workspaceId, actor: m.externalUserId, db };
+    if (opens(m)) { const form = await asked.form(o); return form ? { form } : {}; } // nothing is kept: opening it changes nothing
     if (!await first(m, null, user.id)) return {};
-    const text = await asked.run({ user, action: m.action, message: m.message, surface: m.surface, workspaceId: m.workspaceId, actor: m.externalUserId, db });
+    const text = await asked.run(o);
     return text ? { later: (o) => surfaces[m.surface].edit(m.message, text, o) } : {};
   }
 
@@ -319,7 +321,7 @@ export function createRouter({ db, surfaces, origin, botsOn, allowed = () => fal
   /**
    * answer: for a command, shown to that person only. later: something to send after the request is answered. check: throws once they may not
    * use archie any more; asked before anything is sent and before each new try. What somebody is refused with goes out without it.
-   * form: a form to open in answer to this command, only when opens() said so for it. errors: with the answer to a form that was sent, what is wrong with which field.
+   * form: a form to open in answer to this command or press, only when opens() said so for it. errors: with the answer to a form that was sent, what is wrong with which field.
    * link: a button under the answer to a form.
    * @returns {Promise<{ answer?: string, link?: { label: string, url: string }, errors?: Record<string, string>, form?: import('./forms/index.js').Form, later?: () => Promise<unknown>, check?: () => Promise<void> }>}
    */
@@ -332,7 +334,7 @@ export function createRouter({ db, surfaces, origin, botsOn, allowed = () => fal
     if (answer) return await allowed(incoming) ? { answer, ...(errors ? { errors } : {}), ...(button ? { link: button } : {}), check } : { answer: invitedOnly(incoming) };
     return { check, later: async () => { await check(); return later({ check }); } };
   };
-  /** Is this a command that opens a form, where one can be opened? Such a command can't be answered with "we have it" first. */
-  const opens = (m) => m.kind === 'command' && commandOf(m.text).asked?.opensForm === true && canOpen(m);
+  /** Is this a command or a button that opens a form, where one can be opened? It can't be answered with "we have it" first. */
+  const opens = (m) => (m.kind === 'command' ? commandOf(m.text).asked?.opensForm === true : m.kind === 'press' && presses.find((p) => p.handles(m.action))?.opensForm?.(m.action) === true) && canOpen(m);
   return Object.assign(route, { opens });
 }
