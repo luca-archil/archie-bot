@@ -261,6 +261,15 @@ interval (e.g. 15 min free, 1 min paid).
 - **archie's own page as a place to chat** (`SURFACES` in `packages/core/src/types.js`, migration 0054). `identities` and `threads` also take
   `web`, archie's own page. It is not a service to sign in with (`SIGN_IN_SURFACES`), so archie names its page there instead of sending a link, and
   nobody can be put on the list of people for it: `people_may` says yes only for the archie account of the owner on record.
+- **Links that wake a bot** (`ARCHIE_HOOKS`, `apps/web/src/hook-in.js`, `packages/triggers/src/hooks.js`, migration 0072). Off by default. The
+  owner makes one on the page, signed in; no chat message, command or bot can, and no bot is told its address. `POST /hook/<256 random bits>` is the
+  only way in without a session. The database keeps a hash of the address, so it is shown once; "New link" ends the old one at once. Only text up
+  to 64 KB within 10 seconds is taken, of which the bot reads the first 12,000 characters; the caller's headers and address are not kept and nothing
+  of it is logged. An address that is unknown, paused, or of a deleted bot always gets the same 404, and one over its limits 429 (10 a day for each bot, inside the
+  20 a bot may start by itself, and 5 waiting). The caller learns only that it was taken, never what the bot says. What came in may be written by
+  anyone, so it reaches the bot marked as not from its owner, and the run is held like one in a channel: the bot's private notes stay closed (if that
+  can't be done the run doesn't start), it can't ask for changes to schedules, settings or what archie remembers, and connected tools ask on a card as
+  always. The answer goes to the owner's direct messages.
 - **Chatting on that page** (`ARCHIE_PAGE_CHAT`, `apps/web/src/page-chat.js`, `apps/web/src/api/chat.js`, migration 0055). Off by default, for the owner
   only, and only once the list of people is in the database. The page writes what the owner says to `page_messages` and tells the gateway through
   `page_inbox`; the gateway takes it in through the `web` surface like a message from Slack or Discord, and the worker answers into `page_messages`,

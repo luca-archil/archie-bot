@@ -2,12 +2,13 @@ import { nextRun, parseWhen } from './time.js';
 import { watchUrl } from './page.js';
 
 export const KINDS = ['schedule', 'task', 'watch'];
+const LISTED = [...KINDS, 'hook']; // a link is made in hooks.js, and only on the page; here it is listed, paused and deleted
 const MIN_WATCH_MINUTES = 15;
 export const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 export class TriggerError extends Error {}
 
-function promptOf(value, optional = false) {
+export function promptOf(value, optional = false) {
   const prompt = typeof value === 'string' ? value.trim() : '';
   if ((!prompt && !optional) || prompt.length > 4000 || prompt.includes('\0')) {
     throw new TriggerError('Give the bot a prompt of up to 4,000 characters.');
@@ -52,8 +53,8 @@ export function wakeDetails(kind, input, timezone, now) {
 
 const fields = 't.id, t.bot_id AS "botId", t.kind, t.spec, t.enabled, t.next_run_at AS "nextRunAt"';
 
-function validate(kind, id) {
-  if (!KINDS.includes(kind) || (id !== undefined && !UUID.test(id))) throw new TriggerError('Trigger not found.');
+function validate(kind, id, kinds = KINDS) {
+  if (!kinds.includes(kind) || (id !== undefined && !UUID.test(id))) throw new TriggerError('Trigger not found.');
 }
 
 export function createTriggerStore(db, { clock = Date.now } = {}) {
@@ -92,8 +93,8 @@ export function createTriggerStore(db, { clock = Date.now } = {}) {
     },
 
     async list(userId, kind, botId) {
-      const kinds = kind === undefined ? KINDS : [kind];
-      for (const type of kinds) validate(type, botId);
+      const kinds = kind === undefined ? LISTED : [kind];
+      for (const type of kinds) validate(type, botId, LISTED);
       const { rows } = await db.query(
         `SELECT ${fields}, b.name AS "botName" FROM triggers t JOIN bots b ON b.id = t.bot_id
          WHERE b.user_id = $1 AND t.kind = ANY($2::text[]) AND b.deleted_at IS NULL AND ($3::uuid IS NULL OR b.id = $3)
@@ -102,7 +103,7 @@ export function createTriggerStore(db, { clock = Date.now } = {}) {
     },
 
     pause(userId, kind, id, { requestId } = {}) {
-      validate(kind, id);
+      validate(kind, id, LISTED);
       return change(userId, kind, id, 'pause', requestId);
     },
 
@@ -126,7 +127,7 @@ export function createTriggerStore(db, { clock = Date.now } = {}) {
     },
 
     async remove(userId, kind, id, { requestId } = {}) {
-      validate(kind, id);
+      validate(kind, id, LISTED);
       return !!await change(userId, kind, id, 'delete', requestId);
     },
   };

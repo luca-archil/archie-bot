@@ -1713,6 +1713,32 @@ test("only for an answer the owner alone reads may the bot be told which tools d
   assert.deepEqual(read, [['message', true], ['message', false], ['schedule', false]]);
 });
 
+const cameIn = (id) => db.query("INSERT INTO runs (user_id, bot_id, trigger_kind, event) SELECT user_id, id, 'hook', '{\"kind\":\"hook\",\"text\":\"a form came in\"}' FROM bots WHERE user_id = $1", [id]);
+test('what came in at a private link is worked on without the notes, answered to the owner alone, and asks for nothing', async (t) => {
+  const w = await start(t);
+  const { who, id } = await w.person('notes');
+  const read = [];
+  await w.work({ provisioner: Object.assign(Object.create(w.provisioner), { runBot: (user, bot, o) => { read.push([o.event.kind, o.inChannel, o.othersRead, o.event.text]); return w.provisioner.runBot(user, bot, o); } }) });
+  await w.send(w.fake.dmFrom(who, 'just us', { ts: '61.1' }));
+  await until(() => w.runs.length === 1);
+  await cameIn(id);
+  await until(() => w.runs.length === 2);
+  assert.deepEqual(read[1], ['hook', true, false, 'a form came in'], 'and it is told of no way to set or remember anything');
+  assert.equal(w.runs[1].channel, `/var/lib/archie-channel/${w.runs[1].botId}`);
+  let kept;
+  await until(async () => { kept = (await db.query("SELECT t.place, t.said, t.tools FROM talk t WHERE t.user_id = $1 AND t.answer LIKE '%a form came in%'", [id])).rows[0]; return !!kept; });
+  assert.deepEqual(kept, { place: 'private', said: null, tools: true }, 'what it said about it may come from anyone');
+});
+
+test('on an approved image that can\'t close the notes, nothing that came in at a link starts the bot', async (t) => {
+  const w = await start(t, { closesNotes: false });
+  const { id } = await w.person('notes');
+  await w.work();
+  await cameIn(id);
+  await until(async () => (await db.query("SELECT 1 FROM runs WHERE user_id = $1 AND trigger_kind = 'hook' AND finished_at IS NOT NULL", [id])).rows.length === 1);
+  assert.equal(w.runs.length, 0);
+});
+
 test('on an approved image that can\'t keep direct messages\' logs from it, the bot isn\'t started for a channel', async (t) => {
   const w = await start(t, { closesNotes: false });
   const { who, id } = await w.person('notes');

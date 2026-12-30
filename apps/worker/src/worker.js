@@ -50,6 +50,7 @@ const SAY = {
   old_machine: 'Your machine needs an update before I can work. Open this and press the button:',
   no_answer: "I couldn't finish looking through the channels for this. Ask me again, maybe about one channel.",
   channels_over: "I can't read one of the channels I looked at any more, so I left out my answer. Ask me again.",
+  no_links: 'Something arrived at a private link of mine, but I can’t work on those right now, so I left it.',
   no_channels: "I can't answer you in channels right now. Send me a direct message instead.",
   not_there: "I can't post this where you asked for it, so here it is:",
   no_room: "I'm busy, I'll start as soon as there's room.",
@@ -434,8 +435,10 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     }
     // Where others can read the answer the bot works without its notes, files, logs and profile. A sandbox image that can't keep them from it
     // (after a rollback) isn't started for that at all: the logs hold what was said in direct messages.
-    const inChannel = place !== PRIVATE;
-    if (inChannel && provisioner.closesNotes !== true) { await onlySay(SAY.no_channels); return; }
+    // The same for what came in at a bot's link: only its owner reads the answer, but anyone may have sent it, and that must not get at the notes, or into them.
+    const cameIn = run.trigger_kind === 'hook';
+    const inChannel = place !== PRIVATE || cameIn;
+    if (inChannel && provisioner.closesNotes !== true) { await onlySay(cameIn ? SAY.no_links : SAY.no_channels); return; }
     // Where the surface can show it is at work, that and no message; where it can't, or that failed, "On it…".
     // They know already if it had to wait for room.
     if (asked && surface.working) working.stop = await aside(() => surface.working(to, claim));
@@ -506,7 +509,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     const launch = () => {
       refused = null;
       doing?.(null);
-      return provisioner.runBot(run.user_id, run.bot_id, { event, ...(typeof run.event?.text === 'string' && { last: voiceNote() }), ...(files.length ? { files } : {}), runId: run.id, approvedOnly: true, inChannel, othersRead: inChannel, waited, onText: show, ...(doing && { onStep: doing }), claim: claim.check, ready, signal: claim.signal, ...(own ? { grants: own } : {}), ...(session ? { resumeSessionId: session } : {}), ...again });
+      return provisioner.runBot(run.user_id, run.bot_id, { event, ...(typeof run.event?.text === 'string' && { last: voiceNote() }), ...(files.length ? { files } : {}), runId: run.id, approvedOnly: true, inChannel, othersRead: place !== PRIVATE, waited, onText: show, ...(doing && { onStep: doing }), claim: claim.check, ready, signal: claim.signal, ...(own ? { grants: own } : {}), ...(session ? { resumeSessionId: session } : {}), ...again });
     };
     // For tools at the relay (grants: it is on): good for this run, this bot and one tool, only while we hold this claim.
     const own = grants && {
@@ -670,13 +673,13 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
           AND EXISTS (SELECT 1 FROM owner) RETURNING id, user_id, bot_id, started_at),
       since AS (${botSince('(SELECT bot_id FROM mine)', '$21')}),
       t AS (UPDATE threads SET session_id = ${sessionSince('$6')}, updated_at = now() FROM mine WHERE ${THREAD} AND threads.bot_id = mine.bot_id),
-      k AS (INSERT INTO talk (user_id, bot_id, place, thread, said, answer, tools) SELECT user_id, bot_id, $17, $18, $19, $20, since.tooled
+      k AS (INSERT INTO talk (user_id, bot_id, place, thread, said, answer, tools) SELECT user_id, bot_id, $17, $18, $19, $20, $23 OR since.tooled
           FROM mine JOIN since ON since.id = mine.bot_id WHERE $17::text IS NOT NULL AND $20::text <> ''),
       n AS (INSERT INTO usage_events (user_id, bot_id, run_id, kind, quantity, weight) SELECT user_id, bot_id, id, 'model_tokens', $12::bigint, $22::bigint FROM mine WHERE $12::bigint > 0)
       SELECT save_claude_outcome(user_id, started_at, $13, $11, $14, $15, $16) FROM mine`,
     [...key, keep, ok ? 'succeeded' : 'failed', ok ? undelivered : result?.reason ?? 'no result', run.id, claim.id,
       signedOut, tokens, now, quota?.until ?? null, quota?.known ?? false, ok,
-      ok && !undelivered && !reader?.looked && !recalled?.forgot ? saidAt() : null, asked ? threadOf(to) : null, asked && run.event?.kind === 'message' ? forTalk(saidWith(run.event)) : null, forTalk(recalled ? spoken : words), era, before.weight + weightOf(result?.usage)]);
+      ok && !undelivered && !reader?.looked && !recalled?.forgot ? saidAt() : null, asked ? threadOf(to) : null, asked && run.event?.kind === 'message' ? forTalk(saidWith(run.event)) : null, forTalk(recalled ? spoken : words), era, before.weight + weightOf(result?.usage), cameIn]);
     if (!saved.length) throw new ClaimLost();
     await each('afterRun', run, result ?? { status: 'failed', reason: 'no result' });
   }

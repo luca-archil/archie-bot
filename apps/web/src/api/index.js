@@ -3,6 +3,7 @@ import { claude } from './claude.js';
 import { connections } from './connections.js';
 import { setup } from './setup.js';
 import { triggers } from './triggers.js';
+import { hooks } from './hooks.js';
 import { memory } from './memory.js';
 import { accountRoutes } from './account.js';
 import { chat } from './chat.js';
@@ -10,4 +11,4 @@ import { planUse } from './plan-use.js';
 import { phone } from './phone.js';
 
 /** @type {Record<string, import('@archie/core').ApiHandler>} */
-export const API = { ...setup, ...claude, ...connections, ...triggers, ...memory, ...accountRoutes, ...chat, ...phone, ...planUse };
+export const API = { ...setup, ...claude, ...connections, ...triggers, ...hooks, ...memory, ...accountRoutes, ...chat, ...phone, ...planUse };

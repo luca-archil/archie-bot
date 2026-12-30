@@ -236,7 +236,7 @@ test('the worker step sends the cap notice to the owner’s DM and preserves for
   assert.equal(await f.picker().takeLimitNotice(), null);
   assert.equal(sent.length, 1);
   assert.equal(sent[0][0].externalUserId, 'U1');
-  assert.match(sent[0][1], /20 scheduled, task, or watch runs/);
+  assert.match(sent[0][1], /20 runs on its own/);
 });
 
 test('a background run waits when the quota database is unavailable, without holding foreground work', async () => {

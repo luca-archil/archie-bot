@@ -3,13 +3,13 @@ import { allAllowed } from '@archie/core';
 import { createPageFetcher } from './page.js';
 import { localDay, nextRun, parseWhen } from './time.js';
 
-/** What a bot may start by itself in a day, for its owner's schedules, tasks and watches and for what it thinks of itself. */
+/** What a bot may start by itself in a day, for its owner's schedules, tasks and watches, for what arrives at its links (hooks.js) and for what it thinks of itself. */
 export const RUNS_PER_DAY = 20;
 const PER_DAY = RUNS_PER_DAY;
 const MIN_CHECK_MS = 15 * 60_000;
 const LAST_DATE_MS = 8.64e15;
 const DUE_BATCH = 32;
-const READY = `b.deleted_at IS NULL AND b.ready_at IS NOT NULL AND b.home_channel IS NOT NULL
+export const READY = `b.deleted_at IS NULL AND b.ready_at IS NOT NULL AND b.home_channel IS NOT NULL
   AND EXISTS (SELECT 1 FROM users ready_user WHERE ready_user.id = b.user_id AND ready_user.deleting_at IS NULL)`;
 
 function nextCheck(spec, now) {
@@ -170,7 +170,7 @@ export function createDuePicker({ db, allowed = () => false, watchAllowed = allo
         `WITH mine AS (
            SELECT id, bot_id, background_budget_day FROM runs
            WHERE id = $1 AND claim_id = $2 AND status = 'running' AND lease_until > $3
-             AND trigger_kind IN ('schedule', 'task', 'watch') AND reply_to IS NULL
+             AND trigger_kind IN ('schedule', 'task', 'watch', 'hook') AND reply_to IS NULL
            FOR UPDATE
          ), slot AS (
            INSERT INTO background_run_days AS d (bot_id, day, started)

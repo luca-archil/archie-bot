@@ -17,6 +17,7 @@ import { movePhone, phoneOf, signInName } from './phone.js';
 import { createAccounts } from './accounts.js';
 import { ToolError } from '@archie/connectors';
 import { drawnAvatar } from './drawn.js';
+import { createHookIn } from './hook-in.js';
 import { Refused } from './onboarding.js';
 
 const SESSION = '__Host-archie_session';
@@ -49,6 +50,7 @@ const FILES = new Map(Object.entries({
   '/share.js': [own('share.js'), JS],
   '/phone.js': [own('phone.js'), JS],
   '/push.js': [own('push.js'), JS],
+  '/links.js': [own('links.js'), JS],
   '/style.css': [own('style.css'), CSS],
   '/chat.css': [own('chat.css'), CSS],
   '/manifest.webmanifest': [own('manifest.webmanifest'), 'application/manifest+json'],
@@ -86,8 +88,9 @@ const RELAY_AT_ONCE = 32;
 const RELAY_BODY_MS = 10_000;
 const RELAY_STREAM = { afterMs: 10_000, everyMs: 15_000 };
 
-export function createWeb({ db, origin, oauth, onboarding, connections = null, discordApps = null, slackApps = null, relay = null, people = null, owner = null, slackTeam = null, pageChat = false, phoneKey = null, allowed = () => false, api = API, log = () => {}, recheckMs = RECHECK_MS, relayStream = RELAY_STREAM }) {
+export function createWeb({ db, origin, oauth, onboarding, connections = null, discordApps = null, slackApps = null, relay = null, people = null, owner = null, slackTeam = null, pageChat = false, hooks = null, phoneKey = null, allowed = () => false, api = API, log = () => {}, recheckMs = RECHECK_MS, relayStream = RELAY_STREAM }) {
   const accounts = createAccounts(db, { slackTeam, people: !!people });
+  const hookIn = createHookIn({ hooks });
   let relaying = 0; // relay requests being read or answered
   const terminals = new Set(); // every terminal connection, from its upgrade on: { session, end }
   const headers = {
@@ -253,6 +256,11 @@ export function createWeb({ db, origin, oauth, onboarding, connections = null, d
       res.writeHead(200, { ...headers, 'content-type': 'image/png', 'content-length': row.avatar_png.length, 'cache-control': 'public, max-age=3600' });
       return res.end(row.avatar_png);
     }
+    if (url.pathname.startsWith('/hook/')) { // another service, without a session. Closed after a no: what it still sends isn't read
+      const [status, error] = await hookIn(req, url.pathname) ?? [];
+      if (!status) return res.destroy();
+      return send(res, status, error ? { error } : { ok: true }, error ? { connection: 'close' } : {});
+    }
     const file = req.method === 'GET' && FILES.get(url.pathname);
     if (file) {
       res.writeHead(200, { ...headers, 'content-type': file.type });
@@ -267,7 +275,7 @@ export function createWeb({ db, origin, oauth, onboarding, connections = null, d
       // In one answer, so that the page can't show one person's facts with another's account.
       return send(res, 200, { ...await onboarding.state(session.user), memory: await createMemoryStore(db).list(session.user),
         accounts: { ...await accounts.waysIn(session.user, SIGN_IN_SURFACES.filter((s) => oauth.configured?.(s))), kept: await accounts.recorded(session.user),
-          here: session.by && `${session.by.surface}:${session.by.externalUserId}`, fresh: session.fresh }, chat: pageChat && await ownsArchie(session.user),
+          here: session.by && `${session.by.surface}:${session.by.externalUserId}`, fresh: session.fresh }, chat: pageChat && await ownsArchie(session.user), links: !!hooks,
         phone: phoneKey && { key: phoneKey, id: null, endpoint: null, ...await phoneOf(db, session.id), as: signInName(session.id) } });
     }
     if (at === 'GET /api/phone') { // push.js, before it shows one: is it for who is signed in here now? This is no visit
@@ -448,7 +456,7 @@ export function createWeb({ db, origin, oauth, onboarding, connections = null, d
     const body = at === 'POST /api/bots/avatar' ? await json(req, AVATAR_BODY_MAX, 'image_too_big') : await json(req, ['POST /api/bots', 'POST /api/bots/persona'].includes(at) ? TEXTS_BODY_MAX : BODY_MAX);
     const claim = (tx) => still(id, tx);
     await claim(); // the body can take its time
-    return send(res, 200, await run({ id: user }, body, { db, onboarding, connections, discordApps, slackApps, origin, claim, pageChat, phoneKey, allowed }));
+    return send(res, 200, await run({ id: user }, body, { db, onboarding, connections, discordApps, slackApps, origin, claim, pageChat, phoneKey, allowed, hooks: !!hooks }));
   }
 
   const server = http.createServer((req, res) => {

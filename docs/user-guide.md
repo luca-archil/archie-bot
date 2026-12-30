@@ -226,6 +226,19 @@ A schedule repeats, a task runs once at a set time, and a watch wakes the bot wh
 On the web page, press the bot and open **Plans** to see everything set up for that bot and when each schedule runs next. **Cancel** next to one
 deletes it. Work the bot has already started on goes on.
 
+### Let another service wake a bot
+
+If whoever runs your archie has switched it on (`ARCHIE_HOOKS`), a bot can also start when another service tells it that something happened: a form was
+filled in, a build failed, an order came in. On the web page, press the bot, open **Plans**, say what the bot should do when something arrives, and make
+the link. Copy it into the other service, where it is often called a webhook. The bot answers in your direct messages.
+
+- Anyone who has the link can wake the bot, so treat it like a password. It is shown once. Lost it, or gave it to the wrong place? **New link** ends the
+  old one at once. **Pause** stops it for a while, and **Cancel** deletes it.
+- The other service sends text (JSON is fine) with a `POST`, up to 64 KB; the bot reads the first 12,000 characters. It is told only that its message was taken.
+- What arrives may be written by anybody, so your bot treats it as something to read and not as your orders. It doesn't use its private notes for it, can't change
+  your plans or settings because of it, and asks you before it uses a connected tool, as always.
+- A bot takes up to 10 of these a day, which count toward the 20 things it may start by itself. A bot can have 5 links.
+
 ### Let it check in with you
 
 A bot can also message you first when it thinks it has something for you: a thing you were waiting for, a question that was left open, a date that is close. This is
