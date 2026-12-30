@@ -175,23 +175,39 @@ function program(fs, root, ask, max, finish, hash) {
       } finally { fs.closeSync(fb); }
     } finally { fs.closeSync(fa); }
   };
-  const [size, mode] = [(is) => is.split(':', 1)[0], (is) => Number(is[0] === 'd' ? is.slice(1) : is.split(':', 2)[1]) | 0o700]; // a file's 'f' and size; what one may do with it, as a copy has it
+  // A file's 'f' and size; and what one may do with it as going back leaves it: a copy of a folder is always open to its owner.
+  const [size, mode] = [(is) => is.split(':', 1)[0], (is) => (is[0] === 'd' ? Number(is.slice(1)) | 0o700 : Number(is.split(':', 2)[1]))];
   /**
-   * What going back to a point would put where, and over what, in one word: when it is another one, the owner has not seen what
-   * would change. Of the point without when its files were last touched, as a later point that shares one changes that.
+   * What going back to a point would put where, and over what: { parts: [[part, then, now]], seen }. seen is all of that in one word:
+   * when it is another one, the owner has not seen what would change. Of the point without when its files were last touched, as a later
+   * point that shares one changes that.
    */
-  const seen = (point) => hash(JSON.stringify(PARTS.filter((part) => isFolder(`${store}/${point}/${part}`)).map((part) => [part,
-    Object.entries(scan(`${store}/${point}/${part}`, Infinity)).map(([path, is]) => [path, is[0] === 'f' ? is.slice(0, is.lastIndexOf(':')) : is]), scan(`${root}/${part}`, Infinity)])));
+  const view = (point) => {
+    const parts = PARTS.filter((part) => isFolder(`${store}/${point}/${part}`)).map((part) => [part, scan(`${store}/${point}/${part}`, Infinity), scan(`${root}/${part}`, Infinity)]);
+    return { parts, seen: hash(JSON.stringify(parts.map(([part, then, now]) => [part, Object.entries(then).map(([path, is]) => [path, is[0] === 'f' ? is.slice(0, is.lastIndexOf(':')) : is]), now]))) };
+  };
+  /**
+   * All of it, seen too, is of one view. The bot may be working: when something changed meanwhile it looks again, and if that goes on, the
+   * last view is what is shown; going back then finds that it is another one. null: the point is gone.
+   */
   const look = (point) => {
-    const out = { back: [], older: [], away: [], counts: { back: 0, older: 0, away: 0 }, more: false };
+    for (let left = 5; ; left--) {
+      try {
+        const one = view(point);
+        if (!one.parts.length) return null;
+        const out = compare(point, one);
+        if (left === 1 || view(point).seen === one.seen) return out;
+      } catch (err) { if (left === 1 || !['ENOENT', 'ENOTDIR', 'ELOOP'].includes(err.code)) throw err; } // gone, or something else now
+    }
+  };
+  const compare = (point, { parts, seen }) => {
+    const has = (part) => parts.some(([p]) => p === part);
+    const out = { back: [], older: [], away: [], counts: { back: 0, older: 0, away: 0 }, more: false, memory: has('memory'), files: has('workspace'), seen };
     /** A folder is only named when nothing in it is, so a whole one that is gone doesn't count twice. */
     const parents = (all) => new Set(Object.keys(all).map((p) => p.slice(0, Math.max(0, p.lastIndexOf('/')))));
     const add = (what, path) => { out.counts[what]++; if (out[what].length < max.paths) out[what].push(path); };
-    for (const part of PARTS) {
-      if (!isFolder(`${store}/${point}/${part}`)) continue;
-      const then = scan(`${store}/${point}/${part}`, max.look);
-      const now = scan(`${root}/${part}`, max.look);
-      if (!then || !now) { out.more = true; continue; }
+    for (const [part, then, now] of parts) {
+      if (Math.max(Object.keys(then).length, Object.keys(now).length) > max.look) { out.more = true; continue; }
       const [had, holds] = [parents(then), parents(now)];
       for (const [path, is] of Object.entries(then)) {
         const [name, has] = [`${part}/${path}`, now[path]];
@@ -204,7 +220,7 @@ function program(fs, root, ask, max, finish, hash) {
         if (is[0] === 'd' ? then[path]?.[0] !== 'd' && !holds.has(path) : !then[path] || then[path][0] === 'd') add('away', `${part}/${path}${is[0] === 'd' ? '/' : ''}`);
       }
     }
-    return { ...out, seen: seen(point) };
+    return out;
   };
 
   const undo = (point) => {
@@ -225,11 +241,11 @@ function program(fs, root, ask, max, finish, hash) {
   const point = ask.look ?? ask.undo;
   prune(); // one that is too old can't be gone back to either
   if (point !== undefined && !points().includes(point)) return { ...list(), gone: true };
-  if (ask.look !== undefined) return { changes: look(point) };
-  if (ask.undo !== undefined) {
-    if (seen(point) !== ask.seen) return { changes: look(point) };
-    undo(point);
+  if (point !== undefined && (ask.undo === undefined || view(point).seen !== ask.seen)) {
+    const changes = look(point);
+    return changes ? { changes } : { ...list(), gone: true };
   }
+  if (ask.undo !== undefined) undo(point);
   return list();
 }
 /* c8 ignore stop */
@@ -276,7 +292,7 @@ export function readUndo({ stdout, exitCode }) {
     const c = r.changes;
     const paths = (a) => (Array.isArray(a) ? a.filter((x) => typeof x === 'string').slice(0, UNDO_LIMITS.paths) : []);
     const part = (key) => { const list = paths(c[key]); return { paths: list, count: Math.max(list.length, Number(c.counts?.[key]) || 0) }; };
-    return { changes: { back: part('back'), older: part('older'), away: part('away'), more: c.more === true, seen: isSeen(c.seen) ? c.seen : null } };
+    return { changes: { back: part('back'), older: part('older'), away: part('away'), more: c.more === true, memory: c.memory === true, files: c.files === true, seen: isSeen(c.seen) ? c.seen : null } };
   }
   if (!Array.isArray(r?.points)) throw new Error(`looking at a bot's earlier states exited ${exitCode}`);
   return {

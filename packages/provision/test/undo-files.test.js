@@ -45,7 +45,7 @@ test('going back: what was changed, removed and added since is as it was, and th
   const [point] = d.ask({ list: true }).points;
   assert.deepEqual([point.run, point.memory, point.files, Math.abs(point.at - Date.now()) < 60_000], ['r1', true, true, true]);
   const { seen, ...same } = d.ask({ look: point.id }).changes;
-  assert.deepEqual(same, { back: none, older: none, away: none, more: false });
+  assert.deepEqual(same, { back: none, older: none, away: none, more: false, memory: true, files: true });
   assert.match(seen, /^[0-9a-f]{64}$/);
 
   d.put('memory/facts/cat.md', 'Tom!');
@@ -55,7 +55,7 @@ test('going back: what was changed, removed and added since is as it was, and th
   const { seen: later, ...changes } = d.ask({ look: point.id }).changes;
   assert.notEqual(later, seen);
   assert.deepEqual(changes, {
-    back: { paths: ['workspace/src/a.js'], count: 1 }, older: { paths: ['memory/facts/cat.md'], count: 1 }, away: { paths: ['workspace/new.md'], count: 1 }, more: false });
+    back: { paths: ['workspace/src/a.js'], count: 1 }, older: { paths: ['memory/facts/cat.md'], count: 1 }, away: { paths: ['workspace/new.md'], count: 1 }, more: false, memory: true, files: true });
   assert.equal(d.text('memory/facts/cat.md'), 'Tom!', 'looking changes nothing');
 
   const after = d.goBack(point.id).points;
@@ -252,6 +252,36 @@ test('what the owner was shown is what is done: with other files, or a point tha
   assert.equal(d.text('workspace/plan.md'), 'one');
 });
 
+test('what is shown and what is confirmed are one view, however the bot writes meanwhile', (t) => {
+  const d = disk(t);
+  d.keep('r1');
+  const [id] = d.names();
+  // The bot writes a new file each time its workspace has just been listed: the first `most` times.
+  const writes = (most) => `{ const fs = require('node:fs'); const { readdirSync } = fs; let n = 0; fs.readdirSync = (dir, ...a) => { const all = readdirSync(dir, ...a);
+    if (dir === '${d.at('workspace')}' && n < ${most}) fs.writeFileSync(dir + '/late' + n++ + '.md', 'x'); return all; }; }\n`;
+  const look = (first) => { const r = d.raw({ look: id }, first); return readUndo({ stdout: r.stdout, exitCode: r.status }).changes; };
+  const once = look(writes(1));
+  assert.deepEqual(once.away.paths, ['workspace/late0.md'], 'looked again');
+  // It never stops: whatever was shown, a file that wasn't is not moved.
+  const never = look(writes(1000));
+  const missed = d.spawn(['ls', d.at('workspace')]).stdout.split('\n').filter((f) => f.startsWith('late') && !never.away.paths.includes(`workspace/${f}`));
+  assert.ok(missed.length > 0);
+  assert.ok(d.ask({ undo: id, seen: never.seen }).changes);
+  for (const f of missed) assert.ok(d.has(`workspace/${f}`));
+  const last = d.ask({ look: id }).changes;
+  assert.ok(d.ask({ undo: id, seen: last.seen }).points);
+});
+
+test('the preview says what the point has now, after its memory was forgotten', (t) => {
+  const d = disk(t);
+  d.keep('r1');
+  const [id] = d.names();
+  const before = d.ask({ look: id }).changes;
+  d.forget({ all: true });
+  const { changes } = d.ask({ undo: id, seen: before.seen });
+  assert.deepEqual([before.memory, before.files, changes.memory, changes.files], [true, true, false, true]);
+});
+
 test('a point that got too old since it was looked at is gone, and nothing changes', (t) => {
   const d = disk(t);
   d.keep('r1');
@@ -275,6 +305,15 @@ test('a change of only a file’s mode, or of an empty folder, is a change', (t)
   assert.deepEqual([back.paths, older.paths, away.paths], [['workspace/empty/'], ['workspace/plan.md'], ['workspace/later/']]);
   d.goBack(id);
   assert.deepEqual([d.has('workspace/empty'), d.has('workspace/later')], [true, false]);
+  // One that its owner can no longer run is a change too: a copy keeps that.
+  chmodSync(d.at('workspace/plan.md'), 0o755);
+  d.keep('r3');
+  chmodSync(d.at('workspace/plan.md'), 0o655);
+  const run = d.names().find((n) => n.endsWith('-r3'));
+  assert.deepEqual(d.ask({ look: run }).changes.older.paths, ['workspace/plan.md']);
+  d.goBack(run);
+  assert.equal(statSync(d.at('workspace/plan.md')).mode & 0o777, 0o755);
+  d.goBack(id);
   const again = d.ask({ look: id }).changes;
   assert.deepEqual([again.back, again.older, again.away], [none, none, none]);
 });

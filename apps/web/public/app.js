@@ -1721,7 +1721,9 @@ function undoBox(card, b) {
     close();
     return title;
   }
-  function compare(p, { back, older, away, more, seen }, points, changed = false) {
+  function compare({ id, at, kind }, { back, older, away, more, memory, files, seen }, before, changed = false) {
+    const p = { id, at, kind, memory, files }; // what the point has now: its memory may have been forgotten since the list
+    const points = before.map((q) => (q.id === id ? p : q));
     box.replaceChildren();
     if (changed) add(box, 'p', 'job', 'Nothing was changed: its files are not the same as when you looked. This is what would change now.', { role: 'status' });
     const title = add(box, 'h3', '', when(p), { tabIndex: -1 });
