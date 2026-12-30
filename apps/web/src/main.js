@@ -1,4 +1,4 @@
-import { accessChecks, loadConfig, ownAppsOn, stopWithLauncher, cgroupFields, memoryView } from '@archie/core';
+import { accessChecks, loadConfig, ownAppsOn, pushKeys, stopWithLauncher, cgroupFields, memoryView } from '@archie/core';
 import { connectRuntime, createPeople, dbError, requireRuntimeLogin } from '@archie/db';
 import { closeWithoutLink } from './access.js';
 import { createMachines } from './machines.js';
@@ -61,6 +61,7 @@ const server = createWeb({
   owner,
   slackTeam: config.slack.teamId,
   pageChat: config.pageChat && !!people,
+  phoneKey: origin.startsWith('https://') ? pushKeys(env.ARCHIE_VAULT_KEY)?.publicKey : null, // as in createPush(), with which the worker sends them
 });
 // Tokens of unlinked or replaced apps are deleted when that happens; this finishes what a crash left, and on a schedule.
 const sweepApps = () => discordApps?.sweep().catch((err) => log('discord token sweep failed', dbError(err)));
