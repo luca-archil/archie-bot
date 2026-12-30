@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createPeople, migrateUp, startPeople } from '@archie/db';
+import { covered, createPeople, migrateUp, READING, STANDING, startPeople } from '@archie/db';
 import { asService, openTestDb } from '../../db/test/helpers.js';
-import { approveHook, changeCall, changesOf, createApprovals, createConnections, createEveryday, createGrants, createRelay, IN_DATABASE, cardLook, cardText, closedText, offered, openCall } from '../src/index.js';
+import { approveHook, changeCall, changesOf, createApprovals, createConnections, createEveryday, createGrants, createRelay, IN_DATABASE, cardLook, cardText, closedText, offered, openCall, openStanding, standFor, standingLook } from '../src/index.js';
+import { limitOf } from '../src/limits.js';
 import { editable as textsIn } from '../src/relay/edit.js';
 import { events } from '../src/relay/upstream.js';
 import { readRequest, strictJson } from '../src/relay/protocol.js';
@@ -348,7 +349,7 @@ test('a write whose owner changes its text goes out once with that text, after a
   await answersIn(w, DM);
   const done = callOf(w, { title: 'Fix it', n: 1e21, to: ['Kim'], description: 'For Sam' }, 'save_issue');
   const row = await w.waitFor();
-  assert.deepEqual((await w.deliver()).buttons.map((b) => b.action), ['ok', 'edit', 'no'].map((x) => `tool:${x}:${row.id}`));
+  assert.deepEqual((await w.deliver()).buttons.map((b) => b.action), ['ok', 'edit', 'always', 'no'].map((x) => `tool:${x}:${row.id}`));
   await w.db.query("UPDATE tool_approvals SET expires_at = now() + interval '90 seconds'");
   assert.equal(await editing(w, row.id, { a: 'Fix it now', b: 'For Ann' }), true);
   const [next] = await w.pending();
@@ -427,6 +428,94 @@ test('an edit that fits no card under a bot\'s long name is refused, and the old
   assert.ok(card.text.includes('b'.repeat(40)) && card.text.includes('y'.repeat(last)));
   await w.approvals.cancel(card.id);
   await done;
+});
+
+/** What "Don't ask again" does: opens what it would cover, and says yes to that. */
+async function standing(w, id, forDays = '30') {
+  const who = { userId: w.sam.id, id, surface: 'slack', workspaceId: 'T1', actor: 'USAM' };
+  const asks = await openStanding(w.db, { ...who, message: msg });
+  return asks && { ...asks, made: await standFor(w.db, who, { covers: asks.covers, forDays }) };
+}
+const ruleRows = async (w) => (await w.db.query('SELECT * FROM standing_approvals ORDER BY created_at')).rows;
+
+test('after "don\'t ask again" the same kind of call goes without a card, with other text in it; anything else still asks, and what went is said', async (t) => {
+  const w = await asked(t);
+  await toolAt(w, LINEAR);
+  await answersIn(w, DM);
+  const call = (more) => callOf(w, { title: 'Fix it', team: 'T', ...more }, 'save_issue');
+  const first = call();
+  const row = await w.waitFor();
+  const card = await w.deliver();
+  assert.deepEqual(card.buttons.map((b) => b.action), ['ok', 'edit', 'always', 'no'].map((x) => `tool:${x}:${row.id}`));
+  const asks = await standing(w, row.id);
+  assert.deepEqual([asks.covers, asks.made], ['words', 'made']);
+  assert.match(asks.says.join(' '), /any text in title\. Everything else has to be the same\. At most 20 times a day/);
+  assert.match(JSON.stringify(await first), /200/);
+  assert.equal(sent(w).length, 1, 'the one that waited is sent');
+  assert.equal(await w.approvals.withoutAsking(w.runId), '', 'that one was asked about');
+
+  await call({ title: 'Another' });
+  assert.equal(sent(w).length, 2);
+  assert.equal(sent(w)[1].m.params.arguments.title, 'Another');
+  await call({ title: 'A third' });
+  assert.equal(await w.approvals.takeCard(), null, 'no card for either');
+  assert.match(await w.approvals.withoutAsking(w.runId), /^Sent without asking you: save.?_issue on .*, 2 times\. You can stop that/);
+
+  const other = call({ team: 'U' });
+  await w.approvals.cancel((await w.waitFor()).id);
+  await other;
+  assert.equal(sent(w).length, 3, 'another team is asked about');
+
+  await answersIn(w, { surface: 'slack', channelId: 'C1', externalUserId: 'USAM' });
+  const open = call();
+  const there = await w.waitFor();
+  assert.ok(!(await w.deliver()).buttons.some((b) => b.action.startsWith('tool:always:')), 'others can read the answer: it asks, and no rule can come of it');
+  assert.equal(await standing(w, there.id).then((r) => r.made), null);
+  await w.approvals.cancel(there.id);
+  await open;
+
+  await answersIn(w, DM);
+  await w.db.query('DELETE FROM standing_approvals');
+  const stopped = call();
+  await w.approvals.cancel((await w.waitFor()).id);
+  await stopped;
+  assert.equal(sent(w).length, 3, 'stopped: it asks again');
+});
+
+test('a rule that is stopped while a call is on its way stops that call; one that can\'t be shown whole goes by no rule', async (t) => {
+  const w = await asked(t);
+  await toolAt(w, LINEAR);
+  await answersIn(w, DM);
+  const done = callOf(w, { title: 'a' }, 'save_issue');
+  await standing(w, (await w.waitFor(), await w.deliver()).id);
+  await done;
+  const { request, consume } = w.approvals;
+  w.approvals.consume = async (id) => { await w.db.query('DELETE FROM standing_approvals'); return consume.call(w.approvals, id); };
+  await callOf(w, { title: 'b' }, 'save_issue');
+  assert.equal(sent(w).length, 1);
+  w.approvals.consume = consume;
+  assert.equal(typeof request, 'function');
+  const again = callOf(w, { title: 'c' }, 'save_issue');
+  await standing(w, (await w.waitFor(), await w.deliver()).id);
+  await again;
+  const [{ used_total: before }] = await ruleRows(w);
+  await callOf(w, { title: 'x'.repeat(20_000) }, 'save_issue');
+  assert.equal(sent(w).length, 2);
+  assert.equal((await ruleRows(w))[0].used_total, before);
+});
+
+test('what a rule covers: every call archie holds to reading and no other; the text that Edit knows; or only the same call', () => {
+  for (const [host, calls] of Object.entries(READING)) assert.deepEqual(calls, [...limitOf(host).calls], host);
+  const at = (host, tool, args) => covered({ host, url: `https://${host}/mcp`, tool, args });
+  assert.deepEqual(at('mcp.notion.com', 'notion-search', { query: 'x' }), { covers: 'reading', free: [] });
+  assert.deepEqual(at(LINEAR, 'save_issue', { title: 'x', description: 5 }), { covers: 'words', free: ['title'] });
+  assert.deepEqual(at('x.example', 'save_issue', { title: 'x' }), { covers: 'same', free: [] });
+  for (const odd of ['constructor', '__proto__']) assert.equal(at(odd, 'toString', {}).covers, 'same');
+  assert.equal(STANDING.days[0], 30);
+  const look = standingLook({ covers: 'words', free: ['title'], tool: 'save_issue', name: 'Linear', args: { title: null, team: 'T', n: 1, to: ['Kim'] } });
+  assert.match(look.says, /with any text in title/);
+  const same = JSON.stringify(look.same);
+  assert.ok(['team', 'T', 'Kim'].every((x) => same.includes(x)) && !same.includes('title'), same);
 });
 
 test('an edit that had to wait until the time was up changes nothing', { skip: !process.env.TEST_DATABASE_URL && 'needs two connections', timeout: 20_000 }, async (t) => {

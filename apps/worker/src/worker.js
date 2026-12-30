@@ -1,4 +1,5 @@
 import { dbError, tokensOf, weightOf } from '@archie/db';
+import { createApprovals } from '@archie/connectors';
 // Worker: takes runs off the queue (the runs table), runs the bot in its user's sandbox and puts the reply in the
 // thread it came from, or, if nobody asked for it, in the bot's home channel. Also makes and deletes bots asked for in chat (the chores table). Any number of workers can run.
 //
@@ -122,6 +123,9 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
   }
   const others = { rows, provisioner, surfaceOf, invited: (userId) => isInvited(db, userId, allowed), LEASE, log };
   const talk = createTalk({ rows });
+  const calls = createApprovals({ db });
+  /** archie's own words, or the bot's, and under them what the run sent without asking: said however the run ended. */
+  const withSent = async (run, text) => [text, await calls.withoutAsking(run.id).catch((err) => { log('not said what was sent without asking', { run: run.id, ...dbError(err) }); return ''; })].filter(Boolean).join('\n\n');
   const [guests, joins] = [createGuests({ ...others, talk, grants }), createJoins({ ...others, talk })];
   const checkIns = createCheckIns({ ...others, talk, reaches });
   const askedWakes = createAskedWakes({ rows, provisioner, log });
@@ -606,7 +610,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       const link = ['old_machine', 'key_pending'].includes(why);
       if (link) await claim.check();
       const sent = link && await sendLink(run, SAY[why], claim).catch((e) => { if (e instanceof ClaimLost) throw e; log('link not sent', dbError(e)); return false; });
-      await tell(!link ? SAY[why] : `I can't work right now. ${sent ? "I've sent you a direct message about it." : 'Open archie\'s page to see what your machine needs.'}`); // said only when it was sent
+      await tell(await withSent(run, !link ? SAY[why] : `I can't work right now. ${sent ? "I've sent you a direct message about it." : 'Open archie\'s page to see what your machine needs.'}`)); // said only when it was sent
       await end(run, claim, { status: 'failed', reason: why });
       return;
     }
@@ -637,12 +641,15 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     const words = [spoken, recalled?.says].filter(Boolean).join('\n\n') || (reactable && result?.status === 'succeeded' && taken.names.length ? taken.names.map((n) => REACTIONS[n]).join(' ') : '');
     let undelivered;
     let gone = false;
-    try { undelivered = short ? (asked ? await tell(short) : null) : words ? await tell(words, guarded) : await tell(reader && ok && result.reply ? SAY.no_answer : SAY.failed); } catch (err) {
+    try { 
+      const said = await withSent(run, short ? (asked ? short : '') : words || (reader && ok && result.reply ? SAY.no_answer : SAY.failed));
+      undelivered = said ? await tell(said, words && !short ? guarded : undefined) : null;
+    } catch (err) {
       if (!(err instanceof ChannelsOver)) throw err;
       gone = true;
       log('answer from other channels left out', { run: run.id });
       result = { ...result, suggestions: [] };
-      await tell([SAY.channels_over, changed, recalled?.says].filter(Boolean).join('\n\n')); // what was set or cancelled comes from the owner's message alone
+      await tell(await withSent(run, [SAY.channels_over, changed, recalled?.says].filter(Boolean).join('\n\n'))); // what was set or cancelled comes from the owner's message alone
       undelivered = 'channels not readable any more';
     }
     if ((recalled?.forgot || reader?.apart) && result) result = { ...result, suggestions: [] };
@@ -702,7 +709,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     const closed = await rows("UPDATE runs SET status = 'failed', error = 'interrupted', finished_at = now(), lease_until = NULL WHERE id = $1 AND claim_id = $2 AND status = 'running' AND lease_until > now() RETURNING 1", [run.id, claim.id]);
     if (!closed.length) return;
     run.to = await whereTo(run);
-    if (await surfaceOf(run.to ?? {})) await sayTo(run, (o) => post(run.to, SAY.interrupted, o)).catch((err) => log('could not tell', { run: run.id, ...dbError(err) }));
+    if (await surfaceOf(run.to ?? {})) await withSent(run, SAY.interrupted).then((said) => sayTo(run, (o) => post(run.to, said, o))).catch((err) => log('could not tell', { run: run.id, ...dbError(err) }));
     await each('afterRun', run, { status: 'failed', reason: 'interrupted' });
   }
 

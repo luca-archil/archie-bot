@@ -365,6 +365,14 @@ What the card covers, exactly:
   or decline. The time to answer doesn't start again. The bot is told that you changed it. Only the everyday writing requests of Linear,
   monday.com, Intercom, Sentry and Mem have **Edit**, such as an issue, a comment or a note. Other tools, also ones you add by address, don't:
   archie can't be sure there which part is only words.
+- **Don't ask again** lets this bot make this one kind of call without a card, for 30 days, 7 days or 1 day, at most 20 times a day (a day
+  starts at midnight UTC). It first says what will no longer be asked, and does nothing until you confirm; that also allows the call that waits.
+  It covers one bot, one tool and one kind of call. For the look-ups of GitHub, Notion and Google Calendar that is the call with whatever it asks for.
+  For anything else, everything stays as on the card, and only the text that **Edit** could change may differ; where there is no **Edit**, only the
+  identical call is covered. You still get a card when somebody else asked, when others can read the answer, when another bot handed the
+  work over, and when the days or the 20 times are used up. Signing in to the tool again, moving it, or taking it from the bot ends it.
+  Each answer says what was sent without asking. To see or stop these, open the bot's settings on archie's page: **Without asking**.
+  Know the risk: something the bot reads, such as a web page, can talk it into a call you allowed this way.
 - **Decline** sends nothing. If you do nothing for 10 minutes, nothing is sent.
 - Turning a tool on for a bot is your OK for archie's own requests to it: archie contacts it with your key or sign-in,
   without a card, to start up, list what it offers, and finish. The card guards the calls a bot makes with it.

@@ -1,4 +1,5 @@
-import { botNamesLock, CHECK_INS, dbError, defaultPictureId, GUEST_TOOL_HOSTS, GUEST_TOOLS, REMINDER_STANDS, TALK_SHOWN, USE_LIMITS } from '@archie/db';
+import { botNamesLock, CHECK_INS, dbError, defaultPictureId, GUEST_TOOL_HOSTS, GUEST_TOOLS, REMINDER_STANDS, STANDING, TALK_SHOWN, USE_LIMITS } from '@archie/db';
+import { standingLook } from '@archie/connectors';
 // What a signed-in person can do here: get their machine, sign it in to Claude (or add an API key), check that it
 // works, and make a first bot. One step at a time per user.
 //
@@ -432,6 +433,24 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, relay
           FROM guest_reminders r WHERE bot_id = $1 AND NOT sent AND ${REMINDER_STANDS} ORDER BY due_at, id`, [bot.id]);
         await claim?.(tx);
         return { reminders };
+      });
+    },
+
+    /** What a bot may do without asking, the newest first. stop: the id of one to end; one that is gone already is no error. Throws Refused: no_such_bot, bad_field. */
+    async withoutAsking(userId, botId, stop, { claim } = {}) {
+      if (typeof botId !== 'string') throw new Refused('no_such_bot');
+      if (stop !== undefined && !(typeof stop === 'string' && UUID.test(stop))) throw new Refused('bad_field');
+      return db.transaction(async (tx) => {
+        const { rows: [bot] } = await tx.query('SELECT id FROM bots WHERE id::text = $1 AND user_id = $2 AND deleted_at IS NULL', [botId, userId]);
+        if (!bot) throw new Refused('no_such_bot');
+        // With it go the ones that are over: their days have passed, or the tool was signed in to again, moved or taken from the bot.
+        await tx.query(`DELETE FROM standing_approvals s WHERE s.bot_id = $1 AND (s.id = $2 OR s.expires_at <= now() OR NOT EXISTS (SELECT 1 FROM bot_connections bc JOIN connections c ON c.id = bc.connection_id
+          WHERE bc.bot_id = s.bot_id AND bc.connection_id = s.connection_id AND bc.access_gen = s.access_gen AND c.conn_gen = s.conn_gen AND c.url = s.url))`, [bot.id, stop ?? null]);
+        const { rows } = await tx.query(`SELECT s.id, s.covers, s.free, s.tool, s.args, c.name, s.expires_at AS ends, s.used_total AS used, s.last_used_at AS last,
+            CASE WHEN s.used_on = (now() AT TIME ZONE 'UTC')::date THEN s.used_today ELSE 0 END AS today
+          FROM standing_approvals s JOIN connections c ON c.id = s.connection_id WHERE s.bot_id = $1 ORDER BY s.created_at DESC, s.id`, [bot.id]);
+        await claim?.(tx);
+        return { most: STANDING.day, rules: rows.map(({ id, ends, used, last, today, ...rule }) => ({ id, ends, used, last, today, ...standingLook(rule) })) };
       });
     },
 

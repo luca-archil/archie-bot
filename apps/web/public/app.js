@@ -1386,6 +1386,26 @@ function remindersBox(card, b) {
     return title;
   }
 }
+/** What its owner told it not to ask about again, on a card. Only a card makes one; here each can be stopped. */
+function withoutAskingBox(card, b) {
+  const day = (time) => new Date(time).toLocaleDateString([], { dateStyle: 'medium' });
+  const { add, box, ask, shut, cancelButton } = askingBox(panel(card, 'What it doesn’t ask about', undefined, 'Calls you pressed “Don’t ask again” for. Everything else still gets a card.'), 'See what it may do', () => ask('/api/bots/without-asking/list', { id: b.id }, (r) => r), draw);
+  function draw({ rules, most }) {
+    box.replaceChildren();
+    const title = add(box, 'h3', '', 'What it may do without asking', { tabIndex: -1 });
+    if (!rules.length) add(box, 'p', 'job', 'Nothing. It asks you about every call.');
+    const list = add(box, 'ul', '', '');
+    for (const r of rules) {
+      const li = add(list, 'li', '', '');
+      add(li, 'p', 'fact', r.says);
+      if (r.same.length) add(li, 'p', 'job', `Always the same: ${r.same.map((v) => `${v.name} ${v.value}`).join(', ')}`);
+      add(li, 'p', 'job', `${r.used ? `Used ${r.used === 1 ? 'once' : `${r.used} times`}, ${r.today} of ${most} today. Last on ${day(r.last)}.` : 'Not used yet.'} Ends on ${day(r.ends)}.`);
+      cancelButton(li, r.says, () => ask('/api/bots/without-asking/stop', { id: b.id, rule: r.id }, (left) => left, li), () => draw({ rules, most }), { label: 'Stop this', sure: 'It will ask you again. ', yes: 'Yes, stop it' });
+    }
+    add(box, 'button', 'quiet small', 'Close', { onclick: () => shut().focus({ preventScroll: true }) });
+    return title;
+  }
+}
 /** May it look into other channels when somebody asks it something? */
 function readChannelsBox(card, b) {
   const on = !!b.readChannels;
@@ -1683,11 +1703,11 @@ function askingBox(card, label, look, draw) {
     }
   }
   /** Cancel, with a second press to be sure. what: said to a screen reader. again: draws the list as it was. */
-  function cancelButton(li, what, cancel, again) {
-    const first = add(li, 'button', 'quiet small', 'Cancel this', { ariaLabel: `Cancel this: ${what}`, onclick: () => {
+  function cancelButton(li, what, cancel, again, { label = 'Cancel this', sure: question = 'Cancel it for good? ', yes = 'Yes, cancel it' } = {}) {
+    const first = add(li, 'button', 'quiet small', label, { ariaLabel: `${label}: ${what}`, onclick: () => {
       first.remove();
-      const sure = add(li, 'p', 'job', 'Cancel it for good? ', { tabIndex: -1 });
-      add(sure, 'button', 'small', 'Yes, cancel it', { onclick: cancel });
+      const sure = add(li, 'p', 'job', question, { tabIndex: -1 });
+      add(sure, 'button', 'small', yes, { onclick: cancel });
       add(sure, 'button', 'quiet small', 'Keep it', { onclick: () => again().focus({ preventScroll: true }) });
       sure.focus({ preventScroll: true }); // the question, not its button: a key held down would answer it
     } });
@@ -2302,6 +2322,7 @@ function renderSettings() {
       ['first', 'Message you first', own.on ? `At most ${['', 'once', 'twice', 'three times'][own.perDay]} a day, never between ${clock(own.from)} and ${clock(own.to)}` : 'Only for schedules, tasks and watches you set', (to) => checkInsBox(to, b), !!own.on],
       ...othersCanTalk(b) ? [['tools', 'What others can use', [{ web_search: 'Web search', linear: 'Linear, when you allow it' }[tools], b.guestReminders && 'Reminders'].filter(Boolean).join(', ') || 'Nothing yet', (to) => { guestToolsBox(to, b); remindersBox(to, b); }]] : [],
       ['channels', 'Read other channels', b.readChannels ? 'When asked' : 'It can’t look into them', (to) => readChannelsBox(to, b), !!b.readChannels],
+      ['asking', 'Without asking', 'Calls you told it not to ask about', (to) => withoutAskingBox(to, b)],
     ]],
     ['Where it talks', [
       ['discord', 'Discord', appStatus(b.discordApp), (to) => discordRules(to, b)],

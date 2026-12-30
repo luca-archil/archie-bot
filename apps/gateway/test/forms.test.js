@@ -298,6 +298,46 @@ test('Discord: Edit on a card opens a form with its text; what is sent puts anot
   assert.ok(!w.logged.some((l) => /Old|New/.test(l)), 'what it says is in no log');
 });
 
+test('Slack and Discord: "Don\'t ask again" says what will not be asked; only sending that makes the rule, and it allows the request', async (t) => {
+  const w = await start(t);
+  for (const surface of ['discord', 'slack']) {
+    const who = surface === 'slack' ? `U${id()}` : id();
+    const user = await person(surface, who);
+    const { id: asked, channel } = await asks(user, surface, who, { title: 'Old', n: 1 });
+    await db.query(`WITH c AS (SELECT * FROM connections WHERE user_id = $1), bc AS (INSERT INTO bot_connections (bot_id, connection_id, user_id) SELECT (SELECT id FROM bots WHERE user_id = $1), id, user_id FROM c RETURNING *),
+      g AS (INSERT INTO relay_grants (user_id, bot_id, run_id, connection_id, token_hash, url, access_gen, conn_gen, expires_at) SELECT $1, bc.bot_id, a.run_id, c.id, gen_random_uuid(), c.url, bc.access_gen, c.conn_gen, now() + interval '1 hour' FROM bc, c, tool_approvals a WHERE a.id = $2 RETURNING id)
+      UPDATE tool_approvals SET grant_id = (SELECT id FROM g) WHERE id = $2`, [user, asked]);
+    await db.query('UPDATE runs SET reply_to = $2 WHERE user_id = $1', [user, JSON.stringify({ surface, channelId: channel, private: true })]);
+    const action = `tool:always:${asked}`;
+    const rules = async () => (await db.query('SELECT covers, expires_at FROM standing_approvals WHERE user_id = $1', [user])).rows;
+    if (surface === 'discord') {
+      const { type, data } = await w.toDiscord(w.discord.press(who, action, { id: '2.2', channel }));
+      assert.equal(type, 9);
+      assert.equal(data.custom_id, `always:words:${asked}`);
+      assert.match(JSON.stringify(data), /any text in title[^]*At most 20 times a day/);
+      assert.deepEqual([await rules(), (await waitingOf(user)).length], [[], 1], 'nothing yet');
+      const other = id();
+      await person('discord', other);
+      const send = async (by) => { const r = w.discord.submit(by, data, { days: '7' }); await w.toDiscord(r); await until(() => w.discord.answerTo(r)); return w.discord.answerTo(r); };
+      assert.match(await send(other), /^That request is over/);
+      assert.deepEqual(await rules(), []);
+      assert.match(await send(who), /^Allowed\. It won't ask about this again/);
+      assert.match(await send(who), /^That request is over/);
+    } else {
+      const card = { channel, ts: '2.2', thread: null, text: 'Allow?', edits: [], blocks: [{}] };
+      w.slack.messages.push(card);
+      await w.interact(w.slack.press(who, action, card));
+      await until(() => w.slack.views.length);
+      const view = w.slack.views.at(-1);
+      assert.ok(view.title.text.length <= 24 && /any text in title/.test(JSON.stringify(view)));
+      await w.interact(w.slack.submit(who, view, { days: '7' }));
+    }
+    const [rule, ...rest] = await rules();
+    assert.deepEqual([rule.covers, rest.length, Math.round((rule.expires_at - Date.now()) / 86400_000)], ['words', 0, 7]);
+    assert.equal((await db.query('SELECT status FROM tool_approvals WHERE id = $1', [asked])).rows[0].status, 'approved');
+  }
+});
+
 test('Slack: Edit on a card opens the same form, errors are shown at their fields, and a form that does not open is told', async (t) => {
   const w = await start(t);
   const who = `U${id()}`;

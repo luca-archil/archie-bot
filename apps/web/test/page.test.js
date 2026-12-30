@@ -1165,22 +1165,22 @@ test('the settings page has a part for each thing that says how it stands, and s
   const heads = () => list().map((el) => within(el).filter((x) => ['name', 'status', 'value'].includes(x.className)).map((x) => x.textContent));
   const inSight = () => (page.$('sheet').open ? parts().map((el, i) => (el.hidden ? null : heads()[i][0])).filter(Boolean) : []);
   const holds = (el, text) => within(el).some((x) => x.textContent === text);
-  assert.deepEqual(groups().map((el) => el.textContent || el.children.length), ['The bot itself', 4, 'What it may do', 4, 'Where it talks', 2]);
+  assert.deepEqual(groups().map((el) => el.textContent || el.children.length), ['The bot itself', 4, 'What it may do', 5, 'Where it talks', 2]);
   assert.deepEqual(heads(), [['Look and personality', 'Name, picture and how it talks'], ['What it remembers', 'Its notes and latest conversations'], ['Activity', 'How much it’s used, and why it was quiet'], ['Share as a template', 'A link to its job and personality'],
-    ['Everything in one list', 'Others can talk to it, it joins in'], ['Message you first', 'Only for schedules, tasks and watches you set', 'Off'], ['What others can use', 'Web search'], ['Read other channels', 'It can’t look into them', 'Off'],
+    ['Everything in one list', 'Others can talk to it, it joins in'], ['Message you first', 'Only for schedules, tasks and watches you set', 'Off'], ['What others can use', 'Web search'], ['Read other channels', 'It can’t look into them', 'Off'], ['Without asking', 'Calls you told it not to ask about'],
     ['Discord', 'Its own app, others can talk to it, joins in'], ['Slack', 'Its own app']]);
   assert.deepEqual(inSight(), [], 'it starts with the rows, and nothing over them');
   for (const [i, text] of [[1, 'See what it remembers'], [2, 'See how much it’s used'], [2, 'Why has it been quiet?']]) assert.ok(holds(parts()[i], text), text);
 
-  list()[8].onclick();
+  list()[9].onclick();
   assert.deepEqual([inSight(), page.$('sheet-title').textContent], [['Discord'], 'Discord']);
-  const more = () => within(parts()[8]).filter((el) => el.className === 'more');
+  const more = () => within(parts()[9]).filter((el) => el.className === 'more');
   assert.ok(more().every((el) => !el.open), 'explanations are folded at first');
   Object.assign(more()[0], { open: true }).ontoggle();
   bot.guestTools = [];
   bot.slackApp = app({ public: true });
   await refresh(page);
-  assert.deepEqual([4, 6, 8, 9].map((i) => heads()[i][1]), ['Others can talk to it, it joins in', 'Nothing yet', 'Its own app, others can talk to it, joins in', 'Warning: its app is public']);
+  assert.deepEqual([4, 6, 9, 10].map((i) => heads()[i][1]), ['Others can talk to it, it joins in', 'Nothing yet', 'Its own app, others can talk to it, joins in', 'Warning: its app is public']);
   assert.deepEqual(inSight(), ['Discord']);
   assert.deepEqual(more().map((el) => el.open), [true, false, false]);
   list()[6].onclick();
@@ -1190,7 +1190,7 @@ test('the settings page has a part for each thing that says how it stands, and s
   bot.discordApp = app({ status: 'broken', permissions: {} });
   await refresh(page);
   assert.deepEqual(heads()[5], ['Message you first', 'At most twice a day, never between 22:00 and 08:00', 'On']);
-  assert.equal(heads()[7][1], 'Stopped working: needs a new token');
+  assert.equal(heads()[8][1], 'Stopped working: needs a new token');
   assert.deepEqual(inSight(), [], 'the part that was open is gone, and its window with it');
 
   const settings = () => within(page.$('bot-parts')).find((el) => el.className === 'more' && holds(el, 'App settings'));
@@ -1454,6 +1454,32 @@ test('what the breakdown of the Claude account shows goes with leaving Settings,
   page.$('to-account').onclick();
   assert.doesNotMatch(textOf(box), /SECRET/);
   assert.equal(give.length, 2, 'asked for only with a press');
+});
+
+test('what a bot may do without asking is listed in its settings, and each is stopped after a second press', async () => {
+  const asked = [];
+  let rules = [{ id: 'r1', says: 'It may use <b>comment</b> on Linear.', same: [{ name: 'team', value: 'T' }], used: 3, today: 1, last: '2027-03-01T09:00:00Z', ends: '2027-03-20T09:00:00Z' }, { id: 'r2', says: 'It may use search on Notion.', same: [], used: 0, today: 0, last: null, ends: '2027-03-21T09:00:00Z' }];
+  const page = await open({ state: () => { const s = stateOf('Sam'); s.body.bots = [{ id: 'b1', name: 'owl', job: 'x', ready: true }]; return s; }, other: (path, body) => {
+    if (!path.startsWith('/api/bots/without-asking')) return {};
+    asked.push([path.slice('/api/bots/without-asking'.length), body]);
+    if (path.endsWith('/stop')) rules = rules.filter((r) => r.id !== body.rule);
+    return { body: { most: 20, rules } };
+  } });
+  await settle();
+  openSettings(page);
+  const button = (text) => within(page.$('bot-parts')).find((el) => el.textContent === text);
+  const shown = () => textOf(page.$('bot-parts'));
+  assert.deepEqual(asked, [], 'only when asked');
+  await button('See what it may do').onclick();
+  assert.match(shown(), /<b>comment<\/b> on Linear[^]*Always the same: team T[^]*Used 3 times, 1 of 20 today[^]*search on Notion[^]*Not used yet/);
+  button('Stop this').onclick();
+  assert.equal(asked.length, 1, 'nothing yet');
+  await button('Yes, stop it').onclick();
+  assert.deepEqual(asked.at(-1), ['/stop', { id: 'b1', rule: 'r1' }]);
+  assert.doesNotMatch(shown(), /Linear/);
+  button('Stop this').onclick();
+  await button('Yes, stop it').onclick();
+  assert.match(shown(), /Nothing\. It asks you about every call/);
 });
 
 test('reminders for others: a switch, and while it is on the list of what is waiting, cancelled after a second press', async () => {
@@ -2768,6 +2794,40 @@ test('Edit on a card puts its texts in a form in that card; saving asks for a ne
   await settle();
   assert.match(textOf(page.$('chat-log')), /You changed this request[^]*Allow New\?/);
   assert.ok(!form());
+  assert.deepEqual(to('/press'), []);
+});
+
+test('"Don\'t ask again" says in the card what will not be asked, and for how long; only Yes there does it', async () => {
+  let said = { body: { made: 'many' } };
+  const chat = chatty({ '/api/chat/always': () => ({ body: { covers: 'words', says: ['It may use <b>x</b>.', 'It still asks.'], days: [{ id: '30', label: '30 days' }, { id: '1', label: '1 day' }] } }), '/api/chat/stand': () => said });
+  chat.said.messages = [message('4', 'Allow this?', { bot: null, buttons: [{ action: 'tool:ok:1', label: 'Allow once', style: 'primary' }, { action: 'tool:always:1', label: 'Don\'t ask again' }, { action: 'tool:no:1', label: 'Decline' }] })];
+  const page = await open(chat.answers);
+  await chatWith(page);
+  const all = () => within(page.$('chat-log'));
+  const button = (label) => all().find((el) => el.textContent === label && el.onclick);
+  const form = () => all().find((el) => el.className === 'change');
+  const to = (path) => chat.asked.filter(([x]) => x === path).map(([, body]) => body);
+  const yes = async () => { form().onsubmit({ preventDefault() {} }); await settle(); };
+  await button('Don\'t ask again').onclick();
+  assert.match(textOf(form()), /It may use <b>x<\/b>\.[^]*It still asks\.[^]*For how long\?[^]*30 days[^]*1 day/);
+  button('Cancel').onclick();
+  assert.ok(!form());
+  assert.deepEqual(to('/stand'), [], 'looking at it does nothing');
+  await button('Don\'t ask again').onclick();
+  within(form()).find((el) => el.id === 'always-4').value = '1';
+  await yes();
+  assert.deepEqual(to('/stand'), [{ message: '4', action: 'tool:always:1', covers: 'words', days: '1' }]);
+  assert.match(textOf(form()), /as many of these as it can[^]*Nothing was sent/);
+  said = { status: 500, body: {} };
+  await yes();
+  assert.match(textOf(form()), /couldn’t tell if that was saved/);
+  said = { body: { made: 'made' } };
+  chat.said = { messages: [message('4', 'Allowed.', { bot: null })], whole: false, since: 's2', waiting: false };
+  await yes();
+  page.clock();
+  await settle();
+  assert.ok(!form());
+  assert.match(textOf(page.$('chat-log')), /Allowed\./);
   assert.deepEqual(to('/press'), []);
 });
 

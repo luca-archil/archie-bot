@@ -3,17 +3,17 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { EDIT_APPROVALS_ROUTINES, editApprovalsSql, ACCOUNTS_ROUTINES, accountsSql, accountsUndoSql, pageChatSql, pushSql, placesSql, placesUndoSql, BOT_TOOLS_ROUTINES, botToolsSql, checkInsSql, peopleOwnerSql, BOT_SWITCHES_ROUTINES, botSwitchesSql, askedPersonaSql, askedPersonaUndoSql, askedSettingsSql, RUNTIME_ROLES, RUNTIME_WRITES, RUNTIME_ROUTINES, GATEWAY_READS, runtimeLayoutSql, runtimeRoutinesSql, accountDeletionGuardSql, toolApprovalPressSql, peopleSql, guestsSql, joinsSql, slackJoinsSql, slackAppTablesSql, slackAppRoutinesSql, slackChannelsSql, slackGuestsSql, guestRemindersSql, levelsSql, quietSql, guestLinearSql, talkSql, askedWakesSql, talkPageSql, routineGrantsSql, TALK_PAGE_ROUTINES, listMigrations, migrateUp, migrateDown, applyRuntimeLayout, connectRuntime, requireRuntimeLogin } from '@archie/db';
+import { STANDING, STANDING_ROUTINES, standingSql, EDIT_APPROVALS_ROUTINES, editApprovalsSql, ACCOUNTS_ROUTINES, accountsSql, accountsUndoSql, pageChatSql, pushSql, placesSql, placesUndoSql, BOT_TOOLS_ROUTINES, botToolsSql, checkInsSql, peopleOwnerSql, BOT_SWITCHES_ROUTINES, botSwitchesSql, askedPersonaSql, askedPersonaUndoSql, askedSettingsSql, RUNTIME_ROLES, RUNTIME_WRITES, RUNTIME_ROUTINES, GATEWAY_READS, runtimeLayoutSql, runtimeRoutinesSql, accountDeletionGuardSql, toolApprovalPressSql, peopleSql, guestsSql, joinsSql, slackJoinsSql, slackAppTablesSql, slackAppRoutinesSql, slackChannelsSql, slackGuestsSql, guestRemindersSql, levelsSql, quietSql, guestLinearSql, talkSql, askedWakesSql, talkPageSql, routineGrantsSql, TALK_PAGE_ROUTINES, listMigrations, migrateUp, migrateDown, applyRuntimeLayout, connectRuntime, requireRuntimeLogin } from '@archie/db';
 import { tokenName } from '@archie/discord';
 import { createConnectLink } from '../../apps/web/src/access.js';
-import { changeCall, createApprovals, openCall } from '@archie/connectors';
+import { changeCall, createApprovals, openCall, openStanding, standFor } from '@archie/connectors';
 import { createTriggerStore } from '@archie/triggers';
 import { asService, openTestDb } from '../../packages/db/test/helpers.js';
 
 const migrated = async () => { const db = await openTestDb(); await migrateUp(db); return db; };
 
 const routines = async (db) => Object.fromEntries((await db.query(`SELECT p.oid::regprocedure::text AS name, pg_get_functiondef(p.oid) AS def, p.proacl::text AS acl
-  FROM pg_proc p WHERE p.pronamespace = current_schema()::regnamespace AND (p.proname IN ('tool_approval_open', 'tool_approval_change') OR p.proname LIKE 'discord\\_%' OR p.proname LIKE 'account\\_deletion\\_%' OR p.proname IN ('tool_approval_press', 'account_disconnect', 'account_move', 'web_session_lives', 'web_session_sure', 'push_targets', 'push_gone', 'bot_quiet', 'guest_grant_live', 'bot_talk_forget', 'bot_talk_list', 'bot_talk_remove', 'asked_changes_propose', 'asked_changes_press', 'guest_reminder_set', 'bot_switches', 'bot_switches_set', 'bot_tools', 'bot_tools_set', 'page_inbox_take', 'page_messages_sweep') OR p.proname LIKE 'people\\_%' OR (p.proname LIKE 'slack\\_%' AND p.proname NOT LIKE 'slack\\_managed\\_%')) ORDER BY 1`)).rows.map((r) => [r.name, [r.def, r.acl]]));
+  FROM pg_proc p WHERE p.pronamespace = current_schema()::regnamespace AND (p.proname IN ('tool_approval_open', 'tool_approval_change', 'standing_shape', 'tool_approval_always', 'use_standing_approval') OR p.proname LIKE 'discord\\_%' OR p.proname LIKE 'account\\_deletion\\_%' OR p.proname IN ('tool_approval_press', 'account_disconnect', 'account_move', 'web_session_lives', 'web_session_sure', 'push_targets', 'push_gone', 'bot_quiet', 'guest_grant_live', 'bot_talk_forget', 'bot_talk_list', 'bot_talk_remove', 'asked_changes_propose', 'asked_changes_press', 'guest_reminder_set', 'bot_switches', 'bot_switches_set', 'bot_tools', 'bot_tools_set', 'page_inbox_take', 'page_messages_sweep') OR p.proname LIKE 'people\\_%' OR (p.proname LIKE 'slack\\_%' AND p.proname NOT LIKE 'slack\\_managed\\_%')) ORDER BY 1`)).rows.map((r) => [r.name, [r.def, r.acl]]));
 
 /** What each program may do: every table, column and routine right in this schema. */
 const rights = async (db) => (await db.query(`SELECT r.rolname, c.relname AS name, a.privilege_type AS may FROM pg_class c, aclexplode(c.relacl) a JOIN pg_roles r ON r.oid = a.grantee
@@ -25,6 +25,7 @@ test('the migrations leave exactly the routines and the layout that runtime.js b
   assert.equal(readFileSync('packages/db/migrations/0051_bot_switches.up.sql', 'utf8'), `${botSwitchesSql()}\n${routineGrantsSql(BOT_SWITCHES_ROUTINES)}`, '0051 is what packages/db builds');
   assert.equal(readFileSync('packages/db/migrations/0050_people_owner.up.sql', 'utf8'), `${peopleOwnerSql()}\n${routineGrantsSql(['people_owner(text)'])}`, 'and so are those of 0050');
   for (const [way, sql] of [['up', placesSql()], ['down', placesUndoSql()]]) assert.equal(readFileSync(`packages/db/migrations/0054_page_chat.${way}.sql`, 'utf8'), `${sql}\n${routineGrantsSql(['people_may(text, boolean)'])}`, `0054 ${way} is what packages/db builds`);
+  assert.equal(readFileSync('packages/db/migrations/0074_standing_approvals.up.sql', 'utf8'), `${standingSql()}\n${routineGrantsSql(STANDING_ROUTINES)}`, '0074 is what packages/db builds');
   assert.equal(readFileSync('packages/db/migrations/0062_edit_approvals.up.sql', 'utf8'), `${editApprovalsSql()}\n${routineGrantsSql(EDIT_APPROVALS_ROUTINES)}`, '0062 is what packages/db builds');
   assert.equal(readFileSync('packages/db/migrations/0057_one_account.up.sql', 'utf8'), `${accountsSql()}\n${routineGrantsSql(ACCOUNTS_ROUTINES)}`, '0057 is what packages/db builds');
   assert.equal(readFileSync('packages/db/migrations/0057_one_account.down.sql', 'utf8'), `${accountsUndoSql()}\n${routineGrantsSql(ACCOUNTS_ROUTINES.slice(4, 9))}`, 'and so is its undoing');
@@ -72,12 +73,18 @@ test('the migrations leave exactly the routines and the layout that runtime.js b
     assert.deepEqual(guarded.map((g) => g.tgname), ['chores_guard_insert', 'chores_guard_update', 'connection_secrets_guard', 'users_deletion_names']);
     for (const g of guarded) assert.match(g.path, /search_path=pg_catalog, .*pg_temp/, g.proname);
     const later = (await listMigrations()).filter((m) => m.version >= '0027').length;
-    const at62 = await routines(db);
-    const rights60 = await rights(db);
+    const at74 = await routines(db);
+    const rights74 = await rights(db);
     await db.exec(runtimeLayoutSql());
-    assert.deepEqual([await routines(db), await rights(db)], [at62, rights60], 'the rights the migrations give are those of the whole layout');
-    assert.equal(Object.keys(at62).length, Object.keys(RUNTIME_ROUTINES).filter((name) => name !== 'users_deletion_names()').length, 'the trigger routine is with the guards');
+    assert.deepEqual([await routines(db), await rights(db)], [at74, rights74], 'the rights the migrations give are those of the whole layout');
+    assert.equal(Object.keys(at74).length, Object.keys(RUNTIME_ROUTINES).filter((name) => name !== 'users_deletion_names()').length, 'the trigger routine is with the guards');
     const MAY = 'people_may(text,boolean)';
+    await migrateDown(db, { steps: 1 }); // 0074: what a bot may do without asking, its three routines and rights
+    const { 'standing_shape(jsonb,text[])': shape, 'tool_approval_always(uuid,uuid,text,text,text,text,integer)': always, 'use_standing_approval(uuid,uuid,uuid,uuid,uuid,text,text,text,text)': use, ...at62 } = at74;
+    const rights60 = await rights(db);
+    assert.ok(shape && always && use);
+    assert.deepEqual([await routines(db), rights60], [at62, rights74.filter((r) => !r.name.startsWith('standing_approvals'))], 'undoing 0074 takes only what it gave');
+    assert.ok(rights74.length > rights60.length);
     await migrateDown(db, { steps: 1 }); // 0063 is two columns of usage_events: no routine and no right of its own
     assert.deepEqual([await routines(db), await rights(db)], [at62, rights60], 'undoing 0063 leaves both');
     await migrateDown(db, { steps: 1 });
@@ -112,15 +119,15 @@ test('the migrations leave exactly the routines and the layout that runtime.js b
     assert.ok(all[MAY][0].includes("= 'web'") && !may53[0].includes("= 'web'"), 'undoing 0054 takes archie\'s own page out');
     assert.deepEqual([{ ...at53, [MAY]: null }, may53[1]], [{ ...at54, [MAY]: null }, all[MAY][1]], 'and changes nothing else');
     await migrateUp(db);
-    assert.deepEqual(await routines(db), at62);
+    assert.deepEqual(await routines(db), at74);
     const { 'bot_tools(uuid,uuid)': tools, 'bot_tools_set(uuid,uuid,boolean,jsonb)': toolsSet, ...at51now } = at54;
     const at51 = { ...at51now, [MAY]: may53 };
     const { 'bot_switches(uuid,uuid)': shown, 'bot_switches_set(uuid,uuid,jsonb)': set, ...latest50 } = at51;
     const { 'people_owner(text)': owner50, ...latest } = latest50;
     assert.ok(tools && toolsSet && shown && set && owner50);
     const rebuild = async (sql) => { await db.exec(`DROP FUNCTION ${Object.keys(await routines(db)).join(', ')}`); await db.exec(sql); return routines(db); };
-    assert.deepEqual(await rebuild(`${runtimeRoutinesSql()}\n${toolApprovalPressSql()}\n${peopleSql().slice(peopleSql().indexOf('CREATE FUNCTION'))}\n${guestsSql().slice(guestsSql().indexOf('-- p_gen: the installation'))}\n${joinsSql().slice(joinsSql().indexOf('-- p_on: joining in'))}\n${slackAppRoutinesSql()}\n${slackChannelsSql().slice(slackChannelsSql().indexOf('-- p_on: answering'))}\n${slackGuestsSql().slice(slackGuestsSql().indexOf('-- p_gen: the installation'))}\n${slackJoinsSql().slice(slackJoinsSql().indexOf('-- p_on: joining in'))}\n${levelsSql().slice(levelsSql().indexOf('-- p_permission'))}\n${quietSql().slice(quietSql().indexOf('CREATE FUNCTION'))}\n${guestLinearSql().slice(guestLinearSql().indexOf('CREATE FUNCTION guest_grant_live'))}\n${talkSql().slice(talkSql().indexOf('CREATE FUNCTION'))}\n${talkPageSql()}\n${askedWakesSql().slice(askedWakesSql().indexOf('-- Put changes on record'))}\n${askedSettingsSql()}\n${askedPersonaSql()}\n${guestRemindersSql().slice(guestRemindersSql().indexOf('CREATE FUNCTION guest_reminder_set'), guestRemindersSql().indexOf('-- The rights'))}\n${peopleOwnerSql()}\n${botSwitchesSql()}\n${botToolsSql()}\n${placesSql().slice(placesSql().indexOf('-- May this person'))}\n${pageChatSql().slice(pageChatSql().indexOf('CREATE FUNCTION'), pageChatSql().indexOf('DO $grants$'))}\n${accountsSql().slice(accountsSql().indexOf('-- Is this session'))}\n${editApprovalsSql().slice(editApprovalsSql().indexOf('-- What a request that still waits'))}\n${pushSql().slice(pushSql().indexOf('-- Where to send'), pushSql().indexOf('DO $grants$'))}\n${runtimeLayoutSql()}`), at62);
-    await migrateDown(db, { steps: 6 });
+    assert.deepEqual(await rebuild(`${runtimeRoutinesSql()}\n${toolApprovalPressSql()}\n${peopleSql().slice(peopleSql().indexOf('CREATE FUNCTION'))}\n${guestsSql().slice(guestsSql().indexOf('-- p_gen: the installation'))}\n${joinsSql().slice(joinsSql().indexOf('-- p_on: joining in'))}\n${slackAppRoutinesSql()}\n${slackChannelsSql().slice(slackChannelsSql().indexOf('-- p_on: answering'))}\n${slackGuestsSql().slice(slackGuestsSql().indexOf('-- p_gen: the installation'))}\n${slackJoinsSql().slice(slackJoinsSql().indexOf('-- p_on: joining in'))}\n${levelsSql().slice(levelsSql().indexOf('-- p_permission'))}\n${quietSql().slice(quietSql().indexOf('CREATE FUNCTION'))}\n${guestLinearSql().slice(guestLinearSql().indexOf('CREATE FUNCTION guest_grant_live'))}\n${talkSql().slice(talkSql().indexOf('CREATE FUNCTION'))}\n${talkPageSql()}\n${askedWakesSql().slice(askedWakesSql().indexOf('-- Put changes on record'))}\n${askedSettingsSql()}\n${askedPersonaSql()}\n${guestRemindersSql().slice(guestRemindersSql().indexOf('CREATE FUNCTION guest_reminder_set'), guestRemindersSql().indexOf('-- The rights'))}\n${peopleOwnerSql()}\n${botSwitchesSql()}\n${botToolsSql()}\n${placesSql().slice(placesSql().indexOf('-- May this person'))}\n${pageChatSql().slice(pageChatSql().indexOf('CREATE FUNCTION'), pageChatSql().indexOf('DO $grants$'))}\n${accountsSql().slice(accountsSql().indexOf('-- Is this session'))}\n${editApprovalsSql().slice(editApprovalsSql().indexOf('-- What a request that still waits'))}\n${pushSql().slice(pushSql().indexOf('-- Where to send'), pushSql().indexOf('DO $grants$'))}\n${standingSql().slice(standingSql().indexOf('-- What a call says'))}\n${runtimeLayoutSql()}`), at74);
+    await migrateDown(db, { steps: 7 });
     assert.deepEqual(await routines(db), all);
     const latestRights = await rights(db);
     await migrateDown(db, { steps: 1 });
@@ -229,7 +236,7 @@ test('the migrations leave exactly the routines and the layout that runtime.js b
     assert.ok(!Object.keys(at29).some((name) => name.includes('guest')) && !rights29.some((r) => r.name.includes('guest')), 'nothing of 0030 is left');
     await db.exec(file29.slice(file29.indexOf('DO $layout$')));
     assert.deepEqual([await routines(db), await rights(db)], [at29, rights29], 'undoing 0030 leaves the rights of 0029');
-    await migrateDown(db, { steps: later - 34 });
+    await migrateDown(db, { steps: later - 35 });
     const [at27, rights27] = [await routines(db), await rights(db)];
     assert.ok(rights27.some((r) => r.rolname === RUNTIME_ROLES.gateway && r.name === 'relay_grants' && r.may === 'SELECT'), 'the image before gets back the reads it had');
     await db.exec(file27.slice(file27.indexOf('DO $layout$')));
@@ -246,8 +253,8 @@ test('the migrations leave exactly the routines and the layout that runtime.js b
     const before = readFileSync('packages/db/migrations/0025_runtime_roles.up.sql', 'utf8');
     assert.deepEqual(await rebuild(before.slice(before.indexOf('CREATE FUNCTION'))), undone);
     await migrateUp(db);
-    assert.deepEqual(await routines(db), at62);
-    assert.deepEqual(await rights(db), rights60);
+    assert.deepEqual(await routines(db), at74);
+    assert.deepEqual(await rights(db), rights74);
     assert.deepEqual(await guards(), guarded);
   } finally { await db.close(); }
 });
@@ -350,6 +357,129 @@ test('the gateway decides an approval only by the owner\'s press on its card, an
     assert.equal(await approvals.decide({ ...press, yes: false }), 'approved', 'the first answer counts');
     assert.equal(await status(), 'approved');
     for (const service of ['web', 'worker']) await denied(createApprovals({ db: asService(db, service) }).decide(press));
+  } finally { await db.close(); }
+});
+
+test('only its owner, on the card that waits, says not to ask again; the rule covers what the database works out, and a call goes by it only as it was made', async () => {
+  const db = await migrated();
+  try {
+    const { user, bot } = await owner(db);
+    const one = async (sql, params) => (await db.query(sql, params)).rows[0];
+    await db.query("INSERT INTO identities (user_id, surface, workspace_id, external_user_id) VALUES ($1, 'slack', 'T1', 'U1')", [user]);
+    const dm = await one("INSERT INTO owner_dms (user_id, surface, workspace_id, external_user_id, channel_id, app) VALUES ($1, 'slack', 'T1', 'U1', 'D1', 'A1') RETURNING verif", [user]);
+    const conn = await one("INSERT INTO connections (user_id, provider, secret_ref, url, name, host, auth) VALUES ($1, 'mcp:x', 'r', 'https://mcp.linear.app/mcp', 'x', 'mcp.linear.app', 'none') RETURNING id, conn_gen", [user]);
+    const access = await one('INSERT INTO bot_connections (bot_id, connection_id, user_id) VALUES ($1, $2, $3) RETURNING access_gen', [bot, conn.id, user]);
+    const TO = { surface: 'slack', workspaceId: 'T1', channelId: 'D1', private: true };
+    const newRun = async (to = TO, kind = 'message') => {
+      const run = await one("INSERT INTO runs (user_id, bot_id, trigger_kind, event, reply_to) VALUES ($1, $2, $3, '{}', $4) RETURNING id", [user, bot, kind, JSON.stringify(to)]);
+      const grant = await one(`INSERT INTO relay_grants (user_id, bot_id, run_id, connection_id, token_hash, url, access_gen, conn_gen, expires_at) VALUES ($1, $2, $3, $4, $5, 'https://mcp.linear.app/mcp', $6, $7, now() + interval '1 hour') RETURNING id`,
+        [user, bot, run.id, conn.id, crypto.randomUUID(), access.access_gen, conn.conn_gen]);
+      return { run: run.id, grant: grant.id };
+    };
+    const args = { title: 'Old', team: 'T', description: 'x' };
+    const shown = { name: 'x', host: 'mcp.linear.app', url: 'https://mcp.linear.app/mcp' };
+    const card = async (at, more = args, tool = 'save_issue', on = shown) => (await one(`INSERT INTO tool_approvals (user_id, bot_id, run_id, connection_id, grant_id, tool, args_json, digest, expires_at, card_surface, card_workspace, card_actor, card_dm, card_ref, shown)
+      VALUES ($1, $2, $3, $4, $5, $8, $6, 'd', now() + interval '1 hour', 'slack', 'T1', 'U1', $7, '{"channelId":"D1","messageId":"M1"}', $9) RETURNING id`, [user, bot, at.run, conn.id, at.grant, JSON.stringify(more), dm.verif, tool, JSON.stringify(on)])).id;
+    const web = asService(db, 'web');
+    const gateway = asService(db, 'gateway');
+    const use = async (at, more, { service = web, tool = 'save_issue' } = {}) => (await service.query('SELECT use_standing_approval($1, $2, $3, $4, $5, $6, $7, $8, $9) AS id', [user, bot, at.run, conn.id, at.grant, tool, JSON.stringify(more), 'd', JSON.stringify(shown)])).rows[0].id;
+    const status = async (id) => (await one('SELECT status FROM tool_approvals WHERE id = $1', [id])).status;
+    const rules = async () => (await db.query('SELECT * FROM standing_approvals ORDER BY created_at')).rows;
+
+    const at = await newRun();
+    const id = await card(at);
+    const who = { userId: user, id, surface: 'slack', workspaceId: 'T1', actor: 'U1' };
+    const yes = { covers: 'words', forDays: '30' };
+    assert.equal(await use(at, args), null, 'nothing is on by itself');
+    assert.equal((await openStanding(gateway, { ...who, message: { channelId: 'D1', messageId: 'M1' } })).covers, 'words');
+    assert.equal(await openStanding(gateway, { ...who, message: { channelId: 'D1', messageId: 'M2' } }), null);
+    for (const wrong of [{ userId: crypto.randomUUID() }, { id: crypto.randomUUID() }, { actor: 'U2' }, { workspaceId: 'T2' }, { surface: 'discord' }]) assert.equal(await standFor(gateway, { ...who, ...wrong }, yes), null, JSON.stringify(wrong));
+    for (const wrong of [{ covers: 'reading' }, { covers: 'same' }, { forDays: '31' }, { forDays: '365' }, { forDays: '0' }]) assert.equal(await standFor(gateway, who, { ...yes, ...wrong }), null, JSON.stringify(wrong));
+    for (const [what, to, kind] of [['a channel', { ...TO, private: false, externalUserId: 'U1' }], ['a reminder in a channel', { ...TO, private: undefined, externalUserId: 'U1' }, 'schedule'], ['another kind of run', TO, 'guest'], ['nowhere', {}]]) {
+      const there = await newRun(to, kind).catch((err) => { assert.equal(err.code, '23514', what); return null; }); // a kind that isn't there at all
+      if (there) assert.equal(await standFor(gateway, { ...who, id: await card(there) }, yes), null, what);
+    }
+    await denied(standFor(asService(db, 'worker'), who, yes));
+    assert.deepEqual([await rules(), await status(id)], [[], 'pending']);
+
+    assert.equal(await standFor(gateway, who, yes), 'made');
+    assert.equal(await status(id), 'approved', 'the one that waits is allowed with it');
+    assert.equal(await standFor(gateway, who, yes), null, 'one card, one answer');
+    const [rule] = await rules();
+    assert.deepEqual([rule.tool, rule.covers, rule.args, rule.used_total], ['save_issue', 'words', { title: null, team: 'T', description: null }, 0]);
+    assert.ok(Math.abs(rule.expires_at - Date.now() - 30 * 86400_000) < 60_000);
+
+    // Nobody but the routines writes one.
+    const insert = 'INSERT INTO standing_approvals (user_id, bot_id, connection_id, access_gen, conn_gen, url, tool, covers, expires_at) SELECT user_id, bot_id, connection_id, access_gen, conn_gen, url, tool, covers, expires_at FROM standing_approvals';
+    for (const service of ['gateway', 'web', 'worker']) {
+      await denied(asService(db, service).query(insert));
+      await denied(asService(db, service).query("UPDATE standing_approvals SET expires_at = now() + interval '9 years'"));
+    }
+    for (const service of ['gateway', 'worker']) {
+      await denied(asService(db, service).query('SELECT id FROM standing_approvals'));
+      await denied(asService(db, service).query('DELETE FROM standing_approvals'));
+      await denied(use(at, args, { service: asService(db, service) }));
+    }
+
+    for (const [what, bad] of Object.entries({
+      'another team': { ...args, team: 'U' }, 'one value more': { ...args, n: 1 }, 'one less': { title: 'Old', team: 'T' }, 'no text in a text field': { ...args, title: { a: 1 } }, 'nothing in it': { ...args, title: null }, 'a list': [args],
+    })) assert.equal(await use(at, bad), null, what);
+    assert.equal(await use(at, args, { tool: 'save_comment' }), null, 'another call');
+    const other = await newRun({ ...TO, private: false });
+    assert.equal(await use(other, args), null, 'others can read the answer');
+    assert.equal(await use({ run: other.run, grant: at.grant }, args), null, 'the grant of another run');
+    assert.equal((await rules())[0].used_total, 0, 'and none of these counts');
+
+    const went = await use(at, { ...args, title: 'New', description: 'other' });
+    const row = await one('SELECT * FROM tool_approvals WHERE id = $1', [went]);
+    assert.deepEqual([row.status, row.rule_id, row.card_ref, JSON.parse(row.args_json).title], ['approved', rule.id, null, 'New']);
+    for (let i = 1; i < STANDING.day; i += 1) assert.ok(await use(at, args));
+    assert.equal(await use(at, args), null, 'often enough for a day');
+    // The same rule again lasts longer, and does not start the day over.
+    assert.equal(await standFor(gateway, { ...who, id: await card(at) }, { ...yes, forDays: '7' }), 'made');
+    assert.equal((await rules()).length, 1);
+    assert.equal(await use(at, args), null);
+    await db.query('UPDATE standing_approvals SET used_on = used_on - 1');
+    assert.ok(await use(at, args), 'the next day');
+    assert.deepEqual((await rules()).map((r) => [r.used_today, r.used_total]), [[1, STANDING.day + 1]]);
+
+    // It ends by itself.
+    await db.query("UPDATE standing_approvals SET expires_at = now() - interval '1 second'");
+    assert.equal(await use(at, args), null, 'its days are over');
+    await db.query("UPDATE standing_approvals SET expires_at = now() + interval '1 day'");
+    await db.exec('ALTER TABLE connections DISABLE TRIGGER connections_gen'); // each on its own
+    for (const [what, set] of [['signed in to again', 'conn_gen = conn_gen + 1'], ['another address', "url = 'https://mcp.linear.app/other'"], ['taken off', 'taken_off_at = now()']]) {
+      const was = await one('SELECT conn_gen, url FROM connections WHERE id = $1', [conn.id]);
+      await db.query(`UPDATE connections SET ${set} WHERE id = $1`, [conn.id]);
+      assert.equal(await use(await newRun(), args), null, what);
+      await db.query('UPDATE connections SET conn_gen = $2, url = $3, taken_off_at = NULL WHERE id = $1', [conn.id, was.conn_gen, was.url]);
+    }
+    assert.ok(await use(await newRun(), args), 'as it was');
+    await db.exec('ALTER TABLE connections ENABLE TRIGGER connections_gen');
+    await db.query('DELETE FROM bot_connections WHERE bot_id = $1', [bot]);
+    const again = await one('INSERT INTO bot_connections (bot_id, connection_id, user_id) VALUES ($1, $2, $3) RETURNING access_gen', [bot, conn.id, user]);
+    assert.notEqual(String(again.access_gen), String(access.access_gen));
+    access.access_gen = again.access_gen;
+    assert.equal(await use(await newRun(), args), null, 'taken from the bot and given back');
+
+    // What only reads, whatever it asks for; and a tool nobody listed the fields of: only the same call.
+    await db.query("UPDATE connections SET url = 'https://mcp.linear.app/other' WHERE id = $1", [conn.id]);
+    conn.conn_gen = (await one("UPDATE connections SET url = 'https://mcp.linear.app/mcp' WHERE id = $1 RETURNING conn_gen", [conn.id])).conn_gen;
+    await db.query('UPDATE standing_approvals SET access_gen = $1', [access.access_gen]);
+    assert.equal(await use(await newRun(), args), null, 'moved, and moved back');
+    const fresh = await newRun();
+    assert.equal(await standFor(gateway, { ...who, id: await card(fresh, { q: 1, w: 'a' }, 'do_it') }, { covers: 'same', forDays: '1' }), 'made');
+    assert.ok(await use(fresh, { w: 'a', q: 1 }, { tool: 'do_it' }));
+    assert.equal(await use(fresh, { q: 1, w: 'b' }, { tool: 'do_it' }), null);
+    await db.query("UPDATE connections SET host = 'mcp.notion.com' WHERE id = $1", [conn.id]);
+    assert.equal((await one('SELECT conn_gen FROM connections WHERE id = $1', [conn.id])).conn_gen, conn.conn_gen);
+    assert.equal(await standFor(gateway, { ...who, id: await card(fresh, { query: 'a' }, 'notion-search') }, { covers: 'reading', forDays: '1' }), 'made');
+    assert.ok(await use(fresh, { query: 'b', more: [1] }, { tool: 'notion-search' }));
+    // Not more of them than fit on a page.
+    await db.query("INSERT INTO standing_approvals (user_id, bot_id, connection_id, access_gen, conn_gen, url, tool, covers, args, expires_at) SELECT user_id, bot_id, connection_id, access_gen, conn_gen, url, 't' || n, 'same', '{}', expires_at FROM standing_approvals, generate_series(1, $1) n WHERE tool = 'do_it'", [STANDING.bot]);
+    const late = await card(fresh, { q: 2 }, 'do_it');
+    assert.equal(await standFor(gateway, { ...who, id: late }, { covers: 'same', forDays: '1' }), 'many');
+    assert.equal(await status(late), 'pending');
   } finally { await db.close(); }
 });
 

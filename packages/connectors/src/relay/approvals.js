@@ -4,9 +4,11 @@
 //    (edit.js), that is another request with another card, and this one ends.
 //  - A press counts only from the owner, on the card that was sent for it, while it is pending and before it expires. One
 //    statement does that, and one statement consumes an approval, so each is used once, whatever the timing.
+//  - A call its owner said not to ask about again (packages/db/src/standing-approvals.js) has no card. It gets a row here all the same, allowed by that rule, and
+//    goes the rest of the way like any other.
 //  - Anything that can't be shown whole and safely is not asked: the call is refused instead.
 import { createHash } from 'node:crypto';
-import { dmFits, DM_ORDER } from '@archie/db';
+import { dmFits, DM_ORDER, mayStand, ruleStands } from '@archie/db';
 import { editable } from './edit.js';
 import { GOING, listedSql, listParams } from './grants.js';
 
@@ -19,6 +21,8 @@ const LIVE = (a) => `EXISTS (SELECT 1 FROM relay_grants g
 /** The card went to, and a press or use comes from, the person's recorded DM still: same owner, identity, app (surface and workspace), recipient and channel. */
 const RECIPIENT = (a) => `EXISTS (SELECT 1 FROM owner_dms d WHERE d.user_id = ${a}.user_id AND d.surface = ${a}.card_surface AND d.workspace_id = ${a}.card_workspace
     AND d.external_user_id = ${a}.card_actor AND d.channel_id = ${a}.card_ref->>'channelId' AND d.verif = ${a}.card_dm)`;
+/** Allowed on its card, or by a rule that still stands now: one that was stopped stops this call too. */
+const ALLOWED = (a) => `(${RECIPIENT(a)} OR ${ruleStands(a)})`;
 export const WAIT_MS = 10 * 60_000;
 export const GUEST_WAIT_MS = 4 * 60_000; // somebody waits in a channel, and the owner's other bots answer nobody else meanwhile
 export const MAX_PENDING = 5;          // per person
@@ -116,8 +120,8 @@ const LINK = /^https:\/\/[a-z0-9.-]+\/[\w./?=&-]*$/i;
 export const LONGEST = `https://${'x'.repeat(192)}`; // the most room it may take, known before the link is
 /** Is there a card for this call, whatever the bot is called (a name has 40 characters at most) and wherever somebody else asked? */
 export const fitsCard = ({ tool, args, connection, guest }) => cardText({ tool, args, bot: 'x'.repeat(40), connection, where: guest ? LONGEST : null }) !== null;
-/** Allow comes first: by it the page knows which request a card is for (askedBy in packages/db). call: with it there is an Edit button, if something in them can be changed. */
-export const cardButtons = (id, call) => [{ action: `tool:ok:${id}`, label: 'Allow once', style: 'primary' }, ...(call && editable(call.connection.url, call.tool, call.args).length ? [{ action: `tool:edit:${id}`, label: 'Edit' }] : []), { action: `tool:no:${id}`, label: 'Decline' }];
+/** Allow comes first: by it the page knows which request a card is for (askedBy in packages/db). call: with it there is an Edit button, if something in them can be changed. stands: may a rule stand for it? */
+export const cardButtons = (id, call, stands = false) => [{ action: `tool:ok:${id}`, label: 'Allow once', style: 'primary' }, ...(call && editable(call.connection.url, call.tool, call.args).length ? [{ action: `tool:edit:${id}`, label: 'Edit' }] : []), ...(stands ? [{ action: `tool:always:${id}`, label: 'Don\'t ask again' }] : []), { action: `tool:no:${id}`, label: 'Decline' }];
 export const hashOf = (tool, argsJson) => createHash('sha256').update(`${tool}\n${argsJson}`).digest('hex');
 
 /** @param {{ db: { query: Function }, sleep?: (ms: number) => Promise<void>, pollMs?: number, waitMs?: number }} o */
@@ -137,10 +141,17 @@ export function createApprovals({ db, eligible = async () => true, lists = [], s
       if (!url) return { refused: 'That tool\'s address can\'t be shown in full, so the call was not asked. Nothing was sent.' };
       connection = { ...connection, url };
       if (!fitsCard({ tool, args: JSON.parse(argsJson), connection, guest: Boolean(guestId) })) return { refused: "That call is too long, too complicated or too sensitive to show the person in full, so it was not asked. Nothing was sent." };
+      const digest = hashOf(tool, argsJson);
+      const shown = JSON.stringify({ name: String(connection?.name ?? '?'), host: String(connection?.host ?? '?'), url });
+      // Its owner said not to ask about this one: the database looks for the rule, and counts it.
+      if (runId && !guestId) {
+        const [ruled] = await rows('SELECT use_standing_approval($1, $2, $3, $4, $5, $6, $7, $8, $9) AS id', [userId, botId, runId, connectionId, grantId, tool, argsJson, digest, shown]);
+        if (ruled?.id) return { id: ruled.id };
+      }
       // Never to a conversation that was not the person's own: only to a direct message they started with archie (owner_dms).
       if (!(await rows(`SELECT 1 FROM owner_dms d, (SELECT $2::uuid AS run_id) a WHERE d.user_id = $1 AND ${dmFits('a')} LIMIT 1`, [userId, runId])).length) return { refused: 'There is nowhere safe to ask the person yet. Ask them to send archie a direct message once (any message), then try again. Nothing was sent.' };
       const [row] = await rows('SELECT ask_tool_approval($1, $2, $3, $4, $5, $6, $7, $9, $8, $10, $11, $12) AS id',
-        [userId, botId, runId, connectionId, grantId, tool, argsJson, guestId ? guestWaitMs : waitMs, hashOf(tool, argsJson), JSON.stringify({ name: String(connection?.name ?? '?'), host: String(connection?.host ?? '?'), url }), MAX_PENDING, MAX_PENDING_BOT]);
+        [userId, botId, runId, connectionId, grantId, tool, argsJson, guestId ? guestWaitMs : waitMs, digest, shown, MAX_PENDING, MAX_PENDING_BOT]);
       return row?.id ? { id: row.id } : { refused: 'Too many calls are waiting for your answer already, or this run already has one waiting. Answer or decline it first.' };
     },
 
@@ -162,7 +173,7 @@ export function createApprovals({ db, eligible = async () => true, lists = [], s
 
     /** Use an approval, once. @returns {Promise<{ tool: string, args: object }|null>} the stored text, parsed; null if it can't be used (again, or now) */
     async consume(id) {
-      const [r] = await rows(`UPDATE tool_approvals SET status = 'consumed', consumed_at = now() WHERE id = $1 AND status = 'approved' AND expires_at > now() AND ${RECIPIENT('tool_approvals')} RETURNING tool, args_json, digest`, [id]);
+      const [r] = await rows(`UPDATE tool_approvals SET status = 'consumed', consumed_at = now() WHERE id = $1 AND status = 'approved' AND expires_at > now() AND ${ALLOWED('tool_approvals')} RETURNING tool, args_json, digest`, [id]);
       // The stored text must still be what was approved.
       return r && hashOf(r.tool, r.args_json) === r.digest ? { tool: r.tool, args: JSON.parse(r.args_json) } : null;
     },
@@ -187,13 +198,22 @@ export function createApprovals({ db, eligible = async () => true, lists = [], s
       const [owner] = await rows('SELECT a.user_id FROM tool_approvals a JOIN users u ON u.id = a.user_id AND u.deleting_at IS NULL WHERE a.id = $1', [id]);
       if (!owner || (!lists.length && !await eligible(owner.user_id))) return false;
       return (await rows(`UPDATE tool_approvals SET dispatched_at = now() WHERE id = $1 AND status = 'consumed' AND outcome IS NULL AND dispatched_at IS NULL AND expires_at > now()
-      AND EXISTS (SELECT 1 FROM users u WHERE u.id = tool_approvals.user_id AND u.deleting_at IS NULL) AND ${LIVE('tool_approvals')} AND ${RECIPIENT('tool_approvals')}${listedSql('tool_approvals.user_id', 2, lists)} RETURNING id`, [id, ...listParams(lists)])).length > 0; // the identities are looked at in this same statement
+      AND EXISTS (SELECT 1 FROM users u WHERE u.id = tool_approvals.user_id AND u.deleting_at IS NULL) AND ${LIVE('tool_approvals')} AND ${ALLOWED('tool_approvals')}${listedSql('tool_approvals.user_id', 2, lists)} RETURNING id`, [id, ...listParams(lists)])).length > 0; // the identities are looked at in this same statement
     },
     /** A restarted service has no one waiting: what was pending or approved but unused ends, and a call that was sent without a receipt is unknown. Presses after it fail closed. */
     /** How long this run has spent waiting for the person's answer on cards, ms: from the card's receipt to the moment the approval left pending, never past its deadline (run_waited_ms in the database, shared with the worker). */
     async waitedMs(runId) {
       const [r] = await rows('SELECT run_waited_ms($1) AS ms', [runId]);
       return Math.max(0, r?.ms ?? 0);
+    },
+
+    /** What this run sent without asking, by a rule: a line for under its answer. Empty when there was nothing. */
+    async withoutAsking(runId) {
+      const sent = await rows(`SELECT tool, shown->>'name' AS name, count(*)::int AS times, bool_or(outcome IS DISTINCT FROM 'sent') AS unsure FROM tool_approvals
+        WHERE run_id = $1 AND rule_id IS NOT NULL AND dispatched_at IS NOT NULL AND outcome IS DISTINCT FROM 'not_sent' GROUP BY 1, 2 ORDER BY min(created_at)`, [runId]);
+      if (!sent.length) return '';
+      const each = sent.map((s) => `${bare(s.tool)} on ${plain(s.name)}${s.times > 1 ? `, ${s.times} times` : ''}${s.unsure ? ' (check that it went through)' : ''}`);
+      return `Sent without asking you: ${each.join('; ')}. You can stop that in the bot's settings, under Without asking.`;
     },
 
     async endAll() {
@@ -219,7 +239,7 @@ export function createApprovals({ db, eligible = async () => true, lists = [], s
           WHERE p.status = 'pending' AND p.card_ref IS NULL AND p.card_after <= now() AND p.card_tries < 5 AND p.expires_at > now()
             AND ${LIVE('p')} AND p.shown IS NOT NULL
           ORDER BY p.created_at LIMIT 1 FOR UPDATE OF p SKIP LOCKED)
-        RETURNING a.id, a.card_tries AS try, a.tool, a.args_json, a.shown AS connection, a.guest_id IS NOT NULL AS guest, (SELECT m.reply_to || jsonb_build_object('botId', m.bot_id, 'userId', m.user_id, 'gen', m.gen) FROM guest_messages m WHERE m.id = a.guest_id) AS place,
+        RETURNING a.id, ${mayStand('a')} AS stands, a.card_tries AS try, a.tool, a.args_json, a.shown AS connection, a.guest_id IS NOT NULL AS guest, (SELECT m.reply_to || jsonb_build_object('botId', m.bot_id, 'userId', m.user_id, 'gen', m.gen) FROM guest_messages m WHERE m.id = a.guest_id) AS place,
           (SELECT name FROM bots WHERE id = a.bot_id) AS bot, (EXTRACT(EPOCH FROM a.expires_at - now()) * 1000)::float8 AS left_ms,
           (SELECT jsonb_agg(jsonb_build_object('surface', d.surface, 'workspaceId', d.workspace_id, 'externalUserId', d.external_user_id, 'channelId', d.channel_id, 'app', d.app, 'verif', d.verif) ORDER BY ${DM_ORDER})
              FROM owner_dms d WHERE d.user_id = a.user_id AND ${dmFits('a')}) AS "to"`);
@@ -228,7 +248,7 @@ export function createApprovals({ db, eligible = async () => true, lists = [], s
       const known = !r.guest || (typeof where === 'string' && where.length <= LONGEST.length && LINK.test(where));
       const call = { tool: r.tool, args: JSON.parse(r.args_json), bot: r.bot, connection: r.connection, where, leftMs: r.left_ms };
       const text = known ? cardText(call) : null;
-      return { id: r.id, try: r.try, to: r.to ?? [], text, look: text === null ? null : cardLook(call), buttons: cardButtons(r.id, call) };
+      return { id: r.id, try: r.try, to: r.to ?? [], text, look: text === null ? null : cardLook(call), buttons: cardButtons(r.id, call, r.stands) };
     },
     /** Still pending, and this is the latest try? An older one that hung must not add a second card. */
     stillToSend: async ({ id, try: n }, to) => (await rows(`SELECT 1 FROM tool_approvals a JOIN users u ON u.id = a.user_id AND u.deleting_at IS NULL WHERE a.id = $1 AND a.card_tries = $2 AND a.card_ref IS NULL AND a.status = 'pending' AND a.expires_at > now() AND ${LIVE('a')}
