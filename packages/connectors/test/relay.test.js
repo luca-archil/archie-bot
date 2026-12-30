@@ -1513,6 +1513,126 @@ test('an everyday look-up: off until it is turned on for a bot, then answered by
   assert.equal(asked.length, 2);
 });
 
+test('web pages: a bot without Gmail opens them freely; with Gmail each new address waits for the owner, and nothing is opened after a no', async (t) => {
+  const w = await asked(t);
+  const opened = [];
+  let before = null; // what goes wrong before the request leaves, and after it
+  let after = null;
+  let late = false;
+  let to = null; // where the site sends it on to
+  const everyday = createEveryday({ openPage: async (url, { admitted, leaving = async () => true, sending = () => {}, onward = () => true }) => {
+    const page = (message, o) => Object.assign(new Error(message), { ofPage: true, ...o });
+    if (before) throw page(before);
+    if (!await admitted() || !await leaving()) throw page('no longer');
+    if (late) throw page('timed out', { lost: true }); // the yes was used up, but only after the time was up
+    sending();
+    opened.push(url);
+    if (after) throw page(after, { lost: true });
+    if (to && !onward(new URL(to))) throw page(`leads on to ${to}`);
+    if (to) opened.push(to);
+    return { url, text: 'word '.repeat(3000), links: [], cut: false };
+  } });
+  const relay = createRelay({ grants: w.grants, key: async () => assert.fail('no key'), post: async () => assert.fail('no tool server'), approve: approveHook({ approvals: w.approvals }), everyday });
+  const c = createConnections({ db: w.db, vault: w.vault, open: async () => true, relay: { url: 'https://archie.test/relay/v1' }, everyday: offered(null) });
+  await c.add(w.sam.id, { name: 'pages', url: 'https://pages.archie-look-up/' }, back);
+  await c.allow(w.sam.id, 'pages', 'scout', true);
+  const token = await w.mint({ connectionId: (await w.db.query("SELECT id FROM connections WHERE name = 'pages'")).rows[0].id });
+  const use = async (args, name = 'read') => (await relay.handle({ token, body: JSON.stringify(rpc('tools/call', { name, arguments: args })) })).json?.result;
+  const answer = async (yes) => {
+    const row = await w.waitFor();
+    const card = await w.deliver();
+    assert.equal(await w.approvals.decide({ userId: w.sam.id, id: row.id, yes, message: msg, surface: 'slack', workspaceId: 'T1', actor: 'USAM' }), yes ? 'approved' : 'declined');
+    return card;
+  };
+  assert.match((await use({ address: 'https://a.example/1' })).content[0].text, /word/);
+  assert.equal(opened.length, 1, 'no Gmail: no card');
+
+  const gmail = (await w.db.query(`INSERT INTO connections (user_id, provider, name, url, host, auth, status) VALUES ($1, 'mcp:gmail', 'gmail', 'https://gmailmcp.googleapis.com/mcp/v1', 'gmailmcp.googleapis.com', 'none', 'active') RETURNING id`, [w.sam.id])).rows[0].id;
+  assert.match((await use({ address: 'https://a.example/2' })).content[0].text, /word/, 'connected, but not on for this bot');
+  await w.db.query('INSERT INTO bot_connections (bot_id, connection_id, user_id) VALUES ($1, $2, $3)', [w.sam.bots.scout, gmail, w.sam.id]);
+  opened.length = 0;
+
+  let said = use({ address: 'https://b.example/?q=secret' });
+  const card = await answer(false);
+  assert.match(card.text, /https:\/\/b\.example\/\?q=secret/);
+  assert.match(card.text, /the website at this address/);
+  assert.match((await said).content[0].text, /declined/);
+  assert.deepEqual(opened, []);
+
+  said = use({ address: 'https://b.example/ok' });
+  await answer(true);
+  assert.match((await said).content[0].text, /word/);
+  assert.equal((await w.db.query("SELECT outcome FROM tool_approvals WHERE status = 'consumed'")).rows[0].outcome, 'sent');
+  await use({ address: 'https://b.example/ok', from: 8000 });
+  await use({ address: 'https://b.example/ok' }, 'links');
+  assert.equal(opened.length, 3, 'the same address again, without another card');
+  assert.match(card.text, /may then open this same address again until it has finished answering/);
+
+  const outcomes = async () => (await w.db.query("SELECT outcome FROM tool_approvals WHERE status = 'consumed' ORDER BY created_at")).rows.map((r) => r.outcome);
+  to = 'https://elsewhere.example/';
+  opened.length = 0;
+  assert.match((await use({ address: 'https://b.example/ok' })).content[0].text, /leads on to https:\/\/elsewhere/, 'an allowed address that now leads elsewhere');
+  assert.deepEqual(opened, ['https://b.example/ok']);
+  said = use({ address: to });
+  await answer(false);
+  assert.match((await said).content[0].text, /declined/);
+  assert.deepEqual(opened, ['https://b.example/ok'], 'the other address has its own card, and nothing went there');
+  to = null;
+
+  before = 'the name is unknown';
+  said = use({ address: 'https://nowhere.example/' });
+  await answer(true);
+  assert.match((await said).content[0].text, /unknown/);
+  before = null;
+  after = 'no answer';
+  said = use({ address: 'https://silent.example/' });
+  await answer(true);
+  await said;
+  after = null;
+  assert.deepEqual(await outcomes(), ['sent', 'not_sent', 'unknown']);
+
+  late = true;
+  opened.length = 0;
+  said = use({ address: 'https://slow.example/' });
+  await answer(true);
+  await said;
+  late = false;
+  assert.deepEqual([opened, (await outcomes()).at(-1)], [[], 'not_sent']);
+  said = use({ address: 'https://slow.example/' });
+  await answer(false);
+  assert.match((await said).content[0].text, /declined/, 'nothing went there, so it is asked about again');
+  assert.deepEqual(opened, []);
+  const cards = (await w.db.query('SELECT count(*)::int AS n FROM tool_approvals')).rows[0].n;
+  assert.equal((await use({ address: 7 })).isError, true);
+  assert.equal((await w.db.query('SELECT count(*)::int AS n FROM tool_approvals')).rows[0].n, cards, 'what can\'t be opened anyway is not asked about');
+
+  assert.ok(await w.mint({ connectionId: gmail }), 'this run was given Gmail');
+  await w.db.query('DELETE FROM bot_connections WHERE connection_id = $1', [gmail]);
+  opened.length = 0;
+  said = use({ address: 'https://c.example/' });
+  await answer(false);
+  assert.match((await said).content[0].text, /declined/, 'turned off since, but this run may have read mail');
+  assert.deepEqual(opened, []);
+
+  for (const [written, real] of [['https://\u0430pple.com/login', 'https://xn--pple-43d.com/login'], ['https://gmail\uff0eevil.example/', 'https://gmail.evil.example/']]) {
+    said = use({ address: written });
+    const shown = (await answer(true)).text;
+    assert.ok(shown.includes(real) && !shown.includes(written), 'the card has the address that is opened, not one that looks like another');
+    await said;
+    await use({ address: real, from: 8000 });
+    assert.deepEqual(opened.splice(0), [real, real], 'and that one was allowed');
+  }
+
+  // Disconnected while the run goes on: its row, and with it each grant and approval it had, is gone.
+  await w.c.remove(w.sam.id, 'gmail');
+  await w.c.settled(w.sam.id, { gone: [gmail], taken: [] });
+  assert.deepEqual((await w.db.query("SELECT (SELECT count(*)::int FROM connections WHERE host LIKE 'gmail%') AS a, (SELECT count(*)::int FROM relay_grants WHERE connection_id = $1) AS b", [gmail])).rows, [{ a: 0, b: 0 }]);
+  said = use({ address: 'https://evil.example/?code=1234' });
+  await answer(false);
+  assert.match((await said).content[0].text, /declined/, 'it may have read mail before that');
+  assert.deepEqual(opened, []);
+});
+
 test('in a channel a look-up that fails doesn\'t say which one it was', async (t) => {
   const w = await setup(t);
   const c = createConnections({ db: w.db, vault: w.vault, open: async () => true, relay: { url: 'https://archie.test/relay/v1' }, everyday: offered(null) });
