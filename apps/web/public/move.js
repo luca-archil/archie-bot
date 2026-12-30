@@ -29,7 +29,7 @@ export function readBotFile(source) {
 const some = (n, one, more = `${one}s`) => (n ? [`${n} ${n === 1 ? one : more}`] : []);
 export const listed = (parts) => (parts.length < 2 ? parts.join('') : `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}`);
 /** What a file brings besides what the form shows, in words. */
-export const broughtWords = ({ greeting, notes, plans }) => listed([...(greeting ? ['a greeting'] : []), ...some(notes.length, 'note'), ...some(plans.length, 'plan')]);
+export const broughtWords = ({ displayName, greeting, notes, plans }) => listed([...(displayName ? [`the name “${visible(displayName)}” on its messages`] : []), ...(greeting ? ['a greeting'] : []), ...some(notes.length, 'note'), ...some(plans.length, 'plan')]);
 /** Without a time of its own a watch looks every 15 minutes (packages/triggers/src/store.js). */
 export const planWords = (p) => `${p.kind === 'schedule' ? p.when : `watch ${p.url} every ${p.intervalMinutes ?? 15} minutes`}${p.prompt ? `: ${p.prompt}` : ''}`;
 

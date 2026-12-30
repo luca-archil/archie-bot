@@ -845,7 +845,7 @@ function renderBot() {
   const again = bots.findIndex((b) => b.name === finishing);
   const { figure, colour } = look(again < 0 ? bots.length : again);
   $('bot-title').textContent = again >= 0 ? `Finish ${finishing}` : bots.length ? 'Make another bot' : 'Make your first bot';
-  $('bot-unfinished').textContent = again >= 0 ? `${finishing} isn’t finished yet. Check its job and create it again.` : '';
+  $('bot-unfinished').textContent = again >= 0 ? `${finishing} isn’t finished yet. Check its job and create it again.${brought ? '' : ' If you were making it from a file, import that again first: nothing else in it was kept.'}` : '';
   show('bot-unfinished', again >= 0);
   $('bot-name').readOnly = again >= 0;
   $('bot-cancel').textContent = bots.length ? 'Cancel' : 'Back to Claude account';
@@ -900,7 +900,7 @@ function drawFile() {
     return;
   }
   const words = broughtWords(brought);
-  const said = make('p', { className: 'job', tabIndex: -1, textContent: `From ${brought.file}. ${words ? `Besides what you see here it brings ${words}.` : 'All of it is in the fields here.'} Read it before you create the bot, above all if the file isn’t your own: it is what the bot will go by.${brought.plans.length ? ' The plans start paused. Turn on the ones you want under Plans.' : ''}${brought.cleaned ? ' Its job or personality had characters in it that nobody can see. They are taken out.' : ''}` });
+  const said = make('p', { className: 'job', tabIndex: -1, textContent: `From ${brought.file}. ${brought.taken ? `You already have a bot called ${brought.name}, so give this one another name. ` : ''}${words ? `Besides what you see here it brings ${words}.` : 'All of it is in the fields here.'} Read it before you create the bot, above all if the file isn’t your own: it is what the bot will go by.${brought.plans.length ? ' The plans start paused. Turn on the ones you want under Plans.' : ''}${brought.cleaned ? ' Its job or personality had characters in it that nobody can see. They are taken out.' : ''}` });
   const parts = [['Its greeting', brought.greeting ? [['', brought.greeting]] : []], ['Its notes', brought.notes.map((n) => [n.file, n.text])], ['Its plans', brought.plans.map((p) => ['', planWords(p)])]].filter(([, rows]) => rows.length);
   box.replaceChildren(said, ...parts.map(([title, rows]) => {
     const fold = make('details', {});
@@ -931,11 +931,11 @@ async function pickFile(file) {
   if (mine !== fileReads) return;
   if (!found) { problem('bad_file'); return; }
   dropFile();
-  brought = { ...found, file: file.name };
+  const name = $('bot-name');
+  brought = { ...found, file: file.name, taken: !name.readOnly && state.bots.some((b) => b.name === found.name) };
   newPicture = newVoice = null;
   startFrom.value = 'file'; // none of them
-  const name = $('bot-name');
-  if (!name.readOnly) name.value = state.bots.some((b) => b.name === found.name) ? '' : found.name;
+  if (!name.readOnly) name.value = brought.taken ? '' : found.name;
   $('bot-job').value = found.job;
   render();
   typed();
@@ -2831,13 +2831,13 @@ $('bot-first').onclick = () => { want = 'bot'; notice(); render(); }; // what wa
 $('bot-name').oninput = typed;
 $('bot-job').oninput = typed;
 $('bot-cancel').onclick = () => { fileReads++; if (brought) startAfresh(); if (state.bots.length) home(); else toClaude(); };
-$('bot-form').onsubmit = (e) => {
+$('bot-form').onsubmit = async (e) => {
   e.preventDefault();
   const bot = { name: $('bot-name').value, template: startFrom?.value ?? '', job: $('bot-job').value, personality: newVoice?.text };
   const picture = newPicture;
   const file = brought;
   fileReads++;
-  act(async () => {
+  await act(async () => {
     if (file) {
       const { greeting, displayName, notes, plans } = file;
       const { shown } = await call('/api/bots/import', { name: bot.name, job: bot.job, personality: bot.personality, greeting, displayName, notes, plans });
@@ -2856,6 +2856,14 @@ $('bot-form').onsubmit = (e) => {
     finishing = null;
     $('bot-name').value = '';
   }, `Making ${bot.name}…`);
+  // It went wrong halfway: they stay at that bot, with the file, or they would finish it without what is in there.
+  const half = file && brought === file && state?.bots.find((b) => b.name === bot.name && !b.ready);
+  if (!half || !['step-bot', 'home'].includes(shown)) return;
+  want = 'bot';
+  finishing = half.name;
+  formFor = half.id;
+  render();
+  $('bot-title').focus({ preventScroll: true });
 };
 $('ready-more').onclick = () => makeBot();
 $('ready-home').onclick = home;

@@ -3334,7 +3334,8 @@ test('only a file that is a bot’s is read, and all of what it brings is told',
   assert.deepEqual([found.greeting, found.notes[0].text, found.plans[0].prompt], Array(3).fill(hidden), 'the rest is not changed');
   assert.match(visible(hidden), /^Cook\.\[U\+202E\]\[U\+200B\]\[U\+E0073\]/);
   assert.equal(visible('👩‍💻 ❤️ a\tb\r\nc é می‌خواهم'), '👩‍💻 ❤️ a\tb\r\nc é می‌خواهم');
-  assert.equal(broughtWords(OWL), 'a greeting, 1 note and 2 plans');
+  assert.equal(broughtWords(OWL), 'the name “Night Owl” on its messages, a greeting, 1 note and 2 plans');
+  assert.equal(broughtWords({ displayName: 'a\u200bb', notes: [], plans: [] }), 'the name “a[U+200B]b” on its messages');
   assert.deepEqual(OWL.plans.map(planWords), ['daily 09:00: News', 'watch https://example.com/a every 60 minutes']);
   assert.equal(planWords({ kind: 'watch', url: 'https://example.com/a', prompt: 'Look' }), 'watch https://example.com/a every 15 minutes: Look');
   assert.equal(leftWords({ notes: 0, more: false, plans: 0 }), '');
@@ -3359,7 +3360,7 @@ test('a bot from a file is shown whole before it is made, and nothing of it stay
 
   await pick(JSON.stringify(OWL));
   assert.deepEqual([page.$('bot-name').value, page.$('bot-job').value, within(page.$('bot-voice')).find((el) => el.id === 'bot-personality').value], ['owl', 'Watch the pond.', 'Dry.']);
-  assert.match(textOf(box()), /From owl\.archie\.json\. Besides what you see here it brings a greeting, 1 note and 2 plans\.[\s\S]*start paused[\s\S]*Hoo\.[\s\S]*index\.md[\s\S]*- Ducks[\s\S]*daily 09:00: News/);
+  assert.match(textOf(box()), /From owl\.archie\.json\. Besides what you see here it brings the name “Night Owl” on its messages, a greeting, 1 note and 2 plans\.[\s\S]*start paused[\s\S]*Hoo\.[\s\S]*index\.md[\s\S]*- Ducks[\s\S]*daily 09:00: News/);
   assert.deepEqual(sent, [], 'nothing is made yet');
   press('Don’t use this file');
   assert.doesNotMatch(textOf(box()), /owl|Ducks/);
@@ -3387,6 +3388,7 @@ test('a bot from a file is shown whole before it is made, and nothing of it stay
 
   await pick(JSON.stringify({ ...OWL, name: 'notes' }));
   assert.equal(page.$('bot-name').value, '', 'a name in use is left to the person');
+  assert.match(textOf(box()), /already have a bot called notes, so give this one another name/);
   page.$('bot-name').value = 'owl-2';
   add();
   await settle();
@@ -3404,6 +3406,37 @@ test('a bot from a file is shown whole before it is made, and nothing of it stay
   assert.match(textOf(box()), /Ducks/);
   await page.$('logout').onclick();
   assert.doesNotMatch(textOf(box()), /Ducks/);
+});
+
+test('an import that fails halfway stays at that bot with the file, also when it is the first bot', async () => {
+  let bots = [];
+  let next = { status: 500, body: { error: 'failed' } };
+  const sent = [];
+  const page = await open({
+    state: () => { const s = stateOf('Sam'); s.body.bots = bots; return s; },
+    other: (path, body) => { if (path !== '/api/bots/import') return {}; sent.push(body); bots = [{ id: 'b1', name: 'owl', job: 'x', ready: next.status !== 500 }]; return next; },
+  });
+  await settle();
+  const box = page.$('bot-file');
+  const pick = async () => { const input = within(box).find((el) => el.type === 'file'); input.files = [{ name: 'owl.archie.json', size: 9, text: async () => JSON.stringify(OWL) }]; await input.onchange(); await settle(); };
+  await pick();
+  await page.$('bot-form').onsubmit({ preventDefault() {} });
+  await settle();
+  assert.equal(page.$('step-bot').hidden, false);
+  assert.equal(page.$('bot-title').textContent, 'Finish owl');
+  assert.match(textOf(box), /Ducks/);
+  assert.doesNotMatch(page.$('bot-unfinished').textContent, /import that again/);
+  assert.match(textOf(page.$('notice')), /went wrong/);
+  // Without the file, the form says that it is needed again.
+  within(box).find((el) => el.textContent === 'Don’t use this file').onclick();
+  assert.match(page.$('bot-unfinished').textContent, /import that again/);
+  await pick();
+  next = { body: { ok: true, shown: 'Night Owl' } };
+  await page.$('bot-form').onsubmit({ preventDefault() {} });
+  await settle();
+  assert.equal(sent.length, 2);
+  assert.deepEqual(sent[1], sent[0], 'the second time sends all of it again');
+  assert.equal(page.$('step-ready').hidden, false);
 });
 
 test('a bot’s file is saved with what it couldn’t hold said, and not after signing out', async () => {
