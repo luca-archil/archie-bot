@@ -305,7 +305,7 @@ export function createEveryday({ fetch = safeFetch, openPage = null, contact = n
     problem: ({ tool, name, args }) => (Object.hasOwn(tool.calls, name) ? wrong(tool.calls[name].input, args) : `There is no such call here, only: ${Object.keys(tool.calls).join(', ')}.`) || null,
     /**
      * @param {{ tool: object, name: string, args: object, userId: string, live: () => Promise<void> }} o  live: throws once this may not go on; asked before each request
-     *   leaving, onward: for a page (createPageFetcher): asked right before the request leaves, and whether a redirect may be followed
+     *   leaving, sending, onward: for a page (createPageFetcher): asked before the request, told as it goes out, and whether a redirect may be followed
      * @returns {Promise<{ text: string, wrong?: boolean, lost?: boolean }|null>}  wrong: nothing found, or something the bot can put right. lost: no answer came. null: the service doesn't work now
      */
     async call({ tool, name, args, userId, live, ...o }) {

@@ -165,6 +165,22 @@ test('a page for a bot: a redirect that may not be followed is not even looked u
   await assert.rejects(reader(async () => { throw new Error('reset'); })(PAGE), (err) => err.lost === true);
 });
 
+test('a page for a bot: an answer to leaving that comes after the deadline sends nothing, and nothing counts as sent', async () => {
+  const did = [];
+  const late = setTimeout(120, true); // also keeps the test going: the deadline alone doesn't
+  const sending = () => did.push('sending');
+  const o = { timeoutMs: 40 };
+  await assert.rejects(reader(async () => { did.push('get'); return html('x'); }, o)(PAGE, { leaving: () => late, sending }), /timed out/);
+  assert.equal(await late, true);
+  await new Promise((r) => { setImmediate(r); });
+  assert.deepEqual(did, []);
+  // Right at the deadline: the answer is in, but the time is up.
+  await assert.rejects(reader(async () => { did.push('get'); return html('x'); }, o)(PAGE, { leaving: async () => { const end = Date.now() + 80; while (Date.now() < end); await new Promise((r) => { setImmediate(r); }); return true; }, sending }), /timed out/);
+  assert.deepEqual(did, []);
+  await reader(async (url) => { did.push(`get ${url.pathname}`); return url.pathname === '/a/' ? response([], { location: '/b' }, 302) : html('x'); })(PAGE, { sending });
+  assert.deepEqual(did, ['sending', 'get /a/', 'get /b'], 'told once, as the first request goes out');
+});
+
 test('a page for a bot: a long one is cut, its own letters are used, and files, errors and compressed answers say what is wrong', async () => {
   const long = await reader(async () => response(Array(40).fill(Buffer.alloc(64 * 1024, 'a')), { 'content-length': '99999999' }))(PAGE);
   assert.deepEqual([long.text.length, long.cut], [2 * 1024 * 1024, true]);

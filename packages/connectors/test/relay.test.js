@@ -1515,11 +1515,14 @@ test('web pages: a bot without Gmail opens them freely; with Gmail each new addr
   const opened = [];
   let before = null; // what goes wrong before the request leaves, and after it
   let after = null;
+  let late = false;
   let to = null; // where the site sends it on to
-  const everyday = createEveryday({ openPage: async (url, { admitted, leaving = async () => true, onward = () => true }) => {
+  const everyday = createEveryday({ openPage: async (url, { admitted, leaving = async () => true, sending = () => {}, onward = () => true }) => {
     const page = (message, o) => Object.assign(new Error(message), { ofPage: true, ...o });
     if (before) throw page(before);
     if (!await admitted() || !await leaving()) throw page('no longer');
+    if (late) throw page('timed out', { lost: true }); // the yes was used up, but only after the time was up
+    sending();
     opened.push(url);
     if (after) throw page(after, { lost: true });
     if (to && !onward(new URL(to))) throw page(`leads on to ${to}`);
@@ -1584,6 +1587,18 @@ test('web pages: a bot without Gmail opens them freely; with Gmail each new addr
   await said;
   after = null;
   assert.deepEqual(await outcomes(), ['sent', 'not_sent', 'unknown']);
+
+  late = true;
+  opened.length = 0;
+  said = use({ address: 'https://slow.example/' });
+  await answer(true);
+  await said;
+  late = false;
+  assert.deepEqual([opened, (await outcomes()).at(-1)], [[], 'not_sent']);
+  said = use({ address: 'https://slow.example/' });
+  await answer(false);
+  assert.match((await said).content[0].text, /declined/, 'nothing went there, so it is asked about again');
+  assert.deepEqual(opened, []);
   const cards = (await w.db.query('SELECT count(*)::int AS n FROM tool_approvals')).rows[0].n;
   assert.equal((await use({ address: 7 })).isError, true);
   assert.equal((await w.db.query('SELECT count(*)::int AS n FROM tool_approvals')).rows[0].n, cards, 'what can\'t be opened anyway is not asked about');

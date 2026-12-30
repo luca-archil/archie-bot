@@ -151,7 +151,7 @@ async function readForBot(response, url) {
 
 /** Fetch a bounded snapshot of a public page: its words, their hash, and `raw`, the hash of what was sent, as watches kept it before.
  * reading: for a bot that opens a page, which gets { url, text, links, cut } instead. notHosts: names, and all under them, that aren't opened either.
- * leaving: asked once, right before the first request leaves; false stops it. onward: may a redirect be followed to this address? Without it, any that is allowed here.
+ * leaving: asked once, before the first request; false stops it. It may answer too late, so it isn't proof that anything left: sending is, called as the first request goes out. onward: may a redirect be followed to this address? Without it, any that is allowed here.
  * The optional dependencies are for local stand-ins. */
 export function createPageFetcher({ lookupAll = lookup, getResponse = get, reading = false, notHosts = [], timeoutMs = reading ? READ.ms : DEADLINE_MS } = {}) {
   const allowedUrl = (...of) => {
@@ -159,7 +159,7 @@ export function createPageFetcher({ lookupAll = lookup, getResponse = get, readi
     if (notHosts.some((h) => hostnameOf(url) === h || hostnameOf(url).endsWith(`.${h}`))) throw new PageError('The page address must be public.');
     return url;
   };
-  return async (source, { admitted = () => true, leaving = () => true, onward = () => true } = {}) => {
+  return async (source, { admitted = () => true, leaving = () => true, sending = () => {}, onward = () => true } = {}) => {
     const signal = AbortSignal.timeout(timeoutMs);
     try {
       let url = allowedUrl(source);
@@ -171,6 +171,8 @@ export function createPageFetcher({ lookupAll = lookup, getResponse = get, readi
         if (!await beforeDeadline(admitted, signal)) throw new PageError('The watch is no longer allowed.');
         signal.throwIfAborted();
         if (count === 0 && !await beforeDeadline(leaving, signal)) throw new PageError('The watch is no longer allowed.');
+        signal.throwIfAborted();
+        if (count === 0) sending(); // nothing may be waited for between this and the request
         const response = await getResponse(url, address, signal, reading ? READ.agent : undefined);
         try {
           if ([301, 302, 303, 307, 308].includes(response.statusCode) && response.headers.location) {

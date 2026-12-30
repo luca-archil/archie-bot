@@ -190,6 +190,9 @@ export function createRelay({ grants, key, post = defaultPost, approve = refuseC
         let left = false; // as below: only from here on can the site have got anything
         const leaving = async () => {
           if (ok?.go && !await ok.go()) throw Object.assign(new Refused(-32001, 'ended'), { ended: true });
+        };
+        // Not in leaving: its answer can come after the time for the page was up, and then nothing was sent.
+        const sending = () => {
           left = true;
           if (ok) {
             if (allowed.size >= MAX_SESSIONS && !allowed.has(row.grantId)) allowed.delete(allowed.keys().next().value);
@@ -198,7 +201,7 @@ export function createRelay({ grants, key, post = defaultPost, approve = refuseC
         };
         let said;
         try {
-          said = await everyday.call({ tool: own, name, args: ok?.args ?? args, userId: row.userId, live, ...(asks && { leaving, onward: () => false }) });
+          said = await everyday.call({ tool: own, name, args: ok?.args ?? args, userId: row.userId, live, ...(asks && { leaving, sending, onward: () => false }) });
         } finally { await ok?.done?.(!left ? 'not_sent' : said && !said.lost ? 'sent' : 'unknown').catch(() => {}); }
         await live();
         log('relay', { grant: row.grantId, call: said ? 'looked_up' : 'error' });
