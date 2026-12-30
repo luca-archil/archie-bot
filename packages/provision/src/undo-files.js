@@ -13,12 +13,44 @@ const POINT_RE = /^(\d{13})-([A-Za-z0-9._-]{1,128})$/;
  * The program. Runs in the sandbox by its source text, so it uses nothing from outside itself. No run of this bot is on
  * meanwhile, so the folders hold still; but the bot made what is in them, so no link is ever followed, only copied as a link.
  *
- * ask: { keep: runId } before a run; { list: true }; { look: point } what going back to it would change; { undo: point }.
+ * ask: { finish: true } or { keep: runId } before a run; { list: true }; { look: point } what going back to it would change, and `seen`;
+ * { undo: point, seen }, which only looks when that is no longer what it would change.
  * A point is a folder <when, ms>-<run id>, or <when>-undo for what an undo replaced. In it are memory/ and workspace/ (one that
  * could not be kept is missing) and files.json, by which the next copy knows what hasn't changed.
  */
 /* c8 ignore start */
-function program(fs, root, ask, max) {
+/**
+ * Brings a restore that was cut off to its end, before anything looks at or writes to the bot's files. .going is there from the
+ * moment all copies are ready: new/ (what goes in), old/ (what was there) and plan.json ({ parts }). It only goes forward, and two
+ * may do it at once: a part's folder moves out only if it was there before new/ was seen to still have that part, so it is never
+ * the new one, and a name that has something in it is never taken by a rename.
+ */
+function finishUndo(fs, root) {
+  const store = `${root}/runs/.undo`;
+  const going = `${store}/.going`;
+  const stat = (p) => { try { return fs.lstatSync(p); } catch (err) { if (err.code !== 'ENOENT') throw err; return null; } };
+  for (const p of [`${root}/runs`, store]) if (!stat(p)?.isDirectory()) return;
+  for (let round = 0; round < 50; round++) {
+    if (!stat(going)) return;
+    try {
+      if (!stat(`${going}/old`)) { fs.rmSync(going, { recursive: true, force: true }); continue; } // all done but this
+      const { parts } = JSON.parse(fs.readFileSync(`${going}/plan.json`, 'utf8'));
+      for (const part of parts) {
+        const live = `${root}/${part}`;
+        const s = stat(live);
+        const holds = s && (!s.isDirectory() || fs.readdirSync(live).length > 0);
+        if (!stat(`${going}/new/${part}`)) continue;
+        if (holds) fs.renameSync(live, `${going}/old/${part}`);
+        fs.renameSync(`${going}/new/${part}`, live);
+      }
+      for (const part of parts) if (!stat(`${going}/old/${part}`)) fs.mkdirSync(`${going}/old/${part}`, { mode: 0o700 });
+      fs.renameSync(`${going}/old`, `${store}/${Date.now()}-undo`); // what was there is a point of its own, so this can be undone too
+    } catch (err) { if (!['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes(err.code)) throw err; } // somebody else was at the same step
+  }
+  throw new Error('a restore could not be finished');
+}
+
+function program(fs, root, ask, max, finish, hash) {
   const { O_RDONLY, O_WRONLY, O_CREAT, O_EXCL, O_NOFOLLOW, O_NONBLOCK } = fs.constants;
   const PARTS = ['memory', 'workspace'];
   const store = `${root}/runs/.undo`;
@@ -143,80 +175,95 @@ function program(fs, root, ask, max) {
       } finally { fs.closeSync(fb); }
     } finally { fs.closeSync(fa); }
   };
-  const size = (is) => is.split(':', 1)[0]; // of a file, 'f' and its size; a link is where it points to
+  const [size, mode] = [(is) => is.split(':', 1)[0], (is) => Number(is[0] === 'd' ? is.slice(1) : is.split(':', 2)[1]) | 0o700]; // a file's 'f' and size; what one may do with it, as a copy has it
+  /**
+   * What going back to a point would put where, and over what, in one word: when it is another one, the owner has not seen what
+   * would change. Of the point without when its files were last touched, as a later point that shares one changes that.
+   */
+  const seen = (point) => hash(JSON.stringify(PARTS.filter((part) => isFolder(`${store}/${point}/${part}`)).map((part) => [part,
+    Object.entries(scan(`${store}/${point}/${part}`, Infinity)).map(([path, is]) => [path, is[0] === 'f' ? is.slice(0, is.lastIndexOf(':')) : is]), scan(`${root}/${part}`, Infinity)])));
   const look = (point) => {
     const out = { back: [], older: [], away: [], counts: { back: 0, older: 0, away: 0 }, more: false };
+    /** A folder is only named when nothing in it is, so a whole one that is gone doesn't count twice. */
+    const parents = (all) => new Set(Object.keys(all).map((p) => p.slice(0, Math.max(0, p.lastIndexOf('/')))));
     const add = (what, path) => { out.counts[what]++; if (out[what].length < max.paths) out[what].push(path); };
     for (const part of PARTS) {
       if (!isFolder(`${store}/${point}/${part}`)) continue;
       const then = scan(`${store}/${point}/${part}`, max.look);
       const now = scan(`${root}/${part}`, max.look);
       if (!then || !now) { out.more = true; continue; }
+      const [had, holds] = [parents(then), parents(now)];
       for (const [path, is] of Object.entries(then)) {
-        if (is[0] === 'd') continue;
         const [name, has] = [`${part}/${path}`, now[path]];
-        if (!has || has[0] === 'd') add('back', name);
-        else if (is[0] === 'l' ? has !== is : size(is) !== size(has) || !equal(`${store}/${point}/${name}`, `${root}/${name}`)) add('older', name);
+        if (is[0] === 'd') {
+          if (has?.[0] !== 'd') { if (!had.has(path)) add('back', `${name}/`); } else if (mode(is) !== mode(has)) add('older', `${name}/`);
+        } else if (!has || has[0] === 'd') add('back', name);
+        else if (is[0] === 'l' ? has !== is : size(is) !== size(has) || mode(is) !== mode(has) || !equal(`${store}/${point}/${name}`, `${root}/${name}`)) add('older', name);
       }
-      for (const [path, is] of Object.entries(now)) if (is[0] !== 'd' && (!then[path] || then[path][0] === 'd')) add('away', `${part}/${path}`);
+      for (const [path, is] of Object.entries(now)) {
+        if (is[0] === 'd' ? then[path]?.[0] !== 'd' && !holds.has(path) : !then[path] || then[path][0] === 'd') add('away', `${part}/${path}${is[0] === 'd' ? '/' : ''}`);
+      }
     }
-    return out;
+    return { ...out, seen: seen(point) };
   };
 
   const undo = (point) => {
     const ready = `${store}/.put`;
     wipe(ready);
-    fs.mkdirSync(ready, { mode: 0o700 });
+    for (const p of ['', '/new', '/old']) fs.mkdirSync(ready + p, { mode: 0o700 });
     const parts = PARTS.filter((part) => isFolder(`${store}/${point}/${part}`));
     // Real copies, never links: the bot writes to these again, and the point stays as it is.
-    for (const part of parts) tree(`${store}/${point}/${part}`, `${ready}/${part}`, scan(`${store}/${point}/${part}`, Infinity));
-    // From here on only names change. What was there becomes a point of its own, so this can be undone too.
-    const old = `${store}/${Date.now()}-undo`;
-    fs.mkdirSync(old, { mode: 0o700 });
-    const back = [];
-    try {
-      for (const part of parts) {
-        const live = `${root}/${part}`;
-        if (stat(live)) { fs.renameSync(live, `${old}/${part}`); back.unshift([`${old}/${part}`, live]); } else fs.mkdirSync(`${old}/${part}`, { mode: 0o700 });
-        fs.renameSync(`${ready}/${part}`, live);
-        back.unshift([live, `${ready}/${part}`]);
-      }
-    } catch (err) {
-      for (const [from, to] of back) fs.renameSync(from, to);
-      wipe(old);
-      throw err;
-    } finally { wipe(ready); }
+    for (const part of parts) tree(`${store}/${point}/${part}`, `${ready}/new/${part}`, scan(`${store}/${point}/${part}`, Infinity));
+    fs.writeFileSync(`${ready}/plan.json`, JSON.stringify({ parts }), { flag: 'wx', mode: 0o600 });
+    fs.renameSync(ready, `${store}/.going`); // from here on it is done, by this or by whatever comes next
+    finish(fs, root);
   };
 
+  finish(fs, root);
+  if (ask.finish) return {};
   if (ask.keep !== undefined) { keep(ask.keep); return {}; }
   const point = ask.look ?? ask.undo;
+  prune(); // one that is too old can't be gone back to either
   if (point !== undefined && !points().includes(point)) return { ...list(), gone: true };
   if (ask.look !== undefined) return { changes: look(point) };
-  if (ask.undo !== undefined) undo(point);
+  if (ask.undo !== undefined) {
+    if (seen(point) !== ask.seen) return { changes: look(point) };
+    undo(point);
+  }
   return list();
 }
 /* c8 ignore stop */
 
-const SOURCE = `process.stdout.write(JSON.stringify((${program.toString().replace(/^ *\/\*\*[^]*?\*\/\n/gm, '').replace(/^ +/gm, '')})(require('node:fs'), process.argv[1], JSON.parse(process.argv[2]), ${JSON.stringify(UNDO_LIMITS)})));`;
+const short = (fn) => fn.toString().replace(/^ *\/\*\*[^]*?\*\/\n/gm, '').replace(/^ +/gm, '');
+/** finishUndo(fs, root) for another program in the sandbox. */
+export const FINISH = short(finishUndo);
+const SOURCE = `process.stdout.write(JSON.stringify((${short(program)})(require('node:fs'), process.argv[1], JSON.parse(process.argv[2]), ${JSON.stringify(UNDO_LIMITS)}, ${FINISH}, (s) => require('node:crypto').createHash('sha256').update(s).digest('hex'))));`;
 
 /** Archil takes a command of 100 KiB at most. A run comes first: one that would no longer fit goes without a point. */
 const COMMAND_MAX = 90 * 1024;
 
 /**
  * The command of a run, with the copy made first, in the same go: a second command would cost every answer another round
- * trip. Whatever becomes of the copy, the run starts; it gets the input, and nothing the copy says.
+ * trip. Whatever becomes of the copy, the run starts; it gets the input, and nothing the copy says. Only a restore that was cut
+ * off and can't be finished stops it (exit 75), as the bot would work on half of one state and half of another.
+ * runId null: no copy, only that.
  */
 export function keepingFirst(botPath, runId, command) {
-  const argv = ['sh', '-c', `timeout -k 1 ${KEEP_S} node -e "$1" "$2" "$3" </dev/null >/dev/null 2>&1; shift 3; exec "$@"`, 'keep', SOURCE, botPath, JSON.stringify({ keep: runId }), ...command];
-  return argv.reduce((n, a) => n + Buffer.byteLength(a) + 3, 0) > COMMAND_MAX ? command : argv;
+  const going = '"$2/runs/.undo/.going"';
+  const program = `timeout -k 1 ${KEEP_S} node -e "$1" "$2" "$3" </dev/null >/dev/null 2>&1`;
+  const argv = (source) => ['sh', '-c', `${!source ? '' : runId === null ? `[ ! -e ${going} ] || ${program}; ` : `${program}; `}[ ! -e ${going} ] || { echo 'archie: a restore of its files was cut off and could not be finished' >&2; exit 75; }; shift 3; exec "$@"`,
+    'keep', source, botPath, JSON.stringify(runId === null ? { finish: true } : { keep: runId }), ...command];
+  const whole = argv(SOURCE);
+  return whole.reduce((n, a) => n + Buffer.byteLength(a) + 3, 0) > COMMAND_MAX ? argv('') : whole;
 }
 
+const isSeen = (x) => typeof x === 'string' && /^[0-9a-f]{64}$/.test(x);
 const isPoint = (id) => typeof id === 'string' && POINT_RE.test(id);
-/** What the owner asked for, checked: { list }, { look } or { undo }. null when it is none of them. */
-export function undoing({ look, undo } = {}) {
+/** What the owner asked for, checked: { list }, { look } or { undo, seen }, seen from that look. null when it is none of them. */
+export function undoing({ look, undo, seen } = {}) {
   if (look === undefined && undo === undefined) return { list: true };
   if (look !== undefined && undo !== undefined) return null;
-  return isPoint(look) ? { look } : isPoint(undo) ? { undo } : null;
+  return isPoint(look) ? { look } : isPoint(undo) && isSeen(seen) ? { undo, seen } : null;
 }
 
 export const undoArgv = (botPath, ask) => [RUN_USER.name, 'env', 'node', '-e', SOURCE, botPath, JSON.stringify(ask)];
@@ -229,7 +276,7 @@ export function readUndo({ stdout, exitCode }) {
     const c = r.changes;
     const paths = (a) => (Array.isArray(a) ? a.filter((x) => typeof x === 'string').slice(0, UNDO_LIMITS.paths) : []);
     const part = (key) => { const list = paths(c[key]); return { paths: list, count: Math.max(list.length, Number(c.counts?.[key]) || 0) }; };
-    return { changes: { back: part('back'), older: part('older'), away: part('away'), more: c.more === true } };
+    return { changes: { back: part('back'), older: part('older'), away: part('away'), more: c.more === true, seen: isSeen(c.seen) ? c.seen : null } };
   }
   if (!Array.isArray(r?.points)) throw new Error(`looking at a bot's earlier states exited ${exitCode}`);
   return {

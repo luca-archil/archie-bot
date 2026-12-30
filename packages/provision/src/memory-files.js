@@ -2,6 +2,7 @@
 // read and deleted for its owner by one small program inside their own sandbox, as the user bots run as: not through an exec
 // on the disk, because a sleeping sandbox that has the disk mounted can lose writes when something else connects to it.
 import { RUN_USER } from './names.js';
+import { FINISH } from './undo-files.js';
 
 const LIMITS = Object.freeze({ files: 200, text: 4000, index: 64 * 1024, line: 2000, depth: 6, entries: 5000 });
 
@@ -165,17 +166,21 @@ function program(fs, root, forget, max) {
   };
 
   /**
-   * The memory in every earlier state that is kept (undo-files.js) goes with whatever is forgotten. After what is there now, and
-   * looked for again until there is none: a copy may be made meanwhile, and one that starts later has nothing left to copy.
+   * The memory in every earlier state that is kept (undo-files.js) goes with whatever is forgotten. After what is there now, so a copy
+   * that starts later has nothing left to copy. A copy may be made meanwhile, and a state may get another name between being listed and
+   * being looked at: it is over when none has a memory and the names are still the same afterwards. No name is ever used twice but .new,
+   * which is there before anything is copied into it.
    */
   const dropEarlier = (disk) => {
     const there = (fd, name) => { try { fs.lstatSync(at(fd, name)); return true; } catch (err) { gone(err); return false; } };
     try {
       folder(disk, 'runs', (runs) => folder(runs, '.undo', (points) => {
-        for (let round = 0; ; round++) {
-          const left = fs.readdirSync(at(points, '.')).filter((name) => there(points, `${name}/memory`));
-          if (!left.length) return;
-          if (round > 20) throw new Error('the earlier states keep coming');
+        fs.rmSync(at(points, '.put'), { recursive: true, force: true }); // of a restore that was cut off before it began; none is on now
+        const names = () => fs.readdirSync(at(points, '.')).sort();
+        for (let round = 0; round < 200; round++) {
+          const all = names();
+          const left = all.filter((name) => there(points, `${name}/memory`));
+          if (!left.length && names().join('/') === all.join('/')) return;
           for (const name of left) {
             try {
               folder(points, name, (point) => {
@@ -183,9 +188,10 @@ function program(fs, root, forget, max) {
                 fs.rmSync(at(point, 'memory'), { recursive: true, force: true });
                 if (!there(point, 'workspace')) fs.rmdirSync(at(points, name));
               });
-            } catch (err) { gone(err); }
+            } catch (err) { if (err.code !== 'ENOTEMPTY') gone(err); } // being written to: again
           }
         }
+        throw new Error('the earlier states keep coming');
       }));
     } catch (err) { gone(err); }
   };
@@ -210,6 +216,7 @@ function program(fs, root, forget, max) {
 
 const SOURCE = `const fs = require('node:fs');
 const { forget, max } = JSON.parse(fs.readFileSync(0, 'utf8'));
+(${FINISH})(fs, process.argv[1]);
 process.stdout.write(JSON.stringify((${program})(fs, process.argv[1], forget, max)));`;
 
 const isText = (s, most) => typeof s === 'string' && s.length > 0 && s.length <= most;

@@ -38,7 +38,7 @@ test('two bots of one user run through the provisioner on the real archie-cc-run
         };
         if (argv[1] === 'end') return { exitCode: 0 };
         const at = argv.indexOf('archie-cc-run'); // before it: the copy for undo
-        assert.deepEqual([argv[1], ...argv.slice(3, 5)], ['start', 'archie', argv.includes('--channel-dir') ? 'archie-cc-run' : 'sh']);
+        assert.deepEqual([argv[1], ...argv.slice(3, 5)], ['start', 'archie', 'sh']);
         const args = argv.slice(at + 1).map((a, i, all) => (['--bot-dir', '--user-dir', '--home-dir', '--channel-dir', '--files-dir'].includes(all[i - 1]) ? local(a) : a));
         assert.equal(opts.user, 'root');
         return new Promise((resolve, reject) => {

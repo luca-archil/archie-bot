@@ -2100,12 +2100,13 @@ test('undo: the points are asked for by the owner, one is compared before it can
   const asked = [];
   let fail = null;
   const points = [{ id: 'p2', at: '2026-01-02T10:00:00Z', kind: 'message', memory: true, files: true }, { id: 'p1', at: '2026-01-01T10:00:00Z', kind: null, memory: false, files: true }];
-  const changes = { back: { paths: [], count: 0 }, older: { paths: ['memory/<b>.md'], count: 1 }, away: { paths: ['workspace/new.md'], count: 3 }, more: false };
+  const changes = { back: { paths: [], count: 0 }, older: { paths: ['memory/<b>.md'], count: 1 }, away: { paths: ['workspace/new.md'], count: 3 }, more: false, seen: 's1' };
+  let moved = false;
   const page = await open({ hash: '#undo=notes', state: () => stateOf('Sam'), other: async (path, body) => {
     if (!path.startsWith('/api/bots/undo')) return {};
     asked.push([path.slice('/api/bots/undo'.length), body]);
     if (fail) return { status: 409, body: { error: fail } };
-    return { body: path.endsWith('/look') ? { changes } : { points } };
+    return { body: path.endsWith('/look') || moved ? { changes: { ...changes, seen: moved ? 's2' : 's1' } } : { points } };
   } });
   await settle();
   const all = (el) => (typeof el === 'string' ? [] : [el, ...el.children.flatMap(all)]);
@@ -2126,8 +2127,13 @@ test('undo: the points are asked for by the owner, one is compared before it can
   await button('Go back to this point').onclick();
   assert.match(shown(), /working right now\. Nothing was changed/);
   fail = null;
+  moved = true;
   await button('Go back to this point').onclick();
-  assert.deepEqual(asked.at(-1), ['/go', { id: 'b-notes', point: 'p2' }]);
+  assert.deepEqual(asked.at(-1), ['/go', { id: 'b-notes', point: 'p2', seen: 's1' }]);
+  assert.match(shown(), /Nothing was changed: its files are not the same as when you looked[^]*Go away/);
+  moved = false;
+  await button('Go back to this point').onclick();
+  assert.deepEqual(asked.at(-1), ['/go', { id: 'b-notes', point: 'p2', seen: 's2' }]);
   assert.match(shown(), /Done\. If this wasn’t right, go back to the newest point/);
 });
 

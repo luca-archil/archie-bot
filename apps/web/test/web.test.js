@@ -1591,23 +1591,26 @@ test('undo: the owner sees a bot’s earlier points and goes back to one, not wh
   };
   const ask = async (path, body, who = me) => { const r = await w.post(`/api/bots/undo${path}`, body, who); const b = await r.json(); return r.status === 200 ? b : b.error; };
   const point = `1700000000001-${run.id}`;
+  const seen = 'a'.repeat(64);
   assert.deepEqual((await ask('', { id, undo: point })).points.map((p) => [p.at, p.kind, p.memory, p.files, 'run' in p]), [
     ['2023-11-14T22:13:20.002Z', 'undo', true, true, false], ['2023-11-14T22:13:20.001Z', 'schedule', true, false, false], ['2023-11-14T22:13:20.000Z', null, true, true, false]]);
-  assert.equal((await ask('/go', { id, point })).points.length, 3);
+  assert.equal((await ask('/go', { id, point, seen })).points.length, 3);
   answer = { ...answer, gone: true };
-  assert.equal(await ask('/go', { id, point }), 'point_gone');
+  assert.equal(await ask('/go', { id, point, seen }), 'point_gone');
   answer = { changes: { back: [], older: ['memory/PRIVATE.md'], away: [], counts: { back: 0, older: 1, away: 0 }, more: false } };
   assert.deepEqual((await ask('/look', { id, point })).changes.older, { paths: ['memory/PRIVATE.md'], count: 1 });
-  assert.deepEqual(asked.splice(0), [{ list: true }, { undo: point }, { undo: point }, { look: point }], 'the list never goes back');
+  assert.equal(await ask('/go', { id, point }), 'bad_field', 'only what was looked at');
+  assert.equal((await ask('/go', { id, point, seen })).changes.older.count, 1, 'not the same any more: what it would change now');
+  assert.deepEqual(asked.splice(0), [{ list: true }, { undo: point, seen }, { undo: point, seen }, { look: point }, { undo: point, seen }], 'the list never goes back');
 
   for (const bad of [{}, { point: '../x' }, { point: 5 }, { point: null }]) for (const path of ['/look', '/go']) assert.equal(await ask(path, { id, ...bad }), 'bad_field');
   await db.query("UPDATE runs SET status = 'running' WHERE id = $1", [run.id]);
-  assert.equal(await ask('/go', { id, point }), 'bot_working');
+  assert.equal(await ask('/go', { id, point, seen }), 'bot_working');
   await db.query("UPDATE runs SET status = 'succeeded' WHERE id = $1", [run.id]);
   const kim = await w.signIn();
   await w.machine(kim);
   for (const path of ['', '/look', '/go']) {
-    assert.equal(await ask(path, { id, point }, kim), 'no_such_bot');
+    assert.equal(await ask(path, { id, point, seen }, kim), 'no_such_bot');
     assert.equal((await fetch(`${w.origin}/api/bots/undo${path}`, { method: 'POST', headers: { 'content-type': 'application/json', origin: w.origin }, body: JSON.stringify({ id, point }) })).status, 401);
   }
   assert.deepEqual(asked, []);

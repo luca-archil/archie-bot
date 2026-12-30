@@ -1721,8 +1721,9 @@ function undoBox(card, b) {
     close();
     return title;
   }
-  function compare(p, { back, older, away, more }, points) {
+  function compare(p, { back, older, away, more, seen }, points, changed = false) {
     box.replaceChildren();
+    if (changed) add(box, 'p', 'job', 'Nothing was changed: its files are not the same as when you looked. This is what would change now.', { role: 'status' });
     const title = add(box, 'h3', '', when(p), { tabIndex: -1 });
     const none = !more && !(back.count + older.count + away.count);
     if (none) add(box, 'p', 'job', 'Nothing would change: its files are the same as then.');
@@ -1736,7 +1737,7 @@ function undoBox(card, b) {
     if (more) add(box, 'p', 'job', 'There are more files than this page can compare.');
     if (!none) {
       add(box, 'p', 'job', `This puts back ${p.memory && p.files ? 'its memory and its work files' : p.memory ? 'its memory, not its work files' : 'its work files, not its memory'}. It doesn’t take back messages it sent or things it did with a tool, and it leaves reminders, schedules, settings, what all your bots know, and your latest conversations as they are.`);
-      add(box, 'button', 'small', 'Go back to this point', { onclick: () => ask('/api/bots/undo/go', { id: b.id, point: p.id }, (now) => draw(now, 'Done. If this wasn’t right, go back to the newest point.')) });
+      add(box, 'button', 'small', 'Go back to this point', { onclick: () => ask('/api/bots/undo/go', { id: b.id, point: p.id, seen }, (now) => (now.changes ? compare(p, now.changes, points, true) : draw(now, 'Done. If this wasn’t right, go back to the newest point.'))) });
     }
     add(box, 'button', 'quiet small', 'Keep it as it is', { onclick: () => draw({ points }).focus({ preventScroll: true }) });
     return title;

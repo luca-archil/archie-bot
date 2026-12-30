@@ -22,13 +22,16 @@ function disk(t, files = FILES) {
   for (const [name, text] of Object.entries(files)) put(name, text);
   const store = at('runs/.undo');
   const spawn = (argv, input) => spawnSync(argv[0], argv.slice(1), { input, encoding: 'utf8', maxBuffer: 8e6 });
-  const ask = (what) => { const r = spawn(undoArgv(root, what).slice(1)); return readUndo({ stdout: r.stdout, exitCode: r.status }); };
+  /** first: code that runs before the program, in its process. */
+  const raw = (what, first = '') => { const [, node, e, source, ...rest] = undoArgv(root, what).slice(1); return spawn([node, e, first + source, ...rest]); };
+  const ask = (what) => { const r = raw(what); return readUndo({ stdout: r.stdout, exitCode: r.status }); };
+  const goBack = (id) => ask({ undo: id, seen: ask({ look: id }).changes.seen });
   return {
-    top, root, at, put, store, ask, spawn,
+    top, root, at, put, store, ask, raw, goBack, spawn,
     keep: (runId) => { const r = spawn(keepingFirst(root, runId, ['echo', 'the run'])); assert.deepEqual([r.stdout, r.stderr, r.status], ['the run\n', '', 0]); },
     names: () => (existsSync(store) ? readdirSync(store).sort().reverse() : []),
     runs: () => ask({ list: true }).points.map((p) => p.run),
-    forget: (what) => { const r = spawn(memoryArgv(root).slice(1), memoryInput(what)); return readMemory({ stdout: r.stdout, exitCode: r.status }); },
+    forget: (what, first = '') => { const [, node, e, source, ...rest] = memoryArgv(root).slice(1); const r = spawn([node, e, first + source, ...rest], memoryInput(what)); return readMemory({ stdout: r.stdout, exitCode: r.status }); },
     text: (name) => readFileSync(at(name), 'utf8'),
     has: (name) => existsSync(at(name)),
   };
@@ -41,22 +44,26 @@ test('going back: what was changed, removed and added since is as it was, and th
   d.keep('r1');
   const [point] = d.ask({ list: true }).points;
   assert.deepEqual([point.run, point.memory, point.files, Math.abs(point.at - Date.now()) < 60_000], ['r1', true, true, true]);
-  assert.deepEqual(d.ask({ look: point.id }), { changes: { back: none, older: none, away: none, more: false } });
+  const { seen, ...same } = d.ask({ look: point.id }).changes;
+  assert.deepEqual(same, { back: none, older: none, away: none, more: false });
+  assert.match(seen, /^[0-9a-f]{64}$/);
 
   d.put('memory/facts/cat.md', 'Tom!');
   rmSync(d.at('workspace/src'), { recursive: true });
   d.put('workspace/new.md', 'new');
   d.put('AGENTS.md', 'another job');
-  assert.deepEqual(d.ask({ look: point.id }), { changes: {
-    back: { paths: ['workspace/src/a.js'], count: 1 }, older: { paths: ['memory/facts/cat.md'], count: 1 }, away: { paths: ['workspace/new.md'], count: 1 }, more: false } });
+  const { seen: later, ...changes } = d.ask({ look: point.id }).changes;
+  assert.notEqual(later, seen);
+  assert.deepEqual(changes, {
+    back: { paths: ['workspace/src/a.js'], count: 1 }, older: { paths: ['memory/facts/cat.md'], count: 1 }, away: { paths: ['workspace/new.md'], count: 1 }, more: false });
   assert.equal(d.text('memory/facts/cat.md'), 'Tom!', 'looking changes nothing');
 
-  const after = d.ask({ undo: point.id }).points;
+  const after = d.goBack(point.id).points;
   assert.deepEqual(after.map((p) => p.run), [null, 'r1']);
   assert.deepEqual([d.text('memory/facts/cat.md'), d.text('workspace/src/a.js'), d.has('workspace/new.md')], ['Miso', 'a', false]);
   assert.equal(statSync(d.at('workspace/src/a.js')).mode & 0o777, 0o755);
   assert.equal(d.text('AGENTS.md'), 'another job', 'its instructions are not part of it');
-  d.ask({ undo: after[0].id });
+  d.goBack(after[0].id);
   assert.deepEqual([d.text('memory/facts/cat.md'), d.has('workspace/src/a.js'), d.text('workspace/new.md')], ['Tom!', false, 'new']);
 });
 
@@ -69,7 +76,7 @@ test('a point stays as it was, whatever is written to the files afterwards, also
   const ino = (name) => statSync(d.at(name)).ino;
   assert.equal(ino(`runs/.undo/${r1}/workspace/src/a.js`), ino(`runs/.undo/${r2}/workspace/src/a.js`), 'what did not change is there once');
   assert.notEqual(ino(`runs/.undo/${r1}/workspace/src/a.js`), ino('workspace/src/a.js'), 'but never shared with the bot’s own');
-  d.ask({ undo: r1 });
+  d.goBack(r1);
   appendFileSync(d.at('workspace/plan.md'), ' three');
   appendFileSync(d.at('workspace/src/a.js'), ' more');
   const of = (n, name) => d.text(`runs/.undo/${n}/workspace/${name}`);
@@ -111,7 +118,7 @@ test('too much to copy: only the memory is kept, and the run starts all the same
   assert.deepEqual([p.memory, p.files], [true, false]);
   d.put('memory/facts/cat.md', 'Tom!');
   assert.deepEqual(d.ask({ look: p.id }).changes.older.paths, ['memory/facts/cat.md']);
-  d.ask({ undo: p.id });
+  d.goBack(p.id);
   assert.deepEqual([d.text('memory/facts/cat.md'), d.has('workspace/big')], ['Miso', true], 'its work files stay as they are');
 });
 
@@ -124,7 +131,7 @@ test('links are copied as links and never followed; one in the place of the poin
   const [n] = d.names();
   assert.ok(lstatSync(path.join(d.store, n, 'workspace/up')).isSymbolicLink());
   rmSync(d.at('workspace/link'));
-  d.ask({ undo: n });
+  d.goBack(n);
   assert.equal(readlinkSync(d.at('workspace/link')), path.join(d.top, 'secret'));
   assert.equal(readFileSync(path.join(d.top, 'secret'), 'utf8'), 'SECRET');
 
@@ -166,15 +173,116 @@ test('a point that is not there changes nothing and says so; what is asked for a
   assert.deepEqual([gone.gone, gone.points.length], [true, 1]);
   assert.deepEqual(undoing({}), { list: true });
   assert.deepEqual(undoing({ look: '1700000000000-r1' }), { look: '1700000000000-r1' });
-  for (const bad of ['', '..', '../x', '1700000000000-../x', '1700000000000-a/b', '.new', 5, null]) for (const key of ['look', 'undo']) assert.equal(undoing({ [key]: bad }), null, `${key} ${bad}`);
-  assert.equal(undoing({ look: '1700000000000-r1', undo: '1700000000000-r1' }), null);
+  for (const bad of ['', '..', '../x', '1700000000000-../x', '1700000000000-a/b', '.new', 5, null]) for (const key of ['look', 'undo']) assert.equal(undoing({ [key]: bad, seen: 'a'.repeat(64) }), null, `${key} ${bad}`);
+  const seen = 'a'.repeat(64);
+  assert.deepEqual(undoing({ undo: '1700000000000-r1', seen }), { undo: '1700000000000-r1', seen });
+  for (const bad of [undefined, null, 5, 'x', `${seen}a`]) assert.equal(undoing({ undo: '1700000000000-r1', seen: bad }), null);
+  assert.equal(undoing({ look: '1700000000000-r1', undo: '1700000000000-r1', seen }), null);
   for (const [stdout, exitCode] of [['', 0], ['{}', 0], ['{"points":[]}', 1], ['null', 0]]) assert.throws(() => readUndo({ stdout, exitCode }), /earlier states/);
   assert.deepEqual(readUndo({ stdout: '{"points":[{"id":"<b>"},{"id":5},null]}', exitCode: 0 }), { points: [] });
 });
 
+/** Ends the process right after the nth rename, as a sandbox that stops would. */
+const dieAfter = (n) => `{ const fs = require('node:fs'); const { renameSync } = fs; let n = ${n}; fs.renameSync = (...a) => { renameSync(...a); if (--n === 0) process.kill(process.pid, 'SIGKILL'); }; }\n`;
+
+test('a restore that was cut off after any of its steps is finished before anything else', (t) => {
+  // The plan, memory out, memory in, workspace out, workspace in, the point of what was there.
+  for (let step = 1; step <= 6; step++) {
+    for (const next of ['a run', 'a run in a channel', 'the list', 'a forget']) {
+      const d = disk(t);
+      d.keep('r1');
+      d.put('memory/facts/cat.md', 'Tom!');
+      d.put('workspace/plan.md', 'two');
+      const [id] = d.names();
+      const cut = d.raw({ undo: id, seen: d.ask({ look: id }).changes.seen }, dieAfter(step));
+      assert.equal(cut.signal, 'SIGKILL', `step ${step}`);
+      if (next === 'a run') d.keep('r2');
+      else if (next === 'a run in a channel') assert.equal(d.spawn(keepingFirst(d.root, null, ['cat', d.at('workspace/plan.md')])).stdout, 'one');
+      else if (next === 'the list') d.ask({ list: true });
+      else d.forget({ file: 'facts/none.md' });
+      const why = `step ${step}, then ${next}`;
+      assert.deepEqual([d.text('memory/facts/cat.md'), d.text('workspace/plan.md')], ['Miso', 'one'], why);
+      assert.ok(!d.names().includes('.going'), why);
+      const old = d.names().find((n) => n.endsWith('-undo'));
+      assert.deepEqual([d.text(`runs/.undo/${old}/workspace/plan.md`), d.has(`runs/.undo/${old}/memory`)], ['two', next !== 'a forget'], why);
+    }
+  }
+});
+
+test('a restore that can’t be finished stops the run, with or without a copy; its own words say why', (t) => {
+  const d = disk(t);
+  d.keep('r1');
+  mkdirSync(path.join(d.store, '.going/old'), { recursive: true });
+  for (const [id, command] of [['r2', ['echo', 'x']], [null, ['echo', 'x']], ['r2', ['echo', 'x'.repeat(89 * 1024)]]]) {
+    const r = d.spawn(keepingFirst(d.root, id, command));
+    assert.deepEqual([r.status, r.stdout], [75, '']);
+    assert.match(r.stderr, /could not be finished/);
+  }
+});
+
+test('forgetting finds the memory of a point that gets another name while it is looking', (t) => {
+  const d = disk(t);
+  d.keep('r1');
+  const [id] = d.names();
+  // Right after the first list of the points, a run that found nothing changed takes the only one over.
+  const race = `{ const fs = require('node:fs'); const { readdirSync } = fs; let on = true; fs.readdirSync = (...a) => { const all = readdirSync(...a);
+    if (on && all.includes('${id}')) { on = false; fs.renameSync('${d.store}/${id}', '${d.store}/${Date.now()}-r2'); } return all; }; }\n`;
+  d.forget({ file: 'facts/cat.md' }, race);
+  assert.deepEqual(d.ask({ list: true }).points.map((p) => [p.run, p.memory]), [['r2', false]]);
+  assert.equal(d.spawn(['grep', '-r', 'Miso', d.root]).stdout, '');
+});
+
+test('what the owner was shown is what is done: with other files, or a point that lost its memory, it is shown again', (t) => {
+  const d = disk(t);
+  d.keep('r1');
+  d.put('workspace/plan.md', 'two');
+  const [id] = d.names();
+  const { seen } = d.ask({ look: id }).changes;
+  d.put('workspace/plan.md', 'three!');
+  const now = d.ask({ undo: id, seen });
+  assert.deepEqual([now.changes.older.paths, d.text('workspace/plan.md')], [['workspace/plan.md'], 'three!']);
+  d.forget({ all: true });
+  assert.ok(d.ask({ undo: id, seen: now.changes.seen }).changes);
+  assert.equal(d.text('workspace/plan.md'), 'three!');
+  const last = d.ask({ look: id }).changes.seen;
+  d.put('workspace/other.md', 'x');
+  rmSync(d.at('workspace/other.md'));
+  d.keep('r2'); // shares files with the point, which is no change to it
+  assert.ok(d.ask({ undo: id, seen: last }).points);
+  assert.equal(d.text('workspace/plan.md'), 'one');
+});
+
+test('a point that got too old since it was looked at is gone, and nothing changes', (t) => {
+  const d = disk(t);
+  d.keep('r1');
+  d.put('workspace/plan.md', 'two');
+  const { seen } = d.ask({ look: d.names()[0] }).changes;
+  const old = `${Date.now() - (UNDO_LIMITS.days + 1) * 86_400_000}-r1`;
+  renameSync(path.join(d.store, d.names()[0]), path.join(d.store, old));
+  assert.deepEqual(d.ask({ undo: old, seen }), { points: [], gone: true });
+  assert.equal(d.text('workspace/plan.md'), 'two');
+});
+
+test('a change of only a file’s mode, or of an empty folder, is a change', (t) => {
+  const d = disk(t);
+  mkdirSync(d.at('workspace/empty'));
+  d.keep('r1');
+  chmodSync(d.at('workspace/plan.md'), 0o755);
+  rmSync(d.at('workspace/empty'), { recursive: true });
+  mkdirSync(d.at('workspace/later'));
+  const [id] = d.names();
+  const { back, older, away } = d.ask({ look: id }).changes;
+  assert.deepEqual([back.paths, older.paths, away.paths], [['workspace/empty/'], ['workspace/plan.md'], ['workspace/later/']]);
+  d.goBack(id);
+  assert.deepEqual([d.has('workspace/empty'), d.has('workspace/later')], [true, false]);
+  const again = d.ask({ look: id }).changes;
+  assert.deepEqual([again.back, again.older, again.away], [none, none, none]);
+});
+
 test('a command that would get too long goes without the copy', () => {
   const long = ['archie-cc-run', 'x'.repeat(89 * 1024)];
-  assert.equal(keepingFirst('/b', 'r', long), long);
+  assert.deepEqual(keepingFirst('/b', 'r', long).slice(-3), ['{"keep":"r"}', ...long]);
+  assert.equal(keepingFirst('/b', 'r', long)[4], '');
   assert.deepEqual(keepingFirst('/b', 'r', ['a', 'b c']).slice(-2), ['a', 'b c']);
 });
 
@@ -206,11 +314,11 @@ test('botUndo: as the bots’ user, on record meanwhile; looking goes on beside 
   const running = w.prov.runBot(w.userId, w.botId, { event: { text: 'hi' }, runId: 'r1' });
   while (!order.length) await new Promise((r) => { setTimeout(r, 5); });
   assert.deepEqual(await w.prov.botUndo(w.userId, w.botId, { list: true }), { points: [] });
-  const back = w.prov.botUndo(w.userId, w.botId, { undo: '1700000000000-r1' });
+  const back = w.prov.botUndo(w.userId, w.botId, { undo: '1700000000000-r1', seen: 'x' });
   await new Promise((r) => { setTimeout(r, 40); });
   finish();
   await Promise.all([running, back]);
-  assert.deepEqual(order, ['run', ['{"list":true}', true], 'run over', ['{"undo":"1700000000000-r1"}', true]]);
+  assert.deepEqual(order, ['run', ['{"list":true}', true], 'run over', ['{"undo":"1700000000000-r1","seen":"x"}', true]]);
   assert.deepEqual(await w.store.listLaunches(w.userId), []);
   const other = randomUUID();
   w.store.addUser(other);

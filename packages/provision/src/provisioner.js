@@ -818,8 +818,8 @@ export function createProvisioner({
         if (ownKey) argv.push('--own-api-key', KEY_PLACEHOLDER);
         if (outside?.dir) argv.push('--tools-dir', outside.dir, '--tools-down', '', ...(outside.asks ? ['--tools-ask'] : []));
 
-        // For undo: how its files are now. Not for a channel, where it can't write to them.
-        const command = inChannel ? argv : keepingFirst(botDir, runId, argv);
+        // For undo: how its files are now. Not kept for a channel, where it can't write to them.
+        const command = keepingFirst(botDir, inChannel ? null : runId, argv);
 
         let result = null;
         let exitCode = null;

@@ -486,7 +486,7 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, relay
 
     /**
      * The earlier points a bot's memory and work files can go back to, newest first; what going back to one changes ({ look: id }); or
-     * going back ({ undo: id }), which answers with the points there are then. Never what is in a file, only its name, to its owner.
+     * going back ({ undo: id, seen }), which answers with the points there are then, or like a look when that is no longer what it would change. Never what is in a file, only its name, to its owner.
      * Throws Refused: no_such_bot, bad_field, bot_working (any of theirs: they share a machine), point_gone.
      * @returns {Promise<{ points: { id: string, at: Date, kind: string|null, memory: boolean, files: boolean }[] } | { changes: object }>}
      */
