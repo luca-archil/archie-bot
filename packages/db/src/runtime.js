@@ -143,6 +143,7 @@ export const RUNTIME_ROUTINES = Object.freeze({
   'page_files_sweep()': ['worker'], 'page_files_size()': ['web'], // migration 0061
   'page_texts_sweep()': ['worker'], // migration 0067
   'push_targets(uuid)': ['worker'], 'push_gone(uuid)': ['worker'], // migration 0060: its one way to the browsers that get notifications
+  'bot_hand_off(uuid, uuid, uuid, jsonb, integer)': ['worker'], // migration 0064: a job from one bot to another of the same owner
   'guest_reminder_set(uuid, uuid, timestamp with time zone, text)': ['worker'], // migration 0045: the one way to a reminder for somebody else
   'discord_app_mark_broken(uuid, integer)': ['gateway'],
   'discord_app_mark_told(uuid, integer)': ['gateway'],

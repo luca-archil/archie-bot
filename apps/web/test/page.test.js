@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { STEPS } from '@archie/core';
-import { GUEST_LEVELS, JOIN_LEVELS, WHY } from '@archie/db';
+import { GUEST_LEVELS, HAND_OFFS, JOIN_LEVELS, WHY } from '@archie/db';
 import { readFile } from 'node:fs/promises';
 import { PERSONALITIES, SAMPLES } from '../public/personalities.js';
 import { createChat, PAGE_MOST, tidyPage, written } from '../public/chat.js';
@@ -1169,22 +1169,22 @@ test('the settings page has a part for each thing that says how it stands, and s
   const heads = () => list().map((el) => within(el).filter((x) => ['name', 'status', 'value'].includes(x.className)).map((x) => x.textContent));
   const inSight = () => (page.$('sheet').open ? parts().map((el, i) => (el.hidden ? null : heads()[i][0])).filter(Boolean) : []);
   const holds = (el, text) => within(el).some((x) => x.textContent === text);
-  assert.deepEqual(groups().map((el) => el.textContent || el.children.length), ['The bot itself', 6, 'What it may do', 4, 'Where it talks', 2]);
+  assert.deepEqual(groups().map((el) => el.textContent || el.children.length), ['The bot itself', 6, 'What it may do', 5, 'Where it talks', 2]);
   assert.deepEqual(heads(), [['Look and personality', 'Name, picture and how it talks'], ['What it remembers', 'Its notes and latest conversations'], ['Undo', 'Put its memory and files back'], ['Activity', 'How much it’s used, and why it was quiet'], ['Save as a file', 'To keep, or to make another bot from'], ['Share as a template', 'A link to its job and personality'],
-    ['Everything in one list', 'Others can talk to it, it joins in'], ['Message you first', 'Only for schedules, tasks and watches you set', 'Off'], ['What others can use', 'Web search'], ['Read other channels', 'It can’t look into them', 'Off'],
+    ['Everything in one list', 'Others can talk to it, it joins in'], ['Message you first', 'Only for schedules, tasks and watches you set', 'Off'], ['What others can use', 'Web search'], ['Read other channels', 'It can’t look into them', 'Off'], ['Hand work to your other bots', 'It keeps its work to itself', 'Off'],
     ['Discord', 'Its own app, others can talk to it, joins in'], ['Slack', 'Its own app']]);
   assert.deepEqual(inSight(), [], 'it starts with the rows, and nothing over them');
   for (const [i, text] of [[1, 'See what it remembers'], [2, 'See earlier points'], [3, 'See how much it’s used'], [3, 'Why has it been quiet?']]) assert.ok(holds(parts()[i], text), text);
 
-  list()[10].onclick();
+  list()[11].onclick();
   assert.deepEqual([inSight(), page.$('sheet-title').textContent], [['Discord'], 'Discord']);
-  const more = () => within(parts()[10]).filter((el) => el.className === 'more');
+  const more = () => within(parts()[11]).filter((el) => el.className === 'more');
   assert.ok(more().every((el) => !el.open), 'explanations are folded at first');
   Object.assign(more()[0], { open: true }).ontoggle();
   bot.guestTools = [];
   bot.slackApp = app({ public: true });
   await refresh(page);
-  assert.deepEqual([6, 8, 10, 11].map((i) => heads()[i][1]), ['Others can talk to it, it joins in', 'Nothing yet', 'Its own app, others can talk to it, joins in', 'Warning: its app is public']);
+  assert.deepEqual([6, 8, 11, 12].map((i) => heads()[i][1]), ['Others can talk to it, it joins in', 'Nothing yet', 'Its own app, others can talk to it, joins in', 'Warning: its app is public']);
   assert.deepEqual(inSight(), ['Discord']);
   assert.deepEqual(more().map((el) => el.open), [true, false, false]);
   list()[8].onclick();
@@ -1194,7 +1194,7 @@ test('the settings page has a part for each thing that says how it stands, and s
   bot.discordApp = app({ status: 'broken', permissions: {} });
   await refresh(page);
   assert.deepEqual(heads()[7], ['Message you first', 'At most twice a day, never between 22:00 and 08:00', 'On']);
-  assert.equal(heads()[9][1], 'Stopped working: needs a new token');
+  assert.equal(heads()[10][1], 'Stopped working: needs a new token');
   assert.deepEqual(inSight(), [], 'the part that was open is gone, and its window with it');
 
   const settings = () => within(page.$('bot-parts')).find((el) => el.className === 'more' && holds(el, 'App settings'));
@@ -1206,7 +1206,7 @@ test('the settings page has a part for each thing that says how it stands, and s
 });
 
 test('one list says everything a bot may do, for its owner and for others, and calls on only what works', async () => {
-  const YOU = ['Answer you in Discord servers', 'Answer you in Slack channels', 'Read other channels', 'Message you first', 'Use tools you connected'];
+  const YOU = ['Answer you in Discord servers', 'Answer you in Slack channels', 'Read other channels', 'Message you first', 'Hand work to your other bots', 'Use tools you connected'];
   const OTHERS = ['Talk to it on Discord', 'Hear from it unasked on Discord', 'Talk to it on Slack', 'Hear from it unasked on Slack', 'Get reminders from it', 'Get answers with web search', 'Get answers with Linear'];
   const app = (permissions) => ({ id: 'b1', version: 1, name: 'Owl', status: 'ok', permissions });
   const everything = { guests: true, joins: true };
@@ -1235,6 +1235,7 @@ test('one list says everything a bot may do, for its owner and for others, and c
     [{}, { channels: true, joins: true }, {}, [own, 'Answer you in Slack channels', 'Hear from it unasked on Slack']],
     [{}, everything, {}, [own]], // waits for channels
     [{}, {}, { readChannels: true }, [own, 'Read other channels']],
+    [{}, {}, { handsOff: true }, [own, 'Hand work to your other bots']],
     [{}, {}, { checkIns: { on: true, perDay: 1, from: 21, to: 9, zone: 'UTC' } }, [own, 'Message you first']],
     [{}, {}, { checkIns: { on: false, perDay: 1, from: 21, to: 9, zone: 'UTC' } }, [own]],
     [{}, {}, { guestTools: ['web_search', 'linear'] }, [own]], // waits for others to talk to it
@@ -1289,7 +1290,7 @@ test('one list says everything a bot may do, for its owner and for others, and c
 
   const { page, read } = await look({ guests: true }, {});
   const inSight = () => page.$('sheet').open && page.$('sheet-title').textContent;
-  for (const [what, part] of [['Talk to it on Slack', 'Slack'], ['Hear from it unasked on Discord', 'Discord'], ['Read other channels', 'Read other channels'], ['Message you first', 'Message you first'], ['Get answers with web search', 'What others can use'], ['Get reminders from it', 'What others can use']]) {
+  for (const [what, part] of [['Talk to it on Slack', 'Slack'], ['Hear from it unasked on Discord', 'Discord'], ['Read other channels', 'Read other channels'], ['Message you first', 'Message you first'], ['Hand work to your other bots', 'Hand work to your other bots'], ['Get answers with web search', 'What others can use'], ['Get reminders from it', 'What others can use']]) {
     read().find((x) => x.what === what).change.onclick();
     assert.equal(inSight(), part, `Change: ${what}`);
   }
@@ -1313,6 +1314,26 @@ test('reading other channels has one switch in the bot\'s settings, off at first
   await settle();
   assert.match(textOf(page.$('bot-parts')), /only gets channels they can see themselves/);
   await button('Stop reading other channels').onclick();
+  assert.deepEqual(asked, [{ id: 'b1', on: true }, { id: 'b1', on: false }]);
+});
+
+test('handing work over has one switch in the bot\'s settings, off at first, with its limits', async () => {
+  const bot = { id: 'b1', name: 'owl', job: 'x', ready: true, guestTools: [], handsOff: false };
+  const asked = [];
+  const page = await open({
+    state: () => { const s = stateOf('Sam'); Object.assign(s.body, { bots: [structuredClone(bot)] }); return s; },
+    other: (path, body) => { if (path === '/api/bots/hand-offs') { asked.push(body); bot.handsOff = body.on; } return {}; },
+  });
+  await settle();
+  openSettings(page);
+  const text = () => textOf(page.$('bot-parts'));
+  const button = (label) => within(page.$('bot-parts')).find((el) => el.textContent === label);
+  assert.match(text(), /can’t give work to your other bots/);
+  assert.match(text(), new RegExp(`at most ${HAND_OFFS.perAnswer} jobs, a job is handed on at most ${HAND_OFFS.deep} times in a row, and at most ${HAND_OFFS.perStart} come from one message`));
+  await button('Let it hand work over').onclick();
+  await settle();
+  assert.match(text(), /can give a job to another of your bots/);
+  await button('Stop handing work over').onclick();
   assert.deepEqual(asked, [{ id: 'b1', on: true }, { id: 'b1', on: false }]);
 });
 
