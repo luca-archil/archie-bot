@@ -267,7 +267,7 @@ export function createWeb({ db, origin, oauth, onboarding, connections = null, d
       return send(res, 200, { ...await onboarding.state(session.user), memory: await createMemoryStore(db).list(session.user),
         accounts: { ...await accounts.waysIn(session.user, SIGN_IN_SURFACES.filter((s) => oauth.configured?.(s))), kept: await accounts.recorded(session.user),
           here: session.by && `${session.by.surface}:${session.by.externalUserId}`, fresh: session.fresh }, chat: pageChat && await ownsArchie(session.user),
-        phone: phoneKey && { key: phoneKey, endpoint: (await phoneOf(db, session.id))?.endpoint ?? null, as: signInName(session.id) } });
+        phone: phoneKey && { key: phoneKey, id: null, endpoint: null, ...await phoneOf(db, session.id), as: signInName(session.id) } });
     }
     if (at === 'GET /api/phone') { // push.js, before it shows one: is it for who is signed in here now? This is no visit
       const session = await sessionOf(req);

@@ -2479,7 +2479,7 @@ test('notifications: a browser\'s address is kept with its sign-in, goes along t
   const id = async (me) => (await (await fetch(`${w.origin}/api/phone`, { headers: me })).json()).id;
   const [me, them] = [await w.signIn(who), await w.signIn()];
   const { as, ...rest } = await of(me);
-  assert.deepEqual([rest, as === (await of(them)).as, me.cookie.includes(as)], [{ key: 'the-public-key', endpoint: null }, false, false]);
+  assert.deepEqual([rest, as === (await of(them)).as, me.cookie.includes(as)], [{ key: 'the-public-key', id: null, endpoint: null }, false, false]);
   const [one, two] = [device(1), device(2)];
   for (const bad of [{}, { ...one, endpoint: 'https://example.com/x' }, { ...one, endpoint: 'http://fcm.googleapis.com/x' }, { ...one, auth: 'x' }]) assert.deepEqual(await (await w.post('/api/phone/on', bad, me)).json(), { error: 'phone_unknown' });
   assert.equal((await w.post('/api/phone/on', one)).status, 401);
@@ -2488,12 +2488,18 @@ test('notifications: a browser\'s address is kept with its sign-in, goes along t
   const first = await id(me);
   await set('on', two, me);
   const second = await id(me);
+  assert.deepEqual([await set('on', { ...one, was: first }, me), await id(me)], [{ error: 'phone_moved' }, second], 'a tab that looked before it was switched again');
+  assert.deepEqual(await set('on', { ...one, was: second }, me), { ok: true });
+  await set('off', {}, me);
+  assert.deepEqual([await set('on', { ...one, was: second }, me), await id(me)], [{ error: 'phone_moved' }, null], 'and one that looked before it was switched off');
+  await set('on', two, me);
+  const third = await id(me);
   assert.ok(first && second && first !== second);
   assert.equal((await of(me)).endpoint, two.endpoint, 'one for each sign-in');
 
   const { cookie: again } = await (async () => { const b = await w.begin(await w.link(who)); return { cookie: (await w.back({ ...b, cookie: `${b.cookie}; ${me.cookie}` }, `code.T1.${who.externalUserId}`)).session }; })();
   assert.equal((await fetch(`${w.origin}/api/state`, { headers: me })).status, 401);
-  assert.deepEqual([(await of({ cookie: again })).endpoint, await id({ cookie: again }), await id(me)], [two.endpoint, second, null]);
+  assert.deepEqual([(await of({ cookie: again })).endpoint, await id({ cookie: again }), await id(me)], [two.endpoint, third, null]);
   await set('on', two, them);
   assert.deepEqual([(await of({ cookie: again })).endpoint, (await of(them)).endpoint], [null, two.endpoint], 'the browser is somebody else\'s now');
   await set('off', {}, them);

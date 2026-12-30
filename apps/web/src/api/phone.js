@@ -10,9 +10,7 @@ export const phone = {
     if (!device) return { error: 'phone_unknown' };
     return db.transaction(async (tx) => {
       const session = await claim(tx);
-      const no = moved(session, body.as);
-      if (!no) await addPhone(tx, session, device);
-      return no ?? { ok: true };
+      return moved(session, body.as) ?? (await addPhone(tx, session, device, body.was === undefined ? null : String(body.was || '-')) ? { ok: true } : { error: 'phone_moved' });
     });
   },
   'POST /api/phone/off': async (_user, body, { db, claim }) => {

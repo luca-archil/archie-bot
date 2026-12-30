@@ -121,7 +121,7 @@ test('a phone that is gone is forgotten; a busy service is tried once more; neit
 });
 
 test('signed out or switched on again while it waited to try once more: nothing goes to that sign-in, and the new one stays', async () => {
-  for (const [what, then] of [['signed out', 'DELETE FROM web_sessions WHERE user_id = $1'], ['taken off the list', null], ['on again', "UPDATE push_devices SET id = gen_random_uuid() WHERE user_id = $1"]]) {
+  for (const [what, then] of [['signed out', 'DELETE FROM web_sessions WHERE user_id = $1'], ['taken off the list', null], ['being deleted', 'UPDATE users SET deleting_at = now() WHERE id = $1'], ['on again', "UPDATE push_devices SET id = gen_random_uuid() WHERE user_id = $1"]]) {
     const p = await person();
     await p.change();
     let listed = true;

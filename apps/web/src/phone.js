@@ -10,10 +10,13 @@ export const signInName = (session) => createHash('sha256').update(`phone:${sess
 /** What this browser gave: its address, and the id of that switching on. Null: it gets no notifications. */
 export const phoneOf = async (db, session) => (await db.query('SELECT id, endpoint FROM push_devices WHERE session_hash = $1', [sessionHash(session)])).rows[0] ?? null;
 
-/** tx: a transaction that has the session. The address is one browser's: whoever had it there before gets nothing on it any more. */
-export async function addPhone(tx, session, device) {
+/** tx: a transaction that has the session. The address is one browser's: whoever had it there before gets nothing on it any more.
+ * was: only if that switching on is still the one there. @returns {Promise<boolean>} */
+export async function addPhone(tx, session, device, was = null) {
+  if (was && !(await tx.query('DELETE FROM push_devices WHERE session_hash = $1 AND id::text = $2 RETURNING 1', [sessionHash(session.id), was])).rows.length) return false;
   await tx.query('DELETE FROM push_devices WHERE session_hash = $1 OR endpoint = $2', [sessionHash(session.id), device.endpoint]);
   await put(tx, session.id, session.user, device);
+  return true;
 }
 
 export const dropPhone = (db, session) => db.query('DELETE FROM push_devices WHERE session_hash = $1', [sessionHash(session)]);

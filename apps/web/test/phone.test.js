@@ -23,20 +23,20 @@ function browser({ says = 'granted', permission = 'default', can = true, userAge
   };
   const Notification = { permission, requestPermission: async () => { Notification.permission = says; return says; } };
   let registration;
-  const serviceWorker = { register: async (path) => { did.push(path); registration = { pushManager }; }, getRegistration: async () => registration, get ready() { return Promise.resolve(registration); }, addEventListener() {} };
+  const serviceWorker = { register: async (path) => { did.push(path); registration = { pushManager, getNotifications: async () => [{ close: () => did.push('closed') }] }; }, getRegistration: async () => registration, get ready() { return Promise.resolve(registration); }, addEventListener() {} };
   const phone = createPhone({ window: can ? { PushManager: {}, Notification } : {}, navigator: { userAgent, ...(can && { serviceWorker }) }, call: async (path, body) => { did.push([path, body.endpoint]); assert.ok(body.as); return answer(path, body); }, signedIn: () => page.as });
   return { page, phone, did, sub: () => sub, Notification };
 }
 
-test('switched on it is registered with the server, switched off it is gone from both', async () => {
+test('switched on it is registered with the server, switched off the server forgets it', async () => {
   const b = browser();
   assert.equal(await b.phone.look({ key: KEY, endpoint: null, as: 'me' }), 'off');
   assert.deepEqual(b.did, [], 'nothing before the person asks for it');
   await b.phone.on({ key: KEY, as: 'me' });
-  assert.deepEqual(b.did, ['/push.js', ['/api/phone/off', undefined], ['/api/phone/on', 'at-1']]);
+  assert.deepEqual(b.did, ['/push.js', ['/api/phone/on', 'at-1']]);
   assert.equal(await b.phone.look({ key: KEY, endpoint: 'at-1', as: 'me' }), 'on');
   await b.phone.off({ as: 'me' });
-  assert.deepEqual([b.did.slice(3), b.sub()], [[['/api/phone/off', undefined], 'left at-1'], null]);
+  assert.deepEqual([b.did.slice(2), b.sub().endpoint], [[['/api/phone/off', undefined]], 'at-1']);
 });
 
 test('what this browser can show, in every way it can\'t', async () => {
@@ -50,22 +50,26 @@ test('what this browser can show, in every way it can\'t', async () => {
   assert.deepEqual(no.did, []);
   const unknown = browser({ answer: (path) => (path.endsWith('/on') ? { error: 'phone_unknown' } : {}) });
   await assert.rejects(unknown.phone.on(server), { code: 'phone_unknown' });
-  assert.equal(unknown.sub(), null, 'and it isn\'t left half on');
 });
 
-test('a new address or a new key is told to the server; what an earlier person switched on ends', async () => {
-  const b = browser();
+test('looking changes nothing here; a new address is told to the server as the next one of what it knew', async () => {
+  const b = browser({ answer: (_path, body) => { b.last = body; return b.no ?? { ok: true }; } });
   await b.phone.on({ key: KEY, as: 'me' });
-  assert.equal(await b.phone.look({ key: KEY, endpoint: 'at-0', as: 'me' }), 'on');
-  assert.deepEqual(b.did.at(-1), ['/api/phone/on', 'at-1']);
-  assert.equal(await b.phone.look({ key: OTHER, endpoint: 'at-1', as: 'me' }), 'on');
-  assert.deepEqual(b.did.slice(-3), [['/api/phone/off', undefined], 'left at-1', ['/api/phone/on', 'at-2']]);
-  assert.equal(await b.phone.look({ key: OTHER, endpoint: null, as: 'me' }), 'off');
-  assert.equal(b.sub(), null);
+  b.did.length = 0;
+  assert.equal(await b.phone.look({ key: KEY, endpoint: null, id: null, as: 'me' }), 'off', 'an earlier person\'s, or another tab has just switched it on');
+  assert.equal(await b.phone.look({ key: OTHER, endpoint: 'at-1', id: 'd1', as: 'me' }), 'off', 'archie has another key: to be switched on again');
+  assert.deepEqual([b.did, b.sub().endpoint], [[], 'at-1']);
+  assert.equal(await b.phone.look({ key: KEY, endpoint: 'at-0', id: 'd1', as: 'me' }), 'on');
+  assert.deepEqual([b.did, b.last.was], [[['/api/phone/on', 'at-1']], 'd1']);
+  b.no = { error: 'phone_moved' }; // switched off in another tab since
+  await assert.rejects(b.phone.look({ key: KEY, endpoint: 'at-0', id: 'd1', as: 'me' }), { code: 'phone_moved' });
+  assert.equal(b.sub().endpoint, 'at-1');
+  b.no = null;
   await b.phone.on({ key: OTHER, as: 'me' });
+  assert.deepEqual([b.did.slice(-2), b.last.was], [['left at-1', ['/api/phone/on', 'at-2']], undefined]);
   b.page.as = null;
   await b.phone.leave();
-  assert.equal(b.sub(), null, 'signing out');
+  assert.equal(b.did.at(-1), 'closed', 'signing out takes away what is shown');
 });
 
 test('what was begun in one sign-in changes nothing in the next, in this tab or another', async () => {
@@ -80,9 +84,7 @@ test('what was begun in one sign-in changes nothing in the next, in this tab or 
   now = 'them'; // in another tab, which only the server knows
   const theirs = b.sub();
   await assert.rejects(b.phone.off({ as: 'me' }), { code: 'phone_moved' });
-  await assert.rejects(b.phone.on({ key: OTHER, as: 'me' }), { code: 'phone_moved' });
-  await assert.rejects(b.phone.look({ key: KEY, endpoint: null, as: 'me' }), { code: 'phone_moved' });
-  await b.phone.leave();
+  await assert.rejects(b.phone.on({ key: KEY, as: 'me' }), { code: 'phone_moved' });
   assert.equal(b.sub(), theirs);
 });
 

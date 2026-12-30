@@ -32,7 +32,7 @@ $rights$;
 -- which has to be on the list too.
 CREATE FUNCTION push_targets(p_user uuid) RETURNS TABLE (id uuid, endpoint text, p256dh text, auth text, opened_by text) LANGUAGE sql STABLE SECURITY DEFINER AS $f$
   SELECT d.id, d.endpoint, d.p256dh, d.auth, s.opened_by FROM push_devices d JOIN web_sessions s ON s.id_hash = d.session_hash AND s.user_id = d.user_id
-    WHERE d.user_id = p_user AND web_session_lives(d.session_hash) ORDER BY d.created_at DESC LIMIT 20
+    JOIN users u ON u.id = d.user_id AND u.deleting_at IS NULL WHERE d.user_id = p_user AND web_session_lives(d.session_hash) ORDER BY d.created_at DESC LIMIT 20
 $f$;
 
 -- The push service says that browser is gone. By id: it may have been switched on again since.

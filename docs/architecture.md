@@ -286,7 +286,7 @@ interval (e.g. 15 min free, 1 min paid).
   card or message is in (`Surface.chatUrl`). Each switching on has its own id: the worker looks it up again right before it sends, and `push.js` asks the server
   (`GET /api/phone`) whether it is still for who is signed in there; if not, or without an answer, it shows only "Open archie to see what is new". It is sent a
   second time only when the push service said that it was too busy to take it. Only the push services of the known browsers are written to. The signing key is made from ARCHIE_VAULT_KEY, so there
-  is no new secret: with another vault key, a browser gets them again once the page has been opened in it. Without that key, or without an https address, there is
+  is no new secret: with another vault key, they have to be switched on again in each browser. Without that key, or without an https address, there is
   no switch. The worker can't read the addresses as a table, only those of one person whose sign-ins last (`push_targets`).
 - **The owner's sign-in without a link** (`ARCHIE_SIGN_IN`, `apps/web/src/owner.js`, migration 0050). Off by default. The signed-out page then has
   a button for Slack and one for Discord. Only the owner in `people_policy` gets in, with that chat account or another one of the same archie, and

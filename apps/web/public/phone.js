@@ -13,39 +13,37 @@ export function createPhone({ window, navigator, call, signedIn }) {
   const inTurn = (fn) => { last = last.then(fn, fn); return last; };
 
   const here = (as) => { if (signedIn() !== as) throw failed('phone_moved'); };
-  /** Another tab may have signed in as somebody else, which only the server knows. It forgets this browser, so nothing is left half on. */
-  async function begin(as) {
+  /** was: the switching on that this address takes over from, if nobody pressed anything since; without it, a press. */
+  async function tell(sub, { as, was }) {
     here(as);
-    const { error } = await call('/api/phone/off', { as });
+    const { endpoint, keys } = sub.toJSON();
+    const { error } = await call('/api/phone/on', { endpoint, p256dh: keys.p256dh, auth: keys.auth, as, ...(was && { was }) });
     if (error) throw failed(error);
-    here(as);
   }
 
   async function subscribe({ key, as }) {
     here(as);
     await serviceWorker.register('/push.js');
     const { pushManager } = await serviceWorker.ready;
-    await begin(as);
     let sub = await pushManager.getSubscription();
-    if (sub && !same(sub.options.applicationServerKey, bytes(key))) { await sub.unsubscribe(); sub = null; } // made for an archie with another key
+    here(as);
+    if (sub && !same(sub.options.applicationServerKey, bytes(key))) { await sub.unsubscribe(); sub = null; } // made for an archie with another key: no use to anybody
     sub ??= await pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: bytes(key) });
-    const { endpoint, keys } = sub.toJSON();
-    const { error } = await call('/api/phone/on', { endpoint, p256dh: keys.p256dh, auth: keys.auth, as });
-    if (error && error !== 'phone_moved') await sub.unsubscribe(); // then it is no longer this one's to end
-    if (error) throw failed(error);
+    await tell(sub, { as });
   }
 
   return {
-    /** @param {{ key: string, endpoint: string|null, as: string }|null} server  @returns {Promise<'none'|'home_screen'|'cannot'|'blocked'|'off'|'on'>} */
+    /**
+     * Only looks: another tab may have switched it since server was asked. That the browser still has an address says nothing: the server decides.
+     * @param {{ key: string, endpoint: string|null, id: string|null, as: string }|null} server  @returns {Promise<'none'|'home_screen'|'cannot'|'blocked'|'off'|'on'>}
+     */
     look: (server) => inTurn(async () => {
       if (!server) return 'none';
       if (!can) return apple ? 'home_screen' : 'cannot';
       if (window.Notification.permission === 'denied') return 'blocked';
       const sub = await current();
-      if (!sub) return 'off';
-      // Nobody signed in here asked for them: they were an earlier person's.
-      if (!server.endpoint) { await begin(server.as); await sub.unsubscribe(); return 'off'; }
-      if (sub.endpoint !== server.endpoint || !same(sub.options.applicationServerKey, bytes(server.key))) await subscribe(server); // the browser gave it a new address
+      if (!sub || !server.endpoint || !same(sub.options.applicationServerKey, bytes(server.key))) return 'off';
+      if (sub.endpoint !== server.endpoint) await tell(sub, { as: server.as, was: server.id }); // the browser gave it a new address
       return 'on';
     }),
     /** From a press: the browser asks the person only then. */
@@ -54,11 +52,12 @@ export function createPhone({ window, navigator, call, signedIn }) {
       await inTurn(() => subscribe(server)).catch((err) => { throw err.code && typeof err.code === 'string' ? err : failed('phone_failed'); });
     },
     off: ({ as }) => inTurn(async () => {
-      await begin(as);
-      await (await current())?.unsubscribe();
+      here(as);
+      const { error } = await call('/api/phone/off', { as });
+      if (error) throw failed(error);
     }),
-    /** Signed out: the server has forgotten this browser already. */
-    leave: () => (can ? inTurn(async () => { const sub = await current(); if (!signedIn()) await sub?.unsubscribe(); }).catch(() => {}) : undefined),
+    /** Signed out: the server has forgotten this browser already. What it still shows goes too. */
+    leave: () => (can ? inTurn(async () => { for (const n of await (await serviceWorker.getRegistration('/'))?.getNotifications() ?? []) n.close(); }).catch(() => {}) : undefined),
     /** fn is called with the part after "#" of what was pressed, when the page was open already. */
     onOpen(fn) { serviceWorker?.addEventListener('message', ({ data }) => { if (typeof data?.open === 'string') fn(data.open); }); serviceWorker?.startMessages?.(); },
   };
