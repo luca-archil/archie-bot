@@ -1,6 +1,7 @@
 // What is said on archie's own page: which program may write what, and whose it is.
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { endPageCards, migrateUp, PAGE_CHAT, pageChatSql } from '../src/index.js';
 import { asService, openTestDb } from './helpers.js';
@@ -47,7 +48,7 @@ test('the page says something and never changes it, the other two answer and cha
   const buttons = (id, list) => worker.query('UPDATE page_messages SET buttons = $2 WHERE id = $1', [id, JSON.stringify(list)]);
   await buttons(card, [{ action: 'tool:ok:1', label: 'Allow' }, { action: 'tool:no:1', label: 'No' }]);
   const [asked, pressed, odd] = [await wait(said), await wait(card, 'tool:ok:1'), await wait(card)];
-  const item = (id, message, o) => [{ id, message: String(message), action: null, late: false, user, bot, text: null, ...o }];
+  const item = (id, message, o) => [{ id, message: String(message), action: null, late: false, user, bot, text: null, files: [], ...o }];
   assert.deepEqual(await take(), item(asked, said, { text: 'hi' }));
   assert.deepEqual(await take(), item(pressed, card, { action: 'tool:ok:1' }), 'a press comes without what the card says');
   assert.deepEqual(await take(), item(odd, card), 'and nothing but the owner\'s own words has its text');
@@ -101,6 +102,65 @@ test('what a card shows in parts goes with its buttons, however it ends, and nob
   const id = await card();
   await endPageCards(asService(db, 'worker'));
   assert.doesNotMatch((await kept(id)).whole, /secret/, 'also when the chat is turned off');
+});
+
+test('what is in a file is written by the page and read by the worker alone, and goes once nothing is to be done with its message', async () => {
+  const denied = { code: '42501' };
+  const [web, worker, gateway] = ['web', 'worker', 'gateway'].map((role) => asService(db, role));
+  await db.query('DELETE FROM page_messages');
+  const { rows: [{ id: user }] } = await db.query('INSERT INTO users DEFAULT VALUES RETURNING id');
+  const { rows: [{ id: bot }] } = await db.query("INSERT INTO bots (user_id, name, job) VALUES ($1, 'a', 'x') RETURNING id", [user]);
+  const send = async () => {
+    const file = { id: randomUUID(), name: 'cat.png', type: 'image/png', size: 3 };
+    const { rows: [{ id }] } = await web.query("INSERT INTO page_messages (user_id, bot_id, mine, text, files) VALUES ($1, $2, true, '', $3) RETURNING id::text", [user, bot, JSON.stringify([file])]);
+    await web.query('INSERT INTO page_files (id, message_id, bytes) VALUES ($1, $2, $3)', [file.id, id, Buffer.from('CAT')]);
+    await web.query('INSERT INTO page_inbox (message_id) VALUES ($1)', [id]);
+    return { id, file };
+  };
+  const kept = async () => (await db.query('SELECT message_id::text AS id FROM page_files ORDER BY message_id')).rows.map((r) => r.id);
+  const sweep = () => worker.query('SELECT page_files_sweep()');
+  const first = await send();
+  for (const who of [web, gateway]) {
+    for (const sql of ['SELECT bytes FROM page_files', 'SELECT 1 FROM page_files', 'DELETE FROM page_files', "UPDATE page_files SET bytes = 'x'", 'SELECT page_files_sweep()']) await assert.rejects(who.query(sql), denied, sql);
+  }
+  await assert.rejects(gateway.query('SELECT files FROM page_messages'), denied);
+  for (const who of [worker, gateway]) await assert.rejects(who.query('SELECT page_files_size()'), denied);
+  assert.equal(Number((await web.query('SELECT page_files_size() AS n')).rows[0].n), 3, 'the page only learns how much there is');
+  for (const who of [worker, gateway]) await assert.rejects(who.query('INSERT INTO page_files (id, message_id, bytes) VALUES ($1, $2, $3)', [randomUUID(), first.id, Buffer.from('x')]), denied);
+  await assert.rejects(worker.query('DELETE FROM page_files'), denied);
+  assert.equal(Buffer.from((await worker.query('SELECT bytes FROM page_files')).rows[0].bytes).toString(), 'CAT');
+
+  await sweep();
+  assert.deepEqual(await kept(), [first.id], 'it waits to be taken in');
+  const { rows: [item] } = await gateway.query('SELECT * FROM page_inbox_take()');
+  assert.deepEqual([item.text, item.files], ['', [first.file]]);
+  const { rows: [run] } = await db.query("INSERT INTO runs (user_id, bot_id, trigger_kind, event, reply_to) VALUES ($1, $2, 'message', '{}', $3) RETURNING id", [user, bot, JSON.stringify({ surface: 'web', react: { messageId: first.id } })]);
+  await gateway.query('DELETE FROM page_inbox WHERE id = $1', [item.id]);
+  await db.query('INSERT INTO page_messages (user_id, bot_id, text) SELECT $1, $2, n::text FROM generate_series(1, $3::int) n', [user, bot, PAGE_CHAT.keep]);
+  for (const status of ['queued', 'running']) {
+    await db.query('UPDATE runs SET status = $2 WHERE id = $1', [run.id, status]);
+    await worker.query('SELECT page_messages_sweep()'); // it is older than all that are kept
+    await sweep();
+    assert.deepEqual(await kept(), [first.id], status);
+  }
+  const second = await send();
+  await db.query("UPDATE runs SET status = 'succeeded' WHERE id = $1", [run.id]);
+  await sweep();
+  assert.deepEqual(await kept(), [second.id], 'answered: only its own go');
+  assert.deepEqual((await db.query('SELECT files FROM page_messages WHERE id = $1', [first.id])).rows[0].files, [first.file], 'the message still says what came with it');
+  await worker.query('SELECT page_messages_sweep()');
+  assert.equal((await db.query('SELECT 1 FROM page_messages WHERE id = $1', [first.id])).rows.length, 0, 'until it is too old itself');
+  await db.query("UPDATE page_inbox SET created_at = now() - interval '16 minutes'");
+  await sweep();
+  assert.deepEqual(await kept(), [], 'nobody took it in, as with the chat switched off');
+  const third = await send();
+  await db.query("UPDATE runs SET status = 'running', reply_to = jsonb_set(reply_to, '{react,messageId}', to_jsonb($2::text)) WHERE id = $1", [run.id, third.id]);
+  await db.query("UPDATE page_messages SET created_at = now() - interval '25 hours' WHERE id = $1", [third.id]);
+  await sweep();
+  assert.deepEqual(await kept(), [], 'after a day in any case, also when it still waits or is worked on');
+  await send();
+  await web.query('DELETE FROM page_messages');
+  assert.deepEqual(await kept(), [], 'and with the message');
 });
 
 test('a press and the deleting of old messages: the one that is first wins, and no press is lost unseen', { skip: !process.env.TEST_DATABASE_URL && 'needs two connections (TEST_DATABASE_URL)' }, async () => {
