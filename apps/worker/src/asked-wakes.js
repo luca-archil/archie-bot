@@ -47,7 +47,7 @@ Write {"do": [...], "list": true or false, "settings": true or false, "time_zone
 "do" holds at most ${CHANGES_MAX} of these:
 - {"add": "schedule", "when": "...", "prompt": "..."} for something that repeats. "when" is exactly one of: "daily 09:00", "weekdays 08:30", "weekly mon 09:00", "every 6h" (1 to 24 hours). Two days a week are two schedules.
 - {"add": "task", "at": "2027-01-15T09:00", "prompt": "..."} for something done once, at that time where they are. For "in 20 minutes" write "in_minutes": 20 instead of "at".
-- {"add": "watch", "url": "https://...", "every_minutes": 60, "prompt": "..."} for when a public web page changes. At least 15 minutes; 60 if they don't say.
+- {"add": "watch", "url": "https://...", "every_minutes": 60, "prompt": "..."} for when a public web page changes. At least 15 minutes; 60 if they don't say. "prompt" says what they wait for, with every number and name they gave, such as "Tell the user when the ticket costs less than 50 dollars.": the assistant is woken by any change and stays quiet when it isn't that.
 - {"cancel": 2} for number 2 of "set".
 When they only want to be reminded of something, a schedule or a task has "say" in place of "prompt": the bare words to remind them of, in their language and with every detail they gave, such as "water the plants". They get exactly these words at that time. It is "prompt" as soon as the assistant has to look something up, write, think or do anything then.
 A new one arrives where they are writing now. Add "dm": true to it when they ask for it in private or in their direct messages. "where" says where each one in "set" arrives.

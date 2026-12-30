@@ -78,6 +78,32 @@ test('a run with no message to reply to posts its answer to the bot\'s home: its
   assert.equal((await w.status(id)).status, 'succeeded');
 });
 
+test('a watch that finds nothing to tell sends nothing and keeps nothing as said; the same line from a schedule is only text', async (t) => {
+  let last;
+  const w = await start(t, { result: { reply: '[quiet]' }, run: async (o) => { last = o.last; } });
+  const watch = await w.queue('the page');
+  await db.query("UPDATE runs SET trigger_kind = 'watch' WHERE id = $1", [watch]);
+  await w.worker.start();
+  await w.over(watch);
+  const said = async () => (await one('SELECT count(*)::int AS n FROM talk WHERE bot_id = $1', [w.bot])).n;
+  assert.deepEqual([w.posted, await said()], [[], 0]);
+  assert.deepEqual([(await w.status(watch)).status, (await w.status(watch)).error], ['succeeded', null]);
+  assert.match(last, /\[quiet\]/);
+  const other = await w.queue('the news');
+  await w.over(other);
+  assert.equal(w.posted.map((p) => p.text).join(''), '[quiet]');
+  assert.doesNotMatch(last, /\[quiet\]/);
+});
+
+test('a watch that failed is told, whatever it wrote', async (t) => {
+  const w = await start(t, { result: { status: 'failed', reason: 'error', reply: '[quiet]' } });
+  const watch = await w.queue('the page');
+  await db.query("UPDATE runs SET trigger_kind = 'watch' WHERE id = $1", [watch]);
+  await w.worker.start();
+  await w.over(watch);
+  assert.ok(w.posted.length);
+});
+
 test('a check-in: the worker looks by itself and writes to its owner; off, it does nothing', async (t) => {
   const hour = (plus) => (new Date().getUTCHours() + plus) % 24;
   for (const on of [true, false]) {
