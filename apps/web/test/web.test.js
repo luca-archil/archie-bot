@@ -2142,10 +2142,10 @@ test('the chat on the page ends with the sign-in: when they sign out, and when t
   const { messageId } = await createPageChat({ db: asService(db, 'worker') }).card({ channelId: owner.id }, 'Do it?', [{ action: 'x', label: 'Yes' }]);
   const all = (who) => Promise.all([['', { bot: owner.bot }], ['/send', { bot: owner.bot, text: 'hi' }], ['/press', { message: messageId, action: 'x' }], ['/stop', { bot: owner.bot, run: 'x' }]].map(async ([path, body]) => (await post(`/api/chat${path}`, body, who)).status));
   assert.equal((await post('/api/accounts/disconnect', { surface: 'discord', workspaceId: '', id: discord }, owner.me)).status, 200);
-  assert.deepEqual(await all(phone), [401, 401, 401]);
+  assert.deepEqual(await all(phone), [401, 401, 401, 401]);
   assert.equal((await owner.open()).status, 200, 'the other browser goes on');
   assert.equal((await post('/api/logout', {}, owner.me)).status, 200);
-  assert.deepEqual(await all(owner.me), [401, 401, 401]);
+  assert.deepEqual(await all(owner.me), [401, 401, 401, 401]);
   assert.deepEqual(await inbox(), [], 'nothing of it reaches a bot');
 });
 

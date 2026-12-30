@@ -414,6 +414,7 @@ export function createChat({ $, call, wait, over, touch, storage, document, setT
     row.after(form);
     for (const { text } of fields) fits(text);
     fields[0].text.focus();
+    form.scrollIntoView({ block: form.offsetHeight > log.clientHeight ? 'start' : 'nearest' }); // with Save and Cancel, or from its first field if it is taller than the screen
   }
 
   /** What was typed, or a quick answer. */

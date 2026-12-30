@@ -55,7 +55,7 @@ body:has(> main > #chat:not([hidden])) > footer { display: none; }
 .ask .row { gap: 10px; margin-top: 14px; }
 .ask .row button { flex: 1 1 120px; margin: 0; border-radius: 99px; }
 .ask .row[hidden] { display: none; }
-.change { margin-top: 14px; }
+.change { margin-top: 14px; scroll-margin: 14px; }
 .change label { display: block; margin: 12px 0 5px; font-weight: 700; }
 .change textarea { font-size: 17px; padding: 9px 12px; }
 .change p { margin-top: 10px; font-size: 15px; }
