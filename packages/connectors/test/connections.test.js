@@ -802,6 +802,7 @@ async function withCalendar(t) {
     assert.equal(url, 'https://oauth2.googleapis.com/token', 'nothing else is asked');
     const q = Object.fromEntries(new URLSearchParams(o.body));
     w.google.sent.push(q);
+    if (w.google.during) await w.google.during();
     if (w.google.refuse) return { status: w.google.refuse[0], headers: {}, text: JSON.stringify({ error: w.google.refuse[1] }) };
     const first = q.grant_type === 'authorization_code';
     return { status: 200, headers: {}, text: JSON.stringify({ access_token: `google-access-${w.google.sent.length}`, expires_in: 3600, ...(first ? { refresh_token: 'google-refresh' } : {}) }) };
@@ -811,7 +812,7 @@ async function withCalendar(t) {
   w.without = [at(null), at({ url: null })];
   const { name, url } = w.on.presets().find((p) => p.name === 'google-calendar');
   w.tool = { name, url };
-  w.app = { ...w.tool, clientId: '123456-abc.apps.googleusercontent.com', key: 'google-secret-of-sam' };
+  w.app = { ...w.tool, clientId: '123456-abc.apps.googleusercontent.com', clientSecret: 'google-secret-of-sam' };
   w.start = async (tool = w.app, who = w.sam) => new URL((await w.on.add(who.id, tool, back)).signIn);
   w.come = (to, q = {}) => w.on.finish(w.sam.id, { state: to.searchParams.get('state'), code: 'good', iss: 'https://accounts.google.com', redirectUri: to.searchParams.get('redirect_uri'), ...q });
   w.secret = async () => JSON.parse(w.sealed.get((await w.db.query("SELECT secret_ref FROM connections WHERE status = 'active'")).rows[0].secret_ref));
@@ -825,32 +826,32 @@ test('Google Calendar: they sign in with an app of their own, to read only, and 
   assert.equal(to.origin + to.pathname, 'https://accounts.google.com/o/oauth2/v2/auth');
   assert.deepEqual([q.client_id, q.access_type, q.prompt, q.code_challenge_method, 'resource' in q], [w.app.clientId, 'offline', 'consent', 'S256', false]);
   assert.deepEqual(q.scope.split(' ').map((s) => s.replace('https://www.googleapis.com/auth/', '')), ['calendar.calendarlist.readonly', 'calendar.events.readonly', 'calendar.events.freebusy']);
-  assert.ok(!to.href.includes(w.app.key), 'the secret is in no address');
+  assert.ok(!to.href.includes(w.app.clientSecret), 'the secret is in no address');
   assert.equal(w.on.presets(back.redirectUri).find((p) => p.name === w.tool.name).back, q.redirect_uri, 'the page says the very address Google is given');
   await w.come(to);
   const [sent] = w.google.sent;
-  assert.deepEqual([sent.client_id, sent.client_secret, sent.redirect_uri, 'resource' in sent], [w.app.clientId, w.app.key, q.redirect_uri, false]);
+  assert.deepEqual([sent.client_id, sent.client_secret, sent.redirect_uri, 'resource' in sent], [w.app.clientId, w.app.clientSecret, q.redirect_uri, false]);
   assert.equal((await w.on.list(w.sam.id))[0].state, 'ready');
   // An hour later: a new token, with the same app.
   const { rows: [row] } = await w.db.query("SELECT * FROM connections WHERE status = 'active'");
   w.time += 3600_000;
   assert.match(await w.on.key(row), /^google-access-2$/);
-  assert.deepEqual([w.google.sent[1].grant_type, w.google.sent[1].refresh_token, w.google.sent[1].client_secret, 'resource' in w.google.sent[1]], ['refresh_token', 'google-refresh', w.app.key, false]);
+  assert.deepEqual([w.google.sent[1].grant_type, w.google.sent[1].refresh_token, w.google.sent[1].client_secret, 'resource' in w.google.sent[1]], ['refresh_token', 'google-refresh', w.app.clientSecret, false]);
   // Signing in again asks for nothing they gave already. Somebody else has none of it.
   const again = await w.start(w.tool);
   assert.equal(again.searchParams.get('client_id'), w.app.clientId);
   await w.come(again);
-  assert.equal((await w.secret()).clientSecret, w.app.key);
+  assert.equal((await w.secret()).clientSecret, w.app.clientSecret);
   await assert.rejects(w.start(w.tool, w.kim), { code: 'needs_app' });
 });
 
 test('Google Calendar: without an app, with half of one or a wrong one, nothing is saved', async (t) => {
   const w = await withCalendar(t);
   await assert.rejects(w.start(w.tool), { code: 'needs_app' });
-  for (const clientId of [undefined, '', 'sam@example.com', '123456-abc.apps.googleusercontent.com.evil.dev', 'https://123456-abc.apps.googleusercontent.com', w.app.key]) {
+  for (const clientId of [undefined, '', 'sam@example.com', '123456-abc.apps.googleusercontent.com.evil.dev', 'https://123456-abc.apps.googleusercontent.com', w.app.clientSecret]) {
     await assert.rejects(w.start({ ...w.app, clientId }), { code: 'bad_app_id' }, String(clientId));
   }
-  await assert.rejects(w.start({ ...w.app, key: '' }), (e) => /key/.test(e.code));
+  await assert.rejects(w.start({ ...w.app, clientSecret: '' }), (e) => /key/.test(e.code));
   assert.equal(w.google.sent.length, 0, 'the secret went nowhere');
   w.google.refuse = [401, 'invalid_client'];
   await assert.rejects(w.come(await w.start()), { code: 'app_refused' });
@@ -876,4 +877,54 @@ test('Google Calendar works only at the relay: without it, it can\'t be connecte
     assert.deepEqual([got.rules, got.bots], [[], {}]);
     assert.equal((await c.list(w.sam.id))[0].state, 'off');
   }
+});
+
+test('Google Calendar: a sign-in begun with the kept app brings nothing back once it was disconnected, and never replaces a newer one', async (t) => {
+  const w = await withCalendar(t);
+  const rows = async () => (await w.db.query("SELECT secret_ref FROM connections WHERE status <> 'revoked'")).rows.map((r) => r.secret_ref);
+  await w.come(await w.start());
+  let again = await w.start(w.tool);
+  await w.on.remove(w.sam.id, w.tool.name);
+  let sent = w.google.sent.length;
+  await assert.rejects(w.come(again), { code: 'sign_in_expired' });
+  assert.deepEqual([w.google.sent.length, w.sealed.size, await rows()], [sent, 0, []], 'Google isn\'t asked');
+  await w.db.query('DELETE FROM connections WHERE user_id = $1', [w.sam.id]); // the sandbox is known to be without it
+
+  // Disconnected, and connected anew, by another process of the web service: this one still has the sign-in.
+  const replace = async () => {
+    await w.db.query("DELETE FROM connections WHERE user_id = $1", [w.sam.id]);
+    await w.db.query(`WITH c AS (INSERT INTO connections (user_id, name, provider, url, host, auth, secret_ref, status) VALUES ($1, $2, 'mcp:' || $2, $3, 'calendarmcp.googleapis.com', 'sign_in', 'newer', 'active') RETURNING user_id)
+      INSERT INTO connection_secrets (ref, user_id) SELECT 'newer', user_id FROM c`, [w.sam.id, w.tool.name, w.tool.url]);
+    w.sealed.set('newer', '{"access":"newer"}');
+  };
+  await w.come(await w.start());
+  again = await w.start(w.tool);
+  await replace();
+  sent = w.google.sent.length;
+  await assert.rejects(w.come(again), { code: 'changed' });
+  assert.deepEqual([w.google.sent.length, w.sealed.get('newer'), await rows()], [sent, '{"access":"newer"}', ['newer']]);
+
+  // And in the moment Google is answering, removed or replaced.
+  for (const change of [replace, () => w.db.query('DELETE FROM connections WHERE user_id = $1', [w.sam.id])]) {
+    await w.db.query('DELETE FROM connections WHERE user_id = $1', [w.sam.id]);
+    await w.db.query("DELETE FROM connection_secrets WHERE ref = 'newer'");
+    await w.come(await w.start());
+    again = await w.start(w.tool);
+    w.google.during = change;
+    await assert.rejects(w.come(again), { code: 'changed' });
+    w.google.during = null;
+    const left = await rows();
+    assert.deepEqual(left, change === replace ? ['newer'] : []);
+    if (left.length) assert.equal(w.sealed.get('newer'), '{"access":"newer"}');
+  }
+});
+
+test('a client secret is only taken at Google Calendar\'s own address, and a key never there', async (t) => {
+  const w = await withCalendar(t);
+  const { clientId, clientSecret } = w.app;
+  for (const more of [{ clientId, clientSecret }, { clientSecret }, { clientId }, { clientId, clientSecret, key: 'some-key-of-sam' }]) {
+    for (const url of [KEYED.url, 'https://calendarmcp.googleapis.com/other']) await assert.rejects(w.start({ name: 'other', url, ...more }), { code: 'bad_address' }, url);
+  }
+  for (const more of [{}, { clientId }, { clientId, clientSecret }]) await assert.rejects(w.start({ ...w.tool, ...more, key: 'some-key-of-sam' }), { code: 'needs_app' });
+  assert.deepEqual([w.google.sent.length, w.sealed.size, (await w.db.query('SELECT 1 FROM connections')).rows.length], [0, 0, 0]);
 });

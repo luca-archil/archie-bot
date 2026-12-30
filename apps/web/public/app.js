@@ -2402,6 +2402,8 @@ function findTools() {
   }
   $('tool-none').textContent = words && !some ? 'Nothing by that name. You can still connect it yourself.' : '';
 }
+/** The form asks for the ID and secret of an app of theirs, not for a key. */
+const takesApp = () => !!$('tool-client').required;
 /** The steps and the field for a tool that needs an app of their own there, or the plain form. */
 function appForm(p) {
   const app = p?.how === 'app';
@@ -2535,7 +2537,7 @@ async function goOn(asked) {
   if (p) pickPreset(p);
   if (pick.url && !pick.key) { await connectTool({ name: pick.name, url: pick.url }); return; }
   if (!p && pick.url) askKey(pick); else openWindow('new');
-  const at = $(!pick.url ? 'tool-name' : $('tool-app').hidden ? 'tool-key' : 'tool-client');
+  const at = $(!pick.url ? 'tool-name' : !takesApp() ? 'tool-key' : 'tool-client');
   at.scrollIntoView({ block: 'center' });
   at.focus();
 }
@@ -2566,9 +2568,9 @@ async function connectTool(tool) {
     $('notice').scrollIntoView({ block: 'nearest' });
   }, 'Connecting…');
   if (key && still() && shown === 'tools' && tools?.open) {
-    if (opened !== 'new' || (code === 'tool_needs_app' && $('tool-app').hidden)) askKey(tool); // it came from the list, or from the chat, or its address was typed
+    if (opened !== 'new' || (code === 'tool_needs_app' && !takesApp())) askKey(tool); // it came from the list, or from the chat, or its address was typed
     show('notice', true);
-    $($('tool-app').hidden || code === 'tool_bad_key' ? 'tool-key' : 'tool-client').focus();
+    $(!takesApp() || code === 'tool_bad_key' ? 'tool-key' : 'tool-client').focus();
   }
 }
 
@@ -2740,7 +2742,7 @@ for (const id of ['tool-name', 'tool-url']) $(id).oninput = () => show('tool-key
 $('tool-form').onsubmit = (e) => {
   e.preventDefault();
   if (working) return;
-  const tool = { name: $('tool-name').value.trim(), url: $('tool-url').value.trim(), key: $('tool-key').value.trim(), ...(!$('tool-app').hidden && { clientId: $('tool-client').value.trim() }) };
+  const tool = { name: $('tool-name').value.trim(), url: $('tool-url').value.trim(), ...(!takesApp() ? { key: $('tool-key').value.trim() } : { clientId: $('tool-client').value.trim(), clientSecret: $('tool-key').value.trim() }) };
   $('tool-key').value = '';
   connectTool(tool);
 };

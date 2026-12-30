@@ -3242,7 +3242,7 @@ test('a tool that needs an app of theirs shows the steps, sends the ID and secre
   page.$('tool-key').value = 'google-secret';
   page.$('tool-form').onsubmit({ preventDefault() {} });
   await settle();
-  assert.deepEqual(sent, [{ name: CALENDAR.name, url: CALENDAR.url, key: 'google-secret', clientId: 'my-id' }]);
+  assert.deepEqual(sent, [{ name: CALENDAR.name, url: CALENDAR.url, clientId: 'my-id', clientSecret: 'google-secret' }]);
   assert.match(page.$('notice').textContent, /doesn't look like a client ID/);
   assert.deepEqual([seen(), page.$('tool-client').value, page.$('tool-key').value], [[true, true, false], ' my-id ', ''], 'the secret is typed again, the ID corrected');
   pickTool(page, 'GitHub');

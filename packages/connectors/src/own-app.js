@@ -4,12 +4,13 @@
 import { ToolError } from './address.js';
 
 const CALENDAR = 'https://www.googleapis.com/auth/calendar';
-/** @type {Readonly<Record<string, Readonly<{ issuer: string, says: true, authorize: string, token: string, scopes: readonly string[], resource: null, more: Readonly<Record<string, string>>, id: RegExp }>>>} */
+/** @type {Readonly<Record<string, Readonly<{ url: string, issuer: string, says: true, authorize: string, token: string, scopes: readonly string[], resource: null, more: Readonly<Record<string, string>>, id: RegExp }>>>} */
 const OWN_APPS = Object.freeze({
   // The address, and the scopes each call needs: https://developers.google.com/workspace/calendar/api/guides/configure-mcp-server and the calls'
   // pages under it. These three only read. Where to sign in, and that it says so when they come back: https://accounts.google.com/.well-known/openid-configuration.
   // more: a refresh token is only given for offline, and a second time only if they are asked again (same guide, "Repeated hourly sign-in prompts").
   'calendarmcp.googleapis.com': Object.freeze({
+    url: 'https://calendarmcp.googleapis.com/mcp/v1', // no other address there
     issuer: 'https://accounts.google.com', says: true, authorize: 'https://accounts.google.com/o/oauth2/v2/auth', token: 'https://oauth2.googleapis.com/token',
     scopes: Object.freeze([`${CALENDAR}.calendarlist.readonly`, `${CALENDAR}.events.readonly`, `${CALENDAR}.events.freebusy`]),
     resource: null, // Google's own pages don't have it
