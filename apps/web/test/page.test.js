@@ -1315,6 +1315,57 @@ test('reading other channels has one switch in the bot\'s settings, off at first
   assert.deepEqual(asked, [{ id: 'b1', on: true }, { id: 'b1', on: false }]);
 });
 
+test('the morning digest: a row in Settings, and a window with its time, days, service and bots', async () => {
+  const bots = [{ id: 'b1', name: 'owl', job: 'x', ready: true, guestTools: [] }, { id: 'b2', name: 'fox', displayName: 'Fox', job: 'x', ready: true, guestTools: [] }, { id: 'b3', name: 'new', job: 'x', ready: false, guestTools: [] }];
+  const chats = [{ surface: 'slack', workspaceId: 'T1', id: 'U1' }, { surface: 'discord', workspaceId: '', id: '1' }];
+  const asked = [];
+  let digest = null;
+  let fail = null;
+  const page = await open({
+    state: () => { const s = stateOf('Sam'); Object.assign(s.body, { bots: structuredClone(bots), chats, digest }); return s; },
+    other: (path, body) => {
+      if (path !== '/api/digest') return {};
+      asked.push(body);
+      if (fail) return { status: 400, body: { error: fail } };
+      digest = { ...body };
+      return {};
+    },
+  });
+  await settle();
+  page.$('to-account').onclick();
+  await settle();
+  const box = () => page.$('account-digest');
+  const button = (text) => within(box()).find((el) => el.textContent === text);
+  const fields = () => within(box()).filter((el) => el.className === 'level').map((label) => label.children.at(-1));
+  const ticks = () => within(box()).filter((el) => el.type === 'checkbox');
+  const form = () => within(box()).find((el) => el.onsubmit);
+  const send = async () => { await form().onsubmit({ preventDefault() {} }); await settle(); };
+  assert.match(page.$('digest-status').textContent, /^Off/);
+  page.$('to-digest').onclick();
+  await settle();
+  assert.deepEqual([page.$('sheet').open, page.$('sheet-title').textContent, box().hidden], [true, 'Morning digest', false]);
+  assert.deepEqual([fields().map((f) => f.value), ticks().map((x) => [x.value, x.checked])], [['08:30', 'all', 'slack'], [['b1', true], ['b2', true]]], 'only bots that are ready');
+  assert.ok(!button('Turn it off'));
+  fields()[0].value = '07:05'; fields()[1].value = 'weekdays'; fields()[2].value = 'discord'; ticks()[0].checked = false;
+  fail = 'no_digest_bot';
+  await send();
+  assert.match(page.$('notice').textContent, /Tick at least one bot/);
+  assert.deepEqual([fields()[0].value, ticks()[0].checked], ['07:05', false], 'what was chosen is still there');
+  fail = null;
+  await send();
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const saved = { on: true, minute: 425, weekdays: true, surface: 'discord', bots: ['b2'], zone };
+  assert.deepEqual(asked, [saved, saved]);
+  assert.deepEqual([page.$('sheet').open, page.$('digest-status').textContent], [false, 'Weekdays at 07:05, from 1 bot']);
+  page.$('to-digest').onclick();
+  await settle();
+  assert.deepEqual([fields().map((f) => f.value), ticks().map((x) => x.checked)], [['07:05', 'weekdays', 'discord'], [false, true]]);
+  await button('Turn it off').onclick();
+  await settle();
+  assert.deepEqual(asked.at(-1), { ...saved, on: false });
+  assert.match(page.$('digest-status').textContent, /^Off/);
+});
+
 test('checking in has one switch that says what it costs first, then how often and the quiet hours', async () => {
   const bot = { id: 'b1', name: 'owl', job: 'x', ready: true, guestTools: [] };
   const asked = [];
