@@ -1563,8 +1563,10 @@ async function withGmail(t) {
   const post = w.server.post;
   w.server.post = async (u, o) => {
     const m = o.body ? JSON.parse(o.body) : {};
-    if (m.params?.name !== 'search_threads') return post(u, o);
+    if (!['search_threads', 'get_thread'].includes(m.params?.name)) return post(u, o);
     await post(u, o);
+    await w.meanwhile?.();
+    if (m.params.name === 'get_thread') return { status: 200, headers: {}, messages: [JSON.stringify({ jsonrpc: '2.0', id: m.id, result: w.opened ?? { content: [{ type: 'text', text: JSON.stringify({ id: m.params.arguments.threadId, messages: [{ id: 'm1', plaintextBody: 'hello' }] }) }] } })] };
     return { status: 200, headers: {}, messages: [JSON.stringify({ jsonrpc: '2.0', id: m.id, result: w.found?.(w.mail) ?? { content: [{ type: 'text', text: JSON.stringify({ threads: w.mail }) }] } })] };
   };
   w.use = (tool, args = {}, token = w.gmail) => w.say(token, rpc('tools/call', { name: tool, arguments: args }, 7));
@@ -1614,11 +1616,11 @@ test('Gmail: only a conversation a search of the same run found can be opened, a
   const search = await w.allowed('search_threads', { query: 'parcel' });
   assert.ok(!('about' in search.row.shown));
   const { row, card, result } = await w.allowed('get_thread', open);
-  assert.equal(result.content[0].text, 'ok');
+  assert.equal(result.structuredContent.messages[0].plaintextBody, 'hello');
   const words = 'mail from news@shop.example (3 messages), subject: Your parcel `now` <@U1>';
   assert.equal(row.shown.about, words);
-  assert.match(card.text, /This is what it opens: `mail from news@\u200b?shop\.example \(3 messages\), subject: Your parcel 'now' ‹@\u200b?U1›`/u);
-  assert.ok(card.look.after.includes(`This is what it opens: ${words}`));
+  assert.match(card.text, /This opens the whole conversation as it is now, also mail that came later\. The search last showed: `mail from news@\u200b?shop\.example \(3 messages\), subject: Your parcel 'now' ‹@\u200b?U1›`/u);
+  assert.ok(card.look.after.includes(`This opens the whole conversation as it is now, also mail that came later. The search last showed: ${words}`));
   assert.ok(!card.buttons.some((b) => b.action.startsWith('tool:edit')), 'which one it opens can\'t be changed');
   // What it was about goes with what was asked, and no log has it.
   assert.deepEqual((await w.db.query("SELECT 1 FROM tool_approvals WHERE shown ? 'about' OR args_json LIKE '%18c%'")).rows, []);
@@ -1672,4 +1674,38 @@ test('Gmail: where others read the answer a bot is told of no call, and nobody i
   assert.match((await done).json.result.content[0].text, /direct message/);
   assert.equal(sent(w).length, 0);
   assert.equal((await w.db.query('SELECT outcome FROM tool_approvals')).rows[0].outcome, 'not_sent');
+});
+
+test('Gmail: mail in trash or spam is taken out of what a search and a conversation give, and an answer that can\'t be looked through isn\'t passed on', async (t) => {
+  const w = await withGmail(t);
+  const mail = (id, labelIds) => ({ id, sender: `${id}@b.c`, subject: id, plaintextBody: `body ${id}`, ...(labelIds && { labelIds }) });
+  w.mail = [{ id: 'mixed', messages: [mail('fine', ['INBOX']), mail('gone', ['TRASH'])] }, { id: 'all', messages: [mail('gone', ['TRASH', 'INBOX'])] }];
+  const { result: found } = await w.allowed('search_threads', {});
+  assert.deepEqual(found.structuredContent.threads.map((x) => [x.id, x.messages.map((m) => m.id)]), [['mixed', ['fine']]]);
+  assert.deepEqual(JSON.parse(found.content[0].text), found.structuredContent);
+  assert.match((await w.use('get_thread', { threadId: 'all' })).json.result.content[0].text, /Search for it first/);
+  const open = async (opened) => { w.opened = opened; return w.allowed('get_thread', { threadId: 'mixed' }); };
+  const messages = [mail('fine', ['INBOX']), mail('gone', ['TRASH']), mail('junk', ['SPAM']), mail('filed')];
+  // The two forms of one answer needn't say the same: the one that was looked through is the one passed on.
+  for (const opened of [{ content: [{ type: 'text', text: JSON.stringify({ id: 'mixed', messageCount: 4, messages }) }] }, { content: [{ type: 'text', text: 'body gone' }], structuredContent: { id: 'mixed', messages }, _meta: { x: 'body gone' } }]) {
+    const { row, result } = await open(opened);
+    assert.equal(row.shown.about, 'mail from fine@b.c, subject: fine');
+    assert.deepEqual([result.structuredContent.messages.map((m) => m.id), result.structuredContent.messageCount], [['fine', 'filed'], 2]);
+    assert.doesNotMatch(JSON.stringify(result), /gone|junk/);
+  }
+  for (const x of [{ messages: {} }, { messages: [{ ...mail('gone'), labelIds: 'TRASH' }] }, { messages: [{ ...mail('gone'), labelIds: [{ id: 'TRASH' }] }] }, { messages: ['gone'] }, ['gone'], 'gone']) {
+    const { result } = await open({ content: [{ type: 'text', text: JSON.stringify(x) }] });
+    assert.equal(result.isError, true);
+    assert.match(result.content[0].text, /isn't passed on/);
+    assert.doesNotMatch(JSON.stringify(result), /gone/);
+  }
+});
+
+test('Gmail: an answer that comes back when others read along by then is not passed on', async (t) => {
+  const w = await withGmail(t);
+  w.meanwhile = () => answersIn(w, { surface: 'slack', channelId: 'C1' });
+  const { result } = await w.allowed('search_threads', { query: 'parcel' });
+  assert.equal(result.isError, true);
+  assert.match(result.content[0].text, /^No answer came back/); // not even which tool it was
+  assert.doesNotMatch(JSON.stringify(result), /gmail|shop\.example|parcel/);
 });

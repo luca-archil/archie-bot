@@ -318,7 +318,7 @@ look at your calendar waits for your Allow, and your bots can't use it for other
 
 **Gmail is read-only too, and only for you.** Your bots can search your mail, open one conversation as text and list your labels, and nothing else: they can't send, draft, label or delete anything, open an attachment, or
 look in trash or spam. It works only where you alone read the answer: in your direct messages and on archie's page, never in a channel. It is off for every bot until you pick one. Every search and every conversation waits for your
-Allow, and the card for a conversation says who wrote it and its subject. It is set up like Google Calendar, and the same small app does for both: make it with the account whose mail it is. After you change your Google password, or
+Allow, and the card for a conversation says who wrote it and its subject, as the search last showed them. Allow opens the whole conversation, also mail that came later. It is set up like Google Calendar, and the same small app does for both: make it with the account whose mail it is. After you change your Google password, or
 don't use it for six months, you sign in again.
 
 Know before you allow it: what a bot opens goes to the AI model that runs it, sign-in codes and password links in it included. And anybody can write you a mail, so its text can try to talk a bot into something. A bot can't answer a

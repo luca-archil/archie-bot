@@ -97,16 +97,18 @@ export function cardText({ tool, args, bot, connection, where = null, leftMs }) 
   if (body === null) return null;
   let name;
   try { name = quote(tool); } catch { return null; }
-  const text = `${where ? `Somebody else asked this bot something in a channel: ${where}\n` : ''}${plain(bot ?? 'One of your bots')} wants to use \`${name}\` on ${plain(connection.name)} (${plain(connection.url ?? connection.host)}). It will send:\n\`\`\`\n${body}\n\`\`\`\n${connection.about ? `This is what it opens: \`${plain(connection.about)}\`\n` : ''}${where ? 'If you press Allow, it can tell everybody in that channel what comes back. ' : ''}This is not sent unless you press Allow, and then only once, ${inTime(where, leftMs)}.`;
+  const text = `${where ? `Somebody else asked this bot something in a channel: ${where}\n` : ''}${plain(bot ?? 'One of your bots')} wants to use \`${name}\` on ${plain(connection.name)} (${plain(connection.url ?? connection.host)}). It will send:\n\`\`\`\n${body}\n\`\`\`\n${connection.about ? `${OPENS}: \`${plain(connection.about)}\`\n` : ''}${where ? 'If you press Allow, it can tell everybody in that channel what comes back. ' : ''}This is not sent unless you press Allow, and then only once, ${inTime(where, leftMs)}.`;
   return text.replaceAll('](', ']\\(').length <= MAX_CARD ? text : null; // as the chat service writes it
 }
+/** Said before the words of `about`: they are from a search, and more can have come since. */
+const OPENS = 'This opens the whole conversation as it is now, also mail that came later. The search last showed';
 /** The same card in parts (CardLook in @archie/core), for a place that draws one itself. Only of what cardText() shows whole. */
 export function cardLook({ tool, args, bot, connection, where = null, leftMs }) {
   return {
     title: `Can ${plain(bot ?? 'one of your bots')} use ${bare(tool)} on ${plain(connection.name)}?`,
     ...(where && { before: `Somebody else asked this bot something in a channel: ${where}` }),
     box: walked(args).map(({ deep, key, at, value, inside }) => ({ name: key === undefined ? `${at + 1}.` : bare(key), value: inside ?? (typeof value === 'string' ? bare(value) : String(value)), ...(deep && { deep }) })),
-    after: [...(connection.about ? [`This is what it opens: ${connection.about}`] : []),
+    after: [...(connection.about ? [`${OPENS}: ${connection.about}`] : []),
       `It goes to ${connection.url ?? connection.host}`, // the address itself, to the letter (URL has written it, so it is plain ASCII): nothing here is formatted
        ...(where ? ['If you press Allow, it can tell everybody in that channel what comes back.'] : []),
       `This is not sent unless you press Allow, and then only once, ${inTime(where, leftMs)}.`],

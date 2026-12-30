@@ -14,13 +14,27 @@ const line = (x, n) => (typeof x === 'string' ? [...x.replace(/[\p{C}\p{Zl}\p{Zp
 /** A search in Gmail that would also look where thrown away mail is: any of those words with an operator for a place, or one of Gmail's own hidden labels (^). */
 const inTrash = (q) => { const s = q.normalize('NFKC'); return s.includes('^') || (/\b(?:in|is|l|label)\s*:/i.test(s) && /trash|spam|anywhere|\bbin\b/i.test(s)); };
 const isThread = (x) => typeof x === 'string' && /^[\w-]{1,64}$/.test(x);
+/** What a tool found, from either form of its answer, or null. */
+const foundIn = (result) => {
+  let found = result?.structuredContent;
+  try { found ??= JSON.parse(result.content.find((c) => c?.type === 'text').text); } catch { return null; }
+  return isObject(found) ? found : null;
+};
+/** Mail without what was thrown away: a conversation keeps its messages in trash, and the search only looks at one of them. Google leaves labelIds out of a message that has none.
+ * Throws for a list that isn't as Google writes it: then nothing says what is in it. */
+const kept = (messages) => {
+  if (messages === undefined) return [];
+  if (!Array.isArray(messages) || !messages.every((m) => isObject(m) && (m.labelIds === undefined || (Array.isArray(m.labelIds) && m.labelIds.every((l) => typeof l === 'string'))))) throw new TypeError('not a list of mail');
+  return messages.filter((m) => !m.labelIds?.some((l) => ['TRASH', 'SPAM'].includes(l.toUpperCase())));
+};
 const only = (args, names) => Object.keys(args).every((k) => names.includes(k));
 
 /**
  * calls: the calls that are left. asks: for some of them, whether what is asked is within it too. no: what the bot is told otherwise; openly: the same without the tool's name, where others can read its answer.
  * alone: only where its owner alone reads the answer. finds: a call that opens something by an id says nothing on a card, so it opens only what an earlier search of the same run
  * found, and the card says what that is. search, opens: the two calls; id: what is opened; of: what a search found, each id with words for the card; no: what the bot is told of any other id.
- * @type {Readonly<Record<string, Readonly<{ calls: readonly string[], alone?: true, finds?: Readonly<{ search: string, opens: string, id: (args: Record<string, unknown>) => unknown, of: (result: object) => [string, string][], no: string }>, asks?: Readonly<Record<string, (args: Record<string, unknown>) => boolean>>, headers: Readonly<Record<string, string>>, no: string, openly: string }>>>}
+ * keeps: for some calls, what of the answer is passed on; it throws if that can't be told.
+ * @type {Readonly<Record<string, Readonly<{ calls: readonly string[], alone?: true, keeps?: Readonly<Record<string, (found: any) => object>>, unsure?: string, finds?: Readonly<{ search: string, opens: string, id: (args: Record<string, unknown>) => unknown, of: (result: object) => [string, string][], no: string }>, asks?: Readonly<Record<string, (args: Record<string, unknown>) => boolean>>, headers: Readonly<Record<string, string>>, no: string, openly: string }>>>}
  */
 const LIMITS = Object.freeze({
   // Names: https://github.com/github/github-mcp-server#tools (Issues, Pull Requests). The headers ask GitHub's server for the same, as a second
@@ -72,11 +86,18 @@ const LIMITS = Object.freeze({
       'get_thread': (a) => only(a, ['threadId', 'messageFormat']) && isThread(a.threadId) && [undefined, 'PLAIN_TEXT', 'MINIMAL', 'METADATA_ONLY'].includes(a.messageFormat),
       'list_labels': (a) => only(a, []),
     }),
+    keeps: Object.freeze({
+      'search_threads': (found) => {
+        if (found.threads !== undefined && !Array.isArray(found.threads)) throw new TypeError('not a list of conversations');
+        return { ...found, threads: (found.threads ?? []).map((t) => ({ ...t, messages: kept(t?.messages) })).filter((t) => t.messages.length) };
+      },
+      'get_thread': (found) => { const messages = kept(found.messages); return { ...found, messages, messageCount: messages.length }; },
+    }),
+    unsure: "archie couldn't tell whether this answer holds mail from the trash, so it isn't passed on. Tell your user.",
     finds: Object.freeze({
       search: 'search_threads', opens: 'get_thread', id: (a) => a.threadId,
       of: (result) => {
-        let found = result?.structuredContent;
-        try { found ??= JSON.parse(result.content.find((c) => c?.type === 'text').text); } catch { return []; }
+        const found = foundIn(result);
         return (Array.isArray(found?.threads) ? found.threads : []).slice(0, 50).flatMap((t) => {
           const last = Array.isArray(t?.messages) ? t.messages.at(-1) : null;
           const from = line(last?.sender, 100);
@@ -95,6 +116,16 @@ const LIMITS = Object.freeze({
 
 /** What a tool at this host is held to, or null. */
 export const limitOf = (host) => (Object.hasOwn(LIMITS, host) ? LIMITS[host] : null);
+/** What a bot is given of an answer from a tool at this host. An answer it can't look through isn't passed on; what the tool says went wrong is. */
+export function answerOf(host, name, result) {
+  const limit = limitOf(host);
+  const keep = limit?.keeps?.[name];
+  if (!keep || result?.isError) return result;
+  try {
+    const structuredContent = keep(foundIn(result));
+    return { content: [{ type: 'text', text: JSON.stringify(structuredContent) }], structuredContent };
+  } catch { return { isError: true, content: [{ type: 'text', text: limit.unsure }] }; }
+}
 /** May this call go to a tool at this host? Asked before its owner is, when they change it, and once more of what is about to be sent. */
 export function mayCall(host, name, args) {
   const limit = limitOf(host);

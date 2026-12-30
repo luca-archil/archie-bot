@@ -2,7 +2,7 @@
 // and every message goes through here: who is asking (grants.js), whether it is allowed to be said (protocol.js), then a
 // request of ours to the tool's recorded address with the key from the vault. The bot cannot choose the tool, the address, the
 // session or any header: only the method and its parameters, from a short list.
-import { limitOf, mayCall } from '../limits.js';
+import { answerOf, limitOf, mayCall } from '../limits.js';
 import { post as defaultPost } from './upstream.js';
 import { readAnswer, readRequest, Refused, withoutKey } from './protocol.js';
 
@@ -69,6 +69,8 @@ export function createRelay({ grants, key, post = defaultPost, approve = refuseC
   async function live(row) {
     const now = await grants.check(row.token);
     if (!now || now.grantId !== row.grantId) { drop(row.grantId); throw Object.assign(new Refused(-32001, 'ended'), { ended: true }); }
+    const limit = limitOf(row.connection.host);
+    if (limit?.alone && row.alone && now.alone !== true) { row.alone = false; throw new Refused(-32001, limit.openly); } // others read the answer by now
   }
 
   async function send(row, message, session) {
@@ -222,6 +224,7 @@ export function createRelay({ grants, key, post = defaultPost, approve = refuseC
           : `${e instanceof Refused ? e.message : 'Something went wrong.'} Nothing was sent.`;
         return reply({ isError: true, content: [{ type: 'text', text: clip(text, 500) }] });
       }
+      if (!a.error) a.result = answerOf(row.connection.host, ok.tool, a.result);
       await ok.done?.(a.error ? 'failed' : 'sent').catch(() => {});
       log('relay', { grant: row.grantId, call: a.error ? 'error' : 'done' });
       if (limit?.finds?.search === ok.tool && !a.error && !a.result.isError) {
