@@ -32,13 +32,13 @@ test('archie’s address: https or this computer, without what follows it', () =
 
 test('what it takes: the selection, or else the article, or else the page; never a field', () => {
   // draft: what an editor there holds. As in a browser, a text has it only while the editor can be seen; stubborn: the page keeps it in sight.
-  const page = ({ picked = '', body = '', parts = [], active = null, draft = '', stubborn = false, ...more }) => {
+  const page = ({ picked = '', body = '', parts = [], active = null, draft = '', stubborn = false, unshown = '', ...more }) => {
     const own = {};
     const live = [own]; // as in a browser: one list, and setting it changes what is in it
     const away = () => !stubborn && document.adoptedStyleSheets.some((s) => /\[contenteditable\][^{]*\{ visibility: hidden !important/.test(s.rules));
     const seen = (text) => (away() ? text : `${text}${draft}`);
-    const document = { title: ' My\n page ', location: { href: 'https://me:secret@x.example/a?b#c' }, activeElement: active && { matches: () => true }, body: { get innerText() { return seen(body); } }, get adoptedStyleSheets() { return live; }, set adoptedStyleSheets(to) { const now = [...to]; live.splice(0, live.length, ...now); },
-      querySelectorAll: (which) => (which.startsWith('main') ? parts.map((text) => ({ get innerText() { return seen(text); } })) : draft ? [{}] : []), ...more };
+    const document = { title: ' My\n page ', location: { href: 'https://me:secret@x.example/a?b#c' }, activeElement: active && { matches: () => true }, body: { checkVisibility: () => true, get innerText() { return seen(body); } }, get adoptedStyleSheets() { return live; }, set adoptedStyleSheets(to) { const now = [...to]; live.splice(0, live.length, ...now); },
+      querySelectorAll: (which) => (which.startsWith('main') ? parts.map((text) => ({ checkVisibility: () => true, get innerText() { return seen(text); } })).concat(unshown ? { checkVisibility: () => false, innerText: unshown } : []) : draft ? [{}] : []), ...more };
     const window = { getSelection: () => ({ toString: () => seen(picked) }), getComputedStyle: () => ({ visibility: away() ? 'hidden' : 'visible' }) };
     return inside({ document, window, CSSStyleSheet: class { replaceSync(rules) { this.rules = rules; } } }, () => { const got = read(1000); assert.deepEqual(live, [own], 'the page is as it was'); return got; });
   };
@@ -52,6 +52,7 @@ test('what it takes: the selection, or else the article, or else the page; never
     assert.equal((await page({ body: `menu ${article}`, parts: [article], draft: ' my draft' })).text, article);
     assert.deepEqual(await page({ picked: 'picked', draft: ' my draft', body: 'all' }).then(({ text, part }) => [text, part]), ['picked', true]);
     assert.equal((await page({ body: 'all', draft: ' my draft', stubborn: true })).text, '', 'rather nothing than a draft');
+    assert.equal((await page({ body: 'all', unshown: `${article} my draft` })).text, 'all', 'of an article that is not shown a browser gives everything');
     assert.equal((await page({ body: 'all', designMode: 'on' })).text, '');
     const long = await page({ body: 'x'.repeat(1001) });
     assert.deepEqual([long.text.length, long.cut, long.part], [1000, true, undefined]);

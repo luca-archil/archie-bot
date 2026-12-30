@@ -44,9 +44,11 @@ export function read(most) {
   url.username = url.password = '';
   return { title: clean(document.title).slice(0, 200), url: url.href, text: text.slice(0, most), ...(picked && { part: true }), ...(text.length > most && { cut: true }) };
   function whole() {
-    const all = clean(document.body?.innerText);
+    // Of something that isn't shown at all, innerText is everything in it, also what an editor there holds.
+    const shown = (el) => (el?.checkVisibility() ? clean(el.innerText) : '');
+    const all = shown(document.body);
     // The article without the menus around it, if the page says which part that is and it is most of it.
-    const main = [...document.querySelectorAll('main, [role=main], article')].map((el) => clean(el.innerText)).reduce((a, b) => (b.length > a.length ? b : a), '');
+    const main = [...document.querySelectorAll('main, [role=main], article')].map(shown).reduce((a, b) => (b.length > a.length ? b : a), '');
     return main.length >= 200 && main.length >= all.length / 4 ? main : all;
   }
 }
