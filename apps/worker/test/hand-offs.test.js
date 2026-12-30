@@ -184,6 +184,20 @@ test('access to a channel it read ends after the first job: the second isn\'t qu
   await db.query("UPDATE runs SET status = 'cancelled' WHERE user_id = $1", [user]);
 });
 
+for (const when of ['starting', 'answering']) {
+  test(`stopped by its owner as it is ${when}: nothing is handed over`, async (t) => {
+    const stop = (id) => db.query("UPDATE runs SET stop_asked_at = now() WHERE bot_id = $1 AND status = 'running'", [id]);
+    let scout;
+    let stopping;
+    const w = await start(t, { scout: () => { if (when === 'answering') stopping = stop(scout); return HAND; }, minutes: 'Filed.' }, { starting: async (name, user, all) => { scout = all.scout; if (when === 'starting') await stop(scout); } });
+    await w.say('scout');
+    await stopping;
+    assert.deepEqual(await w.handed(), []);
+    assert.equal(w.posted.some((p) => p.text.includes('Found one.')), when === 'answering', 'an answer that is there is still given');
+    assert.ok(!w.posted.some((p) => p.text.includes('Handed to')));
+  });
+}
+
 test('switched off while the last things before the start are asked: it never starts', async (t) => {
   let ids = null; // once minutes is about to be started
   let off = 0;
