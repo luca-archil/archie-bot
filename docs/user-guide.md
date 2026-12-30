@@ -206,6 +206,12 @@ Just ask the bot, in your own words: "remind me every weekday at 9 to stretch", 
 message with archie that says exactly what would change: press **Allow** within an hour, and the card then says what was saved. The first
 time a clock time matters it asks which time zone you are in, and remembers that. Only what you write to the bot yourself
 counts: nobody else can set or cancel anything, and neither can something the bot reads in a channel, a file or a web page.
+
+For a schedule the bot does something for, the card also has **Try it now**. The bot does it once, right away, and the result comes under the card, in your direct message, also when the
+schedule is for a channel. Nothing is saved, and the card waits for your **Allow** as before. If the result isn't what you want, press **Decline** and ask again with what should be different.
+A practice run can change nothing: the bot works in an empty folder, without its notes and files and without the tools you connected, and can search the web. Where the real run would need one of
+these, it says so. It doesn't remember the practice either. While your bots are paused it waits, and runs when you turn them back on. The button is only there if your archie asks you before each call to a connected tool. It uses your Claude plan like a message, and doesn't count toward the 20 things a bot may start by itself in a day. A card that sets several things, or a plain reminder, doesn't have the button.
+
 It arrives where you asked for it: ask in a channel and it is posted in that channel, with your name, where others can read it; ask in
 a direct message and it stays there. The card says which. Add "in a direct message" if you ask in a channel but want it to yourself. For what
 it does in a channel a bot uses none of its private notes, as for any answer there. If it can't post in that channel any more, or can't make sure that you are still in it, you get it in
@@ -404,9 +410,9 @@ Allow, and the card for a conversation says who wrote it and its subject, as the
 don't use it for six months, you sign in again.
 
 Know before you allow it: what a bot opens goes to the AI model that runs it, sign-in codes and password links in it included. And anybody can write you a mail, so its text can try to talk a bot into something. A bot can't answer a
-mail or change anything in Gmail, and your other tools ask as they always do, but read what a card says before you press Allow. Web searches and the everyday look-ups below are the exception: a bot makes them without asking, so a mail could get it to put something it read into one, and that goes to the service it looks in. Only for opening a web page does a bot with Gmail ask first. Then ask, for example, "Did the landlord write this week?"
+mail or change anything in Gmail, and your other tools ask as they always do, but read what a card says before you press Allow. Web searches and the everyday look-ups below are the exception: a bot makes them without asking, so a mail could get it to put something it read into one, and that goes to the service it looks in. Then ask, for example, "Did the landlord write this week?"
 
-**Everyday look-ups.** The Tools page also lists things archie can look up itself, with no account and no key: web pages, books, TV shows and exchange rates, and also
+**Everyday look-ups.** The Tools page also lists things archie can look up itself, with no account and no key: books, TV shows and exchange rates, and also
 weather, Wikipedia and films if your operator has given a contact for them. They are there once your operator has turned approvals on. Press **Add**, then
 choose which of your bots may use it: each one is off for every bot until you do. Then just ask, for example:
 
@@ -415,19 +421,12 @@ choose which of your bots may use it: each one is off for every bot until you do
 - "Find me a book like The Left Hand of Darkness."
 - "When is the next episode of Severance?"
 - "How much is 250 dollars in euros?"
-- "Read this article and tell me what matters: https://…"
 
-archie **doesn't ask you before each of these**, except when a bot that also has Gmail wants to open a web page. They only read public information, but opening some links does something by itself, such as unsubscribing you or confirming a sign-up. What your bot looks up does go to the service
+archie **doesn't ask you before each of these**. They only read public information and can't change anything. What your bot looks up does go to the service
 behind it: the place to Wikipedia and MET Norway, articles and films (with the year, if given) to Wikipedia, books to Open Library, shows to TVmaze, and the two currencies and the day (not the amount) to
 Frankfurter. archie doesn't add your name or account, but whatever is in the words your bot looks up goes along, also a name or something private
 if you put it there. To stop it, turn the look-up off for a bot, or disconnect it. Weather goes up to 9 days ahead, exchange rates are reference
 rates and not what your bank charges, and your bots can't use look-ups for other people. They don't count towards the 8 tools you can connect.
-
-**Web pages** lets a bot open any public page, read it and follow its links. It can't sign in, fill in forms or open files such as PDFs, and a page that is
-put together by scripts comes back almost empty. Here the bot chooses the address, and that goes to whoever runs the site. A page, a mail or a message
-could try to trick a bot into putting something private in an address, so think twice before you turn it on for a bot that sees private things.
-A bot that also has Gmail on shows you the full address and waits for your **Allow** before it opens a page; an address you allowed stays allowed until it has answered. The card shows the address as it is really opened, so one with letters that only look like ordinary ones starts with `xn--`. A very long address doesn't fit on the card and isn't opened. If a site sends it on to
-another address, it stops there and has to ask you for that one too.
 
 A tool whose key can't be read back fails only that tool: your other tools and
 bots keep working, and the bot tells you it needs you.
@@ -438,7 +437,7 @@ something it needs isn't working and that you can ask it in a direct message. Ot
 sandbox version, a direct message doesn't give the reason either and only sends you to **Tools**.
 
 **Approve a tool call.** This works once your operator has turned approvals on. From then on archie asks you before
-**every** call a bot makes with a tool, even one that only reads, and there is no "always allow". Only the everyday look-ups above don't ask, except a bot with Gmail that wants to open a web page. That goes for every tool you connect:
+**every** call a bot makes with a tool, even one that only reads, and there is no "always allow". Only the everyday look-ups above don't ask. That goes for every tool you connect:
 Linear, GitHub and Notion, others such as Exa and Honeycomb, and your own MCP server. A new tool is off for all your bots until you turn it on for one. If you
 connected a tool other than Linear, GitHub or Notion earlier, it is off too: turn it on again for the bots that may use it, on the Tools page. An address with a ? in it can't
 be connected, because the card can't show it safely. Until approvals are on, bots use tools without
