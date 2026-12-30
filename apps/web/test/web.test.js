@@ -2090,7 +2090,7 @@ test('the owner sends files with a message: the bot\'s run can read them, the pa
   const reads = createPageChat({ db: asService(db, 'worker') });
   assert.deepEqual((await reads.filesAt(got, sent.id)).map((f) => f.id), m.files.map((f) => f.id));
   assert.deepEqual(await Promise.all(got.files.map(async (f) => (await reads.file(got, f)).toString())), ['CAT', 'a,b\n']);
-  for (const to of [{ ...got, channelId: ann.id }, { ...got, react: { messageId: '1' } }]) await assert.rejects(reads.file(to, got.files[0]), { refused: true }, 'only with its own message, and for whose it is');
+  for (const to of [{ ...got, channelId: ann.id }, { ...got, react: { messageId: '0' } }]) await assert.rejects(reads.file(to, got.files[0]), { refused: true }, 'only with its own message, and for whose it is');
   assert.deepEqual(await reads.filesAt({ ...got, channelId: ann.id }, sent.id), []);
   await assert.rejects(reads.file(got, got.files[0], { check: async () => { throw new Error('over'); } }), /over/);
   await reads.file(got, got.files[0]);
@@ -2101,7 +2101,7 @@ test('the owner sends files with a message: the bot\'s run can read them, the pa
   const one = (size, name = 'a') => ({ name, type: 'text/plain', size });
   const MB = 1024 * 1024;
   for (const [what, body, error] of [
-    ['less than it says', packed(about([one(3)]), 'ab'), 'bad_request'], ['more than it says', packed(about([one(1)]), 'ab'), 'bad_request'], ['no line', Buffer.from('abc'), 'bad_request'],
+    ['less than it says', packed(about([one(3)]), 'ab'), 'bad_request'], ['more than it says', packed(about([one(1)]), 'ab'), 'bad_request'], ['no line', Buffer.from('abc'), 'bad_request'], ['a line that is too long', packed(about([one(1)], { text: 'x'.repeat(40_000) }), 'a'), 'bad_request'],
     ['a size that is none', packed(about([one(-1), one(3)]), 'ab'), 'bad_request'], ['no list', packed({ bot: owner.bot, text: 'x' }), 'bad_request'], ['nothing at all', packed(about([])), 'bad_field'],
     ['nine', packed(about(Array.from({ length: 9 }, () => one(1))), 'abcdefghi'), 'too_many_files'], ['one too large', packed(about([one(10 * MB + 1)]), Buffer.alloc(10 * MB + 1)), 'files_too_big'],
     ['too large together', packed(about([one(8 * MB), one(8 * MB)]), Buffer.alloc(16 * MB)), 'files_too_big'], ["somebody else's bot", packed(about([one(1)], { bot: ann.bot }), 'a'), 'no_such_bot'],
@@ -2118,11 +2118,30 @@ test('the owner sends files with a message: the bot\'s run can read them, the pa
   const big = () => send(packed(about([one(9 * MB), one(6 * MB)]), Buffer.alloc(15 * MB)));
   for (let i = 0; i < 3; i++) assert.equal((await big()).status, 200);
   assert.equal((await send(packed(about([one(1)]), 'a'))).error, 'files_waiting');
+  await db.query('DELETE FROM page_inbox');
+  assert.equal((await send(packed(about([one(1)]), 'a'))).error, 'files_waiting', 'what is there counts until it is deleted, not until it is answered');
   assert.equal((await owner.say('words still go')).status, 200);
   await db.query('DELETE FROM page_messages');
   const several = await Promise.all([1, 2, 3, 4].map(big));
   assert.ok(several.every((r) => r.status === 200 || r.error === 'files_waiting'), JSON.stringify(several));
   assert.ok(several.some((r) => r.status === 200));
+  await db.query('DELETE FROM page_messages');
+});
+
+test('no third message with files is read while two are still being written down', { skip: !process.env.TEST_DATABASE_URL && 'needs several connections (TEST_DATABASE_URL)' }, async (t) => {
+  const { owner, post } = await chatting(t);
+  await owner.open();
+  const send = async () => (await post('/api/chat/send', packed({ bot: owner.bot, text: '', files: [{ name: 'a', type: 'text/plain', size: 1 }] }, 'a'), { ...owner.me, type: 'application/octet-stream', raw: true })).json();
+  let two;
+  await db.transaction(async (tx) => {
+    await tx.query("SELECT pg_advisory_xact_lock(hashtextextended('page_chat:' || $1::text, 0))", [owner.id]);
+    two = Promise.all([send(), send()]);
+    const waiting = async () => (await db.query("SELECT count(*)::int AS n FROM pg_locks WHERE locktype = 'advisory' AND NOT granted AND database = (SELECT oid FROM pg_database WHERE datname = current_database())")).rows[0].n;
+    for (const end = Date.now() + 10_000; await waiting() < 2;) { assert.ok(Date.now() < end, 'both wait for the database'); await new Promise((r) => { setTimeout(r, 20); }); }
+    assert.equal((await send()).error, 'files_waiting');
+  });
+  assert.ok((await two).every((r) => r.id), 'both are sent');
+  assert.ok((await send()).id, 'and then there is room again');
   await db.query('DELETE FROM page_messages');
 });
 

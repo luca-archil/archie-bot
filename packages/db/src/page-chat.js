@@ -17,6 +17,18 @@ LANGUAGE sql SECURITY DEFINER AS $f$
     RETURNING i.id::text, CASE WHEN m.buttons <> '[]' THEN i.action END, i.created_at < now() - interval '10 minutes', m.id::text, m.user_id, m.bot_id, CASE WHEN m.mine AND i.action IS NULL THEN m.text END${files ? ",\n      CASE WHEN m.mine AND i.action IS NULL THEN m.files ELSE '[]' END" : ''};
 $f$;`;
 
+/** The run that works on a message m, or will. */
+const RUN_OF = "SELECT 1 FROM runs r WHERE r.user_id = m.user_id AND r.status IN ('queued', 'running') AND r.reply_to->>'surface' = 'web' AND r.reply_to->'react'->>'messageId' = m.id::text";
+/** files: a message that is being worked on stays too, because what is in its files goes with it (migration 0060). */
+const sweepSql = (files = false) => `CREATE FUNCTION page_messages_sweep() RETURNS void LANGUAGE plpgsql SECURITY DEFINER AS $f$
+DECLARE old bigint[];
+BEGIN
+  old := ARRAY(SELECT m.id FROM page_messages m JOIN (SELECT o.id, row_number() OVER (PARTITION BY o.user_id, o.bot_id ORDER BY o.id DESC) AS n FROM page_messages o) k ON k.id = m.id
+    WHERE k.n > ${PAGE_CHAT.keep} AND (m.buttons = '[]' OR m.created_at < now() - interval '30 days') FOR UPDATE OF m SKIP LOCKED);
+  DELETE FROM page_messages m WHERE m.id = ANY (old) AND NOT EXISTS (SELECT 1 FROM page_inbox i WHERE i.message_id = m.id)${files ? `\n    AND NOT EXISTS (${RUN_OF})` : ''};
+END
+$f$;`;
+
 /** Migration 0055. */
 export function pageChatSql() {
   return `-- What was said on the page. bot_id: the bot it was said to or by, null for archie itself. mine: the owner wrote it. buttons: of a card, [{ action, label }].
@@ -67,14 +79,7 @@ ${takeSql()}
 -- For the worker, now and then: only the newest messages with each bot are kept, and of what archie itself said. What the gateway has yet to take in
 -- stays, and so does a card that can still be pressed (for 30 days: none is good for longer). They are locked first, and what waits is looked at after
 -- that: a press that is being written keeps its card, and one that comes later finds the card gone and is refused, never taken along unseen.
-CREATE FUNCTION page_messages_sweep() RETURNS void LANGUAGE plpgsql SECURITY DEFINER AS $f$
-DECLARE old bigint[];
-BEGIN
-  old := ARRAY(SELECT m.id FROM page_messages m JOIN (SELECT o.id, row_number() OVER (PARTITION BY o.user_id, o.bot_id ORDER BY o.id DESC) AS n FROM page_messages o) k ON k.id = m.id
-    WHERE k.n > ${PAGE_CHAT.keep} AND (m.buttons = '[]' OR m.created_at < now() - interval '30 days') FOR UPDATE OF m SKIP LOCKED);
-  DELETE FROM page_messages m WHERE m.id = ANY (old) AND NOT EXISTS (SELECT 1 FROM page_inbox i WHERE i.message_id = m.id);
-END
-$f$;
+${sweepSql()}
 
 ${routineGrantsSql(['page_inbox_take()', 'page_messages_sweep()'])}`;
 }
@@ -104,24 +109,34 @@ $rights$;
 DROP FUNCTION page_inbox_take();
 ${takeSql(true)}
 
--- For the worker, every few seconds: what is in a file goes once nothing is to be done with its message any more. The gateway writes the run before it takes
--- the message out of the inbox, so there is no moment without either. After ten minutes in the inbox a message is not acted on (listen in apps/web/src/page-chat.js).
+-- As in 0055, and a message that is being worked on stays: what is in its files would go with it.
+DROP FUNCTION page_messages_sweep();
+${sweepSql(true)}
+
+-- For the worker, every few seconds: what is in a file goes once nothing is to be done with its message any more, and after a day in any case. The gateway writes
+-- the run before it takes the message out of the inbox, so there is no moment without either. After ten minutes in the inbox a message is not acted on (listen in apps/web/src/page-chat.js).
 CREATE FUNCTION page_files_sweep() RETURNS void LANGUAGE sql SECURITY DEFINER AS $f$
   DELETE FROM page_files f USING page_messages m WHERE m.id = f.message_id
-    AND NOT EXISTS (SELECT 1 FROM page_inbox i WHERE i.message_id = m.id AND i.created_at > now() - interval '15 minutes')
-    AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.user_id = m.user_id AND r.status IN ('queued', 'running') AND r.reply_to->>'surface' = 'web' AND r.reply_to->'react'->>'messageId' = m.id::text);
+    AND (m.created_at < now() - interval '1 day' OR NOT EXISTS (SELECT 1 FROM page_inbox i WHERE i.message_id = m.id AND i.created_at > now() - interval '15 minutes')
+      AND NOT EXISTS (${RUN_OF}));
 $f$;
 
-${routineGrantsSql(['page_inbox_take()', 'page_files_sweep()'])}`;
+-- For the page, which can't read them: how much of them there is now, so that it takes in no more than there is room for.
+CREATE FUNCTION page_files_size() RETURNS bigint LANGUAGE sql STABLE SECURITY DEFINER AS $f$ SELECT coalesce(sum(octet_length(bytes)), 0)::bigint FROM page_files $f$;
+
+${routineGrantsSql(['page_inbox_take()', 'page_messages_sweep()', 'page_files_sweep()', 'page_files_size()'])}`;
 }
 /** And back: what is in them goes, and that they were sent. */
-export const pageFilesUndoSql = () => `DROP FUNCTION page_files_sweep();
+export const pageFilesUndoSql = () => `DROP FUNCTION page_files_size();
+DROP FUNCTION page_files_sweep();
 DROP TABLE page_files;
+DROP FUNCTION page_messages_sweep();
 DROP FUNCTION page_inbox_take();
 ALTER TABLE page_messages DROP COLUMN files;
 ${takeSql()}
+${sweepSql()}
 
-${routineGrantsSql(['page_inbox_take()'])}`;
+${routineGrantsSql(['page_inbox_take()', 'page_messages_sweep()'])}`;
 
 /**
  * Where a card for the owner may go, for a WHERE over owner_dms d: what a bot asks about something said on the page is asked there and nowhere else, also when

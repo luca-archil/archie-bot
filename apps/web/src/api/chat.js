@@ -10,18 +10,20 @@ import { Refused } from '../onboarding.js';
 /** How many messages the page gets when it opens a chat, and how many of the owner's may wait to be taken in. */
 const FIRST = 100;
 const WAITING = 10;
-/** How much of the owner's files may wait to be answered, all together. */
+/** How much there may be in page_files, all together. */
 const KEPT = 3 * FILE_LIMITS.all;
 const isId = (v) => typeof v === 'string' && /^\d{1,18}$/.test(v);
 
-/** The largest message with files, as the page sends it. */
-export const FILES_BODY_MAX = FILE_LIMITS.all + 32 * 1024;
-/** A message with files: a line of JSON, { bot, text, files: [{ name, type, size }] }, then what is in them, one after another. Null if it is anything else. */
+/** The largest message with files, as the page sends it, and of that its line of JSON. */
+const LINE_MAX = 32 * 1024;
+export const FILES_BODY_MAX = FILE_LIMITS.all + LINE_MAX;
+/** A message with files: a line of JSON, { bot, text, files: [{ name, type, size }] }, then what is in them, one after another. Null if it is anything else. The files are views of body. */
 export function unpack(body) {
-  const end = body.indexOf('\n');
+  const end = body.subarray(0, LINE_MAX).indexOf('\n');
   let said;
   try { said = JSON.parse(body.toString('utf8', 0, Math.max(0, end))); } catch { return null; }
   if (!said || !Array.isArray(said.files) || said.files.some((f) => !Number.isSafeInteger(f?.size) || f.size < 0)) return null;
+  if (said.files.length > FILE_LIMITS.count) throw new Refused('too_many_files');
   let at = end + 1;
   const files = said.files.map(({ name, type, size }) => ({ name, type, bytes: body.subarray(at, at += size) }));
   return at === body.length ? { ...said, files } : null;
@@ -109,9 +111,7 @@ export const chat = {
     const { rows: [waiting] } = await tx.query('SELECT count(*)::int AS n FROM page_inbox i JOIN page_messages m ON m.id = i.message_id WHERE m.user_id = $1', [user.id]);
     if (waiting.n >= WAITING) throw new Refused('too_many_waiting');
     if (files.length) {
-      const { rows: [kept] } = await tx.query(`SELECT coalesce(sum((f->>'size')::bigint), 0)::float8 AS n FROM page_messages m, jsonb_array_elements(m.files) f WHERE m.user_id = $1 AND m.files <> '[]'
-        AND (EXISTS (SELECT 1 FROM page_inbox i WHERE i.message_id = m.id)
-          OR EXISTS (SELECT 1 FROM runs r WHERE r.user_id = $1 AND r.status IN ('queued', 'running') AND r.reply_to->>'surface' = 'web' AND r.reply_to->'react'->>'messageId' = m.id::text))`, [user.id]);
+      const { rows: [kept] } = await tx.query('SELECT page_files_size()::float8 AS n');
       if (kept.n + size > KEPT) throw new Refused('files_waiting');
     }
     const about = sentFiles(files.map(({ name, type, bytes }) => ({ id: randomUUID(), name, type, size: bytes.length })));

@@ -116,7 +116,8 @@ Each bot has one conversation here that goes on, and the page keeps its newest 3
 - **Your sign-in counts for more.** Whoever has a device that is signed in to the page can read these chats, write as you and press those buttons, for up
   to 30 days. So sign in only on your own devices, keep them locked, and if you lose one, sign in on another and press **Sign out everywhere** under **Settings**.
 - **Pictures and files.** Press the paperclip to add them, or on a computer paste them or drop them on the chat. The limits are those of Slack and Discord:
-  8 for one message, 10 MB each and 15 MB together. archie keeps what is in them only until the bot has answered; after that the chat shows just their names.
+  8 for one message, 10 MB each and 15 MB together. archie keeps what is in them only until the bot has answered, never longer than a day, and not in its backups; after that the chat shows just their names.
+  What the bot wrote about them, and its conversation with Claude, stay as they do for files from Slack and Discord.
 - **What it doesn't do yet.** Your phone isn't told when there is an answer: it waits on the page.
 
 To have this as an app on your phone, put the page on your home screen (section 1).

@@ -272,14 +272,14 @@ interval (e.g. 15 min free, 1 min paid).
   the chat the owner wrote to last. A session on the page, up to 30 days old, is enough to press Allow. With the chat switched off again, the worker ends what was
   asked on the page, also what was allowed there but not used yet, and takes the buttons and the text off those cards; a press that still waits counts for
   nothing once its card has lost its buttons, so switching the chat on again brings nothing back. Every ten minutes the worker also
-  keeps only the newest 300 messages of each bot, besides what still waits or can be pressed.
+  keeps only the newest 300 messages of each bot, besides what still waits, is being worked on or can be pressed.
 - **Files sent on that page** (migration 0060, `unpack` in `apps/web/src/api/chat.js`). The one place where archie itself holds what is in a file, because no other
   service has it. The page sends the message and its files in one request: a line of JSON, then their bytes. Web reads one only for the owner, two at a time,
-  within the limits of any run (`FILE_LIMITS`), and takes no more while 45 MB wait to be answered. The names, kinds and sizes go in `page_messages.files`
+  within the limits of any run (`FILE_LIMITS`), and takes no more while there are 45 MB (`page_files_size()`). The names, kinds and sizes go in `page_messages.files`
   and stay; the contents go in `page_files`, which web can only add to, the gateway can't touch and the worker can only read. The bot's run fetches them through
-  `Surface.file` like those from Slack. The worker calls `page_files_sweep()` every few seconds, which deletes the contents of every message that is neither in
-  the inbox nor being worked on, so they go right after the answer, also after a failed one. They go with the message, the bot and the account too. The page
-  never gets them back. A database backup made in between can contain them.
+  `Surface.file` like those from Slack. The worker calls `page_files_sweep()` every few seconds (`steps/page-files.js`), which deletes the contents of every message that is neither in
+  the inbox nor being worked on, so they go right after the answer, also after a failed one, and after a day in any case. They go with the message, the bot and the account too. The page
+  never gets them back, and archie's backups leave them out (`deploy/backup-pair.js`): in a restored database a message that still waited has lost its files.
 - **What a bot is doing, on that page** (`packages/core/src/steps.js`, migration 0058). The runner on the bot's machine makes one word of each tool Claude
   starts (`stepOf` in `runtime-cc/src/stream.js`): `reads`, `writes`, `web`, `tool` or `command`, never a name, a path or anything the bot wrote. The provisioner passes on
   only those words, and the worker keeps the newest in `runs.doing`, only for a surface that shows it (`Surface.steps`). The page gets it with the

@@ -12,7 +12,7 @@ import { asService, openTestDb } from '../../packages/db/test/helpers.js';
 const migrated = async () => { const db = await openTestDb(); await migrateUp(db); return db; };
 
 const routines = async (db) => Object.fromEntries((await db.query(`SELECT p.oid::regprocedure::text AS name, pg_get_functiondef(p.oid) AS def, p.proacl::text AS acl
-  FROM pg_proc p WHERE p.pronamespace = current_schema()::regnamespace AND (p.proname LIKE 'discord\\_%' OR p.proname LIKE 'account\\_deletion\\_%' OR p.proname IN ('tool_approval_press', 'account_disconnect', 'account_move', 'web_session_lives', 'web_session_sure', 'bot_quiet', 'guest_grant_live', 'bot_talk_forget', 'bot_talk_list', 'bot_talk_remove', 'asked_changes_propose', 'asked_changes_press', 'guest_reminder_set', 'bot_switches', 'bot_switches_set', 'bot_tools', 'bot_tools_set', 'page_inbox_take', 'page_messages_sweep', 'page_files_sweep') OR p.proname LIKE 'people\\_%' OR (p.proname LIKE 'slack\\_%' AND p.proname NOT LIKE 'slack\\_managed\\_%')) ORDER BY 1`)).rows.map((r) => [r.name, [r.def, r.acl]]));
+  FROM pg_proc p WHERE p.pronamespace = current_schema()::regnamespace AND (p.proname LIKE 'discord\\_%' OR p.proname LIKE 'account\\_deletion\\_%' OR p.proname IN ('tool_approval_press', 'account_disconnect', 'account_move', 'web_session_lives', 'web_session_sure', 'bot_quiet', 'guest_grant_live', 'bot_talk_forget', 'bot_talk_list', 'bot_talk_remove', 'asked_changes_propose', 'asked_changes_press', 'guest_reminder_set', 'bot_switches', 'bot_switches_set', 'bot_tools', 'bot_tools_set', 'page_inbox_take', 'page_messages_sweep', 'page_files_sweep', 'page_files_size') OR p.proname LIKE 'people\\_%' OR (p.proname LIKE 'slack\\_%' AND p.proname NOT LIKE 'slack\\_managed\\_%')) ORDER BY 1`)).rows.map((r) => [r.name, [r.def, r.acl]]));
 
 /** What each program may do: every table, column and routine right in this schema. */
 const rights = async (db) => (await db.query(`SELECT r.rolname, c.relname AS name, a.privilege_type AS may FROM pg_class c, aclexplode(c.relacl) a JOIN pg_roles r ON r.oid = a.grantee
@@ -78,9 +78,9 @@ test('the migrations leave exactly the routines and the layout that runtime.js b
     const MAY = 'people_may(text,boolean)';
     await migrateDown(db, { steps: 1 });
     const [at59, rights57] = [await routines(db), await rights(db)];
-    const { 'page_files_sweep()': fileSweep, 'page_inbox_take()': take60, ...others } = newest;
-    assert.ok(fileSweep && take60[0].includes('m.files') && !at59['page_inbox_take()'][0].includes('files'));
-    assert.deepEqual([{ ...at59, 'page_inbox_take()': null }, at59['page_inbox_take()'][1]], [{ ...others, 'page_inbox_take()': null }, take60[1]], 'undoing 0060 takes its sweep, and the files out of what the gateway takes in');
+    const { 'page_files_sweep()': fileSweep, 'page_files_size()': fileSize, 'page_inbox_take()': take60, 'page_messages_sweep()': sweep60, ...others } = newest;
+    assert.ok(fileSweep && fileSize && take60[0].includes('m.files') && !at59['page_inbox_take()'][0].includes('files') && sweep60[0].includes('runs') && !at59['page_messages_sweep()'][0].includes('runs'));
+    assert.deepEqual([{ ...at59, 'page_inbox_take()': null, 'page_messages_sweep()': null }, at59['page_inbox_take()'][1], at59['page_messages_sweep()'][1]], [{ ...others, 'page_inbox_take()': null, 'page_messages_sweep()': null }, take60[1], sweep60[1]], 'undoing 0060 takes its sweep, and the files out of what the gateway takes in');
     assert.deepEqual(rights57, rights60.filter((r) => !r.name.startsWith('page_files')), 'and only its table\'s rights');
     await migrateDown(db, { steps: 1 }); // 0059 is a column of page_messages and its trigger: no routine a service calls and no right of its own
     assert.deepEqual([await routines(db), await rights(db)], [at59, rights57], 'undoing 0059 leaves both');

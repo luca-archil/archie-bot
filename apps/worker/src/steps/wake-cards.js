@@ -48,7 +48,6 @@ export default function createWakeCardsStep({ db, surfaces, log, allowed }) {
   }
 
   async function close() {
-    await rows('SELECT page_files_sweep()');
     if (Date.now() >= pageAt) {
       // Every card on archie's page, also the tool cards: without the chat nobody else can end what they still show. Not only once, for a worker that was slower to stop.
       if (!surfaces.web) await endPageCards(db);

@@ -76,7 +76,7 @@ export function createPageChat({ db, log = () => {}, pollMs = 1000 }) {
       const [found] = await rows('SELECT f.bytes FROM page_files f JOIN page_messages m ON m.id = f.message_id WHERE f.id::text = $1 AND m.id::text = $2 AND m.user_id::text = $3 AND m.mine',
         [id, String(at), String(channelId)]);
       if (!found) throw noFile(GONE);
-      return found.bytes;
+      return Buffer.from(found.bytes);
     },
     async filesAt({ channelId }, at, o) {
       await o?.check?.();

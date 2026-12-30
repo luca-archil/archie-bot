@@ -27,13 +27,28 @@ LANGUAGE sql SECURITY DEFINER AS $f$
       CASE WHEN m.mine AND i.action IS NULL THEN m.files ELSE '[]' END;
 $f$;
 
--- For the worker, every few seconds: what is in a file goes once nothing is to be done with its message any more. The gateway writes the run before it takes
--- the message out of the inbox, so there is no moment without either. After ten minutes in the inbox a message is not acted on (listen in apps/web/src/page-chat.js).
+-- As in 0055, and a message that is being worked on stays: what is in its files would go with it.
+DROP FUNCTION page_messages_sweep();
+CREATE FUNCTION page_messages_sweep() RETURNS void LANGUAGE plpgsql SECURITY DEFINER AS $f$
+DECLARE old bigint[];
+BEGIN
+  old := ARRAY(SELECT m.id FROM page_messages m JOIN (SELECT o.id, row_number() OVER (PARTITION BY o.user_id, o.bot_id ORDER BY o.id DESC) AS n FROM page_messages o) k ON k.id = m.id
+    WHERE k.n > 300 AND (m.buttons = '[]' OR m.created_at < now() - interval '30 days') FOR UPDATE OF m SKIP LOCKED);
+  DELETE FROM page_messages m WHERE m.id = ANY (old) AND NOT EXISTS (SELECT 1 FROM page_inbox i WHERE i.message_id = m.id)
+    AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.user_id = m.user_id AND r.status IN ('queued', 'running') AND r.reply_to->>'surface' = 'web' AND r.reply_to->'react'->>'messageId' = m.id::text);
+END
+$f$;
+
+-- For the worker, every few seconds: what is in a file goes once nothing is to be done with its message any more, and after a day in any case. The gateway writes
+-- the run before it takes the message out of the inbox, so there is no moment without either. After ten minutes in the inbox a message is not acted on (listen in apps/web/src/page-chat.js).
 CREATE FUNCTION page_files_sweep() RETURNS void LANGUAGE sql SECURITY DEFINER AS $f$
   DELETE FROM page_files f USING page_messages m WHERE m.id = f.message_id
-    AND NOT EXISTS (SELECT 1 FROM page_inbox i WHERE i.message_id = m.id AND i.created_at > now() - interval '15 minutes')
-    AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.user_id = m.user_id AND r.status IN ('queued', 'running') AND r.reply_to->>'surface' = 'web' AND r.reply_to->'react'->>'messageId' = m.id::text);
+    AND (m.created_at < now() - interval '1 day' OR NOT EXISTS (SELECT 1 FROM page_inbox i WHERE i.message_id = m.id AND i.created_at > now() - interval '15 minutes')
+      AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.user_id = m.user_id AND r.status IN ('queued', 'running') AND r.reply_to->>'surface' = 'web' AND r.reply_to->'react'->>'messageId' = m.id::text));
 $f$;
+
+-- For the page, which can't read them: how much of them there is now, so that it takes in no more than there is room for.
+CREATE FUNCTION page_files_size() RETURNS bigint LANGUAGE sql STABLE SECURITY DEFINER AS $f$ SELECT coalesce(sum(octet_length(bytes)), 0)::bigint FROM page_files $f$;
 
 DO $grants$
 DECLARE
@@ -42,8 +57,14 @@ BEGIN
   EXECUTE format('ALTER FUNCTION %I.page_inbox_take() SET search_path = pg_catalog, %I, pg_temp', s, s);
   EXECUTE format('REVOKE ALL ON FUNCTION %I.page_inbox_take() FROM PUBLIC, %I, %I, %I', s, 'archie_gateway', 'archie_web', 'archie_worker');
   EXECUTE format('GRANT EXECUTE ON FUNCTION %I.page_inbox_take() TO %I', s, 'archie_gateway');
+  EXECUTE format('ALTER FUNCTION %I.page_messages_sweep() SET search_path = pg_catalog, %I, pg_temp', s, s);
+  EXECUTE format('REVOKE ALL ON FUNCTION %I.page_messages_sweep() FROM PUBLIC, %I, %I, %I', s, 'archie_gateway', 'archie_web', 'archie_worker');
+  EXECUTE format('GRANT EXECUTE ON FUNCTION %I.page_messages_sweep() TO %I', s, 'archie_worker');
   EXECUTE format('ALTER FUNCTION %I.page_files_sweep() SET search_path = pg_catalog, %I, pg_temp', s, s);
   EXECUTE format('REVOKE ALL ON FUNCTION %I.page_files_sweep() FROM PUBLIC, %I, %I, %I', s, 'archie_gateway', 'archie_web', 'archie_worker');
   EXECUTE format('GRANT EXECUTE ON FUNCTION %I.page_files_sweep() TO %I', s, 'archie_worker');
+  EXECUTE format('ALTER FUNCTION %I.page_files_size() SET search_path = pg_catalog, %I, pg_temp', s, s);
+  EXECUTE format('REVOKE ALL ON FUNCTION %I.page_files_size() FROM PUBLIC, %I, %I, %I', s, 'archie_gateway', 'archie_web', 'archie_worker');
+  EXECUTE format('GRANT EXECUTE ON FUNCTION %I.page_files_size() TO %I', s, 'archie_web');
 END
 $grants$;

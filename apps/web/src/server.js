@@ -86,7 +86,7 @@ const RELAY_STREAM = { afterMs: 10_000, everyMs: 15_000 };
 
 export function createWeb({ db, origin, oauth, onboarding, connections = null, discordApps = null, slackApps = null, relay = null, people = null, owner = null, slackTeam = null, pageChat = false, allowed = () => false, api = API, log = () => {}, recheckMs = RECHECK_MS, relayStream = RELAY_STREAM }) {
   const accounts = createAccounts(db, { slackTeam, people: !!people });
-  let uploads = 0; // messages with files being read
+  let uploads = 0; // messages with files being read or written down
   let relaying = 0; // relay requests being read or answered
   const terminals = new Set(); // every terminal connection, from its upgrade on: { session, end }
   const headers = {
@@ -140,8 +140,8 @@ export function createWeb({ db, origin, oauth, onboarding, connections = null, d
     return body;
   }
 
-  /** A chat message with files: read for nobody but the owner, and only a few at once, because it is held in memory. */
-  async function withFiles(req, user) {
+  /** A chat message with files: read for nobody but the owner, and only a few at once, because it is held in memory until use() is done with it. */
+  async function withFiles(req, user, use) {
     if (!pageChat) throw new Refused('chat_off');
     if (!await ownsArchie(user)) throw new Refused('owner_only');
     if (uploads >= UPLOADS_AT_ONCE) throw new Refused('files_waiting');
@@ -149,7 +149,7 @@ export function createWeb({ db, origin, oauth, onboarding, connections = null, d
     try {
       const body = unpack(await read(req, FILES_BODY_MAX, 'files_too_big'));
       if (!body) throw new Refused('bad_request');
-      return body;
+      return await use(body);
     } finally { uploads -= 1; }
   }
 
@@ -455,10 +455,14 @@ export function createWeb({ db, origin, oauth, onboarding, connections = null, d
     }
     const run = Object.hasOwn(api, at) && api[at];
     if (!run) return send(res, 404, { error: 'not_found' });
-    const body = at === 'POST /api/chat/send' && req.headers['content-type'] === 'application/octet-stream' ? await withFiles(req, user) : at === 'POST /api/bots/avatar' ? await json(req, AVATAR_BODY_MAX, 'image_too_big') : await json(req, ['POST /api/bots', 'POST /api/bots/persona'].includes(at) ? TEXTS_BODY_MAX : BODY_MAX);
     const claim = (tx) => still(id, tx);
-    await claim(); // the body can take its time
-    return send(res, 200, await run({ id: user }, body, { db, onboarding, connections, discordApps, slackApps, origin, claim, pageChat, allowed }));
+    const answer = async (body) => {
+      await claim(); // the body can take its time
+      return run({ id: user }, body, { db, onboarding, connections, discordApps, slackApps, origin, claim, pageChat, allowed });
+    };
+    if (at === 'POST /api/chat/send' && req.headers['content-type'] === 'application/octet-stream') return send(res, 200, await withFiles(req, user, answer));
+    const body = at === 'POST /api/bots/avatar' ? await json(req, AVATAR_BODY_MAX, 'image_too_big') : await json(req, ['POST /api/bots', 'POST /api/bots/persona'].includes(at) ? TEXTS_BODY_MAX : BODY_MAX);
+    return send(res, 200, await answer(body));
   }
 
   const server = http.createServer((req, res) => {

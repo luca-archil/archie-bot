@@ -124,9 +124,11 @@ test('what is in a file is written by the page and read by the worker alone, and
     for (const sql of ['SELECT bytes FROM page_files', 'SELECT 1 FROM page_files', 'DELETE FROM page_files', "UPDATE page_files SET bytes = 'x'", 'SELECT page_files_sweep()']) await assert.rejects(who.query(sql), denied, sql);
   }
   await assert.rejects(gateway.query('SELECT files FROM page_messages'), denied);
+  for (const who of [worker, gateway]) await assert.rejects(who.query('SELECT page_files_size()'), denied);
+  assert.equal(Number((await web.query('SELECT page_files_size() AS n')).rows[0].n), 3, 'the page only learns how much there is');
   for (const who of [worker, gateway]) await assert.rejects(who.query('INSERT INTO page_files (id, message_id, bytes) VALUES ($1, $2, $3)', [randomUUID(), first.id, Buffer.from('x')]), denied);
   await assert.rejects(worker.query('DELETE FROM page_files'), denied);
-  assert.equal((await worker.query('SELECT bytes FROM page_files')).rows[0].bytes.toString(), 'CAT');
+  assert.equal(Buffer.from((await worker.query('SELECT bytes FROM page_files')).rows[0].bytes).toString(), 'CAT');
 
   await sweep();
   assert.deepEqual(await kept(), [first.id], 'it waits to be taken in');
@@ -134,8 +136,10 @@ test('what is in a file is written by the page and read by the worker alone, and
   assert.deepEqual([item.text, item.files], ['', [first.file]]);
   const { rows: [run] } = await db.query("INSERT INTO runs (user_id, bot_id, trigger_kind, event, reply_to) VALUES ($1, $2, 'message', '{}', $3) RETURNING id", [user, bot, JSON.stringify({ surface: 'web', react: { messageId: first.id } })]);
   await gateway.query('DELETE FROM page_inbox WHERE id = $1', [item.id]);
+  await db.query('INSERT INTO page_messages (user_id, bot_id, text) SELECT $1, $2, n::text FROM generate_series(1, $3::int) n', [user, bot, PAGE_CHAT.keep]);
   for (const status of ['queued', 'running']) {
     await db.query('UPDATE runs SET status = $2 WHERE id = $1', [run.id, status]);
+    await worker.query('SELECT page_messages_sweep()'); // it is older than all that are kept
     await sweep();
     assert.deepEqual(await kept(), [first.id], status);
   }
@@ -144,9 +148,16 @@ test('what is in a file is written by the page and read by the worker alone, and
   await sweep();
   assert.deepEqual(await kept(), [second.id], 'answered: only its own go');
   assert.deepEqual((await db.query('SELECT files FROM page_messages WHERE id = $1', [first.id])).rows[0].files, [first.file], 'the message still says what came with it');
+  await worker.query('SELECT page_messages_sweep()');
+  assert.equal((await db.query('SELECT 1 FROM page_messages WHERE id = $1', [first.id])).rows.length, 0, 'until it is too old itself');
   await db.query("UPDATE page_inbox SET created_at = now() - interval '16 minutes'");
   await sweep();
   assert.deepEqual(await kept(), [], 'nobody took it in, as with the chat switched off');
+  const third = await send();
+  await db.query("UPDATE runs SET status = 'running', reply_to = jsonb_set(reply_to, '{react,messageId}', to_jsonb($2::text)) WHERE id = $1", [run.id, third.id]);
+  await db.query("UPDATE page_messages SET created_at = now() - interval '25 hours' WHERE id = $1", [third.id]);
+  await sweep();
+  assert.deepEqual(await kept(), [], 'after a day in any case, also when it still waits or is worked on');
   await send();
   await web.query('DELETE FROM page_messages');
   assert.deepEqual(await kept(), [], 'and with the message');
