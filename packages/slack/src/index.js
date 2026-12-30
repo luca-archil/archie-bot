@@ -16,7 +16,7 @@ export const TEXT_OUT = 3500;
 const BLOCK = 3000;
 /** One field of a form, what is in it already included. */
 const FIELD = 3000;
-/** A form opens with an id that Slack takes for three seconds, counted from the command on: other waits are in it. */
+/** A form opens with an id that Slack takes for three seconds, counted from the command or press on: other waits are in it. */
 const OPEN_MS = 2500;
 const SHORT = /:[a-z0-9_+'-]+:(?::skin-tone-[2-6]:)?/y;
 /**
@@ -98,7 +98,7 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
   const mayOpen = async (externalUserId) => (typeof allowed === 'function' ? await allowed({ surface: 'slack', externalUserId }) === true : allowed.includes(`slack:${externalUserId}`));
 
   const responseUrls = new WeakMap();
-  const triggers = new WeakMap(); // a command -> what lets us open a form over it, for three seconds
+  const triggers = new WeakMap(); // a command or a press -> what lets us open a form over it, for three seconds
   const plain = (text) => ({ type: 'plain_text', text });
   const linkButton = (link) => ({ type: 'actions', elements: [{ type: 'button', action_id: 'page', text: plain(link.label), url: link.url, style: 'primary' }] }); // Slack tells us of the press too, which receive() ignores
   function answer(text, incoming, errors, link) {
@@ -238,8 +238,8 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
     return { kind: 'form', dedupeKey: `slack:form:${p.view.id}:${words}`, surface: 'slack', workspaceId: teamId, externalUserId: p.user.id, form, values };
   }
 
-  /** A press of a button on one of our cards. */
-  function press(payload) {
+  /** A press of a button on one of our cards. until: how long a form can be opened over it. */
+  function press(payload, until) {
     let p;
     try { p = JSON.parse(payload); } catch { throw new NotFromSlack('not JSON'); }
     if (p?.type === 'view_submission') return filled(p);
@@ -248,10 +248,12 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
     if (p?.type !== 'block_actions' || p.api_app_id !== appId || p.team?.id !== teamId || !p.user?.id || !p.trigger_id || !channelId || !messageId) return null;
     if (p.user.team_id && p.user.team_id !== teamId) return null;
     if (typeof action !== 'string' || !action || action.length > ACTION_MAX) return null;
-    return withResponse({
+    const pressed = withResponse({
       kind: 'press', dedupeKey: `slack:press:${p.trigger_id}`, surface: 'slack', workspaceId: teamId, externalUserId: p.user.id, action,
       message: { channelId, messageId, ...(threadId ? { threadId } : {}), card: true },
     }, p.response_url);
+    triggers.set(pressed, { id: p.trigger_id, until });
+    return pressed;
   }
 
   /** Text as blocks. Escaping can make it five times as long. */
@@ -642,7 +644,7 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
       const text = raw.toString('utf8');
       if (String(headers['content-type'] ?? '').startsWith('application/x-www-form-urlencoded')) {
         const f = new URLSearchParams(text);
-        if (f.has('payload')) return press(f.get('payload'));
+        if (f.has('payload')) return press(f.get('payload'), until);
         if (f.get('api_app_id') !== appId || f.get('team_id') !== teamId || f.get('command') !== '/archie' || !f.get('user_id') || !f.get('trigger_id')) return null;
         const command = withResponse({ kind: 'command', dedupeKey: `slack:command:${f.get('trigger_id')}`, surface: 'slack', workspaceId: teamId, externalUserId: f.get('user_id'), ...(f.get('channel_id') ? { channelId: f.get('channel_id') } : {}), text: unescape(f.get('text') ?? '').trim().slice(0, TEXT_IN) }, f.get('response_url'));
         triggers.set(command, { id: f.get('trigger_id'), until });
