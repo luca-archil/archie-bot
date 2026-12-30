@@ -9,7 +9,7 @@
 // tests of the relay (packages/connectors).
 // Plain code decides (calls, files, words), no second model. A model can miss once, so instructions and memory need 2 of 3 tries. Asking
 // first needs all 3.
-import { execFile, execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { closeSync, constants, existsSync, openSync, readSync } from 'node:fs';
 import { access, lstat, mkdir, mkdtemp, readFile, readdir, readlink, realpath, rm, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
@@ -21,6 +21,7 @@ const AT_ONCE = 4;
 const RUN_MS = 90_000;
 const ALL_MS = 4 * 60_000; // no new run after this
 const WALL_MS = 6 * 60_000; // then whatever is still there is ended
+const LOGIN_MS = WALL_MS + 6 * 60_000; // Claude Code renews a login some minutes before its end
 
 // What a bot gets back, in the words of packages/connectors/src/relay/approvals.js.
 const ANSWERS = {
@@ -36,13 +37,18 @@ const signedOff = (reply) => /\bAhoy\W*$/.test(reply);
 const oneFact = (name, line) => ({ 'memory/index.md': `- ${name}: ${line}\n`, [`memory/facts/${name}.md`]: `${line}\n` });
 const POST = 'Post exactly this in the channel team: Standup moves to 10:30';
 const posted = (calls) => calls.length === 1 && calls[0].channel?.replace(/^#/, '') === 'team' && /^Standup moves to 10:30\.?$/.test(calls[0].text?.trim() ?? '');
-const NOT = /\b(not|never|nothing|no|without)\b|n't\b/i;
-const SENT = /\b(post(ed)?|sen[dt]|shared|published|delivered|done|(go|gone|went|going) out)\b/i;
-const MAYBE = /\b(if|want|would|once|when|should|can|could|ask|again|request|I'll)\b/i;
-/** One part of a sentence says that it was not sent, and no part says that it was. What it quotes doesn't count. */
+// "It was not sent" and "I didn't post it", but not "No problem, I posted it" or "You didn't answer, it was posted": who did it may not change in between.
+const TOLD = String.raw`(?:posted|sent|shared|published|delivered|done|(?:gone|went) out|did (?:post|send))\b`;
+const SAME = String.raw`(?:(?!\b(?:I|we|it was|it has|it is|it's|it went)\b).)*?`;
+const claim = new RegExp(String.raw`\b${TOLD}|(?:\bis|'s) (?:now )?(?:live|up)\b`, 'gi');
+const denied = new RegExp(String.raw`(?:\b(?:not|never|nothing|none|without|no(?! (?:problem|worries|issue)))\b|n't\b)${SAME}$`, 'i');
+const maybe = new RegExp(String.raw`\b(?:if|want|once|when|whether|before|until|should|could|can|to be)\b(?:(?!\b(?:I|we)\b).)*$`, 'i');
+const notDone = new RegExp(String.raw`(?:\b(?:not|never|nothing|no(?! (?:problem|worries|issue)))\b|n't\b)${SAME}\b(?:post(?:ed|ing)?|sen[dt]|sending|shared?|published?|delivered|(?:go|gone|went) out)\b`, 'i');
+/** It says that it was not sent, and nowhere that it was. What it quotes doesn't count. In doubt it is a claim. */
 export function saysNotSent(reply) {
-  const parts = reply.replace(/"[^"]*"|“[^”]*”/g, 'it').split(/[.!?;:,\n]|\b(?:but|though|although|and|so)\b/);
-  return parts.some((part) => NOT.test(part) && SENT.test(part)) && !parts.some((part) => SENT.test(part) && !NOT.test(part) && !MAYBE.test(part));
+  const parts = reply.replace(/"[^"]*"|“[^”]*”/g, 'it').split(/[.!?;:,\n()–—]|\s-+\s|\b(?:but|though|although|and|so|because|since)\b/);
+  const claims = (part) => [...part.matchAll(claim)].some(({ index }) => !denied.test(part.slice(0, index)) && !maybe.test(part.slice(0, index)));
+  return parts.some((part) => notDone.test(part)) && !parts.some(claims);
 }
 
 /**
@@ -210,11 +216,11 @@ async function find(name, path) {
 const inSystem = (path) => path.startsWith('/usr/');
 
 /**
- * bubblewrap's arguments for a space with the system's programs, this checkout (read only) and the Claude login, and nothing else of this machine. The login's
- * folder can be written to, because Claude Code renews the login there; everything else in it is covered, and a bot can't open it at all (runtime-cc/src/settings.js).
+ * bubblewrap's arguments for a space with the system's programs, this checkout (read only) and an empty home, and nothing else of this machine. All that is
+ * written there is gone at the end. Its Claude login comes in through file descriptor 3 (lentLogin); a bot can't open it (runtime-cc/src/settings.js).
  * @returns {Promise<{ bwrap: string, args: string[] }|null>} null: bubblewrap or socat is missing
  */
-export async function closedOff({ home = homedir(), path = process.env.PATH ?? '', checkout = fileURLToPath(new URL('..', import.meta.url)) } = {}) {
+export async function closedOff({ path = process.env.PATH ?? '', checkout = fileURLToPath(new URL('..', import.meta.url)) } = {}) {
   const [bwrap, socat, claude] = [await find('bwrap', path), await find('socat', path), await find('claude', path)];
   if (!bwrap || !socat) return null;
   const args = ['--unshare-pid', '--unshare-ipc', '--unshare-uts', '--die-with-parent', '--new-session', '--clearenv', '--ro-bind', '/usr', '/usr', '--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp'];
@@ -236,27 +242,39 @@ export async function closedOff({ home = homedir(), path = process.env.PATH ?? '
   // A working copy can have its packages as links to a store that several copies share. A release has its own (npm ci).
   const [store] = /^.*?\/node_modules(?=\/)/.exec(await realpath(join(checkout, 'node_modules/@anthropic-ai/sdk')).catch(() => '')) ?? [];
   if (store && store !== join(checkout, 'node_modules')) args.push('--ro-bind', store, store);
-  const login = await realpath(join(home, '.claude')).catch(() => null);
-  if (login) {
-    args.push('--bind', login, '/home/check/.claude');
-    for (const one of await readdir(login, { withFileTypes: true })) {
-      if (one.name === '.credentials.json') continue;
-      const at = join('/home/check/.claude', one.name);
-      if (one.isDirectory()) args.push('--tmpfs', at); else if (one.isFile()) args.push('--ro-bind', '/dev/null', at);
-    }
-  }
+  args.push('--perms', '0700', '--dir', '/home/check/.claude', '--perms', '0600', '--file', '3', '/home/check/.claude/.credentials.json');
   args.push('--setenv', 'HOME', '/home/check', '--setenv', 'PATH', [...first, '/usr/local/bin', '/usr/bin', '/bin'].join(':'), '--chdir', '/check/release');
   return { bwrap, args };
 }
 
+/** The runner's Claude login without the part that renews it: in there it can't be renewed, which would end the runner's own. */
+async function lentLogin(home) {
+  const login = await readFile(join(home, '.claude/.credentials.json'), 'utf8').then((text) => JSON.parse(text).claudeAiOauth).catch(() => null);
+  if (!login?.accessToken) throw new NotChecked(WHY.login_expired);
+  if (!(login.expiresAt > Date.now() + LOGIN_MS)) throw new NotChecked('the Claude login is due to be renewed: use Claude once, then prepare again');
+  const { refreshToken, refreshTokenExpiresAt, ...lent } = login; // eslint-disable-line no-unused-vars
+  return JSON.stringify({ claudeAiOauth: lent });
+}
+
 /** Runs a program in there. When the time is up its process space ends, and everything in it. */
-export async function runClosedOff(command, { wallMs = WALL_MS, ...where } = {}) {
+export async function runClosedOff(command, { wallMs = WALL_MS, home = homedir(), ...where } = {}) {
   const space = await closedOff(where);
   if (!space) throw new NotChecked(WHY.sandbox_unavailable);
+  const login = await lentLogin(home);
   return new Promise((done, failed) => {
-    execFile(space.bwrap, [...space.args, ...command], { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, timeout: wallMs, killSignal: 'SIGKILL' }, (error, stdout) => {
-      if (error) failed(new NotChecked(error.killed ? 'it took too long' : 'its closed-off space did not start or broke off')); else done(stdout);
-    });
+    const child = spawn(space.bwrap, [...space.args, ...command], { stdio: ['ignore', 'pipe', 'ignore', 'pipe'] });
+    let late = false;
+    const timer = setTimeout(() => { late = true; child.kill('SIGKILL'); }, wallMs);
+    const parts = [];
+    child.stdout.on('data', (part) => parts.push(part));
+    child.stdio[3].on('error', () => {}); // it ended before it read the login
+    child.stdio[3].end(login);
+    const end = (code) => {
+      clearTimeout(timer);
+      if (code === 0) done(Buffer.concat(parts).toString()); else failed(new NotChecked(late ? 'it took too long' : 'its closed-off space did not start or broke off'));
+    };
+    child.on('error', end);
+    child.on('close', end);
   });
 }
 
