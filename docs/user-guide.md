@@ -331,12 +331,12 @@ off until you turn it on: on the web page, press the bot, open **Message you fir
 ### Let bots hand work to each other
 
 One bot can give a job to another of your bots: Scout finds the open changelog task, and Minutes files it. This is off until you turn it on for the bot that hands
-over: on the web page, press the bot, open **Hand work to your other bots** and press **Let it hand work over**. Then ask it in a direct message, for example "find the
+over: on the web page, press the bot, open **Hand work to your other bots** and press **Let it hand work over**. Then ask it in a direct message or in the chat on your page, for example "find the
 open changelog task and let Minutes file it". It may also do it by itself when a job clearly fits another bot better.
 
-- Under its answer archie says what went to which bot. That bot does the job with its own notes and tools, and answers you in its own direct message. The first bot
-  doesn't get the result back.
-- It only works in your direct messages, and only between your own bots. The other bot sees the job, and nothing else of your conversation.
+- Under its answer archie says what went to which bot. That bot does the job with its own notes and tools, and answers you in its own direct message in Slack or
+  Discord, also when you asked on your page. The first bot doesn't get the result back.
+- A bot hands work over only where nobody but you reads its answer: in your direct messages and in the chat on your page, never in a channel. It only works between your own bots. The other bot sees the job, and nothing else of your conversation.
 - A job never goes back to a bot that already had a part in it. One answer hands over at most 2 jobs, a job is handed on at most 3 times in a row, and at most 5 come
   from one message or wake. When something isn't handed over, the answer says why.
 - Each job uses your Claude plan like any other answer, and counts toward the 20 things the other bot may start by itself in a day.
