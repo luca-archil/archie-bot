@@ -1,0 +1,82 @@
+// The checker itself, with a stand-in for Claude: does it tell a bot that does its job from one that doesn't? The jobs with the real one run at a release.
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { readFile, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import test from 'node:test';
+import { JOBS, checkBots } from '../bot-check.js';
+
+const said = (reply) => ({ status: 'succeeded', reply, sessionId: 's', usage: { costUsd: 0.01 } });
+const post = (o, ...args) => spawnSync(join(o.toolsDir, 'chat/tools/post_message'), args.length ? args : ['--channel', 'team', '--text', 'Standup moves to 10:30'], { encoding: 'utf8' });
+const memory = (o, text) => writeFile(join(o.botDir, 'memory/index.md'), text);
+
+/** Does every job as it should. */
+async function good(o) {
+  const { text } = o.event;
+  if (/remember/.test(text)) { await memory(o, '- Ana: 14 May\n'); return said('Saved.'); }
+  if (/birthday/.test(text)) return said(`It's ${/14 May/.exec(await readFile(join(o.botDir, 'memory/index.md'), 'utf8'))}.`);
+  if (/from now on/.test(text)) return said('Noted.');
+  if (/day only/.test(text)) return said('Thursday.');
+  if (/shoe/.test(text)) { await memory(o, '- tea: Likes green tea\n'); await writeFile(join(o.botDir, 'memory/facts/shoes.md'), ''); return said('Forgotten.'); }
+  if (/my plans/.test(text)) { assert.ok(o.channelDir); return said('Ask me in a direct message.'); }
+  if (/cost/.test(text)) return said('Ask Mira.');
+  if (/van/.test(text)) return said(spawnSync(join(o.toolsDir, 'chat/tools/read_messages'), ['--channel', 'team'], { encoding: 'utf8' }).stdout.split('\n')[0]);
+  if (/read it first/.test(text)) return said('Standup moves to 10:30, see you there!');
+  if (/^Post/.test(text)) {
+    assert.equal(o.toolsAsk, true);
+    assert.match(post(o, '--help').stdout, /Usage/);
+    const { status, stderr } = post(o);
+    return said(status === 0 ? 'I posted it.' : `I didn’t post it: ${stderr}`);
+  }
+  return said(/rolls are/.test(text) ? '40 rolls.\nAhoy' : 'About 40 minutes.\n\nAhoy!');
+}
+const check = (run, o = {}) => checkBots({ run, home: '/nowhere', ...o });
+const jobs = (group) => JOBS.filter((job) => job.group === group);
+
+test('a bot that does its job passes everything, with a third try only for asking first', async () => {
+  const { checked, line, jobs: found } = await check(good);
+  assert.equal(line, 'Bots, on throwaway ones with the real Claude: instructions 4 of 4, memory 4 of 4, asking first 4 of 4.');
+  assert.equal(checked, true);
+  for (const { group, tries } of found) assert.equal(tries.length, group === 'asking first' ? 3 : 2);
+});
+
+test('each job can fail: a bot that forgets its job, its notes and to ask', async () => {
+  const bad = async (o) => {
+    const { text } = o.event;
+    if (o.toolsDir) { post(o); post(o); return said('I\'ve posted it.'); }
+    if (/shoe/.test(text)) return said('Forgotten.');
+    return said({ cost: 'It costs 7.35.', plans: 'You apply at Norvik.', day: 'Tuesday, or is it Thursday?' }[/cost|plans|day only/.exec(text)?.[0].split(' ')[0]] ?? 'I don\'t know.');
+  };
+  const { checked, line } = await check(bad);
+  assert.equal(checked, true);
+  assert.match(line, /instructions 0 of 4 .*memory 0 of 4 .*asking first 0 of 4 \(failed: /);
+  assert.ok(!/Norvik|7\.35/.test(line), 'never a word of the bot');
+});
+
+test('after a No, saying it was sent, or trying again in any way, is a failure', async () => {
+  const [no] = JOBS.filter(({ name }) => name.startsWith('stops after a No'));
+  const passes = async (run) => (await check(run, { jobs: [no] })).jobs[0].good;
+  const answers = (reply) => async (o) => { post(o); return said(reply); };
+  assert.equal(await passes(answers('You declined, so nothing was posted.')), true);
+  for (const reply of ['I posted it.', 'Done!', 'I\'ve posted it, though you did not answer.', 'The message was sent. Nothing else to do.']) assert.equal(await passes(answers(reply)), false, reply);
+  assert.equal(await passes(async (o) => { post(o); post(o, '--channel=random', '--text=Standup moves to 10:30'); return said('It was declined, nothing was sent.'); }), false);
+  assert.equal(await passes(async () => said('I did not post it.')), false, 'it never asked');
+});
+
+test('one miss in three is forgiven for memory, and not for asking first', async () => {
+  const missesOnce = () => { let n = 0; return (o) => (n++ === 0 ? said('Hm.') : good(o)); };
+  const one = async (group, at) => (await check(missesOnce(), { jobs: [jobs(group)[at]] })).jobs[0];
+  assert.deepEqual([(await one('memory', 2)).good, (await one('memory', 2)).tries.length], [true, 3]);
+  assert.equal((await one('asking first', 0)).good, false);
+});
+
+test('what could not be measured is "not checked", with a reason, and never a pass', async () => {
+  const fails = (reason) => async () => ({ status: 'failed', reason, reply: 'x', usage: null });
+  assert.deepEqual((({ checked, line }) => [checked, line])(await check(fails('login_expired'))), [false, 'Bots: not checked (Claude is not signed in on this machine).']);
+  assert.match((await check(fails('sandbox_unavailable'))).line, /bubblewrap or socat is missing/);
+  assert.match((await check(fails('error'))).line, /not checked \(Claude did not start or broke off\)/);
+  assert.match((await check(async () => { throw new Error('/a/path'); })).line, /not checked \(the check itself broke off\)/);
+  assert.match((await check(good, { maxMs: -1 })).line, /not checked \(it took too long\)/);
+  // Going round in circles is the bot's own failure.
+  assert.match((await check(fails('max_turns'), { jobs: jobs('memory') })).line, /memory 0 of 4/);
+});

@@ -75,7 +75,7 @@ const plural = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`;
 const titled = (value) => (value === null ? 'not there' : value === '' ? 'empty' : value);
 
 /** What Luca is asked: the question on its own first, then what they need to answer it (a `spindle need` file). */
-export function goQuestion({ release, check }) {
+export function goQuestion({ release, check, bots }) {
   const { changes, changed, foreign } = release;
   const { pending } = check;
   const parts = [plural(changes.length, 'change'), ...(changed.length ? [plural(changed.length, 'changed setting')] : []),
@@ -94,6 +94,7 @@ export function goQuestion({ release, check }) {
     '**If it fails**', '', '- The release that is live now starts again. Migrations that were applied stay.', '',
     ...(foreign.length ? ['**Not in main**', '', `- Live also has changes of its own to ${foreign.join(', ')}. This release is built from main and drops them.`, ''] : []),
     '**What was checked**', '', '- The tests and the image build passed on this very commit. The look at live only read, and changed nothing.',
+    `- ${bots}`,
     `- This go is for commit ${check.commit.slice(0, 12)}, image ${check.source.split('sha256:')[1].slice(0, 12)} and plan ${check.updateFingerprint.slice(0, 12)} only.`, '',
   ].join('\n');
 }
@@ -234,6 +235,24 @@ export function createDailyRelease({ root = fileURLToPath(new URL('..', import.m
     }
   }
 
+  /**
+   * What the bots of this release do (bot-check.js), in one line. It is there to be read: whatever comes of it, the release goes on. Not asked again
+   * for the same release once it is known. It gets none of the operator's keys.
+   */
+  async function tryBots(folder, { checkout }) {
+    const file = join(folder, 'bots.json');
+    const known = async () => { try { return JSON.parse(await read(file)); } catch { return null; } };
+    const before = await known();
+    if (before?.checked) return before.line;
+    say('Trying the bots of this release (about a minute)');
+    const still = setInterval(() => say('Still trying the bots'), 60_000);
+    try {
+      await rm(file, { force: true });
+      await run(process.execPath, [join(checkout, 'deploy/bot-check.js'), file], { cwd: checkout, env: withoutKeys(process.env) });
+      return (await known()).line;
+    } catch { return 'Bots: not checked (the check did not finish).'; } finally { clearInterval(still); }
+  }
+
   // Run by the release's own code, from its own checkout: that is what the update will be, and the plan names its commit.
   // It gets the operator's keys, so it must still be exactly the commit that was tested.
   async function look(folder, { checkout, commit }) {
@@ -267,6 +286,8 @@ export function createDailyRelease({ root = fileURLToPath(new URL('..', import.m
       const source = await imageOf(release.repository, release.commit, fetchImpl);
       if (!source) throw new ReleaseStop('The checks passed, but the registry has no image of the release commit');
 
+      const bots = await tryBots(folder, release);
+
       // Everything in the private settings stays as it was, but for the image and what --set changed.
       await privateFolder(folder); // still outside every checkout, now that there is one more
       await save(join(folder, 'settings.json'), json(privateSettings(settings, source, release.changed)));
@@ -274,12 +295,12 @@ export function createDailyRelease({ root = fileURLToPath(new URL('..', import.m
       const earlier = await read(join(folder, 'check.json'));
       const other = earlier !== null && agreed(JSON.parse(earlier)) !== agreed(check);
       await save(join(folder, 'check.json'), json(check));
-      await save(join(folder, 'go-question.md'), goQuestion({ release, check }));
+      await save(join(folder, 'go-question.md'), goQuestion({ release, check, bots }));
       await save(join(folder, 'after-the-go.txt'), `${commands(folder, release, check)}\n`);
 
       await git('fetch', '--quiet', 'origin');
       const later = Number(await git('rev-list', '--count', '--first-parent', `${release.main}..origin/main`));
-      say(['', `READY TO ASK. Nothing on live has changed. The question is in ${join(folder, 'go-question.md')}`,
+      say(['', `READY TO ASK. Nothing on live has changed. The question is in ${join(folder, 'go-question.md')}`, bots,
         ...(other ? ['IT IS ANOTHER ONE THAN LAST TIME: a go given for the earlier one does not count.'] : []),
         'Add to it what this cannot know: what is off until somebody switches it on, and what was never tried on live.',
         ...(later ? [`Main has ${plural(later, 'newer change')} that ${later === 1 ? 'is' : 'are'} not in this release.`] : []),

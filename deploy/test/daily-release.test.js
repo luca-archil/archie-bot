@@ -173,10 +173,10 @@ test('a changed setting gets a higher revision, and nothing outside the release 
 const checkOf = (commit, more = {}) => ({ commit, source: source('b'), from: source('a'), liveImage: 'img-old', applied: 2, lastApplied: '002', pending: [], uncopied: false, releaseBackups: { data: [], backups: [] },
   updateFingerprint: '5'.repeat(64), ...more });
 test('the question comes first and alone, and says that no earlier backup goes', () => {
-  const text = goQuestion({ release: { changes: ['One (#1)'], changed: [], foreign: ['web/x.js'] }, check: checkOf('c'.repeat(40), { pending: ['003'] }) });
+  const text = goQuestion({ release: { changes: ['One (#1)'], changed: [], foreign: ['web/x.js'] }, check: checkOf('c'.repeat(40), { pending: ['003'] }), bots: 'Bots: memory 3 of 4.' });
   const [question, details] = text.split('\n---\n');
   assert.equal(question, 'OK to update the live archie to today\'s release, with 1 change and 1 database migration?');
-  for (const part of ['- One (#1)', 'Migrations 003', 'deletes the backups that releases made more than 7 days ago', 'web/x.js', '5'.repeat(12)]) assert.ok(details.includes(part), part);
+  for (const part of ['- One (#1)', 'Migrations 003', 'deletes the backups that releases made more than 7 days ago', 'web/x.js', '- Bots: memory 3 of 4.', '5'.repeat(12)]) assert.ok(details.includes(part), part);
 });
 
 test('a stop names its reason and never an address or a path of the private files', async (t) => {
@@ -216,9 +216,10 @@ async function daily(t, { liveRevision = example } = {}) {
   await mkdir(at('private'), { mode: 0o700 });
   const settings = at('private/settings.json');
   await writeFile(settings, JSON.stringify({ mode: 'live', apiKey: 'fake-private-key', source: digest(live) }), { mode: 0o600 });
-  const f = { at, git, runner, live, merge, digest, settings, record: at('private/record.json'), folder: at('release1'), said: [], ran: [], conclusion: 'success', npmFails: 1, unfinished: 0, look: {} };
-  const run = (file, args, { cwd } = {}) => {
+  const f = { at, git, runner, live, merge, digest, settings, record: at('private/record.json'), folder: at('release1'), said: [], ran: [], conclusion: 'success', npmFails: 1, unfinished: 0, look: {}, bots: { checked: true, line: 'Bots: all well.' } };
+  const run = async (file, args, { cwd, env: given } = {}) => {
     f.ran.push([file, ...args]);
+    if (args[0]?.endsWith('deploy/bot-check.js')) { f.botEnv = given; if (!f.bots) throw new Error('bots'); await writeFile(args[1], JSON.stringify(f.bots)); return ''; }
     if (file === 'git') return new Promise((done, failed) => { execFile('git', args, { cwd, env, encoding: 'utf8' }, (error, stdout) => (error ? failed(error) : done(stdout.trim()))); });
     if (file === 'gh' && f.unfinished-- > 0) return Promise.resolve(JSON.stringify({ check_runs: [{ name: 'test', status: 'completed', conclusion: 'success' }, { name: 'image', status: 'in_progress', conclusion: null }] }));
     if (file === 'gh') return Promise.resolve(JSON.stringify({ check_runs: ['test', 'e2e', 'image', 'publish'].map((one) => ({ name: one, status: 'completed', conclusion: one === 'publish' ? f.conclusion : 'success' })) }));
@@ -262,6 +263,24 @@ test('prepare makes the release from main, waits for its checks and writes the q
   assert.ok(!f.ran.some((c) => c.some((a) => a.includes('archil-cli'))));
   for (const text of [f.said.join('\n'), JSON.stringify(f.ran), await f.file('go-question.md'), await f.file('release.json'), after]) assert.ok(!text.includes('fake-private-key'));
   await assert.rejects(f.prepare('ARCHIE_DB_POOL_MAX=12'), /Use a new folder/);
+});
+
+test('what the bots did is in the question and never stops the release; it is tried again only while it is not known', async (t) => {
+  const f = await daily(t);
+  await f.merge('2', 'Second');
+  process.env.FAKE_API_KEY = 'fake-operator-key';
+  t.after(() => delete process.env.FAKE_API_KEY);
+  const tries = () => f.ran.filter((c) => c[1]?.endsWith('deploy/bot-check.js')).length;
+  const asked = async (line, n) => { await f.prepare(); assert.ok((await f.file('go-question.md')).includes(`\n- ${line}\n`), line); assert.ok(f.said.at(-1).includes(line)); assert.equal(tries(), n); };
+  f.bots = null;
+  await asked('Bots: not checked (the check did not finish).', 1);
+  assert.ok(f.botEnv.PATH && !('FAKE_API_KEY' in f.botEnv), 'without the operator\'s keys');
+  f.bots = { checked: false, line: 'Bots: not checked (Claude is not signed in on this machine).' };
+  await asked(f.bots.line, 2);
+  f.bots = { checked: true, line: 'Bots: memory 1 of 4.' };
+  await asked(f.bots.line, 3);
+  f.bots = null;
+  await asked('Bots: memory 1 of 4.', 3);
 });
 
 test('prepare says every minute what it still waits for', async (t) => {
