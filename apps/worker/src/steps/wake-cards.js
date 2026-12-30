@@ -22,7 +22,7 @@ export default function createWakeCardsStep({ db, surfaces, log, allowed }) {
   const next = async () => (await rows(`UPDATE asked_changes a SET card_after = now() + interval '1 minute', card_tries = card_tries + 1
     WHERE a.id = (SELECT p.id FROM asked_changes p JOIN users u ON u.id = p.user_id AND u.deleting_at IS NULL JOIN bots b ON b.id = p.bot_id AND b.deleted_at IS NULL
       WHERE p.status = 'pending' AND p.card_ref IS NULL AND p.card_after <= now() AND p.card_tries < 5 AND p.expires_at > now() ORDER BY p.created_at LIMIT 1 FOR UPDATE OF p SKIP LOCKED)
-    RETURNING a.id, a.card_tries AS try, a.says, ${canPractise('a.changes')} AS practice, jsonb_path_query_array(a.changes, '$.add[*].spec.to') || jsonb_path_query_array(a.changes, '$.cancel[*].spec.to') AS places, (SELECT name FROM bots WHERE id = a.bot_id) AS bot,
+    RETURNING a.id, a.bot_id, a.card_tries AS try, a.says, ${canPractise('a.changes')} AS practice, jsonb_path_query_array(a.changes, '$.add[*].spec.to') || jsonb_path_query_array(a.changes, '$.cancel[*].spec.to') AS places, (SELECT name FROM bots WHERE id = a.bot_id) AS bot,
       (SELECT jsonb_agg(jsonb_build_object('surface', d.surface, 'workspaceId', d.workspace_id, 'externalUserId', d.external_user_id, 'channelId', d.channel_id, 'app', d.app, 'verif', d.verif) ORDER BY ${DM_ORDER})
          FROM owner_dms d WHERE d.user_id = a.user_id AND ${dmFits('a')}) AS "to"`))[0];
 
@@ -39,7 +39,7 @@ export default function createWakeCardsStep({ db, surfaces, log, allowed }) {
       };
       try {
         // Only into the direct message the person started (owner_dms), never one we open and never the channel they asked in.
-        const ref = await surfaces[to.surface].card({ workspaceId: to.workspaceId, channelId: to.channelId, externalUserId: to.externalUserId }, card.text, card.buttons, { check, single: true, channels: card.channels, look: card.look });
+        const ref = await surfaces[to.surface].card({ workspaceId: to.workspaceId, channelId: to.channelId, externalUserId: to.externalUserId, bot: c.bot_id }, card.text, card.buttons, { check, single: true, channels: card.channels, look: card.look });
         const sent = ref?.channelId === to.channelId && (await rows(`UPDATE asked_changes a SET card_surface = $3, card_workspace = $4, card_actor = $5, card_dm = $8, card_ref = $9
           WHERE a.id = $1 AND ${OPEN} AND ${OWNER} AND EXISTS (SELECT 1 FROM owner_dms d WHERE d.user_id = a.user_id AND ${SAME_DM}) RETURNING a.id`, [...dm, JSON.stringify(ref)])).length > 0;
         if (!sent) await surfaces[to.surface].edit(ref, askedCardOver({})).catch(() => {});

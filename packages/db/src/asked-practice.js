@@ -1,12 +1,15 @@
+import { askedOwnerFirstSql, askedOwnerFirstUndoSql } from './asked-wakes.js';
+
 // "Try it now" on the card that asks before a schedule is saved: the bot does it once, right away, and the card stays there to be answered. Nothing of what
 // is on record is saved by it. Migration 0073 is built from this text, and a test keeps them equal.
 export const ASKED_PRACTICE_ROUTINES = Object.freeze(['asked_changes_practice(uuid, uuid, text, text, text, text, text)']);
 
 /**
- * Can these changes (SQL for them) be tried? Only when what they set is one schedule: with more, nobody could tell which one was. And not a reminder, which is only its words.
+ * Can these changes (SQL for them) be tried? Only when they are one new schedule, at most with the time zone it goes by: with more, nobody could tell what was tried. And not a reminder, which is only its words.
  * Changes that lack something can't, instead of null.
  */
 export const canPractise = (changes) => `(jsonb_path_query_array(${changes}, '$.add[*]') @> '[{"kind": "schedule"}]' AND jsonb_array_length(jsonb_path_query_array(${changes}, '$.add[*]')) = 1
+      AND NOT jsonb_path_exists(${changes}, '$.cancel[*]') AND NOT jsonb_path_exists(${changes}, '$.settings[*]')
       AND NOT jsonb_path_exists(${changes}, '$.add[*].spec ? (@.say == true)') AND jsonb_path_exists(${changes}, '$.add[*].spec.prompt ? (@ != "")'))`;
 
 export const askedPracticeSql = () => `-- The run that "Try it now" on this card started last.
@@ -39,8 +42,9 @@ BEGIN
   IF NOT EXISTS (SELECT 1 FROM runs r WHERE r.id = a.practice_run AND r.status IN ('queued', 'running')) THEN
     -- The conversation it is in: on archie's page that is the bot's, in Discord the direct message itself, in Slack the thread under the card.
     v_thread := CASE p_surface WHEN 'web' THEN a.bot_id::text WHEN 'discord' THEN p_channel ELSE p_message END;
+    -- Not the event of a schedule: a worker from before this knows no 'practice' and has it fail, instead of doing the job for real.
     INSERT INTO runs (user_id, bot_id, trigger_kind, event, reply_to) VALUES (a.user_id, a.bot_id, 'schedule',
-      jsonb_build_object('kind', 'schedule', 'text', a.changes->'add'->0->'spec'->>'prompt', 'practice', true),
+      jsonb_build_object('kind', 'practice', 'prompt', a.changes->'add'->0->'spec'->>'prompt'),
       jsonb_build_object('surface', p_surface, 'workspaceId', p_workspace, 'channelId', p_channel, 'threadId', v_thread, 'externalUserId', p_actor, 'private', true)) RETURNING id INTO v_run;
     UPDATE asked_changes x SET practice_run = v_run WHERE x.id = a.id;
     -- What the owner writes under it is for this bot.
@@ -49,4 +53,14 @@ BEGIN
   RETURN QUERY SELECT 'practice'::text, NULL::text, v_name;
 END
 $f$;
-`;
+
+-- Allow and Decline, which take the owner before the card too now. Nothing else about them changes.
+${askedOwnerFirstSql()}`;
+
+/** What undoes it. */
+export const askedPracticeUndoSql = () => `-- Try it now on a card does nothing any more, and what still waits because of it isn't done.
+UPDATE runs SET status = 'cancelled', error = 'practice', finished_at = now() WHERE status = 'queued' AND event->>'kind' = 'practice';
+DROP FUNCTION asked_changes_practice(uuid, uuid, text, text, text, text, text);
+ALTER TABLE asked_changes DROP COLUMN practice_run;
+-- Allow and Decline as 0044 made them.
+${askedOwnerFirstUndoSql()}`;

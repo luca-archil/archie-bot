@@ -349,6 +349,19 @@ test('a tool that can\'t be used: the owner alone is told which, why and where; 
   assert.equal(await w.run('scout', { note: true, othersRead: false }), '');
 });
 
+test('a run without tools gets none, though its bot has some: nothing is mounted, no grant is made, and it is told nothing of them', async (t) => {
+  const w = await setup(t);
+  await w.connect();
+  const mounts = (from) => w.api.calls.slice(from).filter(([m, , a]) => m === 'run' && /mount-tools \{"bot"/.test(a.join(' '))).length;
+  assert.ok(await w.run('scout'), 'it has one');
+  assert.ok(mounts(0) > 0);
+  const from = w.api.calls.length;
+  let minted = 0;
+  assert.equal(await w.run('scout', { noTools: true, inChannel: true, grants: { mint: async () => { minted += 1; return 'g'; }, revoke: async () => {} } }), null);
+  assert.equal(mounts(from), 0, 'none is mounted for it');
+  assert.equal(minted, 0);
+});
+
 test('disconnecting takes away key, rule and mount, also during a run, asleep, and after a failure', async (t) => {
   const w = await setup(t);
   await w.connect();

@@ -157,9 +157,10 @@ and puts the exact changes on record (`asked_changes_propose`), which the databa
 message started. Nothing is saved yet: the owner gets a card with every change in full in their own direct message with archie
 (`apps/worker/src/steps/wake-cards.js`), and only their Allow on that card, within an hour, does what is on record: all of it at
 once, or nothing (`asked_changes_press`, which only the gateway may call). The card then says what was saved. A list needs no card.
-A card that sets one schedule and nothing else, and not a plain reminder, also has "Try it now" (`asked_changes_practice`, migration 0073, with the same checks on who pressed which card). It queues one run
-with the prompt on record and leaves the card open. The run has the card's direct message as its `reply_to`, so it is answered there and counts as asked for, but its event stays `schedule`: it can't ask archie for
-changes, and it neither uses nor keeps a conversation's session. The bot is told that it is a practice run; what its tools may do is not limited any further than in the scheduled run.
+A card that sets one new schedule and nothing else (at most the time zone with it), and not a plain reminder, also has "Try it now" (`asked_changes_practice`, migration 0073, with the same checks on who pressed which card). It queues one run
+with the prompt on record and leaves the card open. The run has the card's direct message as its `reply_to`, so it is answered there and counts as asked for, but its event is of a kind of its own, `practice`: a worker from before it fails such a run instead of doing the job. It can't ask archie for
+changes, and it neither uses nor keeps a conversation's session. It works as in a
+channel (`inChannel`: an empty folder; notes, files, logs and profile closed) and without connected tools (`noTools`: none mounted, no grants), so it can change nothing, and its answer isn't kept in `talk`.
 What is set in a channel arrives there: the trigger's `spec.to` is that place, taken by archie from the run and never from the second call's
 answer, and the card says so. Such a run still counts as one nobody asked for (no `reply_to`, so the daily limits hold), but it is posted in the
 channel and so works like any answer there: without notes, files, logs and profile. When the bot can't write there any more (its app replaced or

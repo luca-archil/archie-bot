@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ASKED_PRACTICE_ROUTINES, askedPracticeSql, EDIT_APPROVALS_ROUTINES, editApprovalsSql, ACCOUNTS_ROUTINES, accountsSql, accountsUndoSql, pageChatSql, pushSql, placesSql, placesUndoSql, BOT_TOOLS_ROUTINES, botToolsSql, checkInsSql, peopleOwnerSql, BOT_SWITCHES_ROUTINES, botSwitchesSql, askedPersonaSql, askedPersonaUndoSql, askedSettingsSql, RUNTIME_ROLES, RUNTIME_WRITES, RUNTIME_ROUTINES, GATEWAY_READS, runtimeLayoutSql, runtimeRoutinesSql, accountDeletionGuardSql, toolApprovalPressSql, peopleSql, guestsSql, joinsSql, slackJoinsSql, slackAppTablesSql, slackAppRoutinesSql, slackChannelsSql, slackGuestsSql, guestRemindersSql, levelsSql, quietSql, guestLinearSql, talkSql, askedWakesSql, talkPageSql, routineGrantsSql, TALK_PAGE_ROUTINES, listMigrations, migrateUp, migrateDown, applyRuntimeLayout, connectRuntime, requireRuntimeLogin } from '@archie/db';
+import { ASKED_PRACTICE_ROUTINES, askedPracticeSql, askedPracticeUndoSql, EDIT_APPROVALS_ROUTINES, editApprovalsSql, ACCOUNTS_ROUTINES, accountsSql, accountsUndoSql, pageChatSql, pushSql, placesSql, placesUndoSql, BOT_TOOLS_ROUTINES, botToolsSql, checkInsSql, peopleOwnerSql, BOT_SWITCHES_ROUTINES, botSwitchesSql, askedPersonaSql, askedPersonaUndoSql, askedSettingsSql, RUNTIME_ROLES, RUNTIME_WRITES, RUNTIME_ROUTINES, GATEWAY_READS, runtimeLayoutSql, runtimeRoutinesSql, accountDeletionGuardSql, toolApprovalPressSql, peopleSql, guestsSql, joinsSql, slackJoinsSql, slackAppTablesSql, slackAppRoutinesSql, slackChannelsSql, slackGuestsSql, guestRemindersSql, levelsSql, quietSql, guestLinearSql, talkSql, askedWakesSql, talkPageSql, routineGrantsSql, TALK_PAGE_ROUTINES, listMigrations, migrateUp, migrateDown, applyRuntimeLayout, connectRuntime, requireRuntimeLogin } from '@archie/db';
 import { tokenName } from '@archie/discord';
 import { createConnectLink } from '../../apps/web/src/access.js';
 import { changeCall, createApprovals, openCall } from '@archie/connectors';
@@ -26,6 +26,7 @@ test('the migrations leave exactly the routines and the layout that runtime.js b
   assert.equal(readFileSync('packages/db/migrations/0050_people_owner.up.sql', 'utf8'), `${peopleOwnerSql()}\n${routineGrantsSql(['people_owner(text)'])}`, 'and so are those of 0050');
   for (const [way, sql] of [['up', placesSql()], ['down', placesUndoSql()]]) assert.equal(readFileSync(`packages/db/migrations/0054_page_chat.${way}.sql`, 'utf8'), `${sql}\n${routineGrantsSql(['people_may(text, boolean)'])}`, `0054 ${way} is what packages/db builds`);
   assert.equal(readFileSync('packages/db/migrations/0073_asked_practice.up.sql', 'utf8'), `${askedPracticeSql()}\n${routineGrantsSql(ASKED_PRACTICE_ROUTINES)}`, '0073 is what packages/db builds');
+  assert.equal(readFileSync('packages/db/migrations/0073_asked_practice.down.sql', 'utf8'), askedPracticeUndoSql(), 'and so is its undoing');
   assert.equal(readFileSync('packages/db/migrations/0062_edit_approvals.up.sql', 'utf8'), `${editApprovalsSql()}\n${routineGrantsSql(EDIT_APPROVALS_ROUTINES)}`, '0062 is what packages/db builds');
   assert.equal(readFileSync('packages/db/migrations/0057_one_account.up.sql', 'utf8'), `${accountsSql()}\n${routineGrantsSql(ACCOUNTS_ROUTINES)}`, '0057 is what packages/db builds');
   assert.equal(readFileSync('packages/db/migrations/0057_one_account.down.sql', 'utf8'), `${accountsUndoSql()}\n${routineGrantsSql(ACCOUNTS_ROUTINES.slice(4, 9))}`, 'and so is its undoing');
@@ -80,9 +81,14 @@ test('the migrations leave exactly the routines and the layout that runtime.js b
     assert.equal(Object.keys(at73).length, Object.keys(RUNTIME_ROUTINES).filter((name) => name !== 'users_deletion_names()').length, 'the trigger routine is with the guards');
     const MAY = 'people_may(text,boolean)';
     await migrateDown(db, { steps: 1 });
-    const { 'asked_changes_practice(uuid,uuid,text,text,text,text,text)': practice, ...at62 } = at73;
+    const { 'asked_changes_practice(uuid,uuid,text,text,text,text,text)': practice, ...rest73 } = at73;
     assert.ok(practice);
-    assert.deepEqual([await routines(db), await rights(db)], [at62, rights60], 'undoing 0073 takes only its routine');
+    const PRESS = 'asked_changes_press(uuid,uuid,boolean,text,text,text,text,text)';
+    const press72 = (await routines(db))[PRESS];
+    assert.deepEqual([at73[PRESS][0].replace(/ {2}-- The owner first and then the card[^]*?FOR NO KEY UPDATE;\n/, ''), at73[PRESS][1]], press72, 'the press of 0073 only locks the owner first');
+    assert.notEqual(at73[PRESS][0], press72[0]);
+    const at62 = { ...rest73, [PRESS]: press72 };
+    assert.deepEqual([await routines(db), await rights(db)], [at62, rights60], 'undoing 0073 takes its routine and that lock, and nothing else');
     await migrateDown(db, { steps: 1 }); // 0063 is two columns of usage_events: no routine and no right of its own
     assert.deepEqual([await routines(db), await rights(db)], [at62, rights60], 'undoing 0063 leaves both');
     await migrateDown(db, { steps: 1 });

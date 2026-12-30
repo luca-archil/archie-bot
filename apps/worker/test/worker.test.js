@@ -1508,12 +1508,14 @@ test('a practice run of a schedule: done as one, answered under its card, told n
   await w.work();
   const session = randomUUID();
   await db.query("INSERT INTO threads (surface, workspace_id, channel_id, thread_id, user_id, bot_id, session_id) VALUES ('slack', 'T1', $1, '7.1', $2, $3, $4)", [`D${who}`, id, bot, session]);
-  await db.query("INSERT INTO runs (user_id, bot_id, trigger_kind, event, reply_to) VALUES ($1, $2, 'schedule', $3::jsonb, $4::jsonb)", [id, bot, JSON.stringify({ kind: 'schedule', text: 'Say what is new.', practice: true }),
+  await db.query("INSERT INTO runs (user_id, bot_id, trigger_kind, event, reply_to) VALUES ($1, $2, 'schedule', $3::jsonb, $4::jsonb)", [id, bot, JSON.stringify({ kind: 'practice', prompt: 'Say what is new.' }),
     JSON.stringify({ surface: 'slack', workspaceId: 'T1', channelId: `D${who}`, threadId: '7.1', externalUserId: who, private: true })]);
   await until(() => w.fake.texts(`D${who}`, '7.1').some((text) => text.includes('Three new things.')));
   await idle();
-  assert.deepEqual(w.fake.texts(`D${who}`, '7.1'), ['A practice run of the schedule you were asked about:\nThree new things.']);
-  assert.match(w.runs[0].raw, /^Say what is new\.\n\n\(archie: This is a practice run\..* change nothing and send nothing to anyone/s);
+  assert.deepEqual(w.fake.texts(`D${who}`, '7.1'), ['A practice run, without my notes and connected tools:\nThree new things.']);
+  assert.match(w.runs[0].raw, /^Say what is new\.\n\n\(archie: This is a practice run\..*you don't have your notes, your files or the tools your user connected/s);
+  assert.ok(w.runs[0].channel, 'in a folder of its own, with the notes and files closed to it');
+  assert.equal((await db.query('SELECT 1 FROM talk WHERE user_id = $1', [id])).rows.length, 0, 'and it is not remembered');
   assert.deepEqual([w.runs.length, w.runs[0].resume], [1, null]);
   assert.equal((await db.query("SELECT session_id FROM threads WHERE thread_id = '7.1' AND user_id = $1", [id])).rows[0].session_id, session, 'the conversation goes on with its own');
   assert.equal((await db.query('SELECT 1 FROM asked_changes WHERE user_id = $1', [id])).rows.length, 0, 'it asks for no changes');

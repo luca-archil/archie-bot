@@ -19,7 +19,7 @@ export { EDITABLE, editableFields, EDIT_APPROVALS_ROUTINES, editApprovalsSql } f
 export { talkPageSql, talkSql, TALK_LIMITS, TALK_PAGE_ROUTINES, TALK_SHOWN } from './talk.js';
 export { guestRemindersSql, REMINDER_LIMITS, REMINDER_STANDS, reminderApp } from './guest-reminders.js';
 export { askedPersonaSql, askedPersonaUndoSql, askedPressBeforeSettingsSql, askedSettingsSql, askedWakesSql, botNamesLock } from './asked-wakes.js';
-export { ASKED_PRACTICE_ROUTINES, askedPracticeSql, canPractise } from './asked-practice.js';
+export { ASKED_PRACTICE_ROUTINES, askedPracticeSql, askedPracticeUndoSql, canPractise } from './asked-practice.js';
 export { quietSql, whyOf, WHY } from './quiet.js';
 export { levelsSql, LEVELS, JOIN_LEVELS, GUEST_LEVELS } from './levels.js';
 export { slackAppTablesSql, slackAppRoutinesSql, slackChannelsSql } from './slack-apps.js';

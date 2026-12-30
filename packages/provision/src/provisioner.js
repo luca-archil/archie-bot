@@ -740,6 +740,7 @@ export function createProvisioner({
      * grants: for tools at the relay: mint(connectionId) gives this run's grant for one tool, or null; revoke() ends them all. It is called
      * however the run ends, before the lock is released.
      * inChannel: others can read the answer. The bot then works without its notes, files and logs and without the profile, which are closed to it.
+     * noTools: the bot has none of its owner's connected tools in this run: none is mounted, no grant is made, and the folder they are in is closed to it.
      * othersRead: false only when the owner alone reads the answer. Otherwise the bot isn't told which tools don't work.
      * last: goes after everything else the event says, also what is said here about tools.
      * files: what people sent, for this run only (packFiles() in @archie/core). They go to its input, and to a folder on no disk that is gone afterwards.
@@ -748,7 +749,7 @@ export function createProvisioner({
      * onText isn't awaited; its first error is returned as textError and the run carries on.
      * @returns {Promise<{ result: object|null, exitCode: number|null, runnerError: string|null, textError: Error|null, unresolved: boolean, wakeMs: number }>}
      */
-    runBot: (userId, botId, { event, last = '', files, runId = randomUUID(), logId = runId, resumeSessionId, maxTurns, maxMs = 10 * 60_000, claudeBin, onText, onStep, approvedOnly = false, inChannel = false, othersRead = true, claim, ready, signal, waited, grants, clockEveryMs = 5000 } = {}) =>
+    runBot: (userId, botId, { event, last = '', files, runId = randomUUID(), logId = runId, resumeSessionId, maxTurns, maxMs = 10 * 60_000, claudeBin, onText, onStep, approvedOnly = false, inChannel = false, noTools = false, othersRead = true, claim, ready, signal, waited, grants, clockEveryMs = 5000 } = {}) =>
       locks.run(userId, (lease) => endingGrants(lease, botId, { grants, claim }, async (used) => {
         const bot = await loadBot(userId, botId);
         if (bot.deleted || !bot.diskId) throw new Error(`bot ${botId} has no disk`);
@@ -765,7 +766,7 @@ export function createProvisioner({
         const s = await wakeOnce(user, lease, claim);
         const wakeMs = Date.now() - t0;
         if (grants) used.s = s;
-        const outside = await syncTools(user, s, lease, { botId, claim, grant: grants?.mint, othersRead });
+        const outside = noTools ? null : await syncTools(user, s, lease, { botId, claim, grant: grants?.mint, othersRead });
         const botDir = names.botPath(botId);
         const handle = randomUUID();
         // With cards, the run's own time stops while it waits for an answer (clock.js); the sandbox is told the longest it may take.

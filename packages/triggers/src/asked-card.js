@@ -16,7 +16,7 @@ const idsOf = (places) => [...new Set((places ?? []).map((p) => p?.channelId).fi
 const linksTo = (ids) => ids.map((c) => `${c} is <#${c}>\n`).join('');
 
 const NOTHING = 'Nothing is saved unless you press Allow.';
-const TRY = 'Try it now does it once, right away, and shows you the result here.';
+const TRY = 'Try it now does it once, right away, without the bot\'s notes and connected tools, and shows you the result here.';
 
 /** @param {{ id: string, bot?: string, says: string, places?: object[], practice?: boolean }} o   places: in the chat app the card goes to. practice: it can be tried (canPractise in
  * packages/db/src/asked-practice.js); not offered where that would make the card too long @returns {{ text: string, look: object, channels: string[], buttons: object[] }|null}   null: too long to show whole */

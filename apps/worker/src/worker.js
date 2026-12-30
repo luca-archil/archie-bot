@@ -52,12 +52,13 @@ const SAY = {
   channels_over: "I can't read one of the channels I looked at any more, so I left out my answer. Ask me again.",
   no_channels: "I can't answer you in channels right now. Send me a direct message instead.",
   not_there: "I can't post this where you asked for it, so here it is:",
-  practice: 'A practice run of the schedule you were asked about:',
+  practice: 'A practice run, without my notes and connected tools:',
+  no_practice: "I can't do a practice run right now. You can still allow or decline the schedule.",
   no_room: "I'm busy, I'll start as soon as there's room.",
   key_pending: "Your API key is still being changed on your machine. Open this to finish that:",
 };
-// To a bot doing a schedule its owner is only trying out (packages/db/src/asked-practice.js). It asks: what a tool may do isn't any different than on the day.
-const PRACTICE_NOTE = `\n\n(archie: This is a practice run. Your user is about to set this as a schedule and wants to see what they would get. Do it now and write exactly the answer you would send on the day. But change nothing and send nothing to anyone: use tools only to look things up, and leave your notes and files as they are. If the task includes changing or sending something, say in one line what you would have done.)`;
+// To a bot doing a schedule its owner is only trying out (packages/db/src/asked-practice.js). It can change nothing: it works as in a channel, in an empty folder, and has no connected tools.
+const PRACTICE_NOTE = `\n\n(archie: This is a practice run. Your user is about to set this as a schedule and wants to see what they would get. Do it now and write the answer you would send on the day. Only your user reads it. In a practice run you don't have your notes, your files or the tools your user connected; on the day you may have them. Where the task needs one of these, or changes or sends something, don't make anything up: say in one line what you would do there on the day.)`;
 const NEW_BOT = {
   name_taken: (n) => `You already have a bot called ${n}.`, too_many_bots: () => 'You have the most bots you can have. Delete one first with /archie delete <name>.',
   no_machine: () => 'You need a machine first. Write to me and I\'ll send you a link.', bad_name: () => 'That name can\'t be used.', bad_job: () => 'Say what the bot should do.',
@@ -279,7 +280,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     const to = shownAs(run.to);
     const asked = !!run.reply_to;
     const wokenThere = run.to !== home; // a wake, in the channel it was asked for in: its owner is told by name
-    const practice = asked && run.event?.practice === true; // of a schedule that isn't saved: as on the day, but where its owner pressed Try it now
+    const practice = asked && run.event?.kind === 'practice'; // of a schedule that isn't saved: answered where its owner pressed Try it now, with nothing it could change, and not kept
     let elsewhere = !!(!asked && run.wake?.to && !wokenThere); // it comes to the bot's home instead
     const surface = await surfaceOf(to);
     if (!surface || !await hears(run)) {
@@ -438,8 +439,8 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     }
     // Where others can read the answer the bot works without its notes, files, logs and profile. A sandbox image that can't keep them from it
     // (after a rollback) isn't started for that at all: the logs hold what was said in direct messages.
-    const inChannel = place !== PRIVATE;
-    if (inChannel && provisioner.closesNotes !== true) { await onlySay(SAY.no_channels); return; }
+    const inChannel = practice || place !== PRIVATE;
+    if (inChannel && provisioner.closesNotes !== true) { await onlySay(practice ? SAY.no_practice : SAY.no_channels); return; }
     // Where the surface can show it is at work, that and no message; where it can't, or that failed, "On it…".
     // They know already if it had to wait for room.
     if (asked && surface.working) working.stop = await aside(() => surface.working(to, claim));
@@ -483,7 +484,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     }
     let still = surface.current && (() => surface.current(to)); // may Claude be given the context?
     const notes = `${reactable ? reactionNote() : ''}${mayAsk ? `${wakesNote()}${memoryNote()}` : ''}`; // with every start: only the last reply counts for them
-    const bare = { ...run.event, ...(written && { text: wrote }), ...(practice && { text: `${run.event.text}${PRACTICE_NOTE}`, practice: undefined }), files: undefined };
+    const bare = { ...run.event, ...(written && { text: wrote }), ...(practice && { kind: 'schedule', text: `${run.event.prompt}${PRACTICE_NOTE}`, prompt: undefined }), files: undefined };
     let said = notes || reader ? { ...bare, text: `${bare.text}${notes}${reader?.note ?? ''}` } : bare; // without what was read
     // And what was said with the bot there lately: every message starts from that, a new conversation too. In one that goes on, only what its session doesn't have.
     const remembers = asked && provisioner.takesContext && run.event?.kind === 'message' && place;
@@ -510,10 +511,10 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     const launch = () => {
       refused = null;
       doing?.(null);
-      return provisioner.runBot(run.user_id, run.bot_id, { event, ...(typeof run.event?.text === 'string' && { last: voiceNote() }), ...(files.length ? { files } : {}), runId: run.id, approvedOnly: true, inChannel, othersRead: inChannel, waited, onText: show, ...(doing && { onStep: doing }), claim: claim.check, ready, signal: claim.signal, ...(own ? { grants: own } : {}), ...(session ? { resumeSessionId: session } : {}), ...again });
+      return provisioner.runBot(run.user_id, run.bot_id, { event, ...(typeof run.event?.text === 'string' && { last: voiceNote() }), ...(files.length ? { files } : {}), runId: run.id, approvedOnly: true, inChannel, ...(practice && { noTools: true }), othersRead: inChannel, waited, onText: show, ...(doing && { onStep: doing }), claim: claim.check, ready, signal: claim.signal, ...(own ? { grants: own } : {}), ...(session ? { resumeSessionId: session } : {}), ...again });
     };
     // For tools at the relay (grants: it is on): good for this run, this bot and one tool, only while we hold this claim.
-    const own = grants && {
+    const own = grants && !practice && {
       mint: async (connectionId) => (await grants.mint({ userId: run.user_id, botId: run.bot_id, runId: run.id, connectionId, claimId: claim.id }))?.token ?? null,
       revoke: () => grants.revokeRun(run.id, claim.id),
     };
@@ -649,7 +650,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       await tell([SAY.channels_over, changed, recalled?.says].filter(Boolean).join('\n\n')); // what was set or cancelled comes from the owner's message alone
       undelivered = 'channels not readable any more';
     }
-    if ((recalled?.forgot || reader?.apart) && result) result = { ...result, suggestions: [] };
+    if ((practice || recalled?.forgot || reader?.apart) && result) result = { ...result, suggestions: [] };
     // Suggestions and the session are kept only if they may still read it now, whatever was said: archie's own words are sent without asking.
     if (reader?.looked && result && !gone) {
       try { await guarded.last(); } catch (err) {
@@ -680,7 +681,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       SELECT save_claude_outcome(user_id, started_at, $13, $11, $14, $15, $16) FROM mine`,
     [...key, keep, ok ? 'succeeded' : 'failed', ok ? undelivered : result?.reason ?? 'no result', run.id, claim.id,
       signedOut, tokens, now, quota?.until ?? null, quota?.known ?? false, ok,
-      ok && !undelivered && !reader?.looked && !recalled?.forgot ? saidAt() : null, asked ? threadOf(to) : null, asked && run.event?.kind === 'message' ? forTalk(saidWith(run.event)) : null, forTalk(recalled ? spoken : words), era, before.weight + weightOf(result?.usage)]);
+      ok && !practice && !undelivered && !reader?.looked && !recalled?.forgot ? saidAt() : null, asked ? threadOf(to) : null, asked && run.event?.kind === 'message' ? forTalk(saidWith(run.event)) : null, forTalk(recalled ? spoken : words), era, before.weight + weightOf(result?.usage)]);
     if (!saved.length) throw new ClaimLost();
     await each('afterRun', run, result ?? { status: 'failed', reason: 'no result' });
   }

@@ -206,8 +206,8 @@ counts: nobody else can set or cancel anything, and neither can something the bo
 
 For a schedule the bot does something for, the card also has **Try it now**. The bot does it once, right away, and the result comes under the card, in your direct message, also when the
 schedule is for a channel. Nothing is saved, and the card waits for your **Allow** as before. If the result isn't what you want, press **Decline** and ask again with what should be different.
-The bot is told to only look things up in a practice run and to say what it would have changed or sent. That is a request to the bot, not a lock: a tool that may act without asking you could still
-act. It uses your Claude plan like a message, and doesn't count toward the 20 things a bot may start by itself in a day. A card that sets several things, or a plain reminder, doesn't have the button.
+A practice run can change nothing: the bot works in an empty folder, without its notes and files and without the tools you connected, and can search the web. Where the real run would need one of
+these, it says so. It doesn't remember the practice either. It uses your Claude plan like a message, and doesn't count toward the 20 things a bot may start by itself in a day. A card that sets several things, or a plain reminder, doesn't have the button.
 
 It arrives where you asked for it: ask in a channel and it is posted in that channel, with your name, where others can read it; ask in
 a direct message and it stays there. The card says which. Add "in a direct message" if you ask in a channel but want it to yourself. For what
