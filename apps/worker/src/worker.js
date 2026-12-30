@@ -12,7 +12,7 @@ import { ImageNotApprovedError, MachineLimitError, UnresolvedRunError } from '@a
 import { Refused } from '@archie/web';
 import { createConnectLink, isInvited, isTheirs } from '@archie/web/access';
 import { createAskedMemory, memoryNote, previewWithoutMemory, takeMemory } from './asked-memory.js';
-import { createHandOffs, previewWithoutHandOffs, takeHandOffs } from './hand-offs.js';
+import { createHandOffs, previewWithoutHandOffs, takeHandOffs, UNASKED } from './hand-offs.js';
 import { createAskedWakes, previewWithoutWakes, takeWakes, wakesNote } from './asked-wakes.js';
 import { voiceNote } from './voice.js';
 import { channelReader, linkedSources, ROUND_MS, ROUNDS } from './channels.js';
@@ -38,6 +38,8 @@ class NotInvited extends ClaimLost {}
 class ContextOver extends Error {}
 /** What the bot is told to be was saved anew right before the start, so its AGENTS.md is written again first. */
 class Resaved extends Error {}
+/** A job from another bot, where tools work without asking: it isn't started. */
+class Unasked extends Error {}
 class NotReady extends Error { constructor(step) { super('not ready'); this.step = step; } }
 const READY_TRIES = 3;
 
@@ -128,7 +130,9 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
   const checkIns = createCheckIns({ ...others, talk, reaches });
   const askedWakes = createAskedWakes({ rows, provisioner, log });
   const askedMemory = createAskedMemory({ rows, provisioner, talk, log });
-  const openHandOffs = createHandOffs({ rows, log });
+  // Without the relay a tool is in the sandbox itself, for all of a person's bots, and nobody is asked about its calls.
+  const unasked = async (userId) => !!await tools?.direct(userId);
+  const openHandOffs = createHandOffs({ rows, unasked, log });
   const busy = new Set();
   let running = false;
   let timer = null;
@@ -451,6 +455,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     const ready = async () => {
       if (refused) throw refused;
       for (const step of steps) if (step.ready && !await step.ready(run).catch(() => false)) throw new NotReady(step);
+      if (run.handed_path && await unasked(run.user_id)) throw new Unasked(); // after the sandbox was set up: a tool connected later isn't in it
       if (!await upToDate(run.bot_id)) throw new Resaved(); // before the checks below: nothing may come between those and the start
       // Waking the machine takes a while. A bot's own app that was unlinked or changed meanwhile: Claude isn't started for it at all.
       if (asked || wokenThere) await surface.fence?.();
@@ -569,6 +574,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
             continue;
           }
           if (err instanceof Resaved) { i -= 1; continue; }
+          if (err instanceof Unasked) { await onlySay(UNASKED); return; }
           if (!(err instanceof NotReady)) throw err;
           await claim.check();
           const held = await err.step.beforeRun?.(run);

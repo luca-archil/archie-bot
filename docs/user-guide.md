@@ -243,7 +243,9 @@ open changelog task and let Minutes file it". It may also do it by itself when a
 - A job never goes back to a bot that already had a part in it. One answer hands over at most 2 jobs, a job is handed on at most 3 times in a row, and at most 5 come
   from one message or wake. When something isn't handed over, the answer says why.
 - Each job uses your Claude plan like any other answer, and counts toward the 20 things the other bot may start by itself in a day.
-- The other bot asks you before it uses a tool you connected, as always. A job from another bot can't change its settings, its schedules or what it remembers about you.
+- The other bot asks you before it uses a tool you connected, as always (the everyday look-ups, like weather, never ask). A job from another bot can't change its
+  settings, its schedules or what it remembers about you.
+- On an archie where connected tools work without asking (`ARCHIE_RELAY` isn't `on`), no work is handed over once you connected a tool.
 - If you turn it off, jobs that were handed over and not started yet are dropped.
 
 ## 6. What archie remembers about you

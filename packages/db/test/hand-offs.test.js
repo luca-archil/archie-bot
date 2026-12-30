@@ -97,3 +97,22 @@ test('a bot given a job by one with tools counts as having had tools', async () 
   await w.hand(await w.message(a), c);
   assert.equal(await had(c), true);
 });
+
+test('a claim that runs out while the hand-off waits queues nothing, and doesn\'t use up a run of the day', async () => {
+  const w = await world();
+  const [a, b] = [await w.bot('a'), await w.bot('b')];
+  const run = await w.message(a);
+  await db.query('UPDATE bots SET had_tools = true WHERE id = $1', [a]);
+  // Stands in for another session's lock: counting the day takes longer than the claim still has.
+  await db.query(`CREATE FUNCTION slow_day() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN PERFORM pg_sleep(0.6); RETURN NEW; END $f$`);
+  await db.query(`CREATE TRIGGER slow_day BEFORE INSERT ON background_run_days FOR EACH ROW EXECUTE FUNCTION slow_day()`);
+  try {
+    await db.query("UPDATE runs SET lease_until = clock_timestamp() + interval '300 milliseconds' WHERE id = $1", [run.id]);
+    assert.equal(await w.hand(run, b), 'lost');
+  } finally { await db.query('DROP TRIGGER slow_day ON background_run_days'); await db.query('DROP FUNCTION slow_day()'); }
+  assert.equal((await w.jobs(b)).length, 0);
+  assert.equal((await db.query('SELECT 1 FROM background_run_days WHERE bot_id = $1', [b])).rowCount, 0);
+  assert.equal((await db.query('SELECT had_tools FROM bots WHERE id = $1', [b])).rows[0].had_tools, false);
+  await db.query("UPDATE runs SET lease_until = clock_timestamp() + interval '5 minutes' WHERE id = $1", [run.id]);
+  assert.equal(await w.hand(run, b), 'done');
+});

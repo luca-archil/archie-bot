@@ -10,15 +10,23 @@ import { short } from './asked-wakes.js';
 
 const LINE = /^ {0,3}\[hand to ([^\]\n]{1,80})\][ \t]*(.*)$/i;
 const HALF = /^ {0,3}\[(?:h(?:a(?:n(?:d(?: [^\]]*)?)?)?)?)?$/i;
+const FENCE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
 const SHOWN = 200;
 const JOB_SHOWN = 120;
 
-/** @returns {{ jobs: { to: string, job: string }[], text: string }}   text: the reply without such lines */
+/** @returns {{ jobs: { to: string, job: string }[], text: string }}   text: the reply without such lines. One in a block of code is only shown to the owner, and stays. */
 export function takeHandOffs(reply) {
   if (typeof reply !== 'string') return { jobs: [], text: reply };
-  const lines = reply.split('\n');
-  const jobs = lines.flatMap((l) => { const m = LINE.exec(l); return m ? [{ to: m[1].trim(), job: m[2].trim() }] : []; });
-  return jobs.length ? { jobs, text: lines.filter((l) => !LINE.test(l)).join('\n').trim() } : { jobs, text: reply };
+  const [jobs, kept] = [[], []];
+  let fence = null;
+  for (const line of reply.split('\n')) {
+    const [, marks, rest] = FENCE.exec(line) ?? [];
+    if (!fence) fence = marks ?? null;
+    else if (marks && marks[0] === fence[0] && marks.length >= fence.length && !rest.trim()) fence = null;
+    const m = fence ? null : LINE.exec(line);
+    if (m) jobs.push({ to: m[1].trim(), job: m[2].trim() }); else kept.push(line);
+  }
+  return jobs.length ? { jobs, text: kept.join('\n').trim() } : { jobs, text: reply };
 }
 /** A reply as it is still being written, without such a line or the beginning of one. */
 export const previewWithoutHandOffs = (text) => takeHandOffs(String(text ?? '').replace(/(^|\n)([^\n]*)$/, (all, start, last) => (HALF.test(last) ? start : all))).text;
@@ -46,11 +54,15 @@ const SAYS = {
   full: (name) => `I couldn't hand that to ${name}: it reached its limit of ${RUNS_PER_DAY} runs for today that you didn't start yourself.`,
 };
 
-export function createHandOffs({ rows, log = () => {} }) {
+/** Said instead of doing a job, where the bot could use a tool without asking (see createHandOffs). */
+export const UNASKED = 'Another of your bots handed me a job, but I didn\'t start it: your tools work without asking you here, and what a bot hands over isn\'t in your own words.';
+
+/** unasked: could a bot of this person use a connected tool without asking them? Then nothing is handed over, and no job that was is done. */
+export function createHandOffs({ rows, unasked = async () => false, log = () => {} }) {
   /** For a run whose answer only its owner reads: what the bot is told and how its jobs are given away. Null when it can't hand over anything. */
   return async function open(run) {
     const path = [...run.handed_path ?? [], run.bot_id];
-    if (path.length > HAND_OFFS.deep) return null;
+    if (path.length > HAND_OFFS.deep || await unasked(run.user_id)) return null;
     const bots = await rows(`SELECT b.id, b.name, b.display_name AS "displayName", b.job FROM bots b JOIN bots me ON me.id = $1 AND me.user_id = b.user_id AND me.hands_off
       WHERE b.user_id = $2 AND b.id <> ALL ($3::uuid[]) AND b.deleted_at IS NULL AND b.ready_at IS NOT NULL ORDER BY b.created_at, b.id LIMIT 30`, [run.bot_id, run.user_id, path]);
     if (!bots.length) return null;

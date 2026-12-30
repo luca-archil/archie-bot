@@ -16,6 +16,8 @@ const until = async (ok, what) => { for (let i = 0; i < 500; i++) { const v = aw
 test('a line that hands over is taken out of the answer, and never shows while it is written', () => {
   assert.deepEqual(takeHandOffs('Found one.\n[hand to Minutes] File the changelog task.\nThat was all.'), { jobs: [{ to: 'Minutes', job: 'File the changelog task.' }], text: 'Found one.\nThat was all.' });
   for (const text of ['no such line', 'I could [hand to Minutes] this', '[handy] list', '    [hand to Minutes] in code', null]) assert.deepEqual(takeHandOffs(text), { jobs: [], text });
+  for (const text of ['Write:\n```\n[hand to Minutes] x\n```\nin your answer', '~~~~ md\n~~~\n[hand to Minutes] x', '````\n```\n[hand to Minutes] x\n````']) assert.deepEqual(takeHandOffs(text), { jobs: [], text }, 'only shown');
+  assert.equal(takeHandOffs('```\ncode\n```\n[hand to Minutes] x').jobs.length, 1);
   const whole = 'Found one.\n[hand to Minutes] File it.';
   for (let n = 'Found one.\n'.length + 1; n <= whole.length; n++) assert.equal(previewWithoutHandOffs(whole.slice(0, n)).trim(), 'Found one.', whole.slice(0, n));
   for (const text of ['Found one.\n[handy', 'Found one.\n[x', 'a [hand']) assert.equal(previewWithoutHandOffs(text), text);
@@ -29,7 +31,7 @@ test('the job can\'t get out of its frame', () => {
 });
 
 /** Two bots of one owner. replies: what each bot answers, by name: a text or a function of what it was given. */
-async function start(t, replies, { on = ['scout'], names = ['scout', 'minutes'] } = {}) {
+async function start(t, replies, { on = ['scout'], names = ['scout', 'minutes'], tools } = {}) {
   await db.query("UPDATE runs SET status = 'cancelled' WHERE status IN ('queued', 'running')");
   const who = `U${randomUUID()}`;
   const user = (await db.query('INSERT INTO users (claude_signed_in) VALUES (true) RETURNING id')).rows[0].id;
@@ -43,12 +45,13 @@ async function start(t, replies, { on = ['scout'], names = ['scout', 'minutes'] 
   const provisioner = { approved: true, closesNotes: true, abandoned: async () => [], settle: async () => {}, writeAgents: async (u, b, render) => { await render(); }, botMemory: async () => ({ files: [], lines: [], more: false }),
     runBot: async (u, b, o) => {
       const name = Object.keys(ids).find((k) => ids[k] === (b.id ?? b));
+      await o.ready?.();
       given.push({ name, text: o.event.text, kind: o.event.kind });
       const reply = typeof replies[name] === 'function' ? replies[name](o.event.text) : replies[name];
       o.onText(reply);
       return { result: { status: 'succeeded', reason: null, reply, sessionId: randomUUID() } };
     } };
-  const worker = createWorker({ roomMs: 10, db: asService(db, 'worker'), provisioner, onboarding: { createBot: async () => {} }, surfaces: { slack }, origin: 'https://a.example', allowed: () => true, steps: [], log: () => {}, leaseMs: 2000, pollMs: 10 });
+  const worker = createWorker({ roomMs: 10, tools, db: asService(db, 'worker'), provisioner, onboarding: { createBot: async () => {} }, surfaces: { slack }, origin: 'https://a.example', allowed: () => true, steps: [], log: () => {}, leaseMs: 2000, pollMs: 10 });
   t.after(() => worker.stop({ graceMs: 500 }));
   /** What the owner writes to a bot, privately or in a channel, until every run it led to is over. */
   const say = async (name, { place = { channelId: 'D1', threadId: '1', private: true } } = {}) => {
@@ -100,4 +103,22 @@ test('the most one answer hands over, a bot there isn\'t, and a job without word
   assert.match(said, /couldn't hand that to nobody: there is no such bot/);
   assert.match(said, /couldn't hand anything to b/);
   assert.match(said, new RegExp(`didn't hand that to c: at most ${HAND_OFFS.perAnswer} jobs`));
+});
+
+const toolsThat = (direct) => ({ open: async () => true, direct, sweep: async () => {}, catchUp: async () => {} });
+
+test('where a tool works without asking, a bot isn\'t told it can hand over, and hands over nothing', async (t) => {
+  const w = await start(t, { scout: HAND, minutes: 'Filed.' }, { tools: toolsThat(async () => true) });
+  await w.say('scout');
+  assert.ok(!w.given[0].text.includes('hand a job'));
+  assert.deepEqual([w.given.map((g) => g.name), await w.handed()], [['scout'], []]);
+});
+
+test('a job that was queued before such a tool was there isn\'t started, and its owner hears why', async (t) => {
+  let w = null;
+  w = await start(t, { scout: HAND, minutes: 'Filed.' }, { tools: toolsThat(async () => (await w.handed()).length > 0) });
+  await w.say('scout');
+  assert.deepEqual(w.given.map((g) => g.name), ['scout']);
+  assert.equal((await w.handed()).length, 1);
+  assert.deepEqual(w.posted.filter((p) => p.text.includes('I didn\'t start it')).map((p) => [p.how, p.to]), [['dm', w.who]]);
 });

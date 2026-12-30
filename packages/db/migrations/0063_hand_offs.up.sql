@@ -14,7 +14,7 @@ BEGIN
   -- The owner first, as deleting an account does. It also makes jobs of one start wait for each other, so that they are counted right.
   SELECT u.id, u.time_zone INTO own FROM users u WHERE u.id = (SELECT x.user_id FROM runs x WHERE x.id = p_run) AND u.deleting_at IS NULL FOR NO KEY UPDATE;
   IF NOT FOUND THEN RETURN 'lost'; END IF;
-  SELECT x.* INTO r FROM runs x WHERE x.id = p_run AND x.claim_id = p_claim AND x.status = 'running' AND x.lease_until > now() FOR SHARE;
+  SELECT x.* INTO r FROM runs x WHERE x.id = p_run AND x.claim_id = p_claim AND x.status = 'running' AND x.lease_until > clock_timestamp() FOR SHARE;
   IF NOT FOUND THEN RETURN 'lost'; END IF;
   PERFORM 1 FROM bots b WHERE b.id = r.bot_id AND b.hands_off AND b.deleted_at IS NULL FOR SHARE;
   IF NOT FOUND THEN RETURN 'off'; END IF;
@@ -35,7 +35,10 @@ BEGIN
   UPDATE bots b SET had_tools = true WHERE b.id = p_to AND NOT b.had_tools
     AND EXISTS (SELECT 1 FROM bots g WHERE g.id = r.bot_id AND (g.had_tools OR EXISTS (SELECT 1 FROM bot_connections c WHERE c.bot_id = g.id)));
   INSERT INTO runs (user_id, bot_id, trigger_kind, event, handed_from, handed_root, handed_path) VALUES (r.user_id, p_to, 'task', p_event, r.id, root, path);
+  -- Any of the above can have waited for somebody else. If the claim ran out meanwhile, none of it happened, the count of the day neither.
+  IF r.lease_until <= clock_timestamp() THEN RAISE EXCEPTION 'the claim ran out' USING ERRCODE = 'AR063'; END IF;
   RETURN 'done';
+EXCEPTION WHEN SQLSTATE 'AR063' THEN RETURN 'lost';
 END
 $f$;
 
