@@ -96,6 +96,17 @@ test('whether the owner is still invited is asked in the transaction that marks 
   assert.deepEqual([w.said, asked.length, marked], [SENT, 1, asked]);
 });
 
+test('all bots of the owner paused: it waits, and goes out when they are back on', async () => {
+  const w = await world();
+  await w.wait();
+  await db.query('UPDATE users SET paused_at = now() WHERE id = $1', [w.userId]);
+  await w.look();
+  assert.deepEqual([w.said, await w.left()], [[], [false]]);
+  await db.query('UPDATE users SET paused_at = NULL WHERE id = $1', [w.userId]);
+  await w.look();
+  assert.deepEqual([w.said, await w.left()], [SENT, []]);
+});
+
 test('a day late by the time it is its turn: dropped, not sent', async () => {
   const w = await world({ reply: async (post) => { await db.query("UPDATE guest_reminders SET due_at = now() - interval '25 hours'"); await post(); } });
   await w.wait();

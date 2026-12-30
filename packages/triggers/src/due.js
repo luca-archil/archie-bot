@@ -10,7 +10,7 @@ const MIN_CHECK_MS = 15 * 60_000;
 const LAST_DATE_MS = 8.64e15;
 const DUE_BATCH = 32;
 const READY = `b.deleted_at IS NULL AND b.ready_at IS NOT NULL AND b.home_channel IS NOT NULL
-  AND EXISTS (SELECT 1 FROM users ready_user WHERE ready_user.id = b.user_id AND ready_user.deleting_at IS NULL)`;
+  AND EXISTS (SELECT 1 FROM users ready_user WHERE ready_user.id = b.user_id AND ready_user.deleting_at IS NULL AND ready_user.paused_at IS NULL)`;
 
 function nextCheck(spec, now) {
   const interval = Number(spec.intervalMinutes) * 60_000;
@@ -61,6 +61,15 @@ function commitSql(match) {
 // Keep the original PostgreSQL timestamp for fencing. Date drops sub-millisecond precision.
 const finishDue = commitSql("t.kind IN ('task', 'schedule') AND t.next_run_at = $2::timestamptz");
 const finishWatch = commitSql("t.kind = 'watch' AND t.watch_claim = $2::uuid");
+
+/** Before somebody's paused bots are turned back on, in that transaction: schedules that came due meanwhile go on to their next time, so that none comes at an odd hour. Tasks and watches stay due. */
+export async function skipSchedules(tx, userId, now = Date.now()) {
+  const { rows } = await tx.query(`SELECT t.id, t.spec, t.created_at, u.time_zone AS timezone FROM triggers t JOIN bots b ON b.id = t.bot_id JOIN users u ON u.id = b.user_id
+    WHERE u.id = $1 AND t.kind = 'schedule' AND t.enabled AND t.next_run_at <= $2`, [userId, new Date(now)]);
+  if (!rows.length) return;
+  await tx.query(`UPDATE triggers t SET next_run_at = n.at FROM unnest($1::uuid[], $2::timestamptz[]) AS n (id, at) WHERE t.id = n.id AND t.enabled AND t.next_run_at <= $3`,
+    [rows.map((t) => t.id), rows.map((t) => new Date(nextRun(parseWhen(t.spec.when), t.timezone, now, +t.created_at)).toISOString()), new Date(now)]);
+}
 
 export function createDuePicker({ db, allowed = () => false, watchAllowed = allowed, fetchPage = createPageFetcher(), clock = Date.now, log = () => {} }) {
   async function eligibleIdentities(scope, params) {
