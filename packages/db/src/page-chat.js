@@ -5,8 +5,18 @@ import { routineGrantsSql } from './runtime.js';
 /**
  * said: the longest message the owner can send. part: where a long answer is cut. text: the longest message there can be (an approval card is never cut).
  * keep: how many messages with one bot are kept, the newest ones (page_messages_sweep).
+ * page: the most that is kept of a web page the owner sent along (sentPagesSql). pageDays: for how long its text is.
  */
-export const PAGE_CHAT = Object.freeze({ said: 4000, part: 4000, text: 40_000, keep: 300 });
+export const PAGE_CHAT = Object.freeze({ said: 4000, part: 4000, text: 40_000, keep: 300, page: 30_000, pageDays: 7 });
+
+const SWEEP = `CREATE FUNCTION page_messages_sweep() RETURNS void LANGUAGE plpgsql SECURITY DEFINER AS $f$
+DECLARE old bigint[];
+BEGIN
+  old := ARRAY(SELECT m.id FROM page_messages m JOIN (SELECT o.id, row_number() OVER (PARTITION BY o.user_id, o.bot_id ORDER BY o.id DESC) AS n FROM page_messages o) k ON k.id = m.id
+    WHERE k.n > ${PAGE_CHAT.keep} AND (m.buttons = '[]' OR m.created_at < now() - interval '30 days') FOR UPDATE OF m SKIP LOCKED);
+  DELETE FROM page_messages m WHERE m.id = ANY (old) AND NOT EXISTS (SELECT 1 FROM page_inbox i WHERE i.message_id = m.id);
+END
+$f$;`;
 
 /** Migration 0055. */
 export function pageChatSql() {
@@ -63,17 +73,29 @@ $f$;
 -- For the worker, now and then: only the newest messages with each bot are kept, and of what archie itself said. What the gateway has yet to take in
 -- stays, and so does a card that can still be pressed (for 30 days: none is good for longer). They are locked first, and what waits is looked at after
 -- that: a press that is being written keeps its card, and one that comes later finds the card gone and is refused, never taken along unseen.
-CREATE FUNCTION page_messages_sweep() RETURNS void LANGUAGE plpgsql SECURITY DEFINER AS $f$
-DECLARE old bigint[];
-BEGIN
-  old := ARRAY(SELECT m.id FROM page_messages m JOIN (SELECT o.id, row_number() OVER (PARTITION BY o.user_id, o.bot_id ORDER BY o.id DESC) AS n FROM page_messages o) k ON k.id = m.id
-    WHERE k.n > ${PAGE_CHAT.keep} AND (m.buttons = '[]' OR m.created_at < now() - interval '30 days') FOR UPDATE OF m SKIP LOCKED);
-  DELETE FROM page_messages m WHERE m.id = ANY (old) AND NOT EXISTS (SELECT 1 FROM page_inbox i WHERE i.message_id = m.id);
-END
-$f$;
+${SWEEP}
 
 ${routineGrantsSql(['page_inbox_take()', 'page_messages_sweep()'])}`;
 }
+
+const REPLACED = SWEEP.replace('CREATE FUNCTION', 'CREATE OR REPLACE FUNCTION');
+/** Migration 0065. */
+export const sentPagesSql = () => `-- A web page the owner sent along with a message, from the browser extension: { title, url, text, part?, cut? }. The gateway never sees it: the worker
+-- gives it to the bot as background, and archie's page shows its title and address. None of the services can change it once it is written.
+ALTER TABLE page_messages ADD COLUMN page jsonb CHECK (page IS NULL OR (mine AND bot_id IS NOT NULL AND jsonb_typeof(page) = 'object'));
+CREATE INDEX page_messages_pages_idx ON page_messages (created_at) WHERE page ? 'text';
+-- What the page said is kept for ${PAGE_CHAT.pageDays} days, for a run that had to wait. Its title and address stay with the message.
+${REPLACED.replace("\nEND\n", `
+  UPDATE page_messages SET page = page - 'text' WHERE page ? 'text' AND created_at < now() - interval '${PAGE_CHAT.pageDays} days';
+END
+`)}
+${routineGrantsSql(['page_messages_sweep()'])}
+`;
+/** And its undoing: what was sent along goes. */
+export const sentPagesDownSql = () => `${REPLACED}
+${routineGrantsSql(['page_messages_sweep()'])}
+ALTER TABLE page_messages DROP COLUMN page;
+`;
 
 /**
  * Where a card for the owner may go, for a WHERE over owner_dms d: what a bot asks about something said on the page is asked there and nowhere else, also when

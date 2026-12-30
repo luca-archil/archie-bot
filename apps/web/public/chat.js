@@ -26,7 +26,7 @@ const STEPS = {
   asks: 'Waiting for your OK',
 };
 /** Answers to press instead of typing. The bot has no part in what they say. */
-const QUICK = { first: ['What can you do?', 'Remind me of something'], question: ['Yes', 'No', 'You choose'], said: ['Tell me more', 'Make it shorter'] };
+const QUICK = { page: ['Sum this up', 'What matters most here?', 'Explain it simply'], first: ['What can you do?', 'Remind me of something'], question: ['Yes', 'No', 'You choose'], said: ['Tell me more', 'Make it shorter'] };
 const OVER = ['chat_off', 'owner_only', 'no_such_bot']; // asking again doesn't help
 
 const LINK = String.raw`https?:\/\/[^\s<>"]{1,2000}`;
@@ -90,6 +90,11 @@ export function written(text, make) {
   return out;
 }
 
+/** The address of a page as it is shown: the site, or nothing if it is no address. */
+export function siteOf(url) {
+  try { const at = new URL(url); return ['http:', 'https:'].includes(at.protocol) ? at.host.replace(/^www\./, '') : ''; } catch { return ''; }
+}
+
 /** A number too long for a number: which of two came first. */
 const later = (a, b) => (a.length === b.length ? a > b : a.length > b.length);
 
@@ -117,6 +122,7 @@ export function createChat({ $, call, wait, over, touch, storage, document, setT
   let forgot = false; // the next message starts a new conversation: the bot no longer has what it said last
   let toEnd = true; // the newest message is to be in sight, wherever the person has scrolled
   let trouble = ''; // with what they did last
+  let page = null; // from the browser extension, to go with the next message, whichever bot that is to: { title, url, text, part?, cut? }
   let lost = false; // the last look failed
   let line = null; // the one above what came since the chat was last open here: { el, over }
 
@@ -136,7 +142,7 @@ export function createChat({ $, call, wait, over, touch, storage, document, setT
     const row = $('chat-quick');
     const last = shown.size ? shown.get([...shown.keys()].reduce((a, b) => (later(a, b) ? a : b))).m : null;
     const fits = !bot || since === undefined || lost || waits || sending || field.value.trim() ? null
-      : !last ? 'first' : last.mine || !last.bot || last.buttons.length || forgot ? null : /[?？؟][\s*_"”’)\p{Extended_Pictographic}\uFE0F]*$/u.test(last.text) ? 'question' : 'said';
+      : page ? 'page' : !last ? 'first' : last.mine || !last.bot || last.buttons.length || forgot ? null : /[?？؟][\s*_"”’)\p{Extended_Pictographic}\uFE0F]*$/u.test(last.text) ? 'question' : 'said';
     if ((row.dataset.fits || null) === fits) return;
     const low = atEnd();
     const had = row.contains(document.activeElement);
@@ -150,6 +156,20 @@ export function createChat({ $, call, wait, over, touch, storage, document, setT
   const status = () => { $('chat-problem').textContent = trouble || (lost ? 'Can’t reach archie just now. Trying again…' : ''); };
   const grow = () => { field.style.height = 'auto'; if (field.scrollHeight) field.style.height = `${field.scrollHeight}px`; };
 
+  /** A web page to go with the next message: what it is, and all of what is sent. null: none. */
+  function attach(sent) {
+    page = sent;
+    const box = $('chat-page');
+    box.hidden = !page;
+    box.replaceChildren();
+    if (page) {
+      const all = make('details', '', '');
+      all.append(make('summary', '', `${page.part ? 'The part you selected' : 'The page'} on ${siteOf(page.url)}${page.cut ? ', only the beginning' : ''}. See what is sent`), make('pre', '', page.text));
+      const off = Object.assign(make('button', '', '×'), { type: 'button', ariaLabel: 'Don’t send this page', onclick: () => { attach(null); field.focus({ preventScroll: true }); } });
+      box.append(make('strong', '', page.title), all, off);
+    }
+    quick();
+  }
   /** Takes the messages off the page. What was typed stays, for when the same person is back. cut: because the server can't be reached. */
   function hide(cut = false) {
     turn++;
@@ -176,6 +196,7 @@ export function createChat({ $, call, wait, over, touch, storage, document, setT
     sending = false; // what is on its way is the last person's
     wait([$('chat-send')], false);
     hide();
+    attach(null);
     drafts.clear();
     typedFor = null;
     field.value = '';
@@ -285,6 +306,11 @@ export function createChat({ $, call, wait, over, touch, storage, document, setT
     say.append(make('span', m.mine || m.bot ? 'unseen' : 'from', m.mine ? 'You: ' : m.bot ? `${bot.name}: ` : 'archie'));
     // A question is shown as it was written, to the letter: what is allowed there must be what is read there.
     if (m.look) say.append(...asked(m.look)); else if (m.mine || m.buttons.length) say.append(make('p', '', m.text)); else say.append(...written(m.text, make));
+    if (m.page && siteOf(m.page.url)) {
+      const from = make('p', 'sent-page', m.page.part ? 'With part of ' : 'With ');
+      from.append(Object.assign(make('a', '', m.page.title), { href: m.page.url, target: '_blank', rel: 'noopener noreferrer' }), ` (${siteOf(m.page.url)})`);
+      say.append(from);
+    }
     if (m.buttons.length) {
       const row = make('div', 'row', '');
       const buttons = m.buttons.map(({ action, label, style }) => {
@@ -385,16 +411,18 @@ export function createChat({ $, call, wait, over, touch, storage, document, setT
     if (!text || sending || !bot) return;
     const who = person;
     const to = bot.id;
+    const along = page;
     sending = true;
     quick();
     wait([$('chat-send')], true);
     trouble = '';
     status();
     let code = null;
-    try { await call('/api/chat/send', { bot: to, text }, AbortSignal.timeout(ANSWER_MS)); } catch (err) { code = err.code ?? 'failed'; }
+    try { await call('/api/chat/send', { bot: to, text, ...(along && { page: along }) }, AbortSignal.timeout(ANSWER_MS)); } catch (err) { code = err.code ?? 'failed'; }
     if (who !== person) return;
     sending = false;
     wait([$('chat-send')], false);
+    if (!code && along && page === along) attach(null);
     if (!code && answer === undefined) {
       if (drafts.get(to)?.trim() === text) drafts.delete(to);
       if (typedFor === to && field.value.trim() === text) { field.value = ''; grow(); }
@@ -414,5 +442,5 @@ export function createChat({ $, call, wait, over, touch, storage, document, setT
     send();
   };
   $('chat-form').onsubmit = (e) => { e.preventDefault(); field.focus({ preventScroll: true }); send(); }; // for the next one: a phone's keyboard stays open
-  return { show, hide, drop };
+  return { show, hide, drop, attach };
 }

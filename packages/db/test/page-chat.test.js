@@ -2,7 +2,7 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { endPageCards, migrateUp, PAGE_CHAT, pageChatSql } from '../src/index.js';
+import { endPageCards, migrateUp, PAGE_CHAT, pageChatSql, sentPagesDownSql, sentPagesSql } from '../src/index.js';
 import { asService, openTestDb } from './helpers.js';
 
 let db;
@@ -83,6 +83,23 @@ test('the page says something and never changes it, the other two answer and cha
   assert.deepEqual([await count('page_messages'), await count('page_inbox')], [1, 0]);
   await db.query('DELETE FROM users WHERE id = $1', [user]);
   assert.equal(await count('page_messages'), 0);
+});
+
+test('a page sent along: only with what the owner said to a bot; nobody changes it, the gateway can’t see it, and its text goes after a week', async () => {
+  for (const [way, sql] of [['up', sentPagesSql()], ['down', sentPagesDownSql()]]) assert.equal(readFileSync(new URL(`../migrations/0065_sent_pages.${way}.sql`, import.meta.url), 'utf8'), sql);
+  const [web, worker, gateway] = ['web', 'worker', 'gateway'].map((role) => asService(db, role));
+  const { rows: [{ id: user }] } = await db.query('INSERT INTO users DEFAULT VALUES RETURNING id');
+  const { rows: [{ id: bot }] } = await db.query("INSERT INTO bots (user_id, name, job) VALUES ($1, 'a', 'x') RETURNING id", [user]);
+  const add = async (page, mine = true, to = bot) => (await web.query("INSERT INTO page_messages (user_id, bot_id, mine, text, page) VALUES ($1, $2, $3, 'hi', $4) RETURNING id", [user, to, mine, JSON.stringify(page)])).rows[0].id;
+  const page = { title: 't', url: 'https://x.example/', text: 'words' };
+  for (const wrong of [[page, false], [page, true, null], [['x']], ['x']]) await assert.rejects(add(...wrong), { code: '23514' });
+  const [old, fresh] = [await add(page), await add(page)];
+  for (const who of [web, worker, gateway]) await assert.rejects(who.query("UPDATE page_messages SET page = '{}'"), { code: '42501' });
+  await assert.rejects(gateway.query('SELECT page FROM page_messages'), { code: '42501' });
+  await db.query("UPDATE page_messages SET created_at = now() - make_interval(days => $2, mins => 1) WHERE id = $1", [old, PAGE_CHAT.pageDays]);
+  await worker.query('SELECT page_messages_sweep()');
+  const left = async (id) => (await worker.query('SELECT page FROM page_messages WHERE id = $1', [id])).rows[0].page;
+  assert.deepEqual([await left(old), await left(fresh)], [{ title: 't', url: 'https://x.example/' }, page]);
 });
 
 test('what a card shows in parts goes with its buttons, however it ends, and nobody can change it before', async () => {

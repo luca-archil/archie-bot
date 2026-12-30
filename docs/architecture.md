@@ -273,6 +273,11 @@ interval (e.g. 15 min free, 1 min paid).
   asked on the page, also what was allowed there but not used yet, and takes the buttons and the text off those cards; a press that still waits counts for
   nothing once its card has lost its buttons, so switching the chat on again brings nothing back. Every ten minutes the worker also
   keeps only the newest 300 messages of each bot, besides what still waits or can be pressed.
+- **A web page sent along** (`extension/`, `page_messages.page`, migration 0065). The browser extension reads the tab whose button was pressed (`activeTab`: no site is open to it
+  otherwise), opens archie and gives the page to that tab with `postMessage`, never in the address. It has no sign-in, key or token and calls no API: archie's page (`app.js`) takes it only from its
+  own window, shows it, and sends it as `page` with the owner's next message. The web service checks it and keeps it with that message; the gateway has no right to read it. The worker asks the
+  surface for it (`recent`) and puts it before the message as background on one line of JSON, at most about 36 KB. As anybody may have written it, the bot counts as one that
+  has had a tool from then on (`bots.had_tools`), and plans, settings and memory come only from the owner's own words, as always. The sweep takes the text away after 7 days.
 - **What a bot is doing, on that page** (`packages/core/src/steps.js`, migration 0058). The runner on the bot's machine makes one word of each tool Claude
   starts (`stepOf` in `runtime-cc/src/stream.js`): `reads`, `writes`, `web`, `tool` or `command`, never a name, a path or anything the bot wrote. The provisioner passes on
   only those words, and the worker keeps the newest in `runs.doing`, only for a surface that shows it (`Surface.steps`). The page gets it with the

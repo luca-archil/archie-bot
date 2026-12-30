@@ -93,6 +93,8 @@ export class NotFromSurface extends Error {}
  *   bot's prompt; null for direct messages or when there is nothing. Read only then and never stored. Throws when refused
  *   (Slack without channels:history, groups:history or mpim:history); the run goes on without it. files: those that came with these messages are
  *   added to it, and the text names them by their place in it, from 1 (fileMarks() in files.js)
+ *   On archie's own page: the web page the owner sent along with that message, if any
+ * @property {boolean} [recentIsOutside]   next to recent: what it gives was written by anybody, not by people in that chat. The bot counts as one with a tool from then on (talk.js)
  * @property {() => Promise<void>} [current]   next to recent, where the bot's place there, or its leave to read, can be taken away: throws if it has been. Asked
  *   right before Claude is given what recent() read; if it throws, Claude is given none of it
  * @property {(to: object, o?: { check?: () => Promise<void> }) => Promise<{ channels: { id: string, name: string, place?: string, private: boolean }[], more: boolean, lacks: string[] }>} [channels]

@@ -1,0 +1,13 @@
+{
+  "manifest_version": 3,
+  "name": "Send to archie",
+  "version": "1.0",
+  "description": "Send the page you're reading to one of your archie bots.",
+  "minimum_chrome_version": "120",
+  "icons": { "16": "icon-16.png", "48": "icon-48.png", "128": "icon-128.png" },
+  "action": { "default_title": "Send this page to a bot", "default_icon": { "16": "icon-16.png", "48": "icon-48.png" } },
+  "background": { "service_worker": "background.js", "type": "module" },
+  "options_ui": { "page": "options.html", "open_in_tab": true },
+  "permissions": ["activeTab", "scripting", "storage"],
+  "optional_host_permissions": ["https://*/*", "http://localhost/*", "http://127.0.0.1/*"]
+}

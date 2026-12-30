@@ -18,6 +18,22 @@ async function owner(tx, user, { claim, pageChat, allowed }) {
   await claim(tx);
   if (!await allowed({ surface: 'web', externalUserId: user.id }, tx)) throw new Refused('owner_only');
 }
+/**
+ * A web page sent along with a message, from the browser extension: { title, url, text }, all as that page had it. part: only what was selected there. cut: there was more.
+ * An address with a name and password in it is kept without them.
+ */
+function pageOf(page) {
+  if (page === undefined || page === null) return null;
+  const words = (v) => (typeof v === 'string' ? v.replaceAll('\0', '').toWellFormed().trim() : '');
+  const text = words(page.text);
+  let url;
+  try { url = new URL(words(page.url)); } catch { throw new Refused('bad_field'); }
+  if (!text || !['http:', 'https:'].includes(url.protocol)) throw new Refused('bad_field');
+  url.username = url.password = '';
+  if (url.href.length > 2000) { url.search = url.hash = ''; if (url.href.length > 2000) throw new Refused('bad_field'); }
+  const title = words(page.title).replace(/\s+/g, ' ').slice(0, 200).toWellFormed();
+  return { title: title || url.host, url: url.href, text: text.slice(0, PAGE_CHAT.page).toWellFormed(), ...(page.part === true && { part: true }), ...((page.cut === true || text.length > PAGE_CHAT.page) && { cut: true }) };
+}
 /** One of theirs, by its id. */
 async function botOf(tx, user, id) {
   const { rows: [bot] } = typeof id === 'string' ? await tx.query('SELECT id FROM bots WHERE user_id = $1 AND id::text = $2 AND deleted_at IS NULL', [user.id, id]) : { rows: [] };
@@ -74,7 +90,7 @@ export const chat = {
     }
     await owner(tx, user, o);
     const id = await botOf(tx, user, bot);
-    const read = async (from, limit) => (await tx.query(`SELECT m.id::text AS id, m.bot_id AS bot, m.mine, m.text, m.buttons, m.look, m.created_at AS at FROM (
+    const read = async (from, limit) => (await tx.query(`SELECT m.id::text AS id, m.bot_id AS bot, m.mine, m.text, m.buttons, m.look, m.page - 'text' AS page, m.created_at AS at FROM (
         SELECT * FROM page_messages WHERE user_id = $1 AND (bot_id = $2 OR bot_id IS NULL) AND ($3::timestamptz IS NULL OR changed_at > $3::timestamptz - interval '10 seconds' OR buttons <> '[]')
         ORDER BY id DESC LIMIT ${limit}) m ORDER BY m.id`, [user.id, id, from])).rows;
     // A card with buttons comes every time: its question can be over before the card itself has changed.
@@ -90,16 +106,18 @@ export const chat = {
     return { messages, whole, ...now };
   }),
 
-  'POST /api/chat/send': (user, { bot, text }, o) => o.db.transaction(async (tx) => {
+  /** page: a web page to go along with it (pageOf). */
+  'POST /api/chat/send': (user, { bot, text, page }, o) => o.db.transaction(async (tx) => {
     const said = typeof text === 'string' ? text.replaceAll('\0', '').trim() : '';
     if (!said) throw new Refused('bad_field');
     if (said.length > PAGE_CHAT.said) throw new Refused('too_long');
+    const along = pageOf(page);
     await inTurn(tx, user);
     await owner(tx, user, o);
     const id = await botOf(tx, user, bot);
     const { rows: [waiting] } = await tx.query('SELECT count(*)::int AS n FROM page_inbox i JOIN page_messages m ON m.id = i.message_id WHERE m.user_id = $1', [user.id]);
     if (waiting.n >= WAITING) throw new Refused('too_many_waiting');
-    const { rows: [made] } = await tx.query('INSERT INTO page_messages (user_id, bot_id, mine, text) VALUES ($1, $2, true, $3) RETURNING id::text AS id', [user.id, id, said]);
+    const { rows: [made] } = await tx.query('INSERT INTO page_messages (user_id, bot_id, mine, text, page) VALUES ($1, $2, true, $3, $4) RETURNING id::text AS id', [user.id, id, said, along && JSON.stringify(along)]);
     await tx.query('INSERT INTO page_inbox (message_id) VALUES ($1)', [made.id]);
     return { id: made.id };
   }),
