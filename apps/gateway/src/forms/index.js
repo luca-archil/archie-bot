@@ -12,6 +12,7 @@
 // in the form, and as a fourth a link to show as a button under it (finish() gets that as o.link). A field the service couldn't show, or that a person left alone, may be missing from values: it is not changed.
 //
 // The id and the values come from outside: whoever sends them is looked up again, and the bot must be theirs.
+import always from './always.js';
 import approval from './approval.js';
 import behaviour from './behaviour.js';
 import settings from './settings.js';
@@ -46,4 +47,4 @@ import tools from './tools.js';
  */
 
 /** @type {FormKind[]} */
-export const FORMS = [settings, behaviour, tools, approval];
+export const FORMS = [settings, behaviour, tools, approval, always];
