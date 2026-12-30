@@ -63,7 +63,7 @@ const server = createWeb({
   owner,
   slackTeam: config.slack.teamId,
   pageChat: config.pageChat && !!people,
-  hooks: config.hooks ? createHooks({ db, allowed }) : null,
+  hooks: config.hooks && env.ARCHIE_RELAY === 'on' ? createHooks({ db, allowed }) : null,
   phoneKey: origin.startsWith('https://') ? pushKeys(env.ARCHIE_VAULT_KEY)?.publicKey : null, // as in createPush(), with which the worker sends them
 });
 // Tokens of unlinked or replaced apps are deleted when that happens; this finishes what a crash left, and on a schedule.

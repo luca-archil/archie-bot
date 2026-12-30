@@ -51,7 +51,7 @@ export function liveSettingsProblem(settings) {
   if (relayProblem(env)) return 'ARCHIE_RELAY';
   if (!['on', 'off'].includes(env.ARCHIE_SIGN_IN)) return 'ARCHIE_SIGN_IN';
   if (!['on', 'off'].includes(env.ARCHIE_PAGE_CHAT)) return 'ARCHIE_PAGE_CHAT';
-  if (!['on', 'off'].includes(env.ARCHIE_HOOKS)) return 'ARCHIE_HOOKS';
+  if (!['on', 'off'].includes(env.ARCHIE_HOOKS) || (env.ARCHIE_HOOKS === 'on' && env.ARCHIE_RELAY !== 'on')) return 'ARCHIE_HOOKS';
   // Empty: weather, Wikipedia and films aren't offered.
   if (env.ARCHIE_CONTACT !== '' && !validContact(env.ARCHIE_CONTACT)) return 'ARCHIE_CONTACT';
   return null;

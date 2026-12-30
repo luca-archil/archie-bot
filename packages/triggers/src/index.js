@@ -1,7 +1,7 @@
 export { askedCard, askedCardOver, askedPress, cardLine, cardText, CARD_MAX } from './asked-card.js';
 export { triggerCommand } from './chat.js';
-export { createDuePicker, RUNS_PER_DAY } from './due.js';
-export { createHooks, createHookStore, HOOK_SECRET, HOOKS_PER_DAY } from './hooks.js';
+export { createDuePicker, HOOKS_PER_DAY, RUNS_PER_DAY } from './due.js';
+export { createHooks, createHookStore, HOOK_SECRET } from './hooks.js';
 export { createPageFetcher } from './page.js';
 export { triggerRoutes } from './routes.js';
 export { createTriggerStore, TriggerError, wakeDetails } from './store.js';

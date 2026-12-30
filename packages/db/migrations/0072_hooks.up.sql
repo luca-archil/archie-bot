@@ -2,8 +2,9 @@
 ALTER TABLE triggers DROP CONSTRAINT triggers_kind_check, ADD CONSTRAINT triggers_kind_check CHECK (kind IN ('message', 'schedule', 'task', 'watch', 'hook'));
 ALTER TABLE runs DROP CONSTRAINT runs_trigger_kind_check, ADD CONSTRAINT runs_trigger_kind_check CHECK (trigger_kind IN ('message', 'schedule', 'task', 'watch', 'hook'));
 
--- How many of a day's runs came in that way: they get only a part of it, so that whoever has a link can't use up the bot's own.
-ALTER TABLE background_run_days ADD COLUMN hooks integer NOT NULL DEFAULT 0 CHECK (hooks >= 0);
+-- How many came in that way in a day, and how many of the runs it started were such: they get only a part of it, so that whoever has a link can't use up the bot's own.
+ALTER TABLE background_run_days ADD COLUMN hooks integer NOT NULL DEFAULT 0 CHECK (hooks >= 0),
+  ADD COLUMN hooks_started integer NOT NULL DEFAULT 0 CHECK (hooks_started >= 0);
 
 -- The link itself is kept nowhere: only what it hashes to, and only web reads that.
 CREATE TABLE hooks (

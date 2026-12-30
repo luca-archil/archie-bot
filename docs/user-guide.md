@@ -237,6 +237,7 @@ the link. Copy it into the other service, where it is often called a webhook. Th
 - The other service sends text (JSON is fine) with a `POST`, up to 64 KB; the bot reads the first 12,000 characters. It is told only that its message was taken.
 - What arrives may be written by anybody, so your bot treats it as something to read and not as your orders. It doesn't use its private notes for it, can't change
   your plans or settings because of it, and asks you before it uses a connected tool, as always.
+- For the same reason it doesn't remember what it told you about one. If you want to talk about it, copy the part you mean into your message.
 - A bot takes up to 10 of these a day, which count toward the 20 things it may start by itself. A bot can have 5 links.
 
 ### Let it check in with you

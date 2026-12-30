@@ -269,7 +269,8 @@ interval (e.g. 15 min free, 1 min paid).
   20 a bot may start by itself, and 5 waiting). The caller learns only that it was taken, never what the bot says. What came in may be written by
   anyone, so it reaches the bot marked as not from its owner, and the run is held like one in a channel: the bot's private notes stay closed (if that
   can't be done the run doesn't start), it can't ask for changes to schedules, settings or what archie remembers, and connected tools ask on a card as
-  always. The answer goes to the owner's direct messages.
+  always, which takes the relay: without `ARCHIE_RELAY=on` no link works and no such run starts. The answer goes to the owner's direct messages, and is
+  left out of what the bot is told of earlier conversations, as later answers there have its notes open.
 - **Chatting on that page** (`ARCHIE_PAGE_CHAT`, `apps/web/src/page-chat.js`, `apps/web/src/api/chat.js`, migration 0055). Off by default, for the owner
   only, and only once the list of people is in the database. The page writes what the owner says to `page_messages` and tells the gateway through
   `page_inbox`; the gateway takes it in through the `web` surface like a message from Slack or Discord, and the worker answers into `page_messages`,
