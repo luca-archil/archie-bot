@@ -7,6 +7,7 @@ const TOOL = {
   approved: 'you said yes, it is about to go out', pending: 'waiting for your OK', declined: 'you said no, so nothing was sent', expired: 'you didn’t answer in time, so nothing was sent',
 };
 const USED = ['sent', 'failed', 'unknown'];
+const ANSWER_MS = 10_000;
 const MANY = 3; // so many answers in a row are one line
 
 const oneLine = (text) => (text ?? '').replace(/\s+/g, ' ').trim();
@@ -60,27 +61,32 @@ export function feedDays(did, nameOf, now = Date.now()) {
 }
 
 /**
- * @param {{ $: Function, call: Function, line: Function, face: Function, open: Function, document: Document, problem: (err: Error) => string }} o
+ * @param {{ $: Function, call: Function, line: Function, face: Function, open: Function, document: Document, AbortSignal: typeof AbortSignal, problem: (err: Error) => string }} o
  *   line, face: a line of a list, and a bot's small picture. open: what a press on a line opens
  */
-export function createFeed({ $, call, line, face, open, document, problem }) {
+export function createFeed({ $, call, line, face, open, document, AbortSignal, problem }) {
   let bots = [];
   let got = null; // the server's answer. { failed }: there was none
   let asking = 0; // which look is the latest; 0: it isn't on the screen
   let looks = 0;
+  let waiting = false;
   let only = null; // the one bot to show
   let drawn = null;
   const make = (tag, textContent, more = {}) => Object.assign(document.createElement(tag), { textContent, ...more });
 
-  async function look() {
+  /** quiet: what is there stays until the answer. With no answer it goes: something in it may have been forgotten since. */
+  async function look(quiet = false) {
     const mine = asking = ++looks;
-    got = null;
-    draw();
+    waiting = true;
+    if (!quiet) { got = null; draw(); }
     let answer;
-    try { answer = await call('/api/feed', {}); } catch (err) { answer = { failed: problem(err) }; }
+    try { answer = await call('/api/feed', {}, AbortSignal.timeout(ANSWER_MS)); } catch (err) { answer = { failed: problem(err) }; }
     if (mine !== asking) return; // gone from the screen, or asked again
+    waiting = false;
     got = answer;
+    const held = document.activeElement?.closest?.('#feed-list button')?.textContent;
     draw();
+    if (held && !document.activeElement?.closest?.('#feed-list button')) ([...$('feed-list').querySelectorAll('button')].find((b) => b.textContent === held) ?? $('feed-title')).focus({ preventScroll: true });
   }
   function draw() {
     const now = JSON.stringify([bots, got, only]);
@@ -91,7 +97,7 @@ export function createFeed({ $, call, line, face, open, document, problem }) {
     $('feed-bots').hidden = bots.length < 2;
     $('feed-bots').replaceChildren(...bots.length < 2 ? [] : [pick(null, 'Everyone'), ...bots.map((b) => pick(b.id, nameOf(b.id)))]);
     if (!got) return void $('feed-list').replaceChildren(make('p', 'Looking…', { role: 'status' }));
-    if (got.failed) return void $('feed-list').replaceChildren(make('p', got.failed, { role: 'alert' }), make('button', 'Try again', { className: 'quiet small', onclick: look }));
+    if (got.failed) return void $('feed-list').replaceChildren(make('p', got.failed, { role: 'alert' }), make('button', 'Try again', { className: 'quiet small', onclick: () => look() }));
     const days = feedDays(got.did.filter((d) => !only || d.bot === only), nameOf);
     const parts = days.flatMap(({ title, lines }) => {
       const list = make('ul', '', { className: 'lines' });
@@ -105,14 +111,18 @@ export function createFeed({ $, call, line, face, open, document, problem }) {
   return {
     /** It is on the screen, with these bots. Looks again each time it comes there. */
     show(now) {
+      if (document.hidden) return; // it looks when it is back in sight
       bots = now;
       if (!bots.some((b) => b.id === only)) only = null;
       if (asking) draw(); else look();
     },
+    /** The page has just heard that the session is still theirs: the list is brought up to date with it, also when something was forgotten in another tab. */
+    again() { if (asking && !waiting && !document.hidden) look(true); },
     /** It left the screen, or it isn't known any more whose session this is: nothing of it stays on the page. */
     hide() {
       if (!asking && !drawn) return;
       asking = 0;
+      waiting = false;
       got = drawn = null;
       bots = [];
       $('feed-list').replaceChildren();

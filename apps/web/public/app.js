@@ -212,7 +212,7 @@ const stale = () => { for (const id of ['bots', 'rail-bots', 'coming-list', 'bot
 const wait = (buttons, on) => { for (const b of buttons) { b.disabled = on; if (on) b.dataset.waits = 'yes'; else delete b.dataset.waits; } };
 const closeNotes = new Set(); // takes away the notes of a bot that are on the page, or on their way to it
 const chat = createChat({ $, call, wait, document, setTimeout, clearTimeout, AbortSignal, touch: () => !!window.matchMedia?.('(pointer: coarse)').matches, over: () => refresh(), storage: () => window.localStorage });
-const feed = createFeed({ $, call, document, line: (...a) => line(...a), face: (...a) => smallFace(...a), problem: (err) => PROBLEMS[err.code] ?? PROBLEMS.failed, open: (b, kind) => (kind === 'plan' ? openPlans(b) : openBot(b)) });
+const feed = createFeed({ $, call, document, AbortSignal, line: (...a) => line(...a), face: (...a) => smallFace(...a), problem: (err) => PROBLEMS[err.code] ?? PROBLEMS.failed, open: (b, kind) => (kind === 'plan' ? openPlans(b) : openBot(b)) });
 
 /** Run one action: its buttons wait, problems are shown, and the page is brought up to date after it. */
 async function act(fn, doing = '') {
@@ -304,6 +304,7 @@ async function refresh(quiet = false) {
     if (!quiet) { offline = true; problem(err.code); }
   }
   render();
+  if (known) feed.again();
   if (state.machine === 'starting' && !state.waiting) timer = setTimeout(refresh, 2000);
   else if (!document.hidden) timer = setTimeout(refresh, ASK_MS, true);
   if (state.bots.length) lookAtWakes(mine);

@@ -22,7 +22,7 @@ async function ran(user, bot, ago, { kind = 'message', status = 'succeeded', tex
     INSERT INTO talk (user_id, bot_id, place, who, said, answer, created_at) SELECT $1, $2, k->>'place', NULL, k->>'said', k->>'answer', finished_at - $10::interval FROM r, (SELECT $9::jsonb AS k) x WHERE k->>'place' IS NOT NULL`,
   [user, bot, trigger, kind, text, status, JSON.stringify(to), ago, JSON.stringify(kept ?? {}), early]);
 }
-const keep = (user, bot, ago, place, who, said, answer) => db.query('INSERT INTO talk (user_id, bot_id, place, who, said, answer, created_at) VALUES ($1, $2, $3, $4, $5, $6, now() - make_interval(mins => $7))', [user, bot, place, who, said, answer, ago]);
+const keep = (user, bot, ago, place, who, said, answer) => db.query('INSERT INTO talk (user_id, bot_id, place, who, said, answer, created_at) VALUES ($1, $2, $3, $4, $5, $6, now() - $7 * interval \'1 minute\')', [user, bot, place, who, said, answer, ago]);
 const brief = ({ did }) => did.map(({ bot, at, ...rest }) => { assert.ok(bot && at instanceof Date); return rest; });
 
 test('answers, plans, reminders, what it wrote by itself and talks with others, newest first, each once', async () => {
@@ -92,4 +92,31 @@ test('only their own bots that are still there, only seven days, only so many, a
   await db.query("INSERT INTO runs (user_id, bot_id, trigger_kind, status, created_at, started_at, finished_at) SELECT $1, $2, 'message', 'succeeded', now(), now(), now() FROM generate_series(1, $3)", [me, mine, FEED_SHOWN]);
   const many = await look(me);
   assert.deepEqual([many.did.length, many.more], [FEED_SHOWN, true]);
+});
+
+test('what others said meanwhile is never taken for a plan’s own: it can’t bring back forgotten words, and is listed by itself', async () => {
+  const user = await newUser();
+  const bot = await newBot(user, 'owl');
+  const trigger = await one("INSERT INTO triggers (bot_id, kind, spec) VALUES ($1, 'task', '{}') RETURNING id::text", [bot]);
+  await ran(user, bot, 10, { kind: 'task', trigger, text: 'SECRET' });
+  await db.query('DELETE FROM triggers WHERE id = $1', [trigger]);
+  await keep(user, bot, 9.5, HERE, 'g1', 'THEIRS', 'TO THEM');
+  await keep(user, bot, 9.4, HERE, null, null, 'JOINED IN');
+  await keep(user, bot, 9.3, 'private', null, null, 'How was it?');
+  assert.deepEqual(brief(await look(user)), [
+    { kind: 'plan', status: 'succeeded' },
+    { kind: 'wrote', status: 'succeeded', answer: 'How was it?' },
+    { kind: 'others', status: 'succeeded', channel: 'slack' },
+    { kind: 'others', status: 'succeeded', channel: 'slack' },
+  ]);
+});
+
+test('a reminder that said its words in a channel is one thing, and talk in another channel meanwhile is another', async () => {
+  const user = await newUser();
+  const bot = await newBot(user, 'owl');
+  const to = { surface: 'slack', workspaceId: 'T1', channelId: 'C9' };
+  const trigger = await one("INSERT INTO triggers (bot_id, kind, spec) VALUES ($1, 'task', $2) RETURNING id::text", [bot, JSON.stringify({ prompt: 'call Ann', say: true, to })]);
+  await ran(user, bot, 10, { kind: 'task', trigger, text: 'call Ann', kept: { place: HERE, said: null, answer: 'You asked me to remind you: call Ann' }, before: '2 s' });
+  await keep(user, bot, 9.5, 'slack:T1:C8', 'g1', 'THEIRS', 'TO THEM');
+  assert.deepEqual(brief(await look(user)), [{ kind: 'plan', status: 'succeeded', plan: 'call Ann', channel: 'slack' }, { kind: 'others', status: 'succeeded', channel: 'slack' }]);
 });

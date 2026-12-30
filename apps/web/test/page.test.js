@@ -3293,3 +3293,45 @@ test('What they did: an answer that comes after the page was left is not shown',
   await settle();
   assert.deepEqual(page.$('feed-list').children, []);
 });
+
+test('What they did: with each look at the account the open list is asked for again, so what was forgotten elsewhere goes, and with no answer all of it', async () => {
+  const thing = (said) => ({ bot: 'b-notes', at: new Date().toISOString(), kind: 'answer', status: 'succeeded', said });
+  let reply = { body: { days: 7, did: [thing('one'), thing('two')], more: false } };
+  const page = await open({ state: async () => stateOf('Ann'), other: (path) => (path === '/api/feed' ? reply : {}) });
+  await settle();
+  page.$('to-feed').onclick();
+  await settle();
+  const text = () => textOf(page.$('feed-list'));
+  assert.match(text(), /one[^]*two/);
+  reply = { body: { days: 7, did: [thing('two')], more: false } };
+  page.clock();
+  await settle();
+  assert.match(text(), /two/);
+  assert.doesNotMatch(text(), /one/);
+  reply = { status: 500, body: { error: 'failed' } };
+  page.clock();
+  await settle();
+  assert.doesNotMatch(text(), /two/);
+  reply = { body: { days: 7, did: [thing('three')], more: false } };
+  page.clock();
+  await settle();
+  assert.match(text(), /three/);
+});
+
+test('What they did: an account answer that comes while the page is out of sight doesn’t start the list again', async () => {
+  let held = null;
+  let asked = 0;
+  const page = await open({ state: () => (held ? new Promise((done) => { held.push(() => done(stateOf('Ann'))); }) : stateOf('Ann')), other: (path) => { if (path !== '/api/feed') return {}; asked++; return { body: { days: 7, did: [], more: false } }; } });
+  await settle();
+  page.$('to-feed').onclick();
+  await settle();
+  assert.equal(asked, 1);
+  held = [];
+  page.clock();
+  await settle();
+  assert.equal(held.length, 1);
+  page.show(false);
+  held[0]();
+  await settle();
+  assert.deepEqual([asked, page.$('feed-list').children], [1, []]);
+});
