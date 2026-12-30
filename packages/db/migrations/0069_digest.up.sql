@@ -18,12 +18,14 @@ CREATE TABLE digest_bots (
   FOREIGN KEY (bot_id, user_id) REFERENCES bots (id, user_id) ON DELETE CASCADE
 );
 CREATE INDEX digest_bots_user_idx ON digest_bots (user_id);
--- An answer that waits for it, gone once it was sent. day: the person's, when it was made. sent: how many parts of a long one are there, or may be, in sent_to,
+-- An answer that waits for it, gone once it was sent. day: the person's, when it was made. name: the bot's at that time; it is part of the message, so a new
+-- name must not move where a long one goes on. sent: how many parts of a long one are there, or may be, in sent_to,
 -- one of the person's identities. trying: the next one was asked for, and no answer has come yet.
 CREATE TABLE digest_answers (
   run_id     uuid PRIMARY KEY REFERENCES runs (id) ON DELETE CASCADE,
   user_id    uuid NOT NULL REFERENCES digests (user_id) ON DELETE CASCADE,
   bot_id     uuid NOT NULL,
+  name       text NOT NULL,
   said       text NOT NULL,
   day        date NOT NULL,
   due_at     timestamptz NOT NULL,

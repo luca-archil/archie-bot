@@ -46,7 +46,7 @@ async function person({ names = ['scout'], surface = 'slack', zone = 'UTC', on =
     const t = trigger ? (await one("INSERT INTO triggers (bot_id, kind, spec, enabled) VALUES ($1, $2, '{}', false) RETURNING id", [bots[name], kind])).id : null;
     return (await one("INSERT INTO runs (user_id, bot_id, trigger_kind, trigger_id, status, created_at) VALUES ($1, $2, $3, $4, $5, now() - $6::interval) RETURNING *", [user, bots[name], kind, t, status, ago]));
   };
-  const keep = async (name, said, { due = '1 second', ago = 0 } = {}) => db.query("INSERT INTO digest_answers (run_id, user_id, bot_id, said, day, due_at) VALUES ($1, $2, $3, $4, current_date - $6::int, now() - $5::interval)", [(await run(name)).id, user, bots[name], said, due, ago]);
+  const keep = async (name, said, { due = '1 second', ago = 0 } = {}) => db.query("INSERT INTO digest_answers (run_id, user_id, bot_id, name, said, day, due_at) VALUES ($1, $2, $3, (SELECT coalesce(display_name, name) FROM bots WHERE id = $3), $4, current_date - $6::int, now() - $5::interval)", [(await run(name)).id, user, bots[name], said, due, ago]);
   const left = async () => (await db.query('SELECT said FROM digest_answers WHERE user_id = $1 ORDER BY created_at', [user])).rows.map((r) => r.said);
   const digest = () => one('SELECT *, sent_on = current_date AS today, lease_until > now() AS later FROM digests WHERE user_id = $1', [user]);
   return { user, bots, run, keep, left, digest };
@@ -195,6 +195,28 @@ test('an account unlinked, or a bot deleted, after the message was made and befo
   assert.equal((await look({ allowed: late(before('UPDATE users SET deleting_at = now() WHERE id = $1', [p.user])) })).sent.length, 0, 'an account that is being deleted');
 });
 
+test('a bot that gets another name in the middle of a long answer: it goes on where it was', async () => {
+  for (const name of ['X', 'A much longer name than before']) {
+    const p = await person();
+    await p.keep('scout', LONG);
+    const first = await look({ most: 100, dm: async (_t, n) => { if (n === 1) no(); } });
+    await db.query('UPDATE bots SET display_name = $2 WHERE id = $1', [p.bots.scout, name]);
+    await soon();
+    assert.equal(text(first, await look({ most: 100 })).split('This was')[0], `**Scout**\n${LONG}`);
+    await db.query('DELETE FROM users');
+  }
+});
+
+test('yesterday\'s answer of a bot that is deleted now doesn\'t hold up today\'s', async () => {
+  const p = await person({ names: ['scout', 'minutes'] });
+  await p.keep('scout', 'old', { ago: 1 }); await p.keep('minutes', 'new');
+  await db.query('UPDATE bots SET deleted_at = now() WHERE id = $1', [p.bots.scout]);
+  const { sent } = await look();
+  assert.equal(sent.length, 1);
+  assert.ok(sent[0].text.includes('new') && !sent[0].text.includes('old'));
+  assert.ok((await p.digest()).today);
+});
+
 test('what is left of yesterday\'s doesn\'t take today\'s with it', async () => {
   const p = await person();
   await p.keep('scout', 'old', { ago: 1 });
@@ -220,6 +242,7 @@ test('an answer that finds the digest closed or switched off goes out by itself'
   assert.deepEqual(await p.left(), []);
   assert.equal(await keepForDigest(rows, await ready(), claim, 'in time', noon), true);
   assert.deepEqual(await p.left(), ['in time']);
+  assert.equal((await one('SELECT name FROM digest_answers')).name, 'Scout');
 });
 
 test('somebody who may not use archie any more, or whose bot is gone, gets nothing', async () => {

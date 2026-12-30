@@ -34,9 +34,9 @@ export async function waitsForDigest(rows, run, now = new Date()) {
 export async function keepForDigest(rows, run, claim, said, now = new Date()) {
   const waits = await waitsForDigest(rows, run, now);
   if (!waits) return false;
-  return (await rows(`WITH still AS (SELECT d.user_id FROM digests d JOIN digest_bots b ON b.user_id = d.user_id AND b.bot_id = $2
+  return (await rows(`WITH still AS (SELECT d.user_id, coalesce(b.display_name, b.name) AS name FROM digests d JOIN digest_bots x ON x.user_id = d.user_id AND x.bot_id = $2 JOIN bots b ON b.id = x.bot_id
       WHERE d.user_id = $1 AND d.enabled AND (d.sent_on IS NULL OR d.sent_on < $6::date) FOR SHARE OF d)
-    INSERT INTO digest_answers (run_id, user_id, bot_id, said, day, due_at) SELECT r.id, r.user_id, r.bot_id, $5, $6::date, $7::timestamptz
+    INSERT INTO digest_answers (run_id, user_id, bot_id, name, said, day, due_at) SELECT r.id, r.user_id, r.bot_id, still.name, $5, $6::date, $7::timestamptz
       FROM runs r JOIN still ON still.user_id = r.user_id WHERE r.id = $3 AND r.claim_id = $4 AND r.status = 'running' AND r.lease_until > now() RETURNING 1`,
   [run.user_id, run.bot_id, run.id, claim.id, said, waits.day, waits.due])).length > 0;
 }
