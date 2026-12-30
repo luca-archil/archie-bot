@@ -651,7 +651,7 @@ test('Stop and the last look on two connections: stopped first, nothing goes; lo
         await tx.query('SELECT 1 FROM standing_approvals FOR UPDATE');
         look = dispatch.call(w.approvals, id);
         assert.equal(await settled(look), false, `${what}: it waits for the rule`);
-        await w.db.query(sql, [w.runId]);
+        await w.db.transaction((third) => third.query(sql, [w.runId])); // w.db's own connection is the one that waits
       });
       return look;
     };
