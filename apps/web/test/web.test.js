@@ -2549,7 +2549,7 @@ test('on the page the owner changes the text of a request on its card: only they
   const { rows: [tool] } = await db.query("INSERT INTO connections (user_id, name, provider, url, host, auth, status) VALUES ($1, 'x', 'mcp:x', 'https://x.example/mcp', 'x.example', 'none', 'active') RETURNING id", [owner.id]);
   const { rows: [dm] } = await db.query("INSERT INTO owner_dms (user_id, surface, workspace_id, external_user_id, channel_id, app) VALUES ($1::uuid, 'web', '', $1::text, $1::text, '') RETURNING verif", [owner.id]);
   const { rows: [{ id }] } = await db.query(`INSERT INTO tool_approvals (user_id, bot_id, run_id, connection_id, tool, args_json, digest, expires_at, shown, card_surface, card_workspace, card_actor, card_dm)
-    VALUES ($1, $2, $3, $4, 'send', '{"title":"Old","n":1}', 'd', now() + interval '5 minutes', '{"name":"x","host":"x.example"}', 'web', '', $1, $5) RETURNING id`, [owner.id, owner.bot, run.id, tool.id, dm.verif]);
+    VALUES ($1::uuid, $2, $3, $4, 'send', '{"title":"Old","n":1}', 'd', now() + interval '5 minutes', '{"name":"x","host":"x.example"}', 'web', '', $1::text, $5) RETURNING id`, [owner.id, owner.bot, run.id, tool.id, dm.verif]);
   const action = `tool:edit:${id}`;
   const cardOf = async (user) => (await db.query("INSERT INTO page_messages (user_id, text, buttons) VALUES ($1, 'Allow?', $2) RETURNING id::text", [user, JSON.stringify([{ action: `tool:ok:${id}`, label: 'Allow once' }, { action, label: 'Edit' }])])).rows[0].id;
   const message = await cardOf(owner.id);

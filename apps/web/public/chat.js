@@ -335,7 +335,7 @@ export function createChat({ $, call, wait, over, touch, storage, document, setT
     const got = await ask('/api/chat/edit');
     if (gone()) return;
     wait(buttons, false);
-    if (got.code) { trouble = WORDS[got.code] ?? 'That didn’t open. Press Edit again in a moment.'; status(); look(); return; }
+    if (got.code) { trouble = WORDS[got.code] ?? 'That didn’t open. Press Edit again in a moment.'; status(); look(); button.focus({ preventScroll: true }); return; }
 
     const form = make('form', 'change', '');
     const fits = (text) => { text.style.height = 'auto'; if (text.scrollHeight) text.style.height = `${text.scrollHeight + 5}px`; }; // its border too
@@ -370,8 +370,8 @@ export function createChat({ $, call, wait, over, touch, storage, document, setT
         text.setAttribute('aria-invalid', String(!wrong.hidden));
       }
       if (said.errors) { fields.find(({ wrong }) => !wrong.hidden)?.text.focus(); return; }
-      if (said.code) { problem.textContent = WORDS[said.code] ?? 'We couldn’t tell if that was saved. If this card doesn’t change in a moment, save it again.'; look(); return; }
-      if (said.changed) { toEnd = true; waits = true; quick(); look(); } else close();
+      if (said.code) { problem.textContent = WORDS[said.code] ?? 'We couldn’t tell if that was saved. If this card doesn’t change in a moment, save it again.'; look(); save.focus({ preventScroll: true }); return; }
+      if (said.changed) { wait([save, back], true); pressed.set(message, { buttons: [save, back], at: Date.now(), focus: true }); toEnd = true; waits = true; quick(); look(); } else close();
     };
     row.hidden = true;
     row.after(form);
