@@ -55,7 +55,7 @@ body:has(> main > #chat:not([hidden])) > footer { display: none; }
 .ask .row { gap: 10px; margin-top: 14px; }
 .ask .row button { flex: 1 1 120px; margin: 0; border-radius: 99px; }
 .ask .row[hidden] { display: none; }
-.change { margin-top: 14px; }
+.change { margin-top: 14px; scroll-margin: 14px; }
 .change label { display: block; margin: 12px 0 5px; font-weight: 700; }
 .change textarea { font-size: 17px; padding: 9px 12px; }
 .change p { margin-top: 10px; font-size: 15px; }
@@ -63,10 +63,10 @@ body:has(> main > #chat:not([hidden])) > footer { display: none; }
 .change .wrong:empty { display: none; }
 
 /* Quick answers: a press sends one. */
-#chat-quick { display: flex; flex-wrap: wrap; gap: 8px; padding: 2px var(--side) 10px; }
-#chat-quick[hidden] { display: none; }
-#chat-quick button { min-height: 44px; margin: 0; padding: 7px 16px; border: 2.5px solid var(--ink); border-radius: 99px; background: none; color: var(--ink); font-weight: 650; font-size: 16px; }
-#chat-quick button:hover { background: var(--paper); }
+#chat-quick, #chat-stopping { display: flex; flex-wrap: wrap; gap: 8px; padding: 2px var(--side) 10px; }
+#chat-quick[hidden], #chat-stopping[hidden] { display: none; }
+#chat-quick button, #chat-stop { min-height: 44px; margin: 0; padding: 7px 16px; border: 2.5px solid var(--ink); border-radius: 99px; background: none; color: var(--ink); font-weight: 650; font-size: 16px; }
+#chat-quick button:hover, #chat-stop:hover { background: var(--paper); }
 
 #chat-form { padding: 4px var(--side) calc(18px + env(safe-area-inset-bottom)); }
 #chat-problem { width: fit-content; margin-bottom: 8px; padding: 8px 15px; border-radius: 15px; background: var(--paper); font-weight: 600; font-size: 16px; }
