@@ -1987,11 +1987,17 @@ test('a file the owner sends on archie\'s page reaches Claude with the message, 
   const { w, id, ask } = await readingFromPage(t, async () => ({ reply: 'A cat.' }));
   const file = { id: randomUUID(), name: 'cat.png', type: 'image/png', size: 10 };
   const lost = { id: randomUUID(), name: 'lost.png', type: 'image/png', size: 4 };
-  const { rows: [{ id: message }] } = await db.query("INSERT INTO page_messages (user_id, mine, text, files) VALUES ($1, true, '', $2) RETURNING id::text", [id, JSON.stringify([file, lost])]);
-  await db.query('INSERT INTO page_files (id, message_id, bytes) VALUES ($1, $2, $3)', [file.id, message, Buffer.from('CAT-INSIDE')]);
+  // In one transaction, as the page does it: this worker already deletes what belongs to no message that waits.
+  const message = await db.transaction(async (tx) => {
+    const { rows: [made] } = await tx.query("INSERT INTO page_messages (user_id, mine, text, files) VALUES ($1, true, '', $2) RETURNING id::text", [id, JSON.stringify([file, lost])]);
+    await tx.query('INSERT INTO page_files (id, message_id, bytes) VALUES ($1, $2, $3)', [file.id, made.id, Buffer.from('CAT-INSIDE')]);
+    await tx.query('INSERT INTO page_inbox (message_id) VALUES ($1)', [made.id]);
+    return made.id;
+  });
   assert.equal((await ask('', { files: [file, lost], react: { messageId: message, channelId: id } })).at(-1), 'A cat.');
   assert.deepEqual(w.runs[0].files.filter((f) => f.bytes), [{ name: 'cat.png', type: 'image/png', own: true, size: 10, bytes: 'CAT-INSIDE' }]);
   assert.ok(!JSON.stringify([(await db.query('SELECT * FROM runs WHERE user_id = $1', [id])).rows, w.logged]).includes('CAT-INSIDE'));
+  await db.query('DELETE FROM page_inbox WHERE message_id = $1', [message]); // the gateway, once it has written the run
   await asService(db, 'worker').query('SELECT page_files_sweep()');
   assert.equal((await db.query('SELECT 1 FROM page_files WHERE id = $1', [file.id])).rows.length, 0);
 });
