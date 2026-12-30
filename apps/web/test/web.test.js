@@ -1422,6 +1422,30 @@ test('bots: why one has been quiet is for its owner only, and says nothing of wh
   }
 });
 
+test('bots: all of a person\'s are paused and turned back on, and nobody else\'s', async (t) => {
+  const w = await start(t);
+  const [me, other] = [await w.signIn(), await w.signIn()];
+  const paused = async (who) => (await w.state(who)).paused;
+  assert.equal(await paused(me), null);
+  assert.equal((await w.post('/api/bots/pause', { on: true }, me)).status, 200);
+  const since = await paused(me);
+  assert.ok(since);
+  assert.equal((await w.post('/api/bots/pause', { on: true }, me)).status, 200);
+  assert.deepEqual([await paused(me), await paused(other)], [since, null], 'pressed twice, it is still since the first time');
+  for (const on of ['false', 0, null, undefined]) assert.equal((await w.post('/api/bots/pause', { on }, me)).status, 409, String(on));
+  assert.equal(await paused(me), since);
+  assert.equal((await w.post('/api/bots/pause', { on: false })).status, 401);
+  await w.machine(me);
+  assert.equal((await w.post('/api/bots', { name: 'a', job: 'Keep lists.' }, me)).status, 200);
+  const { rows: made } = await db.query(`INSERT INTO triggers (bot_id, kind, spec, next_run_at) SELECT b.id, k.kind, k.spec::jsonb, now() - interval '1 minute' FROM bots b JOIN identities i ON i.user_id = b.user_id,
+    (VALUES ('schedule', '{"when":"every 2h","prompt":"x"}'), ('task', '{"due":"2026-01-01T09:00Z","prompt":"y"}')) k (kind, spec) WHERE b.name = 'a' AND b.user_id = (SELECT id FROM users WHERE paused_at IS NOT NULL) GROUP BY b.id, k.kind, k.spec RETURNING id, kind`);
+  assert.equal(made.length, 2);
+  assert.equal((await w.post('/api/bots/pause', { on: false }, me)).status, 200);
+  assert.equal(await paused(me), null);
+  const { rows: due } = await db.query('SELECT kind, next_run_at <= now() AS due FROM triggers WHERE id = ANY($1) ORDER BY kind', [made.map((m) => m.id)]);
+  assert.deepEqual(due, [{ kind: 'schedule', due: false }, { kind: 'task', due: true }], 'a schedule goes on with its next time');
+});
+
 test('bots: signed out or no longer invited while it is looked up why one has been quiet: no answer', async (t) => {
   let invited = true;
   const w = await start(t, { allowed: () => invited });
@@ -2046,6 +2070,31 @@ async function chatting(t, o = {}) {
   return { ...w, owner: await enter('UOWN'), ann: await enter('UANN') };
 }
 const inbox = async () => (await db.query('SELECT i.action, m.text, m.user_id AS "user", m.bot_id AS bot FROM page_inbox i JOIN page_messages m ON m.id = i.message_id ORDER BY i.id')).rows;
+
+test('written on the page while all bots are paused: refused there and then, so that it is not done later; commands go in', async (t) => {
+  const { owner, post } = await chatting(t);
+  await owner.open();
+  const turn = async (on) => assert.equal((await post('/api/bots/pause', { on }, owner.me)).status, 200);
+  await turn(true);
+  assert.equal((await owner.say('book the table')).error, 'paused');
+  // A run that was queued before is not being worked on; one that was going still is.
+  const { rows: [run] } = await db.query(`INSERT INTO runs (user_id, bot_id, trigger_kind, event, reply_to) VALUES ($1, $2, 'message', '{}', '{"surface":"web"}') RETURNING id`, [owner.id, owner.bot]);
+  const says = async () => { const { waiting, paused } = await owner.open(); return [waiting, paused]; };
+  assert.deepEqual(await says(), [false, true]);
+  await db.query("UPDATE runs SET status = 'running' WHERE id = $1", [run.id]);
+  assert.deepEqual(await says(), [true, true]);
+  await db.query("UPDATE runs SET status = 'queued' WHERE id = $1", [run.id]);
+  await turn(false);
+  assert.deepEqual(await says(), [true, false]);
+  await db.query('DELETE FROM runs WHERE id = $1', [run.id]);
+  await turn(true);
+  assert.equal((await owner.say('/archie list')).status, 200);
+  await turn(false);
+  assert.deepEqual((await inbox()).map((i) => i.text), ['/archie list'], 'nothing is left to be taken in after they are back on');
+  assert.equal((await owner.say('book the table')).status, 200);
+  await db.query('DELETE FROM page_inbox');
+  await db.query("DELETE FROM identities WHERE surface = 'web'");
+});
 
 test('the owner chats with a bot on the page; what they write waits for the gateway, and answers and cards come back', async (t) => {
   const { owner, state } = await chatting(t);

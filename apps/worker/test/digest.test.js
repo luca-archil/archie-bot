@@ -118,6 +118,19 @@ test('it waits for a bot that is still working, but not for ever, and not for wh
   assert.equal((await look()).sent.length, 1);
 });
 
+test('while all bots are paused it waits, also if that was pressed just before it is sent, and comes when they are turned back on', async () => {
+  const p = await person();
+  await p.keep('scout', 'two flats');
+  const pause = (on) => db.query('UPDATE users SET paused_at = CASE WHEN $2 THEN now() END WHERE id = $1', [p.user, on]);
+  await pause(true);
+  assert.equal((await look()).sent.length, 0);
+  await pause(false);
+  assert.equal((await look({ allowed: async () => { await pause(true); return true; } })).sent.length, 0, 'pressed right before');
+  assert.deepEqual(await p.left(), ['two flats']);
+  await pause(false);
+  assert.equal((await look()).sent.length, 1);
+});
+
 test('switched off, what waited comes at once', async () => {
   const p = await person();
   await p.keep('scout', 'for later', { due: '-3 hours' });

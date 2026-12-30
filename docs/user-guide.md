@@ -226,6 +226,13 @@ A schedule repeats, a task runs once at a set time, and a watch wakes the bot wh
 On the web page, press the bot and open **Plans** to see everything set up for that bot and when each schedule runs next. **Cancel** next to one
 deletes it. Work the bot has already started on goes on.
 
+### Pause all your bots
+
+**Pause all bots** in the menu of the web page stops all of them with one press, and **Turn bots back on** in the same place undoes it. While they are paused
+no bot answers: write to one and you are only told that it is paused; others get no answer. Schedules are skipped, and go on with their next time afterwards. A
+task or reminder that comes due waits and arrives when you turn them back on, and so does a message you sent before you paused them, if its turn hadn't come.
+Watched pages are looked at again from then on. A reminder somebody else asked for is dropped if it is more than a day late. What a bot is in the middle of when you press it still finishes.
+
 ### Let it check in with you
 
 A bot can also message you first when it thinks it has something for you: a thing you were waiting for, a question that was left open, a date that is close. This is
@@ -253,6 +260,7 @@ part for each bot. After that, everything comes by itself again until midnight.
 - **Nothing to tell you:** nothing is sent. The digest takes nothing extra from your Claude plan, because it is your bots' own words.
 - **To answer something in it,** write to that bot itself. A new bot isn't in the digest until you tick it.
 - **Turning it off** sends what is waiting right away.
+- **While all your bots are paused** it isn't sent either. What was waiting comes when you turn them back on, unless that is more than 2 days later.
 
 ## 6. What archie remembers about you
 

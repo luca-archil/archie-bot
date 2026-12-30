@@ -83,7 +83,7 @@ export default function createDigestStep({ db, surfaces, log = () => {}, allowed
         const last = async ({ opening = false } = {}) => {
           if (!await allowed(target)) throw Object.assign(new Error('may not use archie'), { refused: true });
           const [mine] = await rows(`WITH mine AS (UPDATE digests d SET lease_until = ${LEASE} WHERE d.user_id = $1 AND d.claim_id = $2 AND d.lease_until > now()
-              AND EXISTS (SELECT 1 FROM identities i JOIN users u ON u.id = i.user_id WHERE i.id = $4 AND i.user_id = $1 AND u.deleting_at IS NULL)
+              AND EXISTS (SELECT 1 FROM identities i JOIN users u ON u.id = i.user_id WHERE i.id = $4 AND i.user_id = $1 AND u.deleting_at IS NULL AND u.paused_at IS NULL)
               AND cardinality($3::uuid[]) = (SELECT count(*) FROM digest_answers a JOIN bots b ON b.id = a.bot_id WHERE a.user_id = $1 AND a.run_id = ANY($3) AND b.deleted_at IS NULL) RETURNING d.user_id),
             t AS (UPDATE digest_answers a SET trying = true, sent = $5, sent_to = $4 FROM mine WHERE a.user_id = mine.user_id AND a.run_id = ANY($3) AND $6)
             SELECT 1 FROM mine`, [user, claim, runs, place, part, !opening]);
@@ -108,7 +108,7 @@ export default function createDigestStep({ db, surfaces, log = () => {}, allowed
     await rows(`DELETE FROM digest_answers WHERE due_at < now() - interval '${DIGEST.keepDays} days'`);
     // Its time has come and none of its bots is still at something begun before that, or that took too long. Switched off: at once.
     const due = await rows(`SELECT d.user_id, NOT d.enabled AS flush, min(a.day)::text AS day FROM digest_answers a JOIN digests d ON d.user_id = a.user_id JOIN users u ON u.id = a.user_id JOIN bots own ON own.id = a.bot_id
-      WHERE u.deleting_at IS NULL AND own.deleted_at IS NULL AND (d.lease_until IS NULL OR d.lease_until < now()) AND (NOT d.enabled OR a.due_at < now() - $1 * interval '1 millisecond' OR (a.due_at <= now() AND NOT EXISTS (
+      WHERE u.deleting_at IS NULL AND u.paused_at IS NULL AND own.deleted_at IS NULL AND (d.lease_until IS NULL OR d.lease_until < now()) AND (NOT d.enabled OR a.due_at < now() - $1 * interval '1 millisecond' OR (a.due_at <= now() AND NOT EXISTS (
         SELECT 1 FROM runs r JOIN digest_bots b ON b.bot_id = r.bot_id WHERE r.user_id = a.user_id AND r.status IN ('queued', 'running')
           AND r.trigger_kind IN ('schedule', 'watch') AND r.trigger_id IS NOT NULL AND r.created_at < a.due_at)))
       GROUP BY d.user_id, d.enabled LIMIT 20`, [DIGEST.waitMs]);
