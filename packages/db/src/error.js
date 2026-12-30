@@ -76,6 +76,7 @@ const schema = new Map(Object.entries({
   push_notices: 'pkey user_id_fkey',
   relay_grants: 'pkey bot_id_user_id_fkey connection_id_user_id_fkey for_one guest_id_fkey guest_live_idx live_idx run_id_user_id_fkey token_hash_key',
   run_launches: 'pkey bot_id_user_id_fkey',
+  reminder_cards: 'pkey pressed_check run_id_user_id_fkey',
   runs: 'pkey bot_id_user_id_fkey id_user_id_key one_running_per_bot_idx status_check trigger_id_bot_id_fkey trigger_kind_check wake_state_check',
   schema_migrations: 'pkey',
   shared_folder_bots: 'pkey bot_id_user_id_fkey folder_id_user_id_fkey',

@@ -1030,6 +1030,7 @@ test('with the chat on the page off, what was asked there is over for good, its 
   const add = async (text, buttons) => (await db.query('INSERT INTO page_messages (user_id, bot_id, text, buttons) VALUES ($1, $2, $3, $4) RETURNING id', [w.userId, w.botId, text, JSON.stringify(buttons)])).rows[0].id;
   const card = await add('Send "secret plans"?', [{ action: 'tool:ok:1', label: 'Allow once' }]);
   const answer = await add('Hello.', []);
+  const reminder = await add('You asked me to remind you: tea', [{ action: 'remind:done:1', label: 'Done' }]);
   const now = async (id) => (await db.query('SELECT text, buttons FROM page_messages WHERE id = $1', [id])).rows[0];
   // What the cards on the page and in Slack ask, and a press on the page that the gateway has yet to take in.
   const { rows: [c] } = await db.query("INSERT INTO connections (user_id, name, provider, url, host, auth, status) VALUES ($1, 'linear', 'mcp:linear', 'https://mcp.linear.app/mcp', 'mcp.linear.app', 'sign_in', 'active') RETURNING id", [w.userId]);
@@ -1046,6 +1047,7 @@ test('with the chat on the page off, what was asked there is over for good, its 
   await w.tick();
   assert.deepEqual(await now(card), { text: 'This ended when the chat on this page was turned off.', buttons: [] });
   assert.deepEqual(await now(answer), { text: 'Hello.', buttons: [] });
+  assert.deepEqual(await now(reminder), { text: 'You asked me to remind you: tea', buttons: [] }, 'a reminder keeps its words');
   assert.deepEqual(await asked(), ['slack approved', 'slack change pending', 'slack pending', 'web cancelled', 'web cancelled', 'web change expired']);
   // Switched on again: the gateway takes in the press that waited, and it counts for nothing.
   const { rows: [item] } = await db.query('SELECT action, message, text FROM page_inbox_take()');

@@ -2554,8 +2554,8 @@ test('the server has every file that the page loads', async () => {
 
 test('How to use names only buttons and commands that are there, and leaves no command out', async () => {
   const read = (f) => readFile(new URL(`../public/${f}`, import.meta.url), 'utf8');
-  const [guide, app, index] = await Promise.all(['how-to.html', 'app.js', 'index.html'].map(read));
-  const there = `${app}\n${index}`.replaceAll("\\'", '’').replaceAll("'", '’');
+  const [guide, app, index, reminder] = await Promise.all(['how-to.html', 'app.js', 'index.html', '../../../packages/triggers/src/reminder-card.js'].map(read)); // the last: the buttons a reminder has in a chat
+  const there = `${app}\n${index}\n${reminder}`.replaceAll("\\'", '’').replaceAll("'", '’');
   const pressed = [...guide.replace(/<!--[^]*?-->/g, '').matchAll(/<b>([^<]+)<\/b>/g)].map((m) => m[1]);
   assert.ok(pressed.length > 20);
   for (const name of pressed) assert.ok(there.includes(name), `the page has no “${name}”`);
