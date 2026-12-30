@@ -290,7 +290,9 @@ export function createProvisioner({
       return foldersNote(want, readAttached(await printed(s, attachArgv(names.botPath(botId), GUEST.shared, want))));
     }), { claim });
     // Asked right before the start: the owner may have taken the bot out of one meanwhile. It doesn't start then, and the next try attaches what holds by then.
+    // With none attached there is nothing to take away, and nothing to ask.
     const same = async () => {
+      if (!want.length) return;
       if (!isDeepStrictEqual(await store.listBotFolders(botId), want)) throw new UnresolvedRunError(`the shared folders of bot ${botId} changed while its run was being prepared`);
     };
     return { note, same };
@@ -877,7 +879,8 @@ export function createProvisioner({
             }
             take(pending);
             ({ exitCode } = await proc.wait());
-          }, { claim, ready: async () => { await same(); await ready?.(); }, signal: stopped });
+          // The folders last: what the caller asks may take a while. To a run others can read they are closed: there the caller's question stays the last.
+          }, { claim, ready: async () => { await ready?.(); if (!inChannel) await same(); }, signal: stopped });
         } catch (err) {
           if (err instanceof NotStarted) {
             await store.removeLaunch(handle);

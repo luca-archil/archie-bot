@@ -293,11 +293,20 @@ test('shared folders: a bot taken out of one while its run is being prepared doe
   assert.equal((await run()).result.status, 'succeeded');
   assert.deepEqual(seen.filter(isAttach).map((x) => JSON.parse(x[5])), [[]]);
 
-  // As late as the caller's own last question: still seen by the check right before the request.
+  // As late as the caller's own last question, which may take a while: in the first one, and in the one right before the request.
+  for (const last of [1, 2]) {
+    store.folders.set(a, [FOLDER]);
+    seen.length = 0;
+    let asked = 0;
+    await assert.rejects(run({ ready: async () => { asked += 1; await null; if (asked === last) store.folders.set(a, []); } }), refused);
+    assert.equal(asked, last);
+    assert.equal(seen.some((x) => x[1] === 'start'), false);
+    assert.deepEqual(await store.listLaunches(userId), []);
+  }
+
+  // Where others read along they are closed to the run: nothing is asked after the caller's last question.
   store.folders.set(a, [FOLDER]);
-  seen.length = 0;
-  await assert.rejects(run({ ready: async () => { store.folders.set(a, []); } }), refused);
-  assert.equal(seen.some((x) => x[1] === 'start'), false);
+  assert.equal((await run({ inChannel: true, ready: async () => { store.folders.set(a, []); } })).result.status, 'succeeded');
 });
 
 test('shared folders: making the disk is finished by the next try if it broke off before it was mounted', async () => {
