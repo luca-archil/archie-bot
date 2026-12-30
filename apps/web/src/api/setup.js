@@ -12,6 +12,10 @@ export const setup = {
     await onboarding.editBot(user.id, bot, changes, { claim });
     return { ok: true };
   },
+  'POST /api/bots/pause': async (user, { on }, { onboarding, claim }) => {
+    await onboarding.pauseBots(user.id, on, { claim });
+    return { ok: true };
+  },
   'POST /api/bots/guest-tool': async (user, { id, tool, on }, { onboarding, claim }) => {
     await onboarding.guestTool(user.id, id, tool, on === true, { claim });
     return { ok: true };
