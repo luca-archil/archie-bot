@@ -7,7 +7,8 @@ import { memory } from './memory.js';
 import { accountRoutes } from './account.js';
 import { chat } from './chat.js';
 import { folders } from './folders.js';
+import { planUse } from './plan-use.js';
 import { phone } from './phone.js';
 
 /** @type {Record<string, import('@archie/core').ApiHandler>} */
-export const API = { ...setup, ...claude, ...connections, ...triggers, ...memory, ...accountRoutes, ...chat, ...folders, ...phone };
+export const API = { ...setup, ...claude, ...connections, ...triggers, ...memory, ...accountRoutes, ...chat, ...folders, ...phone, ...planUse };

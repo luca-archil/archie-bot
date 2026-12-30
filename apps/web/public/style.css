@@ -306,6 +306,18 @@ main .persona input, main .persona textarea { width: 100%; box-sizing: border-bo
 #bot-parts .why-quiet .problem:empty { display: none; }
 #bot-parts .why-quiet button { margin: 4px 10px 4px 0; }
 #bot-voice .pick { margin: 8px 0 12px; }
+#claude-use { margin-top: 18px; }
+#claude-use .bot-memory { width: 100%; max-width: 34em; margin-top: 10px; }
+#claude-use h3 { font-size: 18px; }
+#claude-use h4 { font-size: 16px; margin: 18px 0 6px; overflow-wrap: anywhere; }
+#claude-use progress { display: block; width: 100%; height: 10px; margin-bottom: 12px; appearance: none; border: 2px solid var(--ink); border-radius: 6px; background: none; overflow: hidden; }
+#claude-use progress::-webkit-progress-bar { background: none; }
+#claude-use progress::-webkit-progress-value { background: var(--ink); }
+#claude-use progress::-moz-progress-bar { background: var(--ink); }
+#claude-use ul { list-style: none; padding: 0; margin: 0 0 12px; display: grid; gap: 10px; }
+#claude-use li { padding-left: 14px; border-left: 5px solid var(--ink); }
+#claude-use .from { font-weight: 700; overflow-wrap: anywhere; }
+#claude-use .bot-memory button { margin-top: 12px; }
 #bot-parts .bot-memory { width: 100%; max-width: 34em; margin-top: 10px; }
 #bot-parts .bot-memory h3 { font-size: 18px; margin: 14px 0 10px; }
 #bot-parts .bot-memory h4 { font-size: 16px; margin: 18px 0 8px; overflow-wrap: anywhere; }
