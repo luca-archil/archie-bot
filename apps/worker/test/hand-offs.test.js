@@ -3,6 +3,7 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { createGrants } from '@archie/connectors';
 import { HAND_OFFS, migrateUp, STOP_HANDED } from '@archie/db';
 import { MachineLimitError } from '@archie/provision';
 import { createWorker } from '@archie/worker';
@@ -49,7 +50,7 @@ async function start(t, replies, { on = ['scout'], names = ['scout', 'minutes'],
       await starting(name, user, ids);
       await o.ready?.();
       given.push({ name, text: o.event.text, kind: o.event.kind });
-      const reply = typeof replies[name] === 'function' ? replies[name](o.event.text) : replies[name];
+      const reply = await (typeof replies[name] === 'function' ? replies[name](o.event.text) : replies[name]);
       o.onText(reply);
       return { result: { status: 'succeeded', reason: null, reply, sessionId: randomUUID() } };
     } };
@@ -195,6 +196,30 @@ for (const when of ['starting', 'answering']) {
     assert.deepEqual(await w.handed(), []);
     assert.equal(w.posted.some((p) => p.text.includes('Found one.')), when === 'answering', 'an answer that is there is still given');
     assert.ok(!w.posted.some((p) => p.text.includes('Handed to')));
+  });
+}
+
+for (const [when, taken, way] of [['while it answers', 'answering', 'folder'], ['while it answers', 'answering', 'gmail'], ['while the job waits', 'waiting', 'folder'], ['while the job waits', 'waiting', 'gmail'], ['never shared', null, null]]) {
+  test(`a job from a bot that shares a folder with one that has Gmail still counts as mail: ${way ?? 'no folder'}, taken away ${when}`, async (t) => {
+    const share = async (user, all) => {
+      const c = (await db.query("INSERT INTO connections (user_id, provider, name, url, host, auth, status) VALUES ($1, 'mcp:gmail', 'gmail', 'https://gmailmcp.googleapis.com/mcp/v1', 'gmailmcp.googleapis.com', 'none', 'active') RETURNING id", [user])).rows[0].id;
+      await db.query('INSERT INTO bot_connections (bot_id, connection_id, user_id) VALUES ($1, $2, $3)', [all.post, c, user]);
+      const f = (await db.query("INSERT INTO shared_folders (user_id, name) VALUES ($1, 'mail') RETURNING id", [user])).rows[0].id;
+      for (const b of [all.post, all.scout]) await db.query('INSERT INTO shared_folder_bots (folder_id, bot_id, user_id) VALUES ($1, $2, $3)', [f, b, user]);
+    };
+    const takeAway = (user) => db.query(`DELETE FROM ${way === 'gmail' ? 'bot_connections' : 'shared_folder_bots'} WHERE user_id = $1`, [user]);
+    let [owner, all] = [];
+    const w = await start(t, { scout: async () => { if (taken) await (taken === 'answering' ? takeAway(owner) : share(owner, all)); return HAND; }, minutes: 'Filed.', post: '' },
+      { names: ['scout', 'minutes', 'post'], starting: async (name, user, ids) => {
+        [owner, all] = [user, ids];
+        if (name === 'scout' && taken === 'answering') await share(user, ids);
+        if (name === 'minutes' && taken === 'waiting') await takeAway(user);
+      } });
+    await w.say('scout');
+    const { rows: [job] } = await db.query('SELECT id, bot_id FROM runs WHERE user_id = $1 AND handed_from IS NOT NULL', [owner]);
+    assert.equal(job.bot_id, all.minutes);
+    const reads = (runId) => createGrants({ db }).readsMail({ userId: owner, botId: all.minutes, runId });
+    assert.deepEqual([await reads(job.id), await reads(null)], [Boolean(taken), false], 'the job has it, the bot has not');
   });
 }
 

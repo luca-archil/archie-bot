@@ -1861,6 +1861,46 @@ test('web pages: a bot without Gmail opens them freely; with Gmail each new addr
   assert.deepEqual(opened, []);
 });
 
+test('web pages: a bot that can get at mail through another one counts as having it: by a folder they share, or a job that was handed on', async (t) => {
+  const w = await setup(t);
+  const { scout, writer } = w.sam.bots;
+  const one = async (sql, args) => (await w.db.query(`${sql} RETURNING id`, args)).rows[0].id;
+  const bot = (name, owner = w.sam.id) => one('INSERT INTO bots (user_id, name) VALUES ($1, $2)', [owner, name]);
+  const mailFor = async (id, owner = w.sam.id) => {
+    const c = await one(`INSERT INTO connections (user_id, provider, name, url, host, auth, status) VALUES ($1, 'mcp:gmail', 'gmail', 'https://gmailmcp.googleapis.com/mcp/v1', 'gmailmcp.googleapis.com', 'none', 'active')`, [owner]);
+    await w.db.query('INSERT INTO bot_connections (bot_id, connection_id, user_id) VALUES ($1, $2, $3)', [id, c, owner]);
+    return c;
+  };
+  const folder = async (name, ...bots) => {
+    const f = await one('INSERT INTO shared_folders (user_id, name) VALUES ($1, $2)', [w.sam.id, name]);
+    for (const b of bots) await w.db.query('INSERT INTO shared_folder_bots (folder_id, bot_id, user_id) VALUES ($1, $2, $3)', [f, b, w.sam.id]);
+    return f;
+  };
+  const run = (botId, from = null) => one("INSERT INTO runs (user_id, bot_id, trigger_kind, handed_from) VALUES ($1, $2, 'task', $3)", [w.sam.id, botId, from]);
+  const reads = (botId, runId = null) => w.grants.readsMail({ userId: w.sam.id, botId, runId });
+  const helper = await bot('helper');
+  const gmail = await mailFor(writer);
+  await folder('others', scout, helper);
+  assert.equal(await reads(scout, w.runId), false, 'a folder of bots without Gmail');
+
+  const shared = await folder('post', scout, writer);
+  assert.equal(await reads(scout, w.runId), true, 'a folder with a bot that has it');
+  assert.equal(await reads(scout), true, 'also for a message from somebody else, which is no run');
+  assert.equal(await reads(helper, await run(helper)), false, 'and only for the bots in it');
+  assert.equal(await reads(helper, await run(helper, w.runId)), true, 'handed over by a bot in that folder');
+  await w.db.query('UPDATE shared_folders SET deleted_at = now() WHERE id = $1', [shared]);
+  assert.equal(await reads(scout, w.runId), false, 'the folder is gone');
+
+  const first = await run(writer);
+  const last = await run(helper, await run(scout, first));
+  assert.equal(await reads(helper, last), true, 'handed on twice, from a bot that has Gmail');
+  await w.db.query('DELETE FROM bot_connections WHERE connection_id = $1', [gmail]);
+  assert.equal(await reads(helper, last), false, 'the bot never got at Gmail in that run, and has it no more');
+  await w.db.query('UPDATE runs SET had_mail = true WHERE id = $1', [first]);
+  assert.equal(await reads(helper, last), true, 'it did get at Gmail in that run');
+  assert.equal(await reads(helper, await run(helper)), false, 'its other work has nothing to do with that');
+});
+
 test('in a channel a look-up that fails doesn\'t say which one it was', async (t) => {
   const w = await setup(t);
   const c = createConnections({ db: w.db, vault: w.vault, open: async () => true, relay: { url: 'https://archie.test/relay/v1' }, everyday: offered(null) });

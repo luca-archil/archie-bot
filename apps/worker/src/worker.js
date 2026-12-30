@@ -9,6 +9,7 @@ import { createApprovals } from '@archie/connectors';
 // Making or deleting a bot is safe to repeat, so that is.
 import { randomUUID } from 'node:crypto';
 import { botIdentity, FILE_LIMITS, previewText, previewWithoutRequests, reactionNote, REACTIONS, renderAgents, SIGN_IN_SURFACES, takeReactions } from '@archie/core';
+import { noteMail } from '@archie/connectors';
 import { ImageNotApprovedError, MachineLimitError, UnresolvedRunError } from '@archie/provision';
 import { saysNothing } from '@archie/triggers';
 import { Refused } from '@archie/web';
@@ -520,6 +521,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     const refuse = (why = new ContextOver()) => { refused = why; return refused; };
     const ready = async () => {
       if (refused) throw refused;
+      await noteMail(rows, run.id); // it has its folders now, also if one is taken away from here on
       for (const step of steps) if (step.ready && !await step.ready(run).catch(() => false)) throw new NotReady(step);
       if (run.handed_path && await unasked(run.user_id)) throw new Unasked(); // after the sandbox was set up: a tool connected later isn't in it
       if (!await upToDate(run.bot_id)) throw new Resaved(); // before the checks below: nothing may come between those and the start
