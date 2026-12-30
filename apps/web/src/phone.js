@@ -2,7 +2,7 @@
 import { createHash } from 'node:crypto';
 import { closeSession, findSession, sessionHash } from './access.js';
 
-const put = (tx, session, user, d) => tx.query('INSERT INTO push_devices (session_hash, user_id, endpoint, p256dh, auth, id) VALUES ($1, $2, $3, $4, $5, coalesce($6, gen_random_uuid()))', [sessionHash(session), user, d.endpoint, d.p256dh, d.auth, d.id ?? null]);
+const put = (tx, session, user, d) => tx.query('INSERT INTO push_devices (session_hash, user_id, endpoint, p256dh, auth) VALUES ($1, $2, $3, $4, $5)', [sessionHash(session), user, d.endpoint, d.p256dh, d.auth]);
 
 /**
  * One change at a time for one person, taken before their session is: a delete doesn't see the address that another request is just putting in the
@@ -28,11 +28,11 @@ export async function addPhone(tx, session, device, was = null) {
 export const dropPhone = (db, session) => db.query('DELETE FROM push_devices WHERE session_hash = $1', [sessionHash(session)]);
 
 /** The same person signed in again in the same browser: what they switched on there goes on, and the earlier sign-in ends with that, so a page
- * still open from it can't switch off what is no longer there. */
+ * still open from it can't switch off what is no longer there. It gets a new id: the worker may just have checked the chat account of the earlier sign-in, and this may be another. */
 export const movePhone = (db, user, from, to) => db.transaction(async (tx) => {
   await phoneTurn(tx, user);
   const session = await findSession(tx, to, { hold: true });
-  const { rows: [device] } = session ? await tx.query('DELETE FROM push_devices WHERE session_hash = $1 AND user_id = $2 RETURNING id, endpoint, p256dh, auth', [sessionHash(from), session.user]) : { rows: [] };
+  const { rows: [device] } = session ? await tx.query('DELETE FROM push_devices WHERE session_hash = $1 AND user_id = $2 RETURNING endpoint, p256dh, auth', [sessionHash(from), session.user]) : { rows: [] };
   if (device) await put(tx, to, session.user, device);
   await closeSession(tx, from);
 });

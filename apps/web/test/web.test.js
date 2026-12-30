@@ -2514,7 +2514,8 @@ test('notifications: a browser\'s address is kept with its sign-in, goes along t
 
   const { cookie: again } = await (async () => { const b = await w.begin(await w.link(who)); return { cookie: (await w.back({ ...b, cookie: `${b.cookie}; ${me.cookie}` }, `code.T1.${who.externalUserId}`)).session }; })();
   assert.equal((await fetch(`${w.origin}/api/state`, { headers: me })).status, 401);
-  assert.deepEqual([(await of({ cookie: again })).endpoint, await id({ cookie: again }), await id(me)], [two.endpoint, last, null]);
+  const moved = await id({ cookie: again });
+  assert.deepEqual([(await of({ cookie: again })).endpoint, !!moved && moved !== last, await id(me)], [two.endpoint, true, null], 'with a new id: the sign-in may be with another chat account');
   await set('on', two, them);
   assert.deepEqual([(await of({ cookie: again })).endpoint, (await of(them)).endpoint], [null, two.endpoint], 'the browser is somebody else\'s now');
   await set('off', {}, them);
