@@ -2119,6 +2119,12 @@ test('search finds only what someone said with their own bots and is still kept,
   await page(owner, true, `${'long '.repeat(60)}ticket B`, { ago: '20 minutes' });
   await talk(owner, `${'long '.repeat(60)}ticket B`, 'ok', { ago: '19 minutes', thread: 'web:x:y' });
   assert.deepEqual((await found('long ticket')).map((s) => s.slice(-13)), ['ticket B > ok', 'ong ticket A'.padStart(13, 'l')], 'two long ones that begin alike are two');
+  // Cut short when it was kept: two messages that differ only after that are both found, whichever of them was answered.
+  const cut = `${'z'.repeat(1990)} lighthouse`;
+  await page(owner, true, `${cut} first`, { ago: '30 minutes' });
+  await page(owner, true, `${cut} second`, { ago: '20 minutes' });
+  await talk(owner, `${cut.slice(0, 1999)}…`, 'ok', { ago: '19 minutes', thread: 'web:x:y' });
+  assert.equal((await found('zzz')).length, 3);
   await talk(owner, 'same words', 'yes', { ago: '2 hours' });
   await page(owner, true, 'same words', { ago: '121 minutes' });
   assert.deepEqual(await found('same'), ['same words > yes', 'same words']);

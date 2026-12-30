@@ -1,7 +1,6 @@
 // Search in what a person said with their bots, for the page. It only reads what is kept anyway, for as long as that is kept: the latest exchanges
 // (bot_talk_search, which gives a person only their own: what others wrote can't even be found) and, for whoever chats on this page, that chat.
 // No bot is woken, and what was looked for is kept nowhere.
-import { TALK_LIMITS } from '@archie/db';
 import { Refused } from '../onboarding.js';
 
 /** How long what is looked for may be, how many words, how many finds are shown, and how much of a long text comes with one. */
@@ -9,10 +8,10 @@ export const SEARCH = Object.freeze({ text: 100, words: 10, shown: 50, part: 200
 
 // $3: they may chat on this page. If not, nothing that was said there is found, neither the chat's own messages nor what the bot remembers of it.
 // If so, an exchange that was found and was said there is in both, and its messages are left out: the last ones before it was kept that say just the same.
-const KEPT = TALK_LIMITS.text - 1; // a longer text is cut there (keep in apps/worker/src/talk.js)
+// A long text is kept cut short (keep in apps/worker/src/talk.js). Which message it was can't be told then, so both are found.
 const FOUND = `WITH talks AS MATERIALIZED (SELECT * FROM bot_talk_search($1, $2::text[]) WHERE $3 OR NOT page),
   copies AS MATERIALIZED (SELECT (SELECT max(m.id) FROM page_messages m WHERE m.user_id = $1 AND m.bot_id = t.bot AND m.mine = o.mine
-      AND m.created_at BETWEEN t.at - interval '1 day' AND t.at + interval '1 minute' AND left(btrim(m.text), ${KEPT}) = left(btrim(o.text), ${KEPT})) AS id
+      AND m.created_at BETWEEN t.at - interval '1 day' AND t.at + interval '1 minute' AND btrim(m.text) = btrim(o.text)) AS id
     FROM talks t, LATERAL (VALUES (true, t.said), (false, t.answer)) o (mine, text) WHERE t.page),
   chats AS (SELECT m.bot_id AS bot, m.created_at AS at, m.mine,
       CASE WHEN o.start > 1 THEN '…' ELSE '' END || substr(m.text, o.start, ${SEARCH.part}) || CASE WHEN char_length(m.text) >= o.start + ${SEARCH.part} THEN '…' ELSE '' END AS text
