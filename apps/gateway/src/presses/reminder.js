@@ -5,9 +5,10 @@ import { reminderOver, reminderPress } from '@archie/triggers';
 export const remindPress = {
   name: 'reminder',
   handles: (action) => reminderPress(action) !== null,
-  async run({ user, action, db }) {
+  async run({ action, surface, workspaceId, actor, db }) {
     const { what, run } = reminderPress(action);
-    const { rows: [came] } = await db.query('SELECT status, words, again, zone FROM reminder_press($1, $2, $3)', [user.id, run, what]);
+    const { rows: [came] } = await db.query('SELECT status, words, again, zone FROM reminder_press($1, $2, $3, $4, $5)',
+      [String(surface ?? ''), String(workspaceId ?? ''), String(actor ?? ''), run, what]);
     return came ? reminderOver(came) : null; // not theirs: nothing changes and nothing is said
   },
 };

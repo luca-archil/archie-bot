@@ -27,6 +27,7 @@ export function reminderPress(action) {
 /** What it says once a button was pressed. came: a row of reminder_press. */
 export function reminderOver({ status, words, again, zone }) {
   const note = status === 'done' ? 'Done.' : status === 'gone' ? "That bot isn't there any more, so this won't come again."
+    : status === 'late' ? 'I set nothing more: it comes by itself before that.'
     : `I'll remind you again on ${dayAndTime(again, zone)}${zone ? '' : ' (UTC)'}.`;
   return `${reminderText(words)}\n\n${note}`;
 }

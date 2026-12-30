@@ -183,10 +183,10 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
   }
 
   /** What is needed of a run. `to`: where its answer goes. A run nobody asked for has no reply_to, so to the bot's home, or to the channel its wake was asked for in (wake.to): whereTo.
-   * wake.say: its words are only to be said, without Claude. wake.next: when it comes again by itself. */
+   * wake.say: its words are only to be said, without Claude. */
   const RUN = `id, user_id, bot_id, trigger_kind, trigger_id, event, reply_to, attempts, waits, claim_id, wake_unstarted,
     coalesce(reply_to, (SELECT home_channel FROM bots WHERE bots.id = runs.bot_id)) AS "to",
-    (SELECT jsonb_build_object('to', t.spec->'to', 'say', t.spec->'say', 'next', CASE WHEN t.enabled THEN t.next_run_at END) FROM triggers t WHERE t.id = runs.trigger_id) AS wake,
+    (SELECT jsonb_build_object('to', t.spec->'to', 'say', t.spec->'say') FROM triggers t WHERE t.id = runs.trigger_id) AS wake,
     (SELECT jsonb_build_object('name', name, 'displayName', display_name, 'icon', icon, 'avatarId', avatar_id) FROM bots WHERE bots.id = runs.bot_id) AS bot`;
   /** The channel a wake was asked for in, while the bot may write there and can keep its notes out of it. Otherwise it is for its owner alone, at the bot's home; never the other way round. */
   async function whereTo(run) {
@@ -429,10 +429,13 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       await dispatch();
       const text = reminderText(run.event.text);
       // Not where others could press them. Noted first: a press can come as soon as it is there.
-      if (!wokenThere && surface.card && fitsReminder(surface, elsewhere ? `${SAY.not_there}\n${text}` : text)) {
-        const noted = await rows("UPDATE runs SET reminder = 'open' WHERE id = $1 AND claim_id = $2 AND status = 'running' RETURNING 1", [run.id, claim.id]);
-        if (!noted.length) throw new ClaimLost();
-        buttons = reminderButtons(run.id, run.wake.next);
+      if (!wokenThere && run.to.externalUserId && !run.to.channelId && surface.card && fitsReminder(surface, elsewhere ? `${SAY.not_there}\n${text}` : text)) {
+        const [noted] = await rows(`INSERT INTO reminder_cards (run_id, user_id, bot_id, trigger_id, words, surface, workspace_id, external_user_id, next_at)
+          SELECT r.id, r.user_id, r.bot_id, r.trigger_id, $3, $4, $5, $6, (SELECT t.next_run_at FROM triggers t WHERE t.id = r.trigger_id AND t.enabled)
+          FROM runs r WHERE r.id = $1 AND r.claim_id = $2 AND r.status = 'running' RETURNING next_at`,
+        [run.id, claim.id, run.event.text, run.to.surface, run.to.workspaceId ?? '', run.to.externalUserId]);
+        if (!noted) throw new ClaimLost();
+        buttons = reminderButtons(run.id, noted.next_at);
       }
       const delivery = await tell(text);
       // Kept like all it says there, so that it knows what an answer to it is about.

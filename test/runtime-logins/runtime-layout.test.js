@@ -74,15 +74,17 @@ test('the migrations leave exactly the routines and the layout that runtime.js b
     for (const g of guarded) assert.match(g.path, /search_path=pg_catalog, .*pg_temp/, g.proname);
     const later = (await listMigrations()).filter((m) => m.version >= '0027').length;
     const at62 = await routines(db);
-    const rights60 = await rights(db);
+    const rights68 = await rights(db);
     await db.exec(runtimeLayoutSql());
-    assert.deepEqual([await routines(db), await rights(db)], [at62, rights60], 'the rights the migrations give are those of the whole layout');
+    assert.deepEqual([await routines(db), await rights(db)], [at62, rights68], 'the rights the migrations give are those of the whole layout');
     assert.equal(Object.keys(at62).length, Object.keys(RUNTIME_ROUTINES).filter((name) => name !== 'users_deletion_names()').length, 'the trigger routine is with the guards');
     const MAY = 'people_may(text,boolean)';
-    await migrateDown(db, { steps: 1 }); // 0068: two columns of runs and a routine
-    const { 'reminder_press(uuid,uuid,text)': reminded, ...at63 } = at62;
+    await migrateDown(db, { steps: 1 }); // 0068: a table and a routine
+    const { 'reminder_press(text,text,text,uuid,text)': reminded, ...at63 } = at62;
     assert.ok(reminded);
-    assert.deepEqual([await routines(db), await rights(db)], [at63, rights60], 'undoing 0068 takes only its routine');
+    const rights60 = rights68.filter((r) => r.name !== 'reminder_cards');
+    assert.deepEqual([await routines(db), await rights(db)], [at63, rights60], 'undoing 0068 takes only what it gave');
+    assert.ok(rights68.length > rights60.length);
     await migrateDown(db, { steps: 1 }); // 0063 is two columns of usage_events: no routine and no right of its own
     assert.deepEqual([await routines(db), await rights(db)], [at63, rights60], 'undoing 0063 leaves both');
     await migrateDown(db, { steps: 1 });
@@ -252,7 +254,7 @@ test('the migrations leave exactly the routines and the layout that runtime.js b
     assert.deepEqual(await rebuild(before.slice(before.indexOf('CREATE FUNCTION'))), undone);
     await migrateUp(db);
     assert.deepEqual(await routines(db), at62);
-    assert.deepEqual(await rights(db), rights60);
+    assert.deepEqual(await rights(db), rights68);
     assert.deepEqual(await guards(), guarded);
   } finally { await db.close(); }
 });

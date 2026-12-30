@@ -286,14 +286,17 @@ test('a reminder in its owner\'s own messages has buttons: once more in an hour 
   };
   await w.worker.start();
   const gateway = asService(db, 'gateway');
-  const press = async (action, user = w.user) => PRESSES.find((p) => p.handles(action)).run({ user: { id: user }, action, db: gateway });
+  const press = async (action, actor = w.who) => PRESSES.find((p) => p.handles(action)).run({ action, surface: 'discord', workspaceId: '', actor, db: gateway });
   const planned = async () => (await db.query("SELECT kind, spec, enabled, next_run_at AS next FROM triggers WHERE bot_id = $1 AND enabled ORDER BY created_at", [w.bot])).rows;
   const labels = () => cards.at(-1).buttons.map((b) => b.label);
 
   const tea = await remind('tea');
   assert.deepEqual(cards, [{ to: w.who, text: 'You asked me to remind you: tea', single: true, buttons: [
     { action: `remind:hour:${tea}`, label: 'In 1 hour' }, { action: `remind:tomorrow:${tea}`, label: 'Tomorrow' }, { action: `remind:done:${tea}`, label: 'Done' }] }]);
-  const other = (await one('INSERT INTO users DEFAULT VALUES RETURNING id')).id;
+  const other = `${w.who}1`;
+  assert.equal(await press(`remind:hour:${tea}`, other), null, 'nobody here');
+  const { id: them } = await one('INSERT INTO users DEFAULT VALUES RETURNING id');
+  await db.query("INSERT INTO identities (user_id, surface, external_user_id) VALUES ($1, 'discord', $2)", [them, other]);
   assert.equal(await press(`remind:hour:${tea}`, other), null, 'somebody else');
   assert.equal(await press(`remind:hour:${await w.queue('no reminder')}`), null, 'a run that was none');
   assert.deepEqual(await planned(), []);
@@ -314,10 +317,11 @@ test('a reminder in its owner\'s own messages has buttons: once more in an hour 
   assert.equal(await press(`remind:hour:${twice.id}`), 'You asked me to remind you: tea\n\nDone.');
   assert.deepEqual(await planned(), []);
 
-  // Tomorrow, by their own clock, at the time of day it came.
+  // Tomorrow, by their own clock, at the time of day it was sent: not when it was due, if it had to wait.
   await db.query("UPDATE users SET time_zone = 'Asia/Tokyo' WHERE id = $1", [w.user]);
   const pills = await remind('pills');
-  await db.query("UPDATE runs SET created_at = (date_trunc('day', now() AT TIME ZONE 'Asia/Tokyo') + interval '8 hours 5 minutes 7 seconds') AT TIME ZONE 'Asia/Tokyo' WHERE id = $1", [pills]);
+  await db.query("UPDATE runs SET created_at = created_at - interval '3 hours' WHERE id = $1", [pills]);
+  await db.query("UPDATE reminder_cards SET sent_at = (date_trunc('day', now() AT TIME ZONE 'Asia/Tokyo') + interval '8 hours 5 minutes 7 seconds') AT TIME ZONE 'Asia/Tokyo' WHERE run_id = $1", [pills]);
   assert.match(await press(`remind:tomorrow:${pills}`), /at 08:05\.$/);
   assert.equal((await one("SELECT (next_run_at AT TIME ZONE 'Asia/Tokyo')::text = (((now() AT TIME ZONE 'Asia/Tokyo')::date + 1)::text || ' 08:05:00') AS ok FROM triggers WHERE bot_id = $1 AND enabled", [w.bot])).ok, true);
   await db.query('UPDATE triggers SET enabled = false WHERE bot_id = $1', [w.bot]);
@@ -327,6 +331,22 @@ test('a reminder in its owner\'s own messages has buttons: once more in an hour 
     await remind('stretch', {}, next);
     assert.deepEqual(labels(), has, next);
   }
+  // Pressed late, when it would come after its next time by itself, nothing is set. Not either when it was given an earlier time since.
+  const LATE = 'You asked me to remind you: stretch\n\nI set nothing more: it comes by itself before that.';
+  const late1 = await remind('stretch', {}, '2 hours');
+  await db.query("UPDATE reminder_cards SET next_at = now() + interval '30 minutes' WHERE run_id = $1", [late1]); // 90 minutes later
+  await db.query("UPDATE triggers t SET next_run_at = now() + interval '1 day' FROM runs r WHERE r.id = $1 AND t.id = r.trigger_id", [late1]); // and it has moved on
+  assert.equal(await press(`remind:hour:${late1}`), LATE);
+  assert.equal(await press(`remind:done:${late1}`), LATE);
+  const moved = await remind('stretch', {}, '3 days');
+  await db.query("UPDATE triggers t SET next_run_at = now() + interval '20 minutes' FROM runs r WHERE r.id = $1 AND t.id = r.trigger_id", [moved]);
+  assert.equal(await press(`remind:tomorrow:${moved}`), LATE);
+  assert.equal((await planned()).filter((t) => t.kind === 'task').length, 0);
+  // One that was cancelled since doesn't come by itself.
+  const ended = await remind('stretch', {}, '2 hours');
+  await db.query('UPDATE reminder_cards SET next_at = now() WHERE run_id = $1', [ended]);
+  await db.query('DELETE FROM triggers t USING runs r WHERE r.id = $1 AND t.id = r.trigger_id', [ended]);
+  assert.match(await press(`remind:hour:${ended}`), /I'll remind you again on/);
   // No buttons where they wouldn't be on all of it, or where others are.
   const n = cards.length;
   await remind('x'.repeat(250));
@@ -336,7 +356,10 @@ test('a reminder in its owner\'s own messages has buttons: once more in an hour 
   const late = await remind('late');
   await db.query('UPDATE bots SET deleted_at = now() WHERE id = $1', [w.bot]);
   assert.match(await press(`remind:hour:${late}`), /That bot isn't there any more, so this won't come again\.$/);
-  for (const service of ['web', 'worker']) await assert.rejects(asService(db, service).query("SELECT reminder_press($1, $1, 'done')", [w.user]), /permission denied/);
+  // The gateway can neither make a reminder of another run nor open one again, nor read any.
+  for (const sql of ["UPDATE reminder_cards SET pressed = NULL", 'SELECT words FROM reminder_cards', 'DELETE FROM reminder_cards',
+    `INSERT INTO reminder_cards (run_id, user_id, bot_id, words, surface, workspace_id, external_user_id) VALUES ('${tea}', '${w.user}', '${w.bot}', 'x', 'discord', '', '${w.who}')`]) await assert.rejects(gateway.query(sql), /permission denied/, sql);
+  for (const service of ['web', 'worker']) await assert.rejects(asService(db, service).query("SELECT reminder_press('discord', '', $1, $2, 'done')", [w.who, tea]), /permission denied/);
 });
 
 test('a background run whose worker died is closed, its home is told, and steps hear of it', async (t) => {
