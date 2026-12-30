@@ -139,6 +139,15 @@ sign-offs from members other than the runner: make sure that the newest copy tha
 lists: it opens and deletes nothing. Archil's disks have no size limit on
 a paid plan, so free space is not what to watch.
 
+It also tries the bots of the release (`deploy/bot-check.js`, about a minute, some 36 short runs on the Claude plan): throwaway bots with
+made-up jobs, through the launcher real bots use, with an outside tool that sends nothing and whose Allow, No or silence is made up. All of it runs in a closed-off space (bubblewrap) that has the
+release's checkout and a loan of the Claude login that can't renew it, but not your other files, and it ends after a few minutes at most. The question gets one line: how many
+of the checks on keeping instructions, remembering and asking first went well, and which failed. A failure doesn't stop the
+release: it is there for Luca to weigh. What each bot said is in `bots.json` in FOLDER. The machine needs `claude` signed in, `bubblewrap` and `socat`;
+without them the line says "not checked" and why, and running `prepare` again tries once more. By itself:
+`node deploy/bot-check-space.js FILE`. On a Debian or Ubuntu machine without root, `sh deploy/bot-check-tools.sh DIR` puts the two programs in
+`DIR/bin` (DIR: a new folder outside every checkout); start `prepare` with `PATH=DIR/bin:$PATH`.
+
 1. Read `go-question.md`. Add what the command cannot know: what is off until somebody switches it on, and what was never
    tried on live. Send it to Luca with `spindle need --file`.
 2. If no migration is pending, archie takes no backup at its start: take the daily database backup yourself.
