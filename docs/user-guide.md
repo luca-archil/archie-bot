@@ -206,6 +206,12 @@ Just ask the bot, in your own words: "remind me every weekday at 9 to stretch", 
 message with archie that says exactly what would change: press **Allow** within an hour, and the card then says what was saved. The first
 time a clock time matters it asks which time zone you are in, and remembers that. Only what you write to the bot yourself
 counts: nobody else can set or cancel anything, and neither can something the bot reads in a channel, a file or a web page.
+
+For a schedule the bot does something for, the card also has **Try it now**. The bot does it once, right away, and the result comes under the card, in your direct message, also when the
+schedule is for a channel. Nothing is saved, and the card waits for your **Allow** as before. If the result isn't what you want, press **Decline** and ask again with what should be different.
+A practice run can change nothing: the bot works in an empty folder, without its notes and files and without the tools you connected, and can search the web. Where the real run would need one of
+these, it says so. It doesn't remember the practice either. While your bots are paused it waits, and runs when you turn them back on. The button is only there if your archie asks you before each call to a connected tool. It uses your Claude plan like a message, and doesn't count toward the 20 things a bot may start by itself in a day. A card that sets several things, or a plain reminder, doesn't have the button.
+
 It arrives where you asked for it: ask in a channel and it is posted in that channel, with your name, where others can read it; ask in
 a direct message and it stays there. The card says which. Add "in a direct message" if you ask in a channel but want it to yourself. For what
 it does in a channel a bot uses none of its private notes, as for any answer there. If it can't post in that channel any more, or can't make sure that you are still in it, you get it in
@@ -455,14 +461,6 @@ What the card covers, exactly:
   or decline. The time to answer doesn't start again. The bot is told that you changed it. Only the everyday writing requests of Linear,
   monday.com, Intercom, Sentry and Mem have **Edit**, such as an issue, a comment or a note. Other tools, also ones you add by address, don't:
   archie can't be sure there which part is only words.
-- **Don't ask again** lets this bot make this one kind of call without a card, for 30 days, 7 days or 1 day, at most 20 times a day (a day
-  starts at midnight UTC). It first says what will no longer be asked, and does nothing until you confirm; that also allows the call that waits.
-  It covers one bot, one tool and one kind of call. For the look-ups of GitHub, Notion and Google Calendar that is the call with whatever it asks for.
-  For anything else, everything stays as on the card, and only the text that **Edit** could change may differ; where there is no **Edit**, only the
-  identical call is covered. Gmail can't be allowed this way: every search and every conversation has its card.
-  You still get a card when somebody else asked, when others can read the answer, when another bot handed the work over, and when the days or the 20 times are used up. Signing in to the tool again, moving it, or taking it from the bot ends it.
-  Each answer says what was sent without asking. To see or stop these, open the bot's settings on archie's page: **Without asking**.
-  Know the risk: something the bot reads, such as a web page, can talk it into a call you allowed this way.
 - **Decline** sends nothing. If you do nothing for 10 minutes, nothing is sent.
 - Turning a tool on for a bot is your OK for archie's own requests to it: archie contacts it with your key or sign-in,
   without a card, to start up, list what it offers, and finish. The card guards the calls a bot makes with it.
