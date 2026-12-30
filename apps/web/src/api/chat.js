@@ -1,6 +1,7 @@
 // The owner's chat with their bots on this page: what they write here is taken in by the gateway like a message from Slack or Discord (page-chat.js).
 // Only for whoever this archie belongs to, and only while ARCHIE_PAGE_CHAT is on.
 import { randomUUID } from 'node:crypto';
+import { tidyPage } from '../../public/chat.js';
 import { changeCall, changesOf, closedText, HOW_LONG, openCall, openStanding, standFor } from '@archie/connectors';
 import { FILE_LIMITS, sentFiles } from '@archie/core';
 import { askedBy, ASKED_AGAIN, askStop, PAGE_CHAT } from '@archie/db';
@@ -15,10 +16,11 @@ const WAITING = 10;
 const KEPT = 3 * FILE_LIMITS.all;
 const isId = (v) => typeof v === 'string' && /^\d{1,18}$/.test(v);
 
-/** The largest message with files, as the page sends it, and of that its line of JSON. */
-const LINE_MAX = 32 * 1024;
+/** The most a message may be without what is in its files: with a web page sent along, up to PAGE_CHAT.page characters, each at most six bytes. */
+export const LINE_MAX = 192 * 1024;
+/** And with it. */
 export const FILES_BODY_MAX = FILE_LIMITS.all + LINE_MAX;
-/** A message with files: a line of JSON, { bot, text, files: [{ name, type, size }] }, then what is in them, one after another. Null if it is anything else. The files are views of body. */
+/** A message with files: a line of JSON, { bot, text, page?, files: [{ name, type, size }] }, then what is in them, one after another. Null if it is anything else. The files are views of body. */
 export function unpack(body) {
   const end = body.subarray(0, LINE_MAX).indexOf('\n');
   let said;
@@ -37,6 +39,13 @@ async function owner(tx, user, { claim, pageChat, allowed }) {
   if (!pageChat) throw new Refused('chat_off');
   await claim(tx);
   if (!await allowed({ surface: 'web', externalUserId: user.id }, tx)) throw new Refused('owner_only');
+}
+/** A web page sent along with a message, from the browser extension. */
+function pageOf(page) {
+  if (page === undefined || page === null) return null;
+  const tidy = tidyPage(page);
+  if (!tidy) throw new Refused('bad_field');
+  return tidy;
 }
 /** One of theirs, by its id. */
 async function botOf(tx, user, id) {
@@ -101,7 +110,7 @@ export const chat = {
     }
     await owner(tx, user, o);
     const id = await botOf(tx, user, bot);
-    const read = async (from, limit) => (await tx.query(`SELECT m.id::text AS id, m.bot_id AS bot, m.mine, m.text, m.files, m.buttons, m.look, m.created_at AS at FROM (
+    const read = async (from, limit) => (await tx.query(`SELECT m.id::text AS id, m.bot_id AS bot, m.mine, m.text, m.files, m.buttons, m.look, m.page - 'text' AS page, m.created_at AS at FROM (
         SELECT * FROM page_messages WHERE user_id = $1 AND (bot_id = $2 OR bot_id IS NULL) AND ($3::timestamptz IS NULL OR changed_at > $3::timestamptz - interval '10 seconds' OR (buttons <> '[]' AND buttons->0->>'action' NOT LIKE 'remind:%'))
         ORDER BY id DESC LIMIT ${limit}) m ORDER BY m.id`, [user.id, id, from])).rows;
     // A card with buttons comes every time: its question can be over before the card itself has changed. A reminder's buttons ask nothing that can be over.
@@ -122,14 +131,16 @@ export const chat = {
     return { messages, whole, ...now, run: run?.run ?? null, stopping: run?.stopping ?? false };
   }),
 
+  /** page: a web page to go along with it (pageOf). */
   /** files: from unpack(), [{ name, type, bytes }]. In a message without them there is no such thing. */
-  'POST /api/chat/send': (user, { bot, text, files = [] }, o) => o.db.transaction(async (tx) => {
+  'POST /api/chat/send': (user, { bot, text, page, files = [] }, o) => o.db.transaction(async (tx) => {
     const said = typeof text === 'string' ? text.replaceAll('\0', '').trim() : '';
     if (!Array.isArray(files) || !files.every((f) => Buffer.isBuffer(f?.bytes)) || (!said && !files.length)) throw new Refused('bad_field');
     if (files.length > FILE_LIMITS.count) throw new Refused('too_many_files');
     const size = files.reduce((n, f) => n + f.bytes.length, 0);
     if (size > FILE_LIMITS.all || files.some((f) => f.bytes.length > FILE_LIMITS.bytes)) throw new Refused('files_too_big');
     if (said.length > PAGE_CHAT.said) throw new Refused('too_long');
+    const along = pageOf(page);
     await inTurn(tx, user);
     await owner(tx, user, o);
     const id = await botOf(tx, user, bot);
@@ -144,8 +155,8 @@ export const chat = {
     }
     const about = sentFiles(files.map(({ name, type, bytes }) => ({ id: randomUUID(), name, type, size: bytes.length })));
     // changed_at: files take a moment to arrive here, and the page asks for what is newer than its last look.
-    const { rows: [made] } = await tx.query('INSERT INTO page_messages (user_id, bot_id, mine, text, files, changed_at) VALUES ($1, $2, true, $3, $4, clock_timestamp()) RETURNING id::text AS id',
-      [user.id, id, said, JSON.stringify(about)]);
+    const { rows: [made] } = await tx.query('INSERT INTO page_messages (user_id, bot_id, mine, text, files, page, changed_at) VALUES ($1, $2, true, $3, $4, $5, clock_timestamp()) RETURNING id::text AS id',
+      [user.id, id, said, JSON.stringify(about), along && JSON.stringify(along)]);
     for (const [i, f] of about.entries()) await tx.query('INSERT INTO page_files (id, message_id, bytes) VALUES ($1, $2, $3)', [f.id, made.id, files[i].bytes]);
     await tx.query('INSERT INTO page_inbox (message_id) VALUES ($1)', [made.id]);
     return { id: made.id };

@@ -13,7 +13,7 @@ export { pushSql } from './push.js';
 export { REMINDER_PRESS_ROUTINES, reminderPressSql } from './reminder-press.js';
 export { DIGEST, digestSql } from './digest.js';
 export { HAND_OFFS, STOP_HANDED, handOffsSql } from './hand-offs.js';
-export { askedBy, ASKED_AGAIN, dmFits, DM_ORDER, endLeftCards, endPageCards, PAGE_CHAT, pageChatSql, pageFilesSql, pageFilesUndoSql } from './page-chat.js';
+export { askedBy, ASKED_AGAIN, dmFits, DM_ORDER, endLeftCards, endPageCards, PAGE_CHAT, pageChatSql, pageFilesSql, pageFilesUndoSql, sentPagesDownSql, sentPagesSql } from './page-chat.js';
 export { guestsSql, slackGuestsSql, GUEST_LIMITS } from './guests.js';
 export { joinsSql, slackJoinsSql, JOIN_LIMITS } from './joins.js';
 export { GUEST_TOOLS, GUEST_TOOL_HOSTS, guestLinearSql } from './guest-tools.js';

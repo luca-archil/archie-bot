@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Send to archie</title>
+<link rel="icon" href="icon-48.png">
+<link rel="stylesheet" href="options.css">
+<main>
+  <h1>Send to archie</h1>
+  <p id="why" role="alert" hidden></p>
+  <p>Press the button on a page you’re reading, and archie opens with that page ready to send to one of your bots. Select something first to send only that.</p>
+  <form id="form">
+    <label for="archie">Your archie’s address</label>
+    <input id="archie" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://archie.example.com" required>
+    <button>Save</button>
+    <p id="said" role="status"></p>
+  </form>
+  <h2>Good to know</h2>
+  <ul>
+    <li>For now this only works for the person who runs the archie, with chatting on its page switched on.</li>
+    <li>It reads a page only when you press the button there, and gives it only to your archie. You see all of it before you send it.</li>
+    <li>What you send goes to your bot, and so to Claude. The copy with your message is deleted after 7 days, but the bot’s own conversation and records keep what it read.</li>
+    <li>It leaves out what is being written on a page, in a field or an editor.</li>
+    <li>It can’t read PDFs, or the browser’s own pages.</li>
+  </ul>
+</main>
+<script type="module" src="options.js"></script>
+</html>

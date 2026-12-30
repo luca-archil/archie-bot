@@ -5,7 +5,7 @@ import { STEPS } from '@archie/core';
 import { GUEST_LEVELS, HAND_OFFS, JOIN_LEVELS, WHY } from '@archie/db';
 import { readFile } from 'node:fs/promises';
 import { PERSONALITIES, SAMPLES } from '../public/personalities.js';
-import { createChat, written } from '../public/chat.js';
+import { createChat, PAGE_MOST, tidyPage, written } from '../public/chat.js';
 import { unpack } from '../src/api/chat.js';
 import { createFeed } from '../public/feed.js';
 import { createLinks } from '../public/links.js';
@@ -58,7 +58,7 @@ async function open(answers, browser = new Set()) {
   const go = (steps) => { if (!page.later) return walk(steps); const before = page.later; page.later = () => { page.later = null; if (before !== true) before(); walk(steps); }; };
   Object.assign(history, { go, back: () => go(-1) });
   Object.defineProperty(history, 'state', { get: () => been[at].state });
-  const window = { addEventListener: (name, fn) => { heard[name] = fn; }, scrollTo() {}, localStorage: answers.device ?? { getItem: () => null, setItem() {} }, ResizeObserver: class { constructor(fn) { this.fn = fn; } observe(el) { el.resized = this.fn; } } };
+  const window = { addEventListener: (name, fn) => { heard[name] = fn; }, scrollTo() {}, localStorage: answers.device ?? { getItem: () => null, setItem() {} }, ResizeObserver: class { constructor(fn) { this.fn = fn; } observe(el) { el.resized = this.fn; } }, postMessage: (data, to) => { answers.posted?.push([data, to]); } };
   const figures = { bots: [{ figure: '', colour: 'sun' }], machine: '', asleep: '', oops: '', crew: '', avatars: { cat: ['Cat', ''], mug: ['Mug', ''] }, backgrounds: { lilac: ['Lilac', '#b7a2ff'], sun: ['Yellow', '#ffc83a'], sky: ['Blue', '#90d0ff'] } };
   class BroadcastChannel {
     constructor() { browser.add(this); }
@@ -66,12 +66,12 @@ async function open(answers, browser = new Set()) {
   }
   const show = (visible) => { document.hidden = !visible; on.visibilitychange(); };
   answers.opened?.({ show, $, been, walk, at: () => at }); // for a test that acts before the page has finished opening
-  await new AsyncFunction('createLinks', 'readShared', 'shareLink', 'tidy', 'broughtWords', 'FILE_MAX', 'leftWords', 'planWords', 'readBotFile', 'visible', 'createPhone', 'PERSONALITIES', 'SAMPLES', 'createChat', 'createFeed', 'window', 'figures', 'requestAnimationFrame', 'document', 'BroadcastChannel', 'location', 'history', 'fetch', 'setTimeout', 'clearTimeout', 'AbortSignal', 'navigator', 'sessionStorage', 'performance', script)(
-    createLinks, readShared, shareLink, tidy, broughtWords, FILE_MAX, leftWords, planWords, readBotFile, visible, () => ({ look: async () => 'none', on: async () => {}, off: async () => {}, leave() {}, onOpen() {}, ...answers.phone }), PERSONALITIES, SAMPLES, createChat, createFeed, window, figures, () => {}, document, BroadcastChannel,
+  await new AsyncFunction('createLinks', 'tidyPage', 'readShared', 'shareLink', 'tidy', 'broughtWords', 'FILE_MAX', 'leftWords', 'planWords', 'readBotFile', 'visible', 'createPhone', 'PERSONALITIES', 'SAMPLES', 'createChat', 'createFeed', 'window', 'figures', 'requestAnimationFrame', 'document', 'BroadcastChannel', 'location', 'history', 'fetch', 'setTimeout', 'clearTimeout', 'AbortSignal', 'navigator', 'sessionStorage', 'performance', script)(
+    createLinks, tidyPage, readShared, shareLink, tidy, broughtWords, FILE_MAX, leftWords, planWords, readBotFile, visible, () => ({ look: async () => 'none', on: async () => {}, off: async () => {}, leave() {}, onOpen() {}, ...answers.phone }), PERSONALITIES, SAMPLES, createChat, createFeed, window, figures, () => {}, document, BroadcastChannel,
     { hash: answers.hash ?? '', search: answers.search ?? '', origin: 'https://archie.test', assign: (to) => { went.push(to); } }, history, fetch, (fn, ms, ...args) => { waits.set(++n, { ms, fn: () => fn(...args) }); return n; }, (id) => { waits.delete(id); }, AbortSignal, { locks: { request: async (...args) => args.at(-1)() } }, sessionStorage, { getEntriesByType: () => [{ type: answers.arrived ?? 'navigate' }] });
   const due = () => [...waits.values()].map((w) => w.ms);
   const clock = () => { const now = [...waits.values()]; waits.clear(); for (const w of now) w.fn(); };
-  return Object.assign(page, { $, document, went, kept, been, walk, at: () => at, show, due, clock, giveUp: () => giveUp(), shown: () => ['memory', 'memory-facts', 'memory-suggestions'].map((id) => textOf($(id))).join(' ') });
+  return Object.assign(page, { $, window, hear: (data, more = {}) => heard.message({ source: window, origin: 'https://archie.test', data, ...more }), document, went, kept, been, walk, at: () => at, show, due, clock, giveUp: () => giveUp(), shown: () => ['memory', 'memory-facts', 'memory-suggestions'].map((id) => textOf($(id))).join(' ') });
 }
 const stateOf = (name) => ({ body: {
   machine: 'ready', chats: [{ surface: 'slack', workspaceId: 'T1', id: 'U1' }], claude: { auth: 'login', signedIn: true, checkedAt: null }, bots: [{ id: 'b-notes', name: 'notes', job: 'x', ready: true }], maxBots: 3, signInOpen: true, ownKeyOpen: false, templates: [{ id: 'notes', title: 'Notes', job: 'x' }],
@@ -2971,6 +2971,98 @@ const chatWith = async (page, nth = 0) => { within(page.$('bots')).filter((el) =
 const type = (page, text) => { page.$('chat-text').value = text; page.$('chat-text').oninput(); };
 const sendIt = async (page) => { page.$('chat-form').onsubmit({ preventDefault() {} }); await settle(); };
 
+const SENT = { id: 'p1', title: 'Soup', url: 'https://www.food.example/soup?a=1', text: 'Boil water.\nAdd salt.' };
+
+test('a page from the browser extension waits above the box, can be read there, and goes with one message', async () => {
+  let answer = { status: 502, body: { error: 'failed' } };
+  const chat = chatty({ '/api/chat/send': () => answer });
+  chat.answers.posted = [];
+  const page = await open(chat.answers);
+  await settle();
+  for (const [data, more] of [[{ archiePage: SENT }, { source: {} }], [{ archiePage: SENT }, { origin: 'https://evil.example' }], [{ archiePage: { ...SENT, url: 'javascript:alert(1)' } }], [{ archiePage: { ...SENT, text: ' ' } }], [{ archiePage: { ...SENT, id: 4 } }], [{ other: 1 }], [null]]) page.hear(data, more);
+  assert.deepEqual([chat.answers.posted, page.$('notice').textContent, page.kept.size], [[], '', 0], 'from this window only, and only a page');
+  page.hear({ archiePage: SENT });
+  assert.deepEqual(chat.answers.posted, [[{ archiePageTaken: 'p1' }, 'https://archie.test']]);
+  assert.match(page.$('notice').textContent, /Pick the bot to send “Soup” to/, 'there are two');
+  assert.equal(page.kept.size, 0);
+  assert.deepEqual(chat.asked, [], 'nothing goes to a bot by itself');
+  await chatWith(page);
+  assert.equal(page.$('chat-page').hidden, false);
+  assert.match(textOf(page.$('chat-page')), /Soup.*The page on food\.example\. See what is sent.*https:\/\/www\.food\.example\/soup\?a=1\n\nBoil water\.\nAdd salt\./s);
+  assert.deepEqual(page.$('chat-quick').children.map((b) => b.textContent), ['Sum this up', 'What matters most here?', 'Explain it simply']);
+  type(page, 'what is this?');
+  await sendIt(page);
+  assert.equal(page.$('chat-page').hidden, false, 'it didn’t get there: the page is still here for the next try');
+  answer = { body: { id: '7' } };
+  chat.said.messages = [message('7', 'what is this?', { mine: true, page: { title: 'Soup', url: SENT.url, part: true } })];
+  await sendIt(page);
+  const { title, url, text } = SENT;
+  assert.deepEqual(chat.asked.filter(([x]) => x === '/send').map(([, body]) => JSON.parse(JSON.stringify(body))), Array(2).fill({ bot: 'b1', text: 'what is this?', page: { title, url, text } }));
+  assert.equal(page.$('chat-page').hidden, true);
+  const link = within(page.$('chat-log')).find((el) => el.href);
+  assert.deepEqual([link.href, link.textContent, link.rel], [SENT.url, 'Soup', 'noopener noreferrer']);
+  assert.match(textOf(page.$('chat-log')), /With part of/);
+  page.hear({ archiePage: SENT });
+  assert.equal(page.$('chat-page').hidden, true, 'the same one is not taken twice');
+  type(page, 'and now?');
+  await sendIt(page);
+  assert.equal(chat.asked.filter(([x]) => x === '/send').at(-1)[1].page, undefined);
+});
+
+test('a sent page goes straight to the only bot, can be left out, and is gone after signing out', async () => {
+  const chat = chatty();
+  const { state } = chat.answers;
+  chat.answers.state = () => { const s = state(); s.body.bots.length = 1; return s; };
+  const page = await open(chat.answers);
+  await settle();
+  page.hear({ archiePage: { ...SENT, part: true, cut: true } });
+  await settle();
+  assert.equal(page.$('chat').hidden, false);
+  assert.match(textOf(page.$('chat-page')), /The part you selected on food\.example, only the beginning\./);
+  within(page.$('chat-page')).find((el) => el.onclick).onclick();
+  assert.equal(page.$('chat-page').hidden, true);
+  page.hear({ archiePage: { ...SENT, id: 'p2' } });
+  await settle();
+  assert.equal(page.$('chat-page').hidden, false);
+  await page.$('logout').onclick();
+  await settle();
+  assert.deepEqual([page.$('chat-page').hidden, page.$('chat-page').children.length], [true, 0]);
+});
+
+test('the address and text that are shown are the very ones the server keeps', async () => {
+  const chat = chatty();
+  const page = await open(chat.answers);
+  await settle();
+  const raw = { id: 'p3', title: ' A\n title ', url: `https://me:secret@food.example/a?q=${'x'.repeat(2000)}#y`, text: ` ${'z'.repeat(PAGE_MOST + 5)}` };
+  page.hear({ archiePage: raw });
+  await chatWith(page);
+  const text = textOf(page.$('chat-page'));
+  assert.ok(text.includes(`https://food.example/a\n\n${'z'.repeat(PAGE_MOST)}`));
+  assert.doesNotMatch(text, /secret|\?q=/);
+  type(page, 'hi');
+  await sendIt(page);
+  const sent = JSON.parse(JSON.stringify(chat.asked.find(([x]) => x === '/send')[1].page));
+  assert.deepEqual([sent, sent.title, sent.cut], [tidyPage(sent), 'A title', true], 'the server, which goes by the same, changes nothing more');
+});
+
+test('a sent page waits for the sign-in; without the chat it goes nowhere, and that is said', async () => {
+  const signedOut = { status: 401, body: { error: 'signed_out' } };
+  const page = await open({ state: () => signedOut });
+  await settle();
+  page.hear({ archiePage: SENT });
+  await settle();
+  assert.match(page.$('welcome-text').textContent, /Your page is here\. Sign in first/);
+  const chat = chatty();
+  const back = await open({ ...chat.answers, kept: Object.fromEntries(page.kept) });
+  await settle();
+  assert.match(back.$('notice').textContent, /Pick the bot to send “Soup” to/);
+  assert.equal(back.kept.size, 0);
+  const guest = await open({ state: () => stateOf('Ann'), kept: Object.fromEntries(page.kept) });
+  await settle();
+  assert.match(guest.$('notice').textContent, /Only the person who runs this archie can send a page/);
+  assert.deepEqual([guest.kept.size, guest.$('chat-page').children.length], [0, 0]);
+});
+
 test('the chat: Stop is there while the bot works on something, for that alone, and says when it was pressed', async () => {
   let fails = false;
   const chat = chatty({ '/api/chat/stop': () => (fails ? { status: 502, body: { error: 'failed' } } : { body: {} }) });
@@ -3382,6 +3474,22 @@ test('files in the chat: picked, pasted or dropped, shown until they are sent, a
   page.clock();
   await settle();
   assert.match(textOf(page.$('chat-log')), /You: +File: +cat\.png/);
+});
+
+test('a web page and a file go with the same message', async () => {
+  const chat = chatty();
+  const page = await open(chat.answers);
+  await settle();
+  page.hear({ archiePage: SENT });
+  await chatWith(page);
+  assert.equal(page.$('chat-quick').hidden, false);
+  pick(page, new File(['CAT'], 'cat.png', { type: 'image/png' }));
+  assert.deepEqual([page.$('chat-page').hidden, chips(page), page.$('chat-quick').hidden], [false, ['cat.png'], true]);
+  await sendIt(page);
+  const { files, ...rest } = unpack(Buffer.from(await chat.asked.filter(([path]) => path === '/send').at(-1)[1].arrayBuffer()));
+  const { title, url, text } = SENT;
+  assert.deepEqual([rest, files.map((f) => [f.name, f.bytes.toString()])], [{ bot: 'b1', text: '', page: { title, url, text } }, [['cat.png', 'CAT']]]);
+  assert.deepEqual([page.$('chat-page').hidden, chips(page)], [true, []]);
 });
 
 test('a send that failed out of sight is said when they are back, once, and a file that was changed since is named', async () => {
