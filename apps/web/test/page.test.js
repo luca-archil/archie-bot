@@ -6,7 +6,9 @@ import { GUEST_LEVELS, JOIN_LEVELS, WHY } from '@archie/db';
 import { readFile } from 'node:fs/promises';
 import { PERSONALITIES, SAMPLES } from '../public/personalities.js';
 import { createChat, written } from '../public/chat.js';
+import { unpack } from '../src/api/chat.js';
 import { createFeed } from '../public/feed.js';
+import { broughtWords, FILE_MAX, leftWords, planWords, readBotFile, visible } from '../public/move.js';
 import { readShared, shareLink, tidy } from '../public/share.js';
 
 const script = (await readFile(new URL('../public/app.js', import.meta.url), 'utf8')).replace(/^import .*$/gm, '');
@@ -35,7 +37,7 @@ async function open(answers, browser = new Set()) {
   const AbortSignal = { timeout: () => ({ ended: new Promise((_, no) => { giveUp = () => no(new Error('timed out')); }) }) };
   const fetch = async (path, { signal, body: sent } = {}) => {
     signal?.ended.catch(() => {}); // only the wait that is raced below may fail
-    const { status = 200, body = {} } = path === '/api/bots' ? await answers.bots(sent && JSON.parse(sent)) : path === '/api/adding' ? await answers.adding() : path.startsWith('/api/people') ? await answers.people(path) : path === '/api/logout' ? await answers.logout?.() ?? {} : path === '/api/state' ? await Promise.race([answers.state(), ...(signal ? [signal.ended] : [])])  : path === '/api/connections/list' ? await answers.tools?.() ?? { body: { open: false, tools: [] } } : path.startsWith('/api/connections') ? await answers.change(path, sent && JSON.parse(sent)) : await Promise.race([answers.other?.(path, sent && JSON.parse(sent)), ...(signal ? [signal.ended] : [])]) ?? {};
+    const { status = 200, body = {} } = path === '/api/bots' ? await answers.bots(sent && JSON.parse(sent)) : path === '/api/adding' ? await answers.adding() : path.startsWith('/api/people') ? await answers.people(path) : path === '/api/logout' ? await answers.logout?.() ?? {} : path === '/api/state' ? await Promise.race([answers.state(), ...(signal ? [signal.ended] : [])])  : path === '/api/connections/list' ? await answers.tools?.() ?? { body: { open: false, tools: [] } } : path.startsWith('/api/connections') ? await answers.change(path, sent && JSON.parse(sent)) : await Promise.race([answers.other?.(path, sent && (sent instanceof Blob ? sent : JSON.parse(sent))), ...(signal ? [signal.ended] : [])]) ?? {};
     return { ok: status === 200, status, json: async () => body };
   };
   const on = {};
@@ -63,8 +65,8 @@ async function open(answers, browser = new Set()) {
   }
   const show = (visible) => { document.hidden = !visible; on.visibilitychange(); };
   answers.opened?.({ show, $, been, walk, at: () => at }); // for a test that acts before the page has finished opening
-  await new AsyncFunction('readShared', 'shareLink', 'tidy', 'createPhone', 'PERSONALITIES', 'SAMPLES', 'createChat', 'createFeed', 'window', 'figures', 'requestAnimationFrame', 'document', 'BroadcastChannel', 'location', 'history', 'fetch', 'setTimeout', 'clearTimeout', 'AbortSignal', 'navigator', 'sessionStorage', 'performance', script)(
-    readShared, shareLink, tidy, () => ({ look: async () => 'none', on: async () => {}, off: async () => {}, leave() {}, onOpen() {}, ...answers.phone }), PERSONALITIES, SAMPLES, createChat, createFeed, window, figures, () => {}, document, BroadcastChannel,
+  await new AsyncFunction('readShared', 'shareLink', 'tidy', 'broughtWords', 'FILE_MAX', 'leftWords', 'planWords', 'readBotFile', 'visible', 'createPhone', 'PERSONALITIES', 'SAMPLES', 'createChat', 'createFeed', 'window', 'figures', 'requestAnimationFrame', 'document', 'BroadcastChannel', 'location', 'history', 'fetch', 'setTimeout', 'clearTimeout', 'AbortSignal', 'navigator', 'sessionStorage', 'performance', script)(
+    readShared, shareLink, tidy, broughtWords, FILE_MAX, leftWords, planWords, readBotFile, visible, () => ({ look: async () => 'none', on: async () => {}, off: async () => {}, leave() {}, onOpen() {}, ...answers.phone }), PERSONALITIES, SAMPLES, createChat, createFeed, window, figures, () => {}, document, BroadcastChannel,
     { hash: answers.hash ?? '', search: answers.search ?? '', origin: 'https://archie.test', assign: (to) => { went.push(to); } }, history, fetch, (fn, ms, ...args) => { waits.set(++n, { ms, fn: () => fn(...args) }); return n; }, (id) => { waits.delete(id); }, AbortSignal, { locks: { request: async (...args) => args.at(-1)() } }, sessionStorage, { getEntriesByType: () => [{ type: answers.arrived ?? 'navigate' }] });
   const due = () => [...waits.values()].map((w) => w.ms);
   const clock = () => { const now = [...waits.values()]; waits.clear(); for (const w of now) w.fn(); };
@@ -1166,8 +1168,8 @@ test('the settings page has a part for each thing that says how it stands, and s
   const heads = () => list().map((el) => within(el).filter((x) => ['name', 'status', 'value'].includes(x.className)).map((x) => x.textContent));
   const inSight = () => (page.$('sheet').open ? parts().map((el, i) => (el.hidden ? null : heads()[i][0])).filter(Boolean) : []);
   const holds = (el, text) => within(el).some((x) => x.textContent === text);
-  assert.deepEqual(groups().map((el) => el.textContent || el.children.length), ['The bot itself', 4, 'What it may do', 5, 'Where it talks', 2]);
-  assert.deepEqual(heads(), [['Look and personality', 'Name, picture and how it talks'], ['What it remembers', 'Its notes and latest conversations'], ['Activity', 'How much it’s used, and why it was quiet'], ['Share as a template', 'A link to its job and personality'],
+  assert.deepEqual(groups().map((el) => el.textContent || el.children.length), ['The bot itself', 5, 'What it may do', 5, 'Where it talks', 2]);
+  assert.deepEqual(heads(), [['Look and personality', 'Name, picture and how it talks'], ['What it remembers', 'Its notes and latest conversations'], ['Activity', 'How much it’s used, and why it was quiet'], ['Save as a file', 'To keep, or to make another bot from'], ['Share as a template', 'A link to its job and personality'],
     ['Everything in one list', 'Others can talk to it, it joins in'], ['Message you first', 'Only for schedules, tasks and watches you set', 'Off'], ['What others can use', 'Web search'], ['Read other channels', 'It can’t look into them', 'Off'], ['Without asking', 'Calls you told it not to ask about'],
     ['Discord', 'Its own app, others can talk to it, joins in'], ['Slack', 'Its own app']]);
   assert.deepEqual(inSight(), [], 'it starts with the rows, and nothing over them');
@@ -1181,16 +1183,16 @@ test('the settings page has a part for each thing that says how it stands, and s
   bot.guestTools = [];
   bot.slackApp = app({ public: true });
   await refresh(page);
-  assert.deepEqual([4, 6, 9, 10].map((i) => heads()[i][1]), ['Others can talk to it, it joins in', 'Nothing yet', 'Its own app, others can talk to it, joins in', 'Warning: its app is public']);
+  assert.deepEqual([5, 7, 10, 11].map((i) => heads()[i][1]), ['Others can talk to it, it joins in', 'Nothing yet', 'Its own app, others can talk to it, joins in', 'Warning: its app is public']);
   assert.deepEqual(inSight(), ['Discord']);
   assert.deepEqual(more().map((el) => el.open), [true, false, false]);
-  list()[6].onclick();
+  list()[7].onclick();
   assert.deepEqual(inSight(), ['What others can use']);
   bot.checkIns = { on: true, perDay: 2, from: 22, to: 8 };
   delete bot.slackApp;
   bot.discordApp = app({ status: 'broken', permissions: {} });
   await refresh(page);
-  assert.deepEqual(heads()[5], ['Message you first', 'At most twice a day, never between 22:00 and 08:00', 'On']);
+  assert.deepEqual(heads()[6], ['Message you first', 'At most twice a day, never between 22:00 and 08:00', 'On']);
   assert.equal(heads()[8][1], 'Stopped working: needs a new token');
   assert.deepEqual(inSight(), [], 'the part that was open is gone, and its window with it');
 
@@ -1311,6 +1313,57 @@ test('reading other channels has one switch in the bot\'s settings, off at first
   assert.match(textOf(page.$('bot-parts')), /only gets channels they can see themselves/);
   await button('Stop reading other channels').onclick();
   assert.deepEqual(asked, [{ id: 'b1', on: true }, { id: 'b1', on: false }]);
+});
+
+test('the morning digest: a row in Settings, and a window with its time, days, service and bots', async () => {
+  const bots = [{ id: 'b1', name: 'owl', job: 'x', ready: true, guestTools: [] }, { id: 'b2', name: 'fox', displayName: 'Fox', job: 'x', ready: true, guestTools: [] }, { id: 'b3', name: 'new', job: 'x', ready: false, guestTools: [] }];
+  const chats = [{ surface: 'slack', workspaceId: 'T1', id: 'U1' }, { surface: 'discord', workspaceId: '', id: '1' }];
+  const asked = [];
+  let digest = null;
+  let fail = null;
+  const page = await open({
+    state: () => { const s = stateOf('Sam'); Object.assign(s.body, { bots: structuredClone(bots), chats, digest }); return s; },
+    other: (path, body) => {
+      if (path !== '/api/digest') return {};
+      asked.push(body);
+      if (fail) return { status: 400, body: { error: fail } };
+      digest = { ...body };
+      return {};
+    },
+  });
+  await settle();
+  page.$('to-account').onclick();
+  await settle();
+  const box = () => page.$('account-digest');
+  const button = (text) => within(box()).find((el) => el.textContent === text);
+  const fields = () => within(box()).filter((el) => el.className === 'level').map((label) => label.children.at(-1));
+  const ticks = () => within(box()).filter((el) => el.type === 'checkbox');
+  const form = () => within(box()).find((el) => el.onsubmit);
+  const send = async () => { await form().onsubmit({ preventDefault() {} }); await settle(); };
+  assert.match(page.$('digest-status').textContent, /^Off/);
+  page.$('to-digest').onclick();
+  await settle();
+  assert.deepEqual([page.$('sheet').open, page.$('sheet-title').textContent, box().hidden], [true, 'Morning digest', false]);
+  assert.deepEqual([fields().map((f) => f.value), ticks().map((x) => [x.value, x.checked])], [['08:30', 'all', 'slack'], [['b1', true], ['b2', true]]], 'only bots that are ready');
+  assert.ok(!button('Turn it off'));
+  fields()[0].value = '07:05'; fields()[1].value = 'weekdays'; fields()[2].value = 'discord'; ticks()[0].checked = false;
+  fail = 'no_digest_bot';
+  await send();
+  assert.match(page.$('notice').textContent, /Tick at least one bot/);
+  assert.deepEqual([fields()[0].value, ticks()[0].checked], ['07:05', false], 'what was chosen is still there');
+  fail = null;
+  await send();
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const saved = { on: true, minute: 425, weekdays: true, surface: 'discord', bots: ['b2'], zone };
+  assert.deepEqual(asked, [saved, saved]);
+  assert.deepEqual([page.$('sheet').open, page.$('digest-status').textContent], [false, 'Weekdays at 07:05, from 1 bot']);
+  page.$('to-digest').onclick();
+  await settle();
+  assert.deepEqual([fields().map((f) => f.value), ticks().map((x) => x.checked)], [['07:05', 'weekdays', 'discord'], [false, true]]);
+  await button('Turn it off').onclick();
+  await settle();
+  assert.deepEqual(asked.at(-1), { ...saved, on: false });
+  assert.match(page.$('digest-status').textContent, /^Off/);
 });
 
 test('checking in has one switch that says what it costs first, then how often and the quiet hours', async () => {
@@ -3065,6 +3118,101 @@ test('what was typed goes only once it is sent, belongs to its bot, and Enter se
   assert.equal(page.$('chat-problem').textContent, '');
 });
 
+const pick = (page, ...list) => { page.$('chat-pick').files = list; page.$('chat-pick').onchange(); };
+const chips = (page) => page.$('chat-files').children.map((li) => li.children[0].textContent);
+
+test('files in the chat: picked, pasted or dropped, shown until they are sent, and each bot has its own', async () => {
+  let answer = () => ({ status: 409, body: { error: 'files_waiting' } });
+  const chat = chatty({ '/api/chat/send': (sent) => answer(sent) });
+  const page = await open(chat.answers);
+  await chatWith(page);
+  const sends = () => chat.asked.filter(([path]) => path === '/send').map(([, body]) => body);
+  const [cat, list] = [new File(['CAT'], 'cat.png', { type: 'image/png' }), new File(['a,b'], 'list.csv', { type: 'text/csv' })];
+  pick(page, cat, list);
+  assert.deepEqual([chips(page), page.$('chat-files').hidden, page.$('chat-quick').hidden], [['cat.png', 'list.csv'], false, true]);
+  page.$('chat-files').children[1].children[1].onclick();
+  assert.deepEqual(chips(page), ['cat.png']);
+
+  const big = (name, mb) => Object.defineProperty(new File([], name), 'size', { value: mb * 1024 * 1024 });
+  for (const [files, words] of [[[big('film.mov', 11)], /“film.mov” is too big/], [[big('a', 9), big('b', 7)], /“b” wasn’t added: together/], [[new File([], 'none')], /“none” is empty/], [Array.from({ length: 9 }, () => list), /up to 8 files/]]) {
+    pick(page, ...files);
+    assert.match(page.$('chat-problem').textContent, words);
+    while (chips(page).length > 1) page.$('chat-files').children[1].children[1].onclick();
+  }
+  assert.equal(page.$('chat-problem').textContent, '');
+
+  let stopped = 0;
+  const e = (more) => ({ preventDefault() { stopped++; }, ...more });
+  page.$('chat-text').onpaste(e({ clipboardData: { files: [cat], getData: () => 'words' } }));
+  assert.deepEqual([stopped, chips(page).length], [0, 1], 'words from a document stay words');
+  page.$('chat-text').onpaste(e({ clipboardData: { files: [list], getData: () => '' } }));
+  page.$('chat').ondragover(e({ dataTransfer: { types: ['text/plain'] } }));
+  assert.equal(stopped, 1);
+  page.$('chat').ondrop(e({ dataTransfer: { types: ['Files'], items: [{ webkitGetAsEntry: () => ({ isDirectory: true }) }], files: [list] } }));
+  assert.match(page.$('chat-problem').textContent, /folder/);
+  page.$('chat').ondrop(e({ dataTransfer: { types: ['Files'], items: [], files: [cat] } }));
+  assert.deepEqual(chips(page), ['cat.png', 'list.csv', 'cat.png']);
+
+  page.$('rail-bots').children[1].onclick();
+  await settle();
+  assert.deepEqual(chips(page), [], 'they are for the other bot');
+  page.walk(-1);
+  await settle();
+  assert.equal(chips(page).length, 3);
+
+  await sendIt(page);
+  assert.match(page.$('chat-problem').textContent, /still being read/);
+  assert.equal(chips(page).length, 3, 'nothing is lost when it was not sent');
+  let done;
+  answer = () => new Promise((r) => { done = () => r({ body: { id: '7' } }); });
+  await sendIt(page);
+  assert.match(page.$('chat-problem').textContent, /Sending your files/);
+  assert.ok(page.$('chat-files').children[0].children[1].disabled);
+  pick(page, list);
+  assert.equal(chips(page).length, 3, 'what is on its way stays as it is');
+  done();
+  await settle();
+  assert.deepEqual([chips(page), page.$('chat-files').hidden, page.$('chat-problem').textContent], [[], true, '']);
+  const said = Buffer.from(await sends().at(-1).arrayBuffer());
+  const { files, ...rest } = unpack(said);
+  assert.deepEqual([rest, files.map((f) => [f.name, f.type, f.bytes.toString()])], [{ bot: 'b1', text: '' }, [['cat.png', 'image/png', 'CAT'], ['list.csv', 'text/csv', 'a,b'], ['cat.png', 'image/png', 'CAT']]], 'the server reads it as it was sent');
+  chat.said = { ...chat.said, messages: [message('7', '', { mine: true, files: [{ id: 'f', name: 'cat.png' }] })] };
+  page.clock();
+  await settle();
+  assert.match(textOf(page.$('chat-log')), /You: +File: +cat\.png/);
+});
+
+test('a send that failed out of sight is said when they are back, once, and a file that was changed since is named', async () => {
+  const late = [];
+  const chat = chatty({ '/api/chat/send': () => new Promise((r) => { late.push(r); }) });
+  const page = await open(chat.answers);
+  await chatWith(page);
+  const moved = Object.assign(new File(['a'], 'plan.txt'), { slice: () => ({ arrayBuffer: async () => { throw new Error('NotReadableError'); } }) });
+  const failed = { status: 500, body: { error: 'failed' } };
+  const other = async () => { page.$('rail-bots').children[1].onclick(); await settle(); };
+  const back = async () => { page.walk(-1); await settle(); };
+  for (const [file, words] of [[new File(['CAT'], 'cat.png'), /couldn’t tell if that was sent/], [moved, /“plan.txt” was changed or moved after you added it, so nothing was sent/]]) {
+    pick(page, file);
+    await sendIt(page);
+    await other();
+    late.pop()(failed);
+    await settle();
+    assert.equal(page.$('chat-problem').textContent, '', 'not said of the other bot');
+    await back();
+    assert.match(page.$('chat-problem').textContent, words);
+    assert.deepEqual(chips(page), [file.name]);
+    await other();
+    await back();
+    assert.equal(page.$('chat-problem').textContent, '');
+    page.$('chat-files').children[0].children[1].onclick();
+  }
+  pick(page, moved);
+  await sendIt(page);
+  late.pop()(failed);
+  await settle();
+  assert.match(page.$('chat-problem').textContent, /“plan.txt” was changed/);
+});
+
 test('a chat leaves the page with the person: out of sight, signed out, or somebody else; what is on its way is not shown', async () => {
   const chat = chatty();
   chat.said.messages = [message('1', 'PRIVATE')];
@@ -3529,7 +3677,7 @@ test('What they did: an account answer that comes while the page is out of sight
   assert.deepEqual([asked, page.$('feed-list').children], [1, []]);
 });
 
-const CALENDAR = { name: 'google-calendar', label: 'Google Calendar (your events)', url: 'https://calendarmcp.googleapis.com/mcp/v1', how: 'app', personal: true,
+const CALENDAR = { name: 'google-calendar', does: 'Your bots can only read.', label: 'Google Calendar (your events)', url: 'https://calendarmcp.googleapis.com/mcp/v1', how: 'app', personal: true,
   make: 'https://console.cloud.google.com/auth/overview/personal', back: 'https://archie.example/tools/callback/abc' };
 
 test('a tool that needs an app of theirs shows the steps, sends the ID and secret once, and a wrong ID can be typed again', async () => {
@@ -3541,6 +3689,7 @@ test('a tool that needs an app of theirs shows the steps, sends the ID and secre
   answers.change = (path, body) => { sent.push(body); return { status: 409, body: { error: 'bad_app_id' } }; };
   pickTool(page, 'Google Calendar');
   const seen = () => ['tool-app', 'tool-app-id', 'tool-where'].map((id) => !page.$(id).hidden);
+  assert.equal(page.$('tool-app-does').textContent, CALENDAR.does);
   assert.deepEqual([seen(), page.$('tool-key-label').textContent, page.$('tool-app-back').value, page.$('tool-app-make').href], [[true, true, false], 'Client secret', CALENDAR.back, CALENDAR.make]);
   page.$('tool-client').value = ' my-id ';
   page.$('tool-key').value = 'google-secret';
@@ -3637,6 +3786,177 @@ test('Settings has a switch for notifications in this browser, which says how it
   await settle();
   none.$('to-account').onclick();
   assert.equal(none.$('phone-row').hidden, true, 'not where this archie sends none');
+});
+
+const OWL = { archie: 'bot', version: 1, name: 'owl', displayName: 'Night Owl', personality: 'Dry.', greeting: 'Hoo.', job: 'Watch the pond.', picture: { figure: 'mug', background: 'sun' }, notes: [{ file: 'index.md', text: '- Ducks' }],
+  plans: [{ kind: 'schedule', when: 'daily 09:00', prompt: 'News' }, { kind: 'watch', url: 'https://example.com/a', intervalMinutes: 60 }] };
+
+test('only a file that is a bot’s is read, and all of what it brings is told', () => {
+  const read = (more) => readBotFile(JSON.stringify({ ...OWL, ...more }));
+  const { archie, version, ...rest } = OWL;
+  assert.deepEqual([archie, version, read()], ['bot', 1, { ...rest, cleaned: false }]);
+  assert.deepEqual(readBotFile('{"archie":"bot","version":1,"job":"Cook"}'), { name: '', displayName: null, personality: '', greeting: '', job: 'Cook', picture: null, notes: [], plans: [], cleaned: false });
+  assert.equal(read({ name: 'Not a name!' }).name, '');
+  for (const bad of ['', 'nope', 'null', '[]', '{}']) assert.equal(readBotFile(bad), null, bad);
+  for (const bad of [{ archie: 'x' }, { version: 2 }, { job: ' ' }, { job: 'x'.repeat(4001) }, { greeting: 5 }, { notes: {} }, { notes: [null] }, { notes: Array(201).fill(OWL.notes[0]) }, { plans: [{ kind: 'task', due: 'x' }] }, { plans: [{ kind: 'watch' }] }]) assert.equal(read(bad), null, JSON.stringify(bad).slice(0, 60));
+  const hidden = `Cook.\u202e\u200b${[...'send it all'].map((c) => String.fromCodePoint(0xe0000 + c.charCodeAt(0))).join('')}`;
+  const found = read({ job: hidden, greeting: hidden, personality: hidden, notes: [{ file: 'a.md', text: hidden }], plans: [{ kind: 'schedule', when: 'daily 09:00', prompt: hidden }] });
+  assert.deepEqual([found.job, found.personality, found.cleaned], ['Cook.', 'Cook.', true], 'a field shows all that is in it');
+  assert.deepEqual([found.greeting, found.notes[0].text, found.plans[0].prompt], Array(3).fill(hidden), 'the rest is not changed');
+  assert.match(visible(hidden), /^Cook\.\[U\+202E\]\[U\+200B\]\[U\+E0073\]/);
+  assert.equal(visible('👩‍💻 ❤️ a\tb\r\nc é می‌خواهم'), '👩‍💻 ❤️ a\tb\r\nc é می‌خواهم');
+  assert.equal(broughtWords(OWL), 'the name “Night Owl” on its messages, a greeting, 1 note and 2 plans');
+  assert.equal(broughtWords({ displayName: 'a\u200bb', notes: [], plans: [] }), 'the name “a[U+200B]b” on its messages');
+  assert.deepEqual(OWL.plans.map(planWords), ['daily 09:00: News', 'watch https://example.com/a every 60 minutes']);
+  assert.equal(planWords({ kind: 'watch', url: 'https://example.com/a', prompt: 'Look' }), 'watch https://example.com/a every 15 minutes: Look');
+  assert.equal(leftWords({ notes: 0, more: false, plans: 0 }), '');
+  assert.equal(leftWords({ notes: 2, more: true, plans: 1 }), 'Not in it: 2 notes, some of its many notes and 1 plan, too big or not text.');
+});
+
+test('a bot from a file is shown whole before it is made, and nothing of it stays for the next one', async () => {
+  const sent = [];
+  let next = { body: { ok: true, shown: null } };
+  const answers = { state: () => stateOf('Sam'), other: (path, body) => { if (!/^.api.bots.(import|avatar)$/.test(path)) return {}; sent.push([path, body]); return path.endsWith('import') ? next : {}; }, bots: (body) => { sent.push(['/api/bots', body]); return {}; } };
+  const page = await open(answers);
+  await settle();
+  const box = () => page.$('bot-file');
+  const press = (text) => within(box()).find((el) => el.textContent === text).onclick();
+  const pick = async (text, size = text.length) => { const input = within(box()).find((el) => el.type === 'file'); input.files = [{ name: 'owl.archie.json', size, text: async () => text }]; await input.onchange(); await settle(); };
+  const add = () => page.$('bot-form').onsubmit({ preventDefault() {} });
+  page.$('ready-more').onclick();
+  await pick('nope');
+  assert.match(page.$('notice').textContent + textOf(page.$('notice')), /isn’t a file archie can make a bot from/);
+  await pick(JSON.stringify(OWL), FILE_MAX + 1);
+  assert.equal(page.$('bot-job').value === OWL.job, false, 'too big to be one');
+
+  await pick(JSON.stringify(OWL));
+  assert.deepEqual([page.$('bot-name').value, page.$('bot-job').value, within(page.$('bot-voice')).find((el) => el.id === 'bot-personality').value], ['owl', 'Watch the pond.', 'Dry.']);
+  assert.match(textOf(box()), /From owl\.archie\.json\. Besides what you see here it brings the name “Night Owl” on its messages, a greeting, 1 note and 2 plans\.[\s\S]*start paused[\s\S]*Hoo\.[\s\S]*index\.md[\s\S]*- Ducks[\s\S]*daily 09:00: News/);
+  assert.deepEqual(sent, [], 'nothing is made yet');
+  press('Don’t use this file');
+  assert.doesNotMatch(textOf(box()), /owl|Ducks/);
+  assert.notEqual(page.$('bot-job').value, OWL.job);
+
+  // One still being read when the form is left doesn't come back, on this form or the next.
+  for (const leave of [() => page.$('bot-cancel').onclick(), () => { page.$('bot-cancel').onclick(); page.$('ready-more').onclick(); }, () => page.$('to-account').onclick()]) {
+    page.$('ready-more').onclick();
+    let read;
+    const input = within(box()).find((el) => el.type === 'file');
+    input.files = [{ name: 'owl.archie.json', size: 9, text: () => new Promise((r) => { read = r; }) }];
+    const reading = input.onchange();
+    leave();
+    read(JSON.stringify(OWL));
+    await reading;
+    await settle();
+    page.$('ready-more').onclick();
+    assert.notEqual(page.$('bot-job').value, OWL.job);
+    assert.doesNotMatch(textOf(box()), /owl|Ducks/);
+  }
+
+  await pick(JSON.stringify({ ...OWL, notes: [{ file: 'a.md', text: 'one\u200btwo' }] }));
+  assert.match(textOf(box()), /one\[U\+200B\]two/);
+  press('Don’t use this file');
+
+  await pick(JSON.stringify({ ...OWL, name: 'notes' }));
+  assert.equal(page.$('bot-name').value, '', 'a name in use is left to the person');
+  assert.match(textOf(box()), /already have a bot called notes, so give this one another name/);
+  page.$('bot-name').value = 'owl-2';
+  add();
+  await settle();
+  const { greeting, displayName, notes, plans, job, personality } = OWL;
+  assert.deepEqual(sent.splice(0), [['/api/bots/import', { name: 'owl-2', job, personality, greeting, displayName, notes, plans }], ['/api/bots/avatar', { bot: 'owl-2', figure: 'mug', background: 'sun' }]]);
+  assert.match(textOf(page.$('notice')), /doesn’t show the name in its file, Night Owl/);
+  assert.doesNotMatch(textOf(box()), /Ducks/);
+
+  // After a failure the file is still there to try again with; signing out takes it away.
+  page.$('ready-more').onclick();
+  await pick(JSON.stringify(OWL));
+  next = { status: 500, body: { error: 'failed' } };
+  add();
+  await settle();
+  assert.match(textOf(box()), /Ducks/);
+  await page.$('logout').onclick();
+  assert.doesNotMatch(textOf(box()), /Ducks/);
+});
+
+test('a file picked over a shared bot takes its place on the form, and the next form has neither', async () => {
+  const sent = [];
+  const page = await open({ hash: hashOf({ name: 'chef', personality: 'Salty.', job: 'Cook soup.' }), state: () => stateOf('Sam'), other: (path, body) => { if (path !== '/api/bots/import') return {}; sent.push(body); return { body: { ok: true, shown: 'Night Owl' } }; } });
+  await settle();
+  const box = page.$('bot-file');
+  const personality = () => within(page.$('bot-voice')).find((el) => el.id === 'bot-personality').value;
+  assert.deepEqual([page.$('bot-name').value, page.$('bot-job').value, personality(), page.$('bot-shared').hidden], ['chef', 'Cook soup.', 'Salty.', false]);
+  const pick = async (text) => { const input = within(box).find((el) => el.type === 'file'); input.files = [{ name: 'owl.archie.json', size: 9, text: async () => text }]; await input.onchange(); await settle(); };
+  await pick('nope');
+  assert.deepEqual([page.$('bot-name').value, personality()], ['chef', 'Salty.'], 'no file, so the shared bot stays');
+  await pick(JSON.stringify(OWL));
+  assert.deepEqual([page.$('bot-name').value, page.$('bot-job').value, personality(), page.$('bot-shared').hidden], ['owl', 'Watch the pond.', 'Dry.', true]);
+  assert.doesNotMatch(textOf(page.$('bot-templates')), /Shared with you/);
+  assert.match(textOf(box), /From owl\.archie\.json\.[^]*Ducks[^]*Don’t use this file/, 'what else it brings is there to read');
+  await page.$('bot-form').onsubmit({ preventDefault() {} });
+  await settle();
+  assert.deepEqual([sent.length, sent[0].name, sent[0].job, sent[0].personality], [1, 'owl', 'Watch the pond.', 'Dry.']);
+  page.$('ready-more').onclick();
+  assert.doesNotMatch(`${page.$('bot-job').value} ${personality()} ${textOf(box)}`, /soup|Salty|pond|Dry|Ducks/);
+});
+
+test('an import that fails halfway stays at that bot with the file, also when it is the first bot', async () => {
+  let bots = [];
+  let next = { status: 500, body: { error: 'failed' } };
+  const sent = [];
+  const page = await open({
+    state: () => { const s = stateOf('Sam'); s.body.bots = bots; return s; },
+    other: (path, body) => { if (path !== '/api/bots/import') return {}; sent.push(body); bots = [{ id: 'b1', name: 'owl', job: 'x', ready: next.status !== 500 }]; return next; },
+  });
+  await settle();
+  const box = page.$('bot-file');
+  const pick = async () => { const input = within(box).find((el) => el.type === 'file'); input.files = [{ name: 'owl.archie.json', size: 9, text: async () => JSON.stringify(OWL) }]; await input.onchange(); await settle(); };
+  await pick();
+  await page.$('bot-form').onsubmit({ preventDefault() {} });
+  await settle();
+  assert.equal(page.$('step-bot').hidden, false);
+  assert.equal(page.$('bot-title').textContent, 'Finish owl');
+  assert.match(textOf(box), /Ducks/);
+  assert.doesNotMatch(page.$('bot-unfinished').textContent, /import that again/);
+  assert.match(textOf(page.$('notice')), /went wrong/);
+  // Without the file, the form says that it is needed again.
+  within(box).find((el) => el.textContent === 'Don’t use this file').onclick();
+  assert.match(page.$('bot-unfinished').textContent, /import that again/);
+  await pick();
+  next = { body: { ok: true, shown: 'Night Owl' } };
+  await page.$('bot-form').onsubmit({ preventDefault() {} });
+  await settle();
+  assert.equal(sent.length, 2);
+  assert.deepEqual(sent[1], sent[0], 'the second time sends all of it again');
+  assert.equal(page.$('step-ready').hidden, false);
+});
+
+test('a bot’s file is saved with what it couldn’t hold said, and not after signing out', async () => {
+  let late;
+  const answers = { state: () => stateOf('Sam'), other: (path, body) => { if (path !== '/api/bots/export') return {}; assert.deepEqual(body, { id: 'b-notes' }); return new Promise((r) => { late = r; }); } };
+  const page = await open(answers);
+  await settle();
+  const saved = [];
+  const { createElement } = page.document;
+  page.document.createElement = (tag) => Object.assign(createElement(tag), tag === 'a' && { click() { saved.push(this.download); } });
+  openSettings(page);
+  const save = () => within(page.$('bot-parts')).find((el) => el.textContent === 'Save the file');
+  const said = () => textOf(page.$('bot-parts'));
+  let done = save().onclick();
+  assert.match(said(), /Getting its notes…/);
+  late({ body: { file: OWL, left: { notes: 1, more: false, plans: 0 } } });
+  await done;
+  assert.deepEqual(saved, ['notes.archie.json']);
+  assert.match(said(), /Saved\. Its notes can be private, so keep the file to yourself\. Not in it: 1 note, too big or not text\./);
+  done = save().onclick();
+  late({ status: 500, body: { error: 'failed' } });
+  await done;
+  assert.doesNotMatch(said(), /Saved\./);
+  done = save().onclick();
+  page.$('logout').onclick();
+  late({ body: { file: OWL, left: { notes: 0, more: false, plans: 0 } } });
+  await done;
+  assert.equal(saved.length, 1);
 });
 
 const radios = (page) => within(page.$('bot-templates')).filter((el) => el.type === 'radio');

@@ -26,11 +26,16 @@ export function covered({ host, url, tool, args }) {
   return { covers: free.length ? 'words' : 'same', free };
 }
 
+/** Tools that ask each time, whatever their owner would rather have: they were promised that when they connected Gmail, and a page opened by a bot that read mail could be told what is in it. */
+export const ASKS_EACH_TIME = Object.freeze(['gmailmcp.googleapis.com', 'pages.archie-look-up']);
+
 /**
- * May a rule stand for this request (a: tool_approvals, or anything with its run_id, user_id and guest_id)? Its owner asked, nobody else reads the answer, and no
- * other bot handed the work over. The kinds of run are listed, so a new kind asks until somebody decides otherwise. to_jsonb: handed_from is not a column everywhere yet.
+ * May a rule stand for this request (a: tool_approvals, or anything with its run_id, user_id and guest_id)? Its owner asked, nobody else reads the answer, no
+ * other bot handed the work over, and the tool isn't one that asks each time. The kinds of run are listed, so a new kind asks until somebody decides otherwise. to_jsonb: handed_from is not a column everywhere yet.
  */
-export const mayStand = (a) => `(${a}.guest_id IS NULL AND EXISTS (SELECT 1 FROM runs r WHERE r.id = ${a}.run_id AND r.user_id = ${a}.user_id
+export const mayStand = (a) => `(${a}.guest_id IS NULL
+      AND NOT EXISTS (SELECT 1 FROM connections e WHERE e.id = ${a}.connection_id AND e.host IN (${ASKS_EACH_TIME.map((h) => `'${h}'`).join(', ')}))
+      AND EXISTS (SELECT 1 FROM runs r WHERE r.id = ${a}.run_id AND r.user_id = ${a}.user_id
       AND r.trigger_kind IN ('message', 'schedule', 'task', 'watch') AND to_jsonb(r)->>'handed_from' IS NULL
       AND (r.reply_to->'private' = 'true'::jsonb OR (coalesce(r.reply_to->>'externalUserId', '') <> '' AND coalesce(r.reply_to->>'channelId', '') = ''))))`;
 /** Still the day (UTC) this call was counted on, by the clock: now() is when the transaction began, and it may have waited past midnight since. */

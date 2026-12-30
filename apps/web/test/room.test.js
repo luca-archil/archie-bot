@@ -15,7 +15,7 @@ test('no room for another machine: setup waits and goes on by itself; anything e
   const { rows: [{ id }] } = await db.query('INSERT INTO users DEFAULT VALUES RETURNING id');
   let room = false;
   let asked = 0;
-  const provisioner = { approved: true, provisionUser: async () => { asked++; if (!room) throw new MachineLimitError('full'); }, addBot: async () => { throw new MachineLimitError('full'); } };
+  const provisioner = { approved: true, provisionUser: async () => { asked++; if (!room) throw new MachineLimitError('full'); }, makeBot: async () => { throw new MachineLimitError('full'); } };
   const o = createOnboarding({ db, provisioner, vault: null, roomMs: 5 });
   assert.equal((await o.state(id)).waiting, false);
   const made = o.startMachine(id);

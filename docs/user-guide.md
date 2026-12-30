@@ -79,7 +79,7 @@ Talk to a bot:
   several posts, and the progress preview is optional. People only ever reach their
   own bots, also in someone else's thread.
 
-**Send it pictures and files.** Attach them to your message, in Slack or Discord: the bot opens pictures, PDFs, text and tables, and says so
+**Send it pictures and files.** Attach them to your message, in Slack, Discord or the chat on your page: the bot opens pictures, PDFs, text and tables, and says so
 if it can't read a kind. A message with only a file works too. In a channel it also gets files that came with the earlier messages it
 reads there. At most 8 files for one message, 10 MB each and 15 MB together; the bot is told which ones it didn't get.
 
@@ -121,7 +121,10 @@ Each bot has one conversation here that goes on, and the page keeps its newest 3
   approved only on the page, and what you ask for in Slack or Discord only there.
 - **Your sign-in counts for more.** Whoever has a device that is signed in to the page can read these chats, write as you and press those buttons, for up
   to 30 days. So sign in only on your own devices, keep them locked, and if you lose one, sign in on another and press **Sign out everywhere** under **Settings**.
-- **What it doesn't do yet.** You can't send pictures or files here, and no notification tells you about an ordinary answer: it waits on the page.
+- **Pictures and files.** Press the paperclip to add them, or on a computer paste them or drop them on the chat. The limits are those of Slack and Discord:
+  8 for one message, 10 MB each and 15 MB together. archie keeps what is in them only until the bot has answered, never longer than a day, and not in its backups; after that the chat shows just their names.
+  What the bot wrote about them, and its conversation with Claude, stay as they do for files from Slack and Discord.
+- **What it doesn't do yet.** No notification tells you about an ordinary answer: it waits on the page.
 
 To have this as an app on your phone, put the page on your home screen (section 1).
 
@@ -256,6 +259,22 @@ off until you turn it on: on the web page, press the bot, open **Message you fir
 - It uses your Claude plan: each day up to the number of full answers you chose, also when it finds nothing worth sending, and up to 8 short looks to decide. It
   counts toward the 20 things a bot may start by itself in a day.
 
+### One digest in the morning
+
+On your archie page, open **Settings**, then **Morning digest**. Pick a time, every day or Monday to Friday, Slack or Discord if you use both, and tick the bots that are
+in it. Then press **Turn it on**.
+
+From midnight until that time, what the schedules and page watches of those bots would have sent you directly waits. Then archie sends it all as one direct message, with a
+part for each bot. After that, everything comes by itself again until midnight.
+
+- **These never wait:** reminders and tasks for an exact time, approval cards, check-ins, answers to something you wrote, and anything that goes to a channel.
+- **Set schedules earlier than the digest.** If a bot is still working when it is time, the digest waits for it for up to 15 minutes, then goes without it; that answer comes
+  by itself later.
+- **Nothing to tell you:** nothing is sent. The digest takes nothing extra from your Claude plan, because it is your bots' own words.
+- **To answer something in it,** write to that bot itself. A new bot isn't in the digest until you tick it.
+- **Turning it off** sends what is waiting right away.
+- **While all your bots are paused** it isn't sent either. What was waiting comes when you turn them back on, unless that is more than 2 days later.
+
 ## 6. What archie remembers about you
 
 Just ask the bot in a direct message: "what do you remember about me?", or "forget that I have a cat". It shows what all your
@@ -276,6 +295,14 @@ contain it.
 open **What it remembers** and press **See what it remembers** to read them, and **Forget** next to one to delete it, or **Forget everything**. This wakes the bot's
 machine if it is asleep. The bot's earlier conversations and work files can still contain what you deleted, and it can
 write it down again.
+
+**A bot as a file.** To keep a copy of a bot, or to move it to another archie, press the bot, open **About**, then **Save as a file**, and
+press **Save the file**. In it are its name, picture, personality, greeting and job, all of its own notes, and its schedules and
+watches. Not in it: its tools, your conversations, its own Slack or Discord app, who may talk to it, one-time tasks, its
+work files, and a picture you uploaded. The page says so if a note is too big or not text, or if all of them together are too much for one file. The notes can be private, so keep the file to yourself.
+To make a bot from it, press **Import from a file** on the page for a new bot. You see everything the file brings, also characters that normally can’t be seen, before you
+press the button that makes the bot. Its schedules and watches start paused, so that the old bot and the new one don't both
+do the work: turn on the ones you want under **Plans**. Only use a file you trust, as the bot goes by what is in it.
 
 **What you talked about lately.** A bot also remembers its latest conversations, so a new message doesn't start from nothing:
 
@@ -333,6 +360,14 @@ shows into archie's page, never into a chat, and sign in. Only the Google accoun
 you make a new secret at Google later, press **Use a new client ID or secret** at the tool. Like GitHub, it is offered only once your operator has turned approvals on, each
 look at your calendar waits for your Allow, and your bots can't use it for other people. Then ask, for example, "What's on my calendar tomorrow?"
 
+**Gmail is read-only too, and only for you.** Your bots can search your mail, open one conversation as text and list your labels, and nothing else: they can't send, draft, label or delete anything, open an attachment, or
+look in trash or spam. It works only where you alone read the answer: in your direct messages and on archie's page, never in a channel. It is off for every bot until you pick one. Every search and every conversation waits for your
+Allow, and the card for a conversation says who wrote it and its subject, as the search last showed them. Allow opens the whole conversation, also mail that came later. It is set up like Google Calendar, and the same small app does for both: make it with the account whose mail it is. After you change your Google password, or
+don't use it for six months, you sign in again.
+
+Know before you allow it: what a bot opens goes to the AI model that runs it, sign-in codes and password links in it included. And anybody can write you a mail, so its text can try to talk a bot into something. A bot can't answer a
+mail or change anything in Gmail, and your other tools ask as they always do, but read what a card says before you press Allow. Web searches and the everyday look-ups below are the exception: a bot makes them without asking, so a mail could get it to put something it read into one, and that goes to the service it looks in. Then ask, for example, "Did the landlord write this week?"
+
 **Everyday look-ups.** The Tools page also lists things archie can look up itself, with no account and no key: books, TV shows and exchange rates, and also
 weather, Wikipedia and films if your operator has given a contact for them. They are there once your operator has turned approvals on. Press **Add**, then
 choose which of your bots may use it: each one is off for every bot until you do. Then just ask, for example:
@@ -386,8 +421,8 @@ What the card covers, exactly:
   starts at midnight UTC). It first says what will no longer be asked, and does nothing until you confirm; that also allows the call that waits.
   It covers one bot, one tool and one kind of call. For the look-ups of GitHub, Notion and Google Calendar that is the call with whatever it asks for.
   For anything else, everything stays as on the card, and only the text that **Edit** could change may differ; where there is no **Edit**, only the
-  identical call is covered. You still get a card when somebody else asked, when others can read the answer, when another bot handed the
-  work over, and when the days or the 20 times are used up. Signing in to the tool again, moving it, or taking it from the bot ends it.
+  identical call is covered. Gmail can't be allowed this way: every search and every conversation has its card.
+  You still get a card when somebody else asked, when others can read the answer, when another bot handed the work over, and when the days or the 20 times are used up. Signing in to the tool again, moving it, or taking it from the bot ends it.
   Each answer says what was sent without asking. To see or stop these, open the bot's settings on archie's page: **Without asking**.
   Know the risk: something the bot reads, such as a web page, can talk it into a call you allowed this way.
 - **Decline** sends nothing. If you do nothing for 10 minutes, nothing is sent.

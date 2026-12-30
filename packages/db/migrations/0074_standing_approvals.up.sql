@@ -53,7 +53,9 @@ BEGIN
       AND EXISTS (SELECT 1 FROM users u WHERE u.id = a.user_id AND u.deleting_at IS NULL)
       AND EXISTS (SELECT 1 FROM owner_dms d WHERE d.user_id = a.user_id AND d.surface = a.card_surface AND d.workspace_id = a.card_workspace
         AND d.external_user_id = a.card_actor AND d.channel_id = a.card_ref->>'channelId' AND d.verif = a.card_dm)
-      AND (a.guest_id IS NULL AND EXISTS (SELECT 1 FROM runs r WHERE r.id = a.run_id AND r.user_id = a.user_id
+      AND (a.guest_id IS NULL
+      AND NOT EXISTS (SELECT 1 FROM connections e WHERE e.id = a.connection_id AND e.host IN ('gmailmcp.googleapis.com', 'pages.archie-look-up'))
+      AND EXISTS (SELECT 1 FROM runs r WHERE r.id = a.run_id AND r.user_id = a.user_id
       AND r.trigger_kind IN ('message', 'schedule', 'task', 'watch') AND to_jsonb(r)->>'handed_from' IS NULL
       AND (r.reply_to->'private' = 'true'::jsonb OR (coalesce(r.reply_to->>'externalUserId', '') <> '' AND coalesce(r.reply_to->>'channelId', '') = ''))))
     FOR UPDATE;
@@ -111,7 +113,9 @@ BEGIN
     JOIN connections c ON c.id = s.connection_id AND c.user_id = s.user_id AND c.status = 'active' AND c.taken_off_at IS NULL AND c.conn_gen = s.conn_gen AND c.url = s.url AND c.secret_ref IS NOT DISTINCT FROM g.secret_ref AND g.conn_gen = s.conn_gen
     WHERE s.user_id = p_user AND s.bot_id = p_bot AND s.connection_id = p_conn AND s.tool = p_tool AND s.expires_at > clock_timestamp()
       AND (s.covers = 'reading' OR standing_shape(v_args, s.free) = s.args)
-      AND (g.guest_id IS NULL AND EXISTS (SELECT 1 FROM runs r WHERE r.id = g.run_id AND r.user_id = g.user_id
+      AND (g.guest_id IS NULL
+      AND NOT EXISTS (SELECT 1 FROM connections e WHERE e.id = g.connection_id AND e.host IN ('gmailmcp.googleapis.com', 'pages.archie-look-up'))
+      AND EXISTS (SELECT 1 FROM runs r WHERE r.id = g.run_id AND r.user_id = g.user_id
       AND r.trigger_kind IN ('message', 'schedule', 'task', 'watch') AND to_jsonb(r)->>'handed_from' IS NULL
       AND (r.reply_to->'private' = 'true'::jsonb OR (coalesce(r.reply_to->>'externalUserId', '') <> '' AND coalesce(r.reply_to->>'channelId', '') = ''))))
     ORDER BY s.created_at LIMIT 1 FOR UPDATE OF s;
