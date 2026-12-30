@@ -85,7 +85,7 @@ function cut(lines) {
   return found;
 }
 const LONG = 1000; // a line of more is shown in pieces
-const AROUND = 100; // letters before and after a change in one
+const AROUND = [100, 20, 0]; // letters before and after a change in one, less when there are too many changes to show
 const PIECE = 1500; // most of one change, its start and its end
 const SAME = 3; // words in a row that make it the same place again
 /** The words of a text and where they are, then an end that both texts have. A script without spaces goes letter by letter. */
@@ -125,13 +125,13 @@ function differences(a, b) {
   return found;
 }
 /** The changed places of a text, each with some of what stands around it. */
-function pieces(text, words, ranges) {
+function pieces(text, words, ranges, around) {
   const parts = [];
   const add = (from, to) => { const last = parts.at(-1); if (last && from <= last[1]) last[1] = Math.max(last[1], to); else parts.push([from, to]); };
   for (const [first, end] of ranges) {
     if (first === end) continue;
-    const from = Math.max(0, words[first].from - AROUND);
-    const to = Math.min(text.length, words[end - 1].to + AROUND);
+    const from = Math.max(0, words[first].from - around);
+    const to = Math.min(text.length, words[end - 1].to + around);
     if (to - from > PIECE) { add(from, from + PIECE / 2); add(to - PIECE / 2, to); } else add(from, to);
   }
   return parts.map(([from, to]) => `${from ? '…' : ''}${text.slice(from, to)}${to < text.length ? '…' : ''}`.toWellFormed());
@@ -144,7 +144,10 @@ export function whatChanged(before, now) {
     const texts = [fresh.join('\n'), gone.join('\n')];
     const words = texts.map(wordsIn);
     const found = differences(...words);
-    const shown = texts.map((text, i) => pieces(text, words[i], found.map((pair) => pair[i])));
+    const shown = texts.map((text, i) => {
+      const lists = AROUND.map((around) => pieces(text, words[i], found.map((pair) => pair[i]), around));
+      return lists.find((list) => list.join('').length <= LIST_MOST) ?? lists.at(-1);
+    });
     if (shown.some((list) => list.length)) return { new: cut(shown[0]), gone: cut(shown[1]) };
   }
   return { new: cut(fresh), gone: cut(gone) };

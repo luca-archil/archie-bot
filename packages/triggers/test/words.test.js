@@ -46,6 +46,8 @@ test('a long line is shown where it changed, at every place', () => {
   const added = whatChanged(line(10, 201), `${'An advertisement. '.repeat(90)}\n${line(10, 199, 'Ends soon')}`);
   assert.match(added.new.join('|'), /advertisement.*\|.*Lamp \$199 now.*\|.*Ends soon$/s);
   assert.equal(added.gone.length, 1);
+  const counters = (add, price) => `${Array.from({ length: 3000 }, (_, i) => (i % 40 ? 'word' : i + add)).join(' ')} Lamp $${price} now`;
+  assert.match(whatChanged(counters(0, 201), counters(1, 199)).new.join('|'), /^1 word.*\$199/, 'many small changes leave room for the last');
   const chinese = (price) => `${'这是一盏很好的灯'.repeat(400)}价格${price}元${'现在有货'.repeat(400)}`;
   assert.match(whatChanged(chinese(60), chinese(49)).new[0], /价格49元/);
   assert.match(whatChanged('a '.repeat(700), 'b '.repeat(3000)).new.join(''), /^b b.*…….*b $/s);
