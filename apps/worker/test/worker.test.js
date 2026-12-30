@@ -721,6 +721,25 @@ test('a worker that lost its claim on a new bot leaves it to the next one', asyn
   assert.equal(w.fake.texts(`D${who}`).length, 1);
 });
 
+test('a new bot asked for in chat is made with a single database connection', async (t) => {
+  const w = await start(t);
+  const { who } = await w.person();
+  // What is asked outside a transaction waits until that is over, as with a pool of one.
+  const { query, transaction } = db;
+  let open = null;
+  t.after(() => Object.assign(db, { query, transaction }));
+  db.query = async (...a) => { while (open) await open; return query(...a); };
+  db.transaction = async (fn) => {
+    while (open) await open;
+    const over = Promise.withResolvers();
+    open = over.promise;
+    try { return await transaction(fn); } finally { open = null; over.resolve(); }
+  };
+  await w.work({ leaseMs: 1000, allowed: async (_who, tx) => { await (tx ?? db).query('SELECT 1'); return true; } });
+  await w.command(who, 'new notes "x"');
+  await until(() => w.fake.texts(`D${who}`).some((x) => /notes is ready/.test(x)));
+});
+
 test('an answer Slack may have shown already is not posted again; one it refused to edit in is', async (t) => {
   const w = await start(t);
   const { who, id } = await w.person('notes');

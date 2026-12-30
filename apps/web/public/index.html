@@ -141,6 +141,7 @@
       <form id="bot-form">
         <p id="templates-title" class="label">Start from</p>
         <div id="bot-templates" class="pick" role="radiogroup" aria-labelledby="templates-title"></div>
+        <div id="bot-file"></div>
         <div id="bot-pictures"></div>
         <label for="bot-name">Name</label>
         <input id="bot-name" maxlength="40" pattern="[a-z0-9][a-z0-9\-]*" autocomplete="off" autocapitalize="none" spellcheck="false" required aria-describedby="name-hint">
@@ -348,15 +349,15 @@
         <form id="tool-form">
           <p id="tool-about">A tool is a service your bots can use for you. It needs the address of its MCP server, which the service’s help pages give if it has one.</p>
           <div id="tool-app" hidden>
-            <p>Google only lets apps it knows read a calendar, so you make a small one that is just yours. It takes a few minutes, once.</p>
+            <p>Google only lets apps it knows read your things there, so you make a small one that is just yours. It takes a few minutes, once. One app does for Google Calendar and Gmail.</p>
             <ol>
-              <li><a id="tool-app-make" target="_blank" rel="noopener noreferrer">Open Google’s setup page</a> with the Google account whose calendar you want, and set up personal mode there. Make a new project if it asks for one.</li>
+              <li><a id="tool-app-make" target="_blank" rel="noopener noreferrer">Open Google’s setup page</a> with the Google account you want your bots to read, and set up personal mode there. Make a new project if it asks for one.</li>
               <li><label for="tool-app-back">Under Authorized redirect URIs, press Add URI and paste this:</label>
                 <input id="tool-app-back" readonly spellcheck="false"></li>
               <li>Leave “Use this client for an AI-powered agent” ticked, agree to Google’s policy and press Continue.</li>
-              <li>Google shows a client ID and a client secret. Copy both into here and press Connect. Then Google asks if it may read your calendar.</li>
+              <li>Google shows a client ID and a client secret. Copy both into here and press Connect. Then Google asks if it may read.</li>
             </ol>
-            <p class="hint">Your bots can only read: see your calendars and events, search them and find a free time. They can’t add, change or delete anything.</p>
+            <p id="tool-app-does" class="hint"></p>
           </div>
           <div id="tool-where">
           <label for="tool-name">Name</label>
