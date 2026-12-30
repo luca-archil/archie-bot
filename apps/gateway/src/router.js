@@ -2,6 +2,7 @@
 // It knows nothing about a particular chat service. Everything that must not be lost is in the database before the
 // service gets its answer; posting comes after that, in `later`.
 import { SIGN_IN_SURFACES } from '@archie/core';
+import { askStop } from '@archie/db';
 import { createConnectLink } from '@archie/web/access';
 import { COMMANDS } from './commands/index.js';
 import { peopleAsked, proposePeople } from './commands/people.js';
@@ -137,6 +138,14 @@ export function createRouter({ db, surfaces, origin, botsOn, allowed = () => fal
     const text = named ? rest : m.text;
     const files = m.files?.length ? m.files : null;
     if (!text && !files) return say(`What should ${bot.name} do? Write it after the name.`);
+    // Only that word, while it works on something they asked right there: in that conversation if it is a reply, else anywhere in that channel. Otherwise it is a message like any other.
+    if (!files && /^\s*stop\s*[.!]*\s*$/i.test(text) && await db.transaction(async (tx) => {
+      // With the event, so that one sent again never stops what comes next.
+      if (!(await tx.query('INSERT INTO surface_events (dedupe_key, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING RETURNING 1', [m.dedupeKey, user.id])).rows.length) return true;
+      if (await askStop(tx, { userId: user.id, botId: bot.id, at: { ...m, threadId: m.inReply ? m.threadId : null } })) return true;
+      await tx.query('DELETE FROM surface_events WHERE dedupe_key = $1', [m.dedupeKey]);
+      return false;
+    })) return {}; // the worker says so once it has stopped
 
     // Wait for any earlier admission by this user. The next statement takes a fresh snapshot
     // under READ COMMITTED, and event, run and thread are still written atomically.
@@ -193,8 +202,12 @@ export function createRouter({ db, surfaces, origin, botsOn, allowed = () => fal
     if (['connect', 'tools'].includes(asked?.name) && !await toolsAllowed(m)) return { answer: NOT_OPEN };
     const user = await userOf(m);
     if (user?.deleting_at) return { answer: DELETING };
-    const { answer, chore, secret, form } = await seen(m) ? {} : await decide(m, user, asked, args);
+    const { answer, chore, secret, form, change } = await seen(m) ? {} : await decide(m, user, asked, args);
     if (form) return { form }; // nothing is kept: opening it changes nothing
+    if (change) { // with the delivery, or not at all
+      const done = await saved(m, user.id, asked, change);
+      if (done) return done;
+    }
     const userId = user?.id ?? null;
     if (answer) {
       // Links aren't stored: they let someone in. A repeated command gets a new one.
@@ -214,7 +227,7 @@ export function createRouter({ db, surfaces, origin, botsOn, allowed = () => fal
   }
 
   /**
-   * What a form changes here, whole or not at all: whoever sent it may still do that when it is saved (taking them off a list waits for this, or this for
+   * What a form (or a command: change) changes here, whole or not at all: whoever sent it may still do that when it is saved (taking them off a list waits for this, or this for
    * that), and the delivery is kept with it, so one that comes again never saves over what was changed since. null: another delivery of it was first.
    */
   async function saved(m, userId, asked, save) {

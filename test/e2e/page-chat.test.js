@@ -81,3 +81,15 @@ scenario('a tool that writes asks on the page when it was asked there, and goes 
   assert.doesNotMatch(JSON.stringify(over), /buy milk/, 'what was sent is not kept in the chat');
   assert.equal(w.slack.messages.length, slack, 'no card in Slack');
 });
+
+scenario('Stop on the page ends what the bot is doing, says so there, and the next message is answered', { needs }, async () => {
+  const going = await until(async () => { const c = await open(); return c.run && c; }, 'something that goes on');
+  const from = Date.now();
+  await page.post('/api/chat/stop', { bot, run: going.run });
+  await until(async () => { const c = await open(); return c.run !== going.run && c.messages.some((m) => m.text.startsWith('Stopped.')); }, 'the bot to have stopped');
+  assert.ok(Date.now() - from < 30_000, 'not when it would have been done anyway');
+  const { rows: [run] } = await w.db.query('SELECT status, error FROM runs WHERE id = $1', [going.run]);
+  assert.deepEqual(run, { status: 'cancelled', error: 'stopped' });
+  assert.equal((await w.db.query('SELECT 1 FROM run_launches WHERE bot_id = $1', [bot])).rows.length, 0, 'nothing of it is left running');
+  await say('hello again', /hello again/);
+});
