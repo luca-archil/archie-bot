@@ -25,7 +25,7 @@ const quoted = (names) => names.map((n) => `'${n}'`).join(', ');
 const MAY_CHANGE = Object.entries(EDITABLE).flatMap(([url, calls]) => Object.entries(calls).map(([tool, fields]) => `(v_url = '${url}' AND old.tool = '${tool}' AND v_path[1] IN (${quoted(fields)}))`)).join('\n      OR ');
 
 /** The same person, service and direct message as tool_approval_press asks for, and still in time. */
-const THEIRS = `a.id = p_approval AND a.user_id = p_user AND a.status = 'pending' AND a.expires_at > now()
+export const THEIRS = `a.id = p_approval AND a.user_id = p_user AND a.status = 'pending' AND a.expires_at > now()
       AND a.card_surface = p_surface AND a.card_workspace = p_workspace AND a.card_actor = p_actor
       AND EXISTS (SELECT 1 FROM users u WHERE u.id = a.user_id AND u.deleting_at IS NULL)
       AND EXISTS (SELECT 1 FROM owner_dms d WHERE d.user_id = a.user_id AND d.surface = a.card_surface AND d.workspace_id = a.card_workspace

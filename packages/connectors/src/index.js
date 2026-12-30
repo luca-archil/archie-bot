@@ -10,3 +10,4 @@ export { createLook, LOOK_TOOLS, NoLook } from './look.js';
 export { createRelay } from './relay/relay.js';
 export { createApprovals, approveHook, cardLook, cardText, cardButtons, closedText, ENDED } from './relay/approvals.js';
 export { changeCall, changesOf, openCall } from './relay/edit.js';
+export { HOW_LONG, openStanding, standFor, standingLook, STOOD } from './relay/standing.js';
