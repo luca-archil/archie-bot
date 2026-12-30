@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createPeople, migrateUp, startPeople } from '@archie/db';
+import { ASKS_EACH_TIME, covered, createPeople, mayStand, migrateUp, READING, STANDING, startPeople } from '@archie/db';
 import { asService, openTestDb } from '../../db/test/helpers.js';
-import { approveHook, changeCall, changesOf, createApprovals, createConnections, createEveryday, createGrants, createRelay, IN_DATABASE, cardLook, cardText, closedText, offered, openCall } from '../src/index.js';
+import { approveHook, changeCall, changesOf, createApprovals, createConnections, createEveryday, createGrants, createRelay, IN_DATABASE, cardLook, cardText, closedText, offered, openCall, openStanding, standFor, standingLook } from '../src/index.js';
+import { limitOf } from '../src/limits.js';
 import { editable as textsIn } from '../src/relay/edit.js';
 import { events } from '../src/relay/upstream.js';
 import { readRequest, strictJson } from '../src/relay/protocol.js';
@@ -351,7 +352,7 @@ test('a write whose owner changes its text goes out once with that text, after a
   await answersIn(w, DM);
   const done = callOf(w, { title: 'Fix it', n: 1e21, to: ['Kim'], description: 'For Sam' }, 'save_issue');
   const row = await w.waitFor();
-  assert.deepEqual((await w.deliver()).buttons.map((b) => b.action), ['ok', 'edit', 'no'].map((x) => `tool:${x}:${row.id}`));
+  assert.deepEqual((await w.deliver()).buttons.map((b) => b.action), ['ok', 'edit', 'always', 'no'].map((x) => `tool:${x}:${row.id}`));
   await w.db.query("UPDATE tool_approvals SET expires_at = now() + interval '90 seconds'");
   assert.equal(await editing(w, row.id, { a: 'Fix it now', b: 'For Ann' }), true);
   const [next] = await w.pending();
@@ -432,6 +433,159 @@ test('an edit that fits no card under a bot\'s long name is refused, and the old
   await done;
 });
 
+/** What "Don't ask again" does: opens what it would cover, and says yes to that. */
+async function standing(w, id, forDays = '30') {
+  const who = { userId: w.sam.id, id, surface: 'slack', workspaceId: 'T1', actor: 'USAM' };
+  const asks = await openStanding(w.db, { ...who, message: msg });
+  return asks && { ...asks, made: await standFor(w.db, who, { covers: asks.covers, forDays }) };
+}
+const ruleRows = async (w) => (await w.db.query('SELECT * FROM standing_approvals ORDER BY created_at')).rows;
+
+test('after "don\'t ask again" the same kind of call goes without a card, with other text in it; anything else still asks, and what went is said', async (t) => {
+  const w = await asked(t);
+  await toolAt(w, LINEAR);
+  await answersIn(w, DM);
+  const call = (more) => callOf(w, { title: 'Fix it', team: 'T', ...more }, 'save_issue');
+  const first = call();
+  const row = await w.waitFor();
+  const card = await w.deliver();
+  assert.deepEqual(card.buttons.map((b) => b.action), ['ok', 'edit', 'always', 'no'].map((x) => `tool:${x}:${row.id}`));
+  const asks = await standing(w, row.id);
+  assert.deepEqual([asks.covers, asks.made], ['words', 'made']);
+  assert.match(asks.says.join(' '), /any text in title\. Everything else has to be the same\. At most 20 times a day/);
+  assert.match(JSON.stringify(await first), /200/);
+  assert.equal(sent(w).length, 1, 'the one that waited is sent');
+  assert.equal(await w.approvals.withoutAsking(w.runId), '', 'that one was asked about');
+
+  await call({ title: 'Another' });
+  assert.equal(sent(w).length, 2);
+  assert.equal(sent(w)[1].m.params.arguments.title, 'Another');
+  await call({ title: 'A third' });
+  assert.equal(await w.approvals.takeCard(), null, 'no card for either');
+  assert.match(await w.approvals.withoutAsking(w.runId), /^Sent without asking you: save.?_issue on .*, 2 times\. You can stop that/);
+
+  const other = call({ team: 'U' });
+  await w.approvals.cancel((await w.waitFor()).id);
+  await other;
+  assert.equal(sent(w).length, 3, 'another team is asked about');
+
+  await answersIn(w, { surface: 'slack', channelId: 'C1', externalUserId: 'USAM' });
+  const open = call();
+  const there = await w.waitFor();
+  assert.ok(!(await w.deliver()).buttons.some((b) => b.action.startsWith('tool:always:')), 'others can read the answer: it asks, and no rule can come of it');
+  assert.equal(await standing(w, there.id).then((r) => r.made), null);
+  await w.approvals.cancel(there.id);
+  await open;
+
+  await answersIn(w, DM);
+  await w.db.query('DELETE FROM standing_approvals');
+  const stopped = call();
+  await w.approvals.cancel((await w.waitFor()).id);
+  await stopped;
+  assert.equal(sent(w).length, 3, 'stopped: it asks again');
+});
+
+test('a rule that is stopped while a call is on its way stops that call; one that can\'t be shown whole goes by no rule', async (t) => {
+  const w = await asked(t);
+  await toolAt(w, LINEAR);
+  await answersIn(w, DM);
+  const done = callOf(w, { title: 'a' }, 'save_issue');
+  await standing(w, (await w.waitFor(), await w.deliver()).id);
+  await done;
+  const { request, consume } = w.approvals;
+  w.approvals.consume = async (id) => { await w.db.query('DELETE FROM standing_approvals'); return consume.call(w.approvals, id); };
+  await callOf(w, { title: 'b' }, 'save_issue');
+  assert.equal(sent(w).length, 1);
+  w.approvals.consume = consume;
+  assert.equal(typeof request, 'function');
+  const again = callOf(w, { title: 'c' }, 'save_issue');
+  await standing(w, (await w.waitFor(), await w.deliver()).id);
+  await again;
+  const [{ used_total: before }] = await ruleRows(w);
+  await callOf(w, { title: 'x'.repeat(20_000) }, 'save_issue');
+  assert.equal(sent(w).length, 2);
+  assert.equal((await ruleRows(w))[0].used_total, before);
+});
+
+test('a call counted on one day is not sent on the next, so no day has more than its share; of many at once only so many go; old rules are swept', async (t) => {
+  const w = await asked(t);
+  await toolAt(w, LINEAR);
+  await answersIn(w, DM);
+  const call = (title) => callOf(w, { title }, 'save_issue');
+  const first = call('a');
+  await standing(w, (await w.waitFor(), await w.deliver()).id);
+  await first;
+  const { consume, dispatch } = w.approvals;
+  const yesterday = (id) => w.db.query("UPDATE tool_approvals SET created_at = created_at - interval '1 day' WHERE id = $1", [id]);
+  w.approvals.consume = async (id) => { await yesterday(id); return consume.call(w.approvals, id); };
+  await call('before midnight');
+  w.approvals.consume = consume;
+  w.approvals.dispatch = async (id) => { await yesterday(id); return dispatch.call(w.approvals, id); };
+  await call('midnight at the last look');
+  w.approvals.dispatch = dispatch;
+  // While the last look itself waits: every condition held when it was read, and one no longer does when it is done.
+  const during = async (what, does, undo) => {
+    const before = await ruleRows(w);
+    await w.db.exec(`CREATE FUNCTION meanwhile() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN ${does}; RETURN NEW; END $$;
+      CREATE TRIGGER meanwhile BEFORE UPDATE OF dispatched_at ON tool_approvals FOR EACH ROW EXECUTE FUNCTION meanwhile()`);
+    await call(what);
+    await w.db.exec('DROP TRIGGER meanwhile ON tool_approvals; DROP FUNCTION meanwhile()');
+    assert.equal(sent(w).length, 1, what);
+    assert.equal((await w.db.query("SELECT 1 FROM tool_approvals WHERE rule_id IS NOT NULL AND dispatched_at IS NOT NULL AND outcome IS DISTINCT FROM 'not_sent'")).rows.length, 0, `${what}: put down as not sent`);
+    if (undo) await w.db.query(undo);
+    await w.db.query('DELETE FROM standing_approvals');
+    await w.db.query('INSERT INTO standing_approvals SELECT * FROM jsonb_populate_record(NULL::standing_approvals, $1)', [JSON.stringify({ ...before[0], used_today: 3 })]);
+  };
+  await during('midnight', "NEW.created_at := OLD.created_at - interval '1 day'");
+  await during('its two minutes', "NEW.expires_at := now() - interval '1 second'");
+  await during('stopped', 'DELETE FROM standing_approvals');
+  await during('its days', "UPDATE standing_approvals SET expires_at = now() - interval '1 second'");
+  await w.db.exec('ALTER TABLE connections DISABLE TRIGGER connections_gen'); // each on its own
+  await during('grant taken back', "UPDATE relay_grants SET revoked_at = 'infinity' WHERE revoked_at IS NULL", "UPDATE relay_grants SET revoked_at = NULL WHERE revoked_at = 'infinity'");
+  await during('another worker has the run', 'UPDATE runs SET claim_id = gen_random_uuid()', 'UPDATE runs r SET claim_id = g.claim_id FROM relay_grants g WHERE g.run_id = r.id');
+  await during('the lease ran out', "UPDATE runs SET lease_until = now() - interval '1 second'", "UPDATE runs SET lease_until = now() + interval '1 hour'");
+  await during('tool taken off', 'UPDATE connections SET taken_off_at = now()', 'UPDATE connections SET taken_off_at = NULL');
+  await during('signed in to again', 'UPDATE connections SET conn_gen = conn_gen + 1', 'UPDATE connections SET conn_gen = conn_gen - 1');
+  await during('account going', 'UPDATE users SET deleting_at = now()', 'UPDATE users SET deleting_at = NULL');
+  await w.db.exec('ALTER TABLE connections ENABLE TRIGGER connections_gen');
+  assert.equal(sent(w).length, 1, 'none of them went');
+  assert.equal(await w.approvals.withoutAsking(w.runId), '', 'and none is said to have gone');
+  await call('today');
+  assert.equal(sent(w).length, 2, 'the rule itself still stands');
+
+  const [rule] = await ruleRows(w);
+  assert.equal(rule.used_today, 4); // three before, and today's
+  await w.db.query('UPDATE standing_approvals SET used_today = 18');
+  const rest = Promise.all(['b', 'c', 'd'].map(call));
+  await w.approvals.cancel((await w.waitFor()).id);
+  await rest;
+  assert.equal(sent(w).length, 4, 'two were left for today, the third asks');
+  await w.db.query("UPDATE standing_approvals SET used_on = used_on - 1");
+  await call('a new day');
+  assert.deepEqual([sent(w).length, (await ruleRows(w))[0].used_today], [5, 1]);
+
+  await w.approvals.sweep();
+  assert.equal((await ruleRows(w)).length, 1);
+  await w.db.query("UPDATE standing_approvals SET expires_at = now() - interval '1 second'");
+  await w.approvals.sweep();
+  assert.deepEqual(await ruleRows(w), []);
+});
+
+test('what a rule covers: every call archie holds to reading and no other; the text that Edit knows; or only the same call', () => {
+  assert.deepEqual(ASKS_EACH_TIME.filter((host) => Object.hasOwn(READING, host)), []);
+  for (const [host, calls] of Object.entries(READING)) assert.deepEqual(calls, [...limitOf(host).calls], host);
+  const at = (host, tool, args) => covered({ host, url: `https://${host}/mcp`, tool, args });
+  assert.deepEqual(at('mcp.notion.com', 'notion-search', { query: 'x' }), { covers: 'reading', free: [] });
+  assert.deepEqual(at(LINEAR, 'save_issue', { title: 'x', description: 5 }), { covers: 'words', free: ['title'] });
+  assert.deepEqual(at('x.example', 'save_issue', { title: 'x' }), { covers: 'same', free: [] });
+  for (const odd of ['constructor', '__proto__']) assert.equal(at(odd, 'toString', {}).covers, 'same');
+  assert.equal(STANDING.days[0], 30);
+  const look = standingLook({ covers: 'words', free: ['title'], tool: 'save_issue', name: 'Linear', args: { title: null, team: 'T', n: 1, to: ['Kim'] } });
+  assert.match(look.says, /with any text in title/);
+  const same = JSON.stringify(look.same);
+  assert.ok(['team', 'T', 'Kim'].every((x) => same.includes(x)) && !same.includes('title'), same);
+});
+
 test('an edit that had to wait until the time was up changes nothing', { skip: !process.env.TEST_DATABASE_URL && 'needs two connections', timeout: 20_000 }, async (t) => {
   const w = await asked(t);
   await toolAt(w, LINEAR);
@@ -450,6 +604,80 @@ test('an edit that had to wait until the time was up changes nothing', { skip: !
   await done;
   assert.equal(sent(w).length, 0);
   assert.equal((await w.db.query('SELECT 1 FROM tool_approvals')).rows.length, 1);
+});
+
+test('Stop and the last look on two connections: stopped first, nothing goes; looked at first, it goes and Stop comes after', { skip: !process.env.TEST_DATABASE_URL && 'needs two connections', timeout: 20_000 }, async (t) => {
+  const w = await asked(t);
+  await toolAt(w, LINEAR);
+  await answersIn(w, DM);
+  const call = (title) => callOf(w, { title }, 'save_issue');
+  const rule = async () => {
+    const done = call('asked');
+    await standing(w, (await w.waitFor(), await w.deliver()).id);
+    await done;
+  };
+  const pause = () => new Promise((r) => { setTimeout(r, 400); });
+  const settled = async (p) => { let over = false; p.then(() => { over = true; }, () => { over = true; }); await pause(); return over; };
+  await rule();
+  assert.equal(sent(w).length, 1);
+  const { dispatch } = w.approvals;
+  const waits = [];
+  /** The last look, held up by what somebody else does to the rule on another connection. */
+  const heldBy = (sql) => {
+    w.approvals.dispatch = async (id) => {
+      let look;
+      await w.db.transaction(async (tx) => { await tx.query(sql); look = dispatch.call(w.approvals, id); waits.push(!await settled(look)); });
+      return look;
+    };
+  };
+  heldBy('DELETE FROM standing_approvals');
+  await call('stopped while it waits');
+  assert.deepEqual([sent(w).length, waits], [1, [true]], 'Stop was first: not sent');
+
+  w.approvals.dispatch = dispatch;
+  await rule();
+  assert.equal(sent(w).length, 2);
+  heldBy("UPDATE standing_approvals SET expires_at = clock_timestamp() + interval '200 milliseconds'");
+  await call('over while it waits');
+  assert.deepEqual([sent(w).length, waits], [2, [true, true]], 'its days ended during the wait: not sent');
+
+  // The rule stays, and what the call needs goes, by a third connection, while the look waits for the rule.
+  const { rows: [{ claim_id: claim }] } = await w.db.query('SELECT claim_id FROM runs WHERE id = $1', [w.runId]);
+  for (const [what, sql, undo] of [['the run was lost', 'UPDATE runs SET claim_id = gen_random_uuid() WHERE id = $1', 'UPDATE runs SET claim_id = $2 WHERE id = $1'],
+    ['the grant was taken back', "UPDATE relay_grants SET revoked_at = 'infinity' WHERE run_id = $1 AND revoked_at IS NULL", "UPDATE relay_grants SET revoked_at = NULL WHERE run_id = $1 AND revoked_at = 'infinity'"]]) {
+    w.approvals.dispatch = dispatch;
+    await w.db.query('DELETE FROM standing_approvals');
+    await rule();
+    const before = sent(w).length;
+    w.approvals.dispatch = async (id) => {
+      let look;
+      await w.db.transaction(async (tx) => {
+        await tx.query('SELECT 1 FROM standing_approvals FOR UPDATE');
+        look = dispatch.call(w.approvals, id);
+        assert.equal(await settled(look), false, `${what}: it waits for the rule`);
+        await w.db.transaction((third) => third.query(sql, [w.runId])); // w.db's own connection is the one that waits
+      });
+      return look;
+    };
+    await call(what);
+    assert.equal(sent(w).length, before, `${what}: not sent`);
+    await w.db.query(undo, undo.includes('$2') ? [w.runId, claim] : [w.runId]);
+  }
+
+  w.approvals.dispatch = dispatch;
+  await w.db.query('DELETE FROM standing_approvals');
+  await rule();
+  const soFar = sent(w).length;
+  let stop;
+  w.approvals.dispatch = (id) => w.db.transaction(async (tx) => {
+    const goes = await createApprovals({ db: tx }).dispatch(id);
+    stop = w.db.query('DELETE FROM standing_approvals');
+    assert.equal(await settled(stop), false, 'Stop waits for the look that was first');
+    return goes;
+  });
+  await call('looked at first');
+  await stop;
+  assert.deepEqual([sent(w).length, await ruleRows(w)], [soFar + 1, []]);
 });
 
 test('what can be changed in a call: words, in the calls of the tools we have looked up, by their exact names', () => {
@@ -1704,6 +1932,30 @@ async function withGmail(t) {
   w.asks = async () => (await w.db.query('SELECT 1 FROM tool_approvals')).rows.length;
   return w;
 }
+
+test('Gmail and web pages ask each time: their card has no "don\'t ask again", no rule comes of one, and one that is there counts for nothing', async (t) => {
+  const w = await withGmail(t);
+  const args = { query: 'from:a@b.c' };
+  const done = w.use('search_threads', args);
+  const { id } = await w.waitFor();
+  assert.ok(!(await w.deliver()).buttons.some((b) => b.action.startsWith('tool:always:')));
+  assert.equal((await standing(w, id)).made, null);
+  assert.deepEqual(await ruleRows(w), []);
+  await w.approvals.cancel(id);
+  await done;
+  const { rows: [{ conn }] } = await w.db.query('SELECT connection_id AS conn FROM tool_approvals WHERE id = $1', [id]);
+  await w.db.query(`INSERT INTO standing_approvals (user_id, bot_id, connection_id, access_gen, conn_gen, url, tool, covers, args, expires_at)
+    SELECT g.user_id, g.bot_id, g.connection_id, g.access_gen, g.conn_gen, g.url, 'search_threads', 'same', $2, now() + interval '1 day' FROM relay_grants g WHERE g.connection_id = $1 LIMIT 1`, [conn, JSON.stringify(args)]);
+  const again = w.use('search_threads', args);
+  const asks = await w.waitFor();
+  assert.notEqual(asks.id, id);
+  await w.approvals.cancel(asks.id);
+  await again;
+  for (const [host, may] of [...ASKS_EACH_TIME.map((h) => [h, false]), ['x.example', true]]) {
+    await w.db.query('UPDATE connections SET host = $2 WHERE id = $1', [conn, host]);
+    assert.equal((await w.db.query(`SELECT ${mayStand('a')} AS may FROM tool_approvals a WHERE id = $1`, [id])).rows[0].may, may, host);
+  }
+});
 
 test('Gmail: a bot is told of three calls that read, and anything else is refused before the owner is asked', async (t) => {
   const w = await withGmail(t);
