@@ -13,7 +13,7 @@ const OPEN = "a.card_tries = $2 AND a.card_ref IS NULL AND a.status = 'pending' 
 const OWNER = 'EXISTS (SELECT 1 FROM users u WHERE u.id = a.user_id AND u.deleting_at IS NULL)';
 
 /** @type {import('@archie/core').CreateStep} */
-export default function createWakeCardsStep({ db, surfaces, log, allowed }) {
+export default function createWakeCardsStep({ db, surfaces, log, allowed, practises = false }) {
   const rows = async (sql, params = []) => (await db.query(sql, params)).rows;
   let busy = null;
   let at = 0;
@@ -29,7 +29,7 @@ export default function createWakeCardsStep({ db, surfaces, log, allowed }) {
   async function deliver() {
     for (let c; (c = await next());) {
       const to = await firstAllowed(c.to ?? [], (who) => surfaces[who.surface] && who.app === String(surfaces[who.surface].appId ?? ''), allowed);
-      const card = askedCard({ ...c, places: c.places.filter((p) => p.surface === to?.surface) }); // Slack can't show a Discord channel, nor the other way round
+      const card = askedCard({ ...c, practice: c.practice && practises, places: c.places.filter((p) => p.surface === to?.surface) }); // Slack can't show a Discord channel, nor the other way round
       if (!to || !card) continue;
       const dm = [c.id, c.try, to.surface, to.workspaceId, to.externalUserId, to.channelId, to.app, to.verif];
       // Answered, over, sent by a later try, or their account is going, while the chat service made us wait.

@@ -1522,8 +1522,8 @@ test('a practice run of a schedule: done as one, answered under its card, told n
   assert.deepEqual(w.fake.reactions, []);
 });
 
-test('a practice run is not started where the tools of its owner work without the relay: it says so', async (t) => {
-  const w = await start(t, { worker: { tools: { open: async () => true, direct: async () => true, catchUp: async () => {} } } });
+test('without the relay a practice run is not started, though its owner has no tools yet: one could be connected meanwhile', async (t) => {
+  const w = await start(t, { worker: { tools: { open: async () => true, direct: async () => false, catchUp: async () => {} } } });
   const { who, id } = await w.person('notes');
   const [{ id: bot }] = (await db.query('SELECT id FROM bots WHERE user_id = $1', [id])).rows;
   await w.work();
@@ -1531,7 +1531,7 @@ test('a practice run is not started where the tools of its owner work without th
     JSON.stringify({ surface: 'slack', workspaceId: 'T1', channelId: `D${who}`, threadId: '7.1', externalUserId: who, private: true })]);
   await until(() => w.fake.texts(`D${who}`, '7.1').length > 0);
   await idle();
-  assert.match(w.fake.texts(`D${who}`, '7.1').join(), /can't do a practice run, because the tools you connected/);
+  assert.match(w.fake.texts(`D${who}`, '7.1').join(), /can't do a practice run right now/);
   assert.equal(w.runs.length, 0);
 });
 

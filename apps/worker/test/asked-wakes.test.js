@@ -23,7 +23,7 @@ const ASKED = /^I'm sending you a card in your direct message with archie.*Nothi
 const LA = 'America/Los_Angeles';
 const NOW = Date.parse('2027-01-14T18:00:00Z'); // Thursday, 10:00 in Los Angeles
 
-async function world({ zone = LA, home = true, dm = true } = {}) {
+async function world({ zone = LA, home = true, dm = true, practises = true } = {}) {
   const { rows: [{ id: userId }] } = await db.query('INSERT INTO users (time_zone) VALUES ($1) RETURNING id', [zone]);
   const bot = async (name) => (await db.query('INSERT INTO bots (user_id, name, ready_at, home_channel) VALUES ($1, $2, now(), $3) RETURNING id', [userId, name, home ? { surface: 'slack', workspaceId: 'T1', channelId: 'D1' } : null])).rows[0].id;
   const botId = await bot('scout');
@@ -49,7 +49,7 @@ async function world({ zone = LA, home = true, dm = true } = {}) {
   const tick = (surfaces = { slack: surface }) => new Promise((resolve, reject) => {
     const late = setTimeout(() => reject(new Error('the card step is not through after 20 s')), 20_000);
     const through = () => { clearTimeout(late); resolve(); };
-    createWakeCards({ surfaces, allowed: async (who) => [actor, userId].includes(who.externalUserId),
+    createWakeCards({ surfaces, practises, allowed: async (who) => [actor, userId].includes(who.externalUserId),
       log: (...a) => { logged.push(a); if (a[0] === 'wake cards failed') through(); },
       db: { async query(sql, params) { const r = await worker.query(sql, params); if (sql.startsWith('DELETE FROM asked_changes')) through(); return r; } } }).tick();
   });
@@ -188,6 +188,14 @@ test('the card is in the chat of the bot it is about, where Try it now answers',
   await db.query("INSERT INTO identities (user_id, surface, workspace_id, external_user_id) VALUES ($1::uuid, 'web', '', $1::uuid::text)", [w.userId]);
   const { messageId } = await createPageChat({ db: w.worker }).card({ channelId: w.userId, bot: w.botId }, w.cards[0].text, w.cards[0].buttons);
   assert.equal((await db.query('SELECT bot_id FROM page_messages WHERE id = $1', [messageId])).rows[0].bot_id, w.botId, "on archie's page it isn't in the other bot's chat");
+});
+
+test('Try it now is not on the card where the worker does no practice runs', async () => {
+  const w = await world({ practises: false });
+  assert.match(await w.say('do that', { ...none, do: [{ add: 'schedule', when: 'daily 09:00', prompt: 'Say what is new.' }] }), ASKED);
+  await w.tick();
+  assert.deepEqual(w.cards[0].buttons.map((b) => b.label), ['Allow', 'Decline']);
+  assert.doesNotMatch(w.cards[0].text, /Try it now/);
 });
 
 test('Try it now is only on the card for one schedule that the bot does something for', async () => {
