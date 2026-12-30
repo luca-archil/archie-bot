@@ -111,6 +111,7 @@ export function createChat({ $, call, wait, over, touch, storage, document, setT
   const log = $('chat-log');
   const drafts = new Map(); // what was typed and not sent, by bot
   const picked = new Map(); // the files to send with it, by bot
+  const missed = new Map(); // why something wasn't sent, by bot, while another chat was on the screen: said when they are back
   const pressed = new Map(); // the buttons of a card that was answered here, until the card says so: { buttons, at, focus }. focus: the keyboard was on one of them
   const shown = new Map(); // the messages on the page, by id: { el, key, at }
   let bot = null; // whose chat is on the screen: { id, name }
@@ -225,6 +226,7 @@ export function createChat({ $, call, wait, over, touch, storage, document, setT
     hide();
     drafts.clear();
     picked.clear();
+    missed.clear();
     typedFor = null;
     field.value = '';
     grow();
@@ -236,6 +238,9 @@ export function createChat({ $, call, wait, over, touch, storage, document, setT
     if (bot?.id === b.id) { bot = b; return; }
     hide();
     bot = b;
+    trouble = missed.get(b.id) ?? '';
+    missed.delete(b.id);
+    status();
     if (typedFor !== b.id) {
       typedFor = b.id;
       field.value = drafts.get(b.id) ?? '';
@@ -391,6 +396,9 @@ export function createChat({ $, call, wait, over, touch, storage, document, setT
     // With files: a line that says what they are, then what is in them (unpack in apps/web/src/api/chat.js).
     const body = sent.length ? new Blob([`${JSON.stringify({ bot: to, text, files: sent.map(({ name, type, size }) => ({ name, type, size })) })}\n`, ...sent]) : { bot: to, text };
     try { await call('/api/chat/send', body, AbortSignal.timeout(sent.length ? FILES_MS : ANSWER_MS)); } catch (err) { code = err.code ?? 'failed'; }
+    // A browser doesn't send a file that is not as it was when it was added, and doesn't say so either.
+    let changed = null;
+    if (code && !WORDS[code]) for (const f of sent) if (!changed) await f.slice(0, 1).arrayBuffer().catch(() => { changed = f; });
     if (who !== person) return;
     sending = false;
     uploading = null;
@@ -401,8 +409,10 @@ export function createChat({ $, call, wait, over, touch, storage, document, setT
       if (drafts.get(to)?.trim() === text) drafts.delete(to);
       if (typedFor === to && field.value.trim() === text) { field.value = ''; grow(); }
     }
-    if (bot?.id !== to) { quick(); return; }
-    if (code) trouble = WORDS[code] ?? 'We couldn’t tell if that was sent. If it doesn’t show up above in a moment, send it again.';
+    const why = !code ? '' : changed ? `“${changed.name}” was changed or moved after you added it, so nothing was sent. Remove it and add it again.`
+      : WORDS[code] ?? 'We couldn’t tell if that was sent. If it doesn’t show up above in a moment, send it again.';
+    if (bot?.id !== to) { if (why) missed.set(to, why); quick(); return; }
+    if (why) trouble = why;
     else { toEnd = true; waits = true; }
     quick();
     status();

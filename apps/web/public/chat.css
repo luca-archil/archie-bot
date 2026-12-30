@@ -75,7 +75,7 @@ body:has(> main > #chat:not([hidden])) > footer { display: none; }
 #chat-send svg, #chat-attach svg { width: 24px; fill: none; stroke: currentColor; stroke-width: 2.8; stroke-linecap: round; stroke-linejoin: round; }
 #chat.dropping #chat-form > div { outline: 3px dashed var(--ink); }
 /* What goes with the message, and what went with one. */
-#chat-files { display: flex; flex-wrap: wrap; gap: 6px; max-height: 24vh; overflow-y: auto; margin: 0 0 8px; padding: 0; list-style: none; }
+#chat-files { display: flex; flex-wrap: wrap; gap: 6px; max-height: 24vh; overflow-y: auto; margin: -5px -5px 3px; padding: 5px; list-style: none; } /* room for the ring around a button that has the focus */
 #chat-files[hidden] { display: none; }
 #chat-files li { display: flex; align-items: center; max-width: 100%; margin: 0; padding: 0 0 0 15px; border: 2.5px solid var(--ink); border-radius: 99px; font-size: 16px; font-weight: 600; }
 #chat-files li > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

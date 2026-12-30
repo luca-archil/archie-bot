@@ -2938,6 +2938,37 @@ test('files in the chat: picked, pasted or dropped, shown until they are sent, a
   assert.match(textOf(page.$('chat-log')), /You: +File: +cat\.png/);
 });
 
+test('a send that failed out of sight is said when they are back, once, and a file that was changed since is named', async () => {
+  const late = [];
+  const chat = chatty({ '/api/chat/send': () => new Promise((r) => { late.push(r); }) });
+  const page = await open(chat.answers);
+  await chatWith(page);
+  const moved = Object.assign(new File(['a'], 'plan.txt'), { slice: () => ({ arrayBuffer: async () => { throw new Error('NotReadableError'); } }) });
+  const failed = { status: 500, body: { error: 'failed' } };
+  const other = async () => { page.$('rail-bots').children[1].onclick(); await settle(); };
+  const back = async () => { page.walk(-1); await settle(); };
+  for (const [file, words] of [[new File(['CAT'], 'cat.png'), /couldn’t tell if that was sent/], [moved, /“plan.txt” was changed or moved after you added it, so nothing was sent/]]) {
+    pick(page, file);
+    await sendIt(page);
+    await other();
+    late.pop()(failed);
+    await settle();
+    assert.equal(page.$('chat-problem').textContent, '', 'not said of the other bot');
+    await back();
+    assert.match(page.$('chat-problem').textContent, words);
+    assert.deepEqual(chips(page), [file.name]);
+    await other();
+    await back();
+    assert.equal(page.$('chat-problem').textContent, '');
+    page.$('chat-files').children[0].children[1].onclick();
+  }
+  pick(page, moved);
+  await sendIt(page);
+  late.pop()(failed);
+  await settle();
+  assert.match(page.$('chat-problem').textContent, /“plan.txt” was changed/);
+});
+
 test('a chat leaves the page with the person: out of sight, signed out, or somebody else; what is on its way is not shown', async () => {
   const chat = chatty();
   chat.said.messages = [message('1', 'PRIVATE')];
