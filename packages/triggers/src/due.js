@@ -62,6 +62,15 @@ function commitSql(match) {
 const finishDue = commitSql("t.kind IN ('task', 'schedule') AND t.next_run_at = $2::timestamptz");
 const finishWatch = commitSql("t.kind = 'watch' AND t.watch_claim = $2::uuid");
 
+/** Before somebody's paused bots are turned back on, in that transaction: schedules that came due meanwhile go on to their next time, so that none comes at an odd hour. Tasks and watches stay due. */
+export async function skipSchedules(tx, userId, now = Date.now()) {
+  const { rows } = await tx.query(`SELECT t.id, t.spec, t.created_at, u.time_zone AS timezone FROM triggers t JOIN bots b ON b.id = t.bot_id JOIN users u ON u.id = b.user_id
+    WHERE u.id = $1 AND t.kind = 'schedule' AND t.enabled AND t.next_run_at <= $2`, [userId, new Date(now)]);
+  if (!rows.length) return;
+  await tx.query(`UPDATE triggers t SET next_run_at = n.at FROM unnest($1::uuid[], $2::timestamptz[]) AS n (id, at) WHERE t.id = n.id AND t.enabled AND t.next_run_at <= $3`,
+    [rows.map((t) => t.id), rows.map((t) => new Date(nextRun(parseWhen(t.spec.when), t.timezone, now, +t.created_at)).toISOString()), new Date(now)]);
+}
+
 export function createDuePicker({ db, allowed = () => false, watchAllowed = allowed, fetchPage = createPageFetcher(), clock = Date.now, log = () => {} }) {
   async function eligibleIdentities(scope, params) {
     const { rows } = await db.query(
@@ -128,22 +137,10 @@ export function createDuePicker({ db, allowed = () => false, watchAllowed = allo
     ]);
   }
 
-  /** While somebody's bots are paused their schedules go on to the next time, so that none comes at an odd hour when they are turned back on. Tasks and watches wait. */
-  async function skipPaused(now) {
-    const PAUSED = 'EXISTS (SELECT 1 FROM bots b JOIN users u ON u.id = b.user_id WHERE b.id = t.bot_id AND u.paused_at IS NOT NULL)';
-    const { rows } = await db.query(`SELECT t.id, t.spec, t.created_at, t.next_run_at::text AS due_token, (SELECT u.time_zone FROM bots b JOIN users u ON u.id = b.user_id WHERE b.id = t.bot_id) AS timezone
-      FROM triggers t WHERE t.kind = 'schedule' AND t.enabled AND t.next_run_at <= $1 AND ${PAUSED} ORDER BY t.next_run_at, t.id LIMIT $2`, [now, DUE_BATCH]);
-    for (const t of rows) {
-      await db.query(`UPDATE triggers t SET next_run_at = $3 WHERE t.id = $1 AND t.next_run_at = $2::timestamptz AND t.enabled AND ${PAUSED}`,
-        [t.id, t.due_token, new Date(nextRun(parseWhen(t.spec.when), t.timezone, +now, +t.created_at))]);
-    }
-  }
-
   return {
     mayTell,
     async tick() {
       const now = new Date(clock());
-      await skipPaused(now);
       const identities = await eligibleIdentities(
         `SELECT 1 FROM triggers t JOIN bots b ON b.id = t.bot_id
          WHERE b.user_id = i.user_id AND t.enabled AND t.next_run_at <= $1 AND ${READY}`, [now]);

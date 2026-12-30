@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { randomBytes } from 'node:crypto';
 import { allowList, assertImplements, loadConfig, NotFromSurface, SURFACE_METHODS } from '@archie/core';
-import { migrateUp } from '@archie/db';
+import { connect, migrateUp } from '@archie/db';
 import { createGateway } from '@archie/gateway';
 import { createRouter, MAX_QUEUED } from '@archie/gateway/router';
 import { createSlack } from '@archie/slack';
@@ -547,4 +547,21 @@ test('while their bots are paused a message is answered with that and starts not
   await db.query('UPDATE users SET paused_at = NULL WHERE id = $1', [user]);
   await say('notes: hello');
   assert.equal(await runs(), 1);
+});
+
+test('a message that comes in just as their bots are being paused starts nothing', { skip: !process.env.TEST_DATABASE_URL }, async (t) => {
+  const who = id();
+  const user = await person('discord', who);
+  const discord = fakeDiscord();
+  const route = createRouter({ db: asService(db, 'gateway'), surfaces: { discord }, origin: 'https://archie.example.com', botsOn: true, allowed: () => true, toolsAllowed: () => true });
+  const other = await connect(process.env.TEST_DATABASE_URL);
+  t.after(() => other.close());
+  await other.exec(`SET search_path TO ${db.schema}`);
+  await other.exec('BEGIN');
+  await other.query('UPDATE users SET paused_at = now() WHERE id = $1', [user]);
+  const said = route({ kind: 'message', dedupeKey: `d:${who}:1`, surface: 'discord', workspaceId: '', externalUserId: who, channelId: 'c', threadId: 't', private: true, text: 'notes: hello' });
+  try { await until(async () => (await other.query('SELECT 1 FROM pg_locks WHERE NOT granted')).rows.length > 0); } finally { await other.exec('COMMIT'); }
+  await (await said).later({});
+  assert.match(discord.posted[0].text, /Your bots are paused/);
+  assert.equal(await count('runs', 'user_id = $1', [user]), 0);
 });

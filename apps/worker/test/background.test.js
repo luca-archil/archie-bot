@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { allowList } from '@archie/core';
 import { createRouter } from '@archie/gateway/router';
-import { migrateUp } from '@archie/db';
+import { connect, migrateUp } from '@archie/db';
 import { createWorker } from '@archie/worker';
 import { UnresolvedRunError } from '@archie/provision';
 import { createDuePicker, createWakeStep } from '@archie/triggers';
@@ -757,4 +757,24 @@ test('while all bots of a person are paused what is queued waits, also what they
   await db.query('UPDATE users SET paused_at = NULL WHERE id = $1', [w.user]);
   for (const id of ids) await w.over(id);
   assert.deepEqual([...w.ran].sort(), ['cake', 'tea']);
+});
+
+test('all bots of a person are being paused just as a queued run is taken: it is not started', { skip: !process.env.TEST_DATABASE_URL }, async (t) => {
+  const w = await start(t);
+  const id = await w.queue('tea');
+  const other = await connect(process.env.TEST_DATABASE_URL);
+  t.after(() => other.close());
+  await other.exec(`SET search_path TO ${db.schema}`);
+  await other.exec('BEGIN');
+  try {
+    await other.query('UPDATE users SET paused_at = now() WHERE id = $1', [w.user]); // not to be seen yet
+    await w.worker.start();
+    await pause(200);
+    assert.equal((await w.status(id)).status, 'queued');
+  } finally { await other.exec('COMMIT'); }
+  await pause(200);
+  assert.deepEqual([w.ran, (await w.status(id)).status], [[], 'queued']);
+  await db.query('UPDATE users SET paused_at = NULL WHERE id = $1', [w.user]);
+  await w.over(id);
+  assert.deepEqual(w.ran, ['tea']);
 });

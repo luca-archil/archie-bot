@@ -1409,8 +1409,15 @@ test('bots: all of a person\'s are paused and turned back on, and nobody else\'s
   for (const on of ['false', 0, null, undefined]) assert.equal((await w.post('/api/bots/pause', { on }, me)).status, 409, String(on));
   assert.equal(await paused(me), since);
   assert.equal((await w.post('/api/bots/pause', { on: false })).status, 401);
+  await w.machine(me);
+  assert.equal((await w.post('/api/bots', { name: 'a', job: 'Keep lists.' }, me)).status, 200);
+  const { rows: made } = await db.query(`INSERT INTO triggers (bot_id, kind, spec, next_run_at) SELECT b.id, k.kind, k.spec::jsonb, now() - interval '1 minute' FROM bots b JOIN identities i ON i.user_id = b.user_id,
+    (VALUES ('schedule', '{"when":"every 2h","prompt":"x"}'), ('task', '{"due":"2026-01-01T09:00Z","prompt":"y"}')) k (kind, spec) WHERE b.name = 'a' AND b.user_id = (SELECT id FROM users WHERE paused_at IS NOT NULL) GROUP BY b.id, k.kind, k.spec RETURNING id, kind`);
+  assert.equal(made.length, 2);
   assert.equal((await w.post('/api/bots/pause', { on: false }, me)).status, 200);
   assert.equal(await paused(me), null);
+  const { rows: due } = await db.query('SELECT kind, next_run_at <= now() AS due FROM triggers WHERE id = ANY($1) ORDER BY kind', [made.map((m) => m.id)]);
+  assert.deepEqual(due, [{ kind: 'schedule', due: false }, { kind: 'task', due: true }], 'a schedule goes on with its next time');
 });
 
 test('bots: signed out or no longer invited while it is looked up why one has been quiet: no answer', async (t) => {
@@ -2037,6 +2044,20 @@ async function chatting(t, o = {}) {
   return { ...w, owner: await enter('UOWN'), ann: await enter('UANN') };
 }
 const inbox = async () => (await db.query('SELECT i.action, m.text, m.user_id AS "user", m.bot_id AS bot FROM page_inbox i JOIN page_messages m ON m.id = i.message_id ORDER BY i.id')).rows;
+
+test('written on the page while all bots are paused: refused there and then, so that it is not done later; commands go in', async (t) => {
+  const { owner, post } = await chatting(t);
+  await owner.open();
+  const turn = async (on) => assert.equal((await post('/api/bots/pause', { on }, owner.me)).status, 200);
+  await turn(true);
+  assert.equal((await owner.say('book the table')).error, 'paused');
+  assert.equal((await owner.say('/archie list')).status, 200);
+  await turn(false);
+  assert.deepEqual((await inbox()).map((i) => i.text), ['/archie list'], 'nothing is left to be taken in after they are back on');
+  assert.equal((await owner.say('book the table')).status, 200);
+  await db.query('DELETE FROM page_inbox');
+  await db.query("DELETE FROM identities WHERE surface = 'web'");
+});
 
 test('the owner chats with a bot on the page; what they write waits for the gateway, and answers and cards come back', async (t) => {
   const { owner, state } = await chatting(t);

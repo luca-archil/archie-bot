@@ -6,7 +6,7 @@ import { botNamesLock, CHECK_INS, dbError, defaultPictureId, GUEST_TOOL_HOSTS, G
 // gate. Otherwise signIn, check and setKey are refused. The provisioner checks the user's own sandbox again.
 
 import { MachineLimitError, forgetting } from '@archie/provision';
-import { zoneOf } from '@archie/triggers';
+import { skipSchedules, zoneOf } from '@archie/triggers';
 import { VaultWriteUncertain } from './vault.js';
 import { randomBytes } from 'node:crypto';
 import { personaProblem, personaValue, renderAgents, PERSONA_FIELDS } from '@archie/core';
@@ -413,7 +413,10 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, relay
     async pauseBots(userId, on, { claim } = {}) {
       if (typeof on !== 'boolean') throw new Refused('bad_field');
       await db.transaction(async (tx) => {
-        await tx.query('UPDATE users SET paused_at = CASE WHEN $2 THEN coalesce(paused_at, now()) END WHERE id = $1 AND deleting_at IS NULL', [userId, on]);
+        // The lock on the account is what a message being taken in and a run being started wait for, or it waits for them.
+        const { rows: [was] } = await tx.query('SELECT paused_at FROM users WHERE id = $1 AND deleting_at IS NULL FOR NO KEY UPDATE', [userId]);
+        if (was && !on && was.paused_at) await skipSchedules(tx, userId);
+        if (was && on !== !!was.paused_at) await tx.query('UPDATE users SET paused_at = CASE WHEN $2 THEN now() END WHERE id = $1', [userId, on]);
         await claim?.(tx);
       });
     },

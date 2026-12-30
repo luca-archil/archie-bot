@@ -14,6 +14,7 @@ const WORDS = {
   no_such_bot: 'You don’t have that bot any more.',
   too_long: 'That’s too long for one message. It can have up to 4,000 characters.',
   too_many_waiting: 'Your last messages are still waiting to be read. Give it a moment, then send this one.',
+  paused: 'Your bots are paused. Press “Turn bots back on” in the menu, then send this.',
   no_such_button: 'That question isn’t open any more.',
 };
 /** What the bot is doing, in the line under its name (STEPS in packages/core/src/steps.js). */

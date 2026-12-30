@@ -4,6 +4,7 @@ import { changeCall, changesOf, closedText, openCall } from '@archie/connectors'
 import { askedBy, ASKED_AGAIN, PAGE_CHAT } from '@archie/db';
 import { askedCardOver } from '@archie/triggers';
 import { Refused } from '../onboarding.js';
+import { isCommand } from '../page-chat.js';
 
 /** How many messages the page gets when it opens a chat, and how many of the owner's may wait to be taken in. */
 const FIRST = 100;
@@ -97,6 +98,9 @@ export const chat = {
     await inTurn(tx, user);
     await owner(tx, user, o);
     const id = await botOf(tx, user, bot);
+    // Said here and not only when it is taken in, which can be after they are turned back on. Under the lock that pausing takes.
+    const { rows: [{ paused_at: paused }] } = await tx.query('SELECT paused_at FROM users WHERE id = $1 FOR SHARE', [user.id]);
+    if (paused && !isCommand(said)) throw new Refused('paused');
     const { rows: [waiting] } = await tx.query('SELECT count(*)::int AS n FROM page_inbox i JOIN page_messages m ON m.id = i.message_id WHERE m.user_id = $1', [user.id]);
     if (waiting.n >= WAITING) throw new Refused('too_many_waiting');
     const { rows: [made] } = await tx.query('INSERT INTO page_messages (user_id, bot_id, mine, text) VALUES ($1, $2, true, $3) RETURNING id::text AS id', [user.id, id, said]);
