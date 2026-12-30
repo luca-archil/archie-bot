@@ -241,7 +241,7 @@ function createBrowser(origin) {
   const cookies = new Map();
   const cookie = () => [...cookies].map(([k, v]) => `${k}=${v}`).join('; ');
   async function send(method, at, body, from = origin) {
-    const r = await fetch(origin + at, { method, redirect: 'manual', headers: { cookie: cookie(), ...(body ? { origin: from, 'content-type': 'application/json' } : {}) }, body: body && JSON.stringify(body) });
+    const r = await fetch(origin + at, { method, redirect: 'manual', headers: { cookie: cookie(), ...(body ? { origin: from, 'content-type': body instanceof Blob ? 'application/octet-stream' : 'application/json' } : {}) }, body: body instanceof Blob ? body : body && JSON.stringify(body) });
     for (const line of r.headers.getSetCookie()) {
       const [, name, value] = /^([^=]+)=([^;]*)/.exec(line);
       if (value && !/max-age=0/i.test(line)) cookies.set(name, value); else cookies.delete(name);
