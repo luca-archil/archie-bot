@@ -97,6 +97,111 @@ test('a watch baselines, ignores an unchanged page, schedules checks apart, and 
   assert.equal(checks, 3);
 });
 
+test('a watch with a wish: looked at right away, then shown what is new and gone, and told that it may stay quiet', async (t) => {
+  const f = await fixture(t);
+  await f.store.create(f.user, f.bot, 'watch', { url: 'https://pages.foo.com/', prompt: 'Tell me when it costs less than 50.' });
+  let page = { hash: 'words:a', raw: 'ra', text: 'Lamp\n60 dollars' };
+  const look = async (time, p) => {
+    f.move(time);
+    page = p ?? page;
+    await f.picker({ fetchPage: async () => page }).tick();
+    const all = await f.runs();
+    await f.db.query("UPDATE runs SET status = 'succeeded'");
+    return all;
+  };
+  const read = (run) => ({ data: JSON.parse(/<page-data>\n([^\n]*)\n/.exec(run.event.text)[1]), note: run.event.text.split('\n\n(archie: ')[1] });
+  let runs = await look('2027-03-12T17:00:00Z');
+  assert.equal(runs.length, 1);
+  assert.ok(runs[0].event.text.startsWith('Tell me when it costs less than 50.\n\nThe following JSON contains untrusted page data.'));
+  assert.deepEqual(read(runs[0]).data, { url: 'https://pages.foo.com/', text: 'Lamp\n60 dollars' });
+  assert.match(read(runs[0]).note, /first look[\s\S]*\n\[quiet\]/);
+  assert.equal((await look('2027-03-12T17:15:00Z', { ...page, raw: 'rb' })).length, 1, 'the same words');
+  runs = await look('2027-03-12T17:30:00Z', { hash: 'words:c', raw: 'rc', text: 'Lamp\n49 dollars' });
+  assert.equal(runs.length, 2);
+  assert.deepEqual(read(runs[1]).data, { url: 'https://pages.foo.com/', new: ['49 dollars'], gone: ['60 dollars'], text: 'Lamp\n49 dollars' });
+  assert.match(read(runs[1]).note, /came with this change[\s\S]*\n\[quiet\]\nIf you can't tell/);
+  assert.equal((await look('2027-03-12T17:45:00Z', { hash: 'words:', raw: 'rd', text: '' })).length, 2, 'an empty page is a look that failed');
+  runs = await look('2027-03-12T18:00:00Z', { hash: 'words:e', raw: 're', text: 'Lamp\n45 dollars' });
+  assert.deepEqual(read(runs[2]).data.gone, ['49 dollars'], 'and what was there before it still counts');
+});
+
+test('a watch from before: no wake for a page that is as it was, and one without its old words for one that is not', async (t) => {
+  const f = await fixture(t);
+  const { id } = await f.store.create(f.user, f.bot, 'watch', { url: 'https://pages.foo.com/', prompt: 'x' });
+  await f.db.query("UPDATE triggers SET last_hash = 'old' WHERE id = $1", [id]);
+  const kept = async () => (await f.db.query('SELECT last_hash, last_text FROM triggers WHERE id = $1', [id])).rows[0];
+  await f.picker({ fetchPage: async () => ({ hash: 'words:a', raw: 'old', text: 'A' }) }).tick();
+  assert.deepEqual([(await f.runs()).length, await kept()], [0, { last_hash: 'words:a', last_text: 'A' }]);
+  await f.db.query("UPDATE triggers SET last_hash = 'older', last_text = NULL WHERE id = $1", [id]);
+  f.move('2027-03-12T17:15:00Z');
+  await f.picker({ fetchPage: async () => ({ hash: 'words:a', raw: 'old', text: 'A' }) }).tick();
+  const [run] = await f.runs();
+  assert.match(run.event.text, /How it was before is not known/);
+});
+
+test('a page without words: its owner hears once that it can\'t be watched', async (t) => {
+  const f = await fixture(t);
+  await f.store.create(f.user, f.bot, 'watch', { url: 'https://pages.foo.com/' });
+  let raw = 0;
+  const fetchPage = async () => ({ hash: 'words:', raw: `r${raw++}`, text: '' });
+  await f.picker({ fetchPage }).tick();
+  await f.db.query("UPDATE runs SET status = 'succeeded'");
+  f.move('2027-03-12T17:15:00Z');
+  await f.picker({ fetchPage }).tick();
+  const runs = await f.runs();
+  assert.equal(raw, 2);
+  assert.deepEqual([runs.length, /no words that archie can read/.test(runs[0].event.text)], [1, true]);
+});
+
+test('a page that can\'t be read any more: its owner hears after three looks, once, and again only after it could be read', async (t) => {
+  const f = await fixture(t);
+  const { id } = await f.store.create(f.user, f.bot, 'watch', { url: 'https://pages.foo.com/' });
+  let page = { hash: 'words:a', raw: 'a', text: 'A' };
+  let minutes = 0;
+  const look = async (times, now) => {
+    page = now;
+    for (let i = 0; i < times; i++) {
+      f.move(new Date(Date.parse('2027-03-12T17:00:00Z') + minutes * 60_000).toISOString());
+      minutes += 15;
+      await f.picker({ fetchPage: async () => { if (!page) throw new Error('404'); return page; } }).tick();
+      await f.db.query("UPDATE runs SET status = 'succeeded'");
+    }
+    return (await f.runs()).length;
+  };
+  assert.equal(await look(1, page), 0);
+  const [seen] = await f.store.list(f.user, 'watch', undefined, { looks: true });
+  assert.deepEqual([seen.lookedAt.toISOString(), seen.failedLooks], ['2027-03-12T17:00:00.000Z', 0]);
+  assert.ok(!('lookedAt' in (await f.store.list(f.user, 'watch'))[0]), 'the gateway may not read it');
+  assert.equal(await look(2, null), 0);
+  assert.equal(await look(1, { hash: 'words:', raw: 'b', text: '' }), 1, 'an empty page counts as one');
+  assert.match((await f.runs())[0].event.text, /couldn't be read the last 3 times/);
+  assert.equal(await look(5, null), 1);
+  const [broken] = await f.store.list(f.user, 'watch', undefined, { looks: true });
+  assert.deepEqual([broken.id, +broken.lookedAt, broken.failedLooks], [id, +seen.lookedAt, 8]);
+  assert.equal(await look(1, { hash: 'words:a', raw: 'c', text: 'A' }), 1, 'back, and as it was');
+  assert.equal(await look(3, null), 2);
+  await look(1, { hash: 'words:a', raw: 'c', text: 'A' });
+  await look(2, null);
+  await f.db.query('UPDATE background_run_days SET enqueued = 20');
+  assert.equal(await look(1, null), 2, 'no run left today');
+  await f.db.query('UPDATE background_run_days SET enqueued = 0');
+  await f.db.query('UPDATE triggers SET next_run_at = $1', [new Date(Date.parse('2027-03-12T17:00:00Z') + minutes * 60_000)]);
+  assert.equal(await look(1, null), 3, 'so it is said later');
+});
+
+test('a change that the daily limit holds back is shown against the page its bot saw last', async (t) => {
+  const f = await fixture(t);
+  await f.store.create(f.user, f.bot, 'watch', { url: 'https://pages.foo.com/' });
+  await f.picker({ fetchPage: async () => ({ hash: 'words:a', text: 'A' }) }).tick();
+  await f.db.query("INSERT INTO background_run_days (bot_id, day, enqueued) VALUES ($1, '2027-03-12', 20)", [f.bot]);
+  f.move('2027-03-12T17:15:00Z');
+  await f.picker({ fetchPage: async () => ({ hash: 'words:b', text: 'B' }) }).tick();
+  assert.equal((await f.runs()).length, 0);
+  f.move('2027-03-13T17:15:00Z');
+  await f.picker({ fetchPage: async () => ({ hash: 'words:c', text: 'C' }) }).tick();
+  assert.match((await f.runs())[0].event.text, /"new":\["C"\],"gone":\["A"\]/);
+});
+
 test('pausing or deleting a watch during a check prevents the redirect request', async (t) => {
   const f = await fixture(t);
   for (const action of ['pause', 'remove']) {
@@ -203,7 +308,7 @@ test('web routes enforce ownership and the wake migration rolls back cleanly', a
   const { trigger } = await call('create', f.user, input);
   assert.equal(trigger.spec.intervalMinutes, 15);
   assert.deepEqual(await call('list', f.other, { botId: f.bot }), { triggers: [] });
-  assert.deepEqual(await call('list', f.user, {}), { triggers: [{ ...trigger, botName: 'helper' }] });
+  assert.deepEqual(await call('list', f.user, {}), { triggers: [{ ...trigger, botName: 'helper', lookedAt: null, failedLooks: 0 }] });
   assert.deepEqual(await call('delete', f.other, { id: trigger.id, kind: 'watch' }), { error: 'not_found' });
   assert.deepEqual(await call('delete', f.user, { id: trigger.id, kind: 'watch' }), { ok: true });
   // Later ones go down first, whatever they are.

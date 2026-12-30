@@ -2002,7 +2002,9 @@ test('what a bot does on its own is shown on its page called Plans and cancelled
     row('t1', 'task', { due: soon, prompt: 'Order cake' }, { enabled: false }),
     row('t2', 'task', { due: '2026-01-01T09:00:00Z', prompt: 'LONG GONE' }, { enabled: false, nextRunAt: null }),
     row('s2', 'schedule', { when: 'every 6h', prompt: 'Look around' }, { nextRunAt: null }),
-    row('w1', 'watch', { url: 'https://example.com/news', intervalMinutes: 15, prompt: '' }),
+    row('w1', 'watch', { url: 'https://example.com/news', intervalMinutes: 15, prompt: '' }, { lookedAt: '2026-02-03T12:00:00Z', failedLooks: 0 }),
+    row('w3', 'watch', { url: 'https://example.com/gone', intervalMinutes: 15, prompt: '' }, { lookedAt: '2026-02-03T12:00:00Z', failedLooks: 4 }),
+    row('w4', 'watch', { url: 'https://example.com/never', intervalMinutes: 15, prompt: '' }, { lookedAt: null, failedLooks: 1 }),
   ];
   let gone = { body: { ok: true } };
   let answersWakes = null;
@@ -2022,6 +2024,7 @@ test('what a bot does on its own is shown on its page called Plans and cancelled
   assert.match(shown(), /hi<\/b>[^]*Arrives in the Slack channel where you asked for it[^]*Order cake[^]*Arrives in your direct messages/);
   assert.doesNotMatch(shown(), /Invalid Date/);
   assert.doesNotMatch(shown(), /LONG GONE/, 'a task that has run is over');
+  assert.match(shown(), /example\.com\/news, every 15 minutes\s*Last looked [^]*example\.com\/gone, every 15 minutes\s*Can’t read the page right now\. Last read [^]*example\.com\/never, every 15 minutes\s*Can’t read the page right now\. It hasn’t been read yet/);
   button('Cancel this: Say <b>hi</b>, Repeats: daily 09:00').onclick();
   assert.equal(asked.length, 0, 'nothing yet');
   button('Keep it').onclick();
@@ -2044,7 +2047,7 @@ test('what a bot does on its own is shown on its page called Plans and cancelled
   }
   page.$('plans-list').querySelectorAll = () => [];
   gone = { body: { ok: true } };
-  list = list.filter((t) => t.id !== 's1');
+  list = list.filter((t) => !['s1', 'w3', 'w4'].includes(t.id));
   await button('Yes, cancel it').onclick();
   assert.doesNotMatch(shown(), /daily 09:00|went wrong/);
   assert.match(page.$('plans-wakes').textContent, /Watches example\.com/, 'the line at the top follows');
