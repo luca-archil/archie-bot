@@ -8,9 +8,9 @@ import { GUEST_TOOL_HOSTS } from '@archie/db';
 export const GRANT_MS = 45 * 60_000; // a run ends at 40 minutes at the latest (provision/clock.js), waits for cards included; the grant dies with its run, claim and lease long before that in practice
 const hash = (token) => createHash('sha256').update(token).digest('hex');
 export const TOKEN = /^[A-Za-z0-9_-]{43}$/;
-/** Is what this grant (g) was made for still going on, under the claim it was made with: the run, or the message from somebody else (guest_grant_live, migration 0039)? */
+/** Is what this grant (g) was made for still going on, under the claim it was made with: the run, unless its owner asked for it to be stopped, or the message from somebody else (guest_grant_live, migration 0039)? */
 export const GOING = `(CASE WHEN g.run_id IS NULL THEN guest_grant_live(g.id) ELSE EXISTS (SELECT 1 FROM runs r
-            WHERE r.id = g.run_id AND r.user_id = g.user_id AND r.bot_id = g.bot_id AND r.status = 'running' AND r.claim_id = g.claim_id AND r.lease_until > now()) END)`;
+            WHERE r.id = g.run_id AND r.user_id = g.user_id AND r.bot_id = g.bot_id AND r.status = 'running' AND r.claim_id = g.claim_id AND r.lease_until > now() AND r.stop_asked_at IS NULL) END)`;
 
 /** Does the owner alone read what this grant's run answers: a direct message (placeOf in the worker's talk.js)? False for somebody else's message and whenever it isn't known. */
 const ALONE = `coalesce((SELECT r.reply_to->'private' = 'true'::jsonb OR (coalesce(r.reply_to->>'externalUserId', '') <> '' AND coalesce(r.reply_to->>'channelId', '') = '')

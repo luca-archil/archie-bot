@@ -584,10 +584,10 @@ test('/archie stop: by name, and only their own bot; a message that waits is end
   assert.deepEqual([w.runs.length, await ends(id)], [0, [{ status: 'cancelled', error: 'stopped' }]]);
 });
 
-test('stopped while the machine starts: Claude is not started', async (t) => {
-  const w = await start(t, { worker: { stopMs: 20 } });
+test('stopped while the machine starts, after the last look at it: Claude is not started', async (t) => {
+  const w = await start(t, { worker: { stopMs: 3_600_000 } });
   const { who, id } = await w.person('notes');
-  const { store } = { store: createPgStore(db) };
+  const store = createPgStore(db);
   await w.archil.stopSandbox((await store.getUser(id)).sandboxId);
   const { startSandbox } = w.archil;
   let waking; let wake;
@@ -596,11 +596,33 @@ test('stopped while the machine starts: Claude is not started', async (t) => {
   await w.send(w.fake.dmFrom(who, 'long', { ts: '15.1' }));
   await until(() => waking);
   await w.command(who, 'stop notes');
-  await sleep(100);
   wake();
   await until(() => w.fake.texts(`D${who}`, '15.1').includes('Stopped before I started.'));
   await idle();
   assert.equal(w.runs.length, 0);
+});
+
+test('"stop" ends only what was asked in that very place: a reply only its own conversation; /archie stop is saved with its delivery, or not at all', async (t) => {
+  const w = await start(t);
+  const { who, id } = await w.person('notes');
+  const marked = async () => (await db.query("SELECT event->>'text' AS text FROM runs WHERE user_id = $1 AND stop_asked_at IS NOT NULL ORDER BY created_at", [id])).rows.map((r) => r.text);
+  await w.send(w.fake.dmFrom(who, 'one', { ts: '17.1' }));
+  await w.send(w.fake.dmFrom(who, 'two', { ts: '17.2' }));
+  await w.send(w.fake.dmFrom(who, 'stop', { ts: '17.3', thread_ts: '17.2' }));
+  assert.deepEqual(await marked(), ['two'], 'not the older one, which is another conversation');
+  await db.query("UPDATE runs SET stop_asked_at = NULL, reply_to = reply_to || CASE WHEN event->>'text' = 'one' THEN '{\"workspaceId\":\"T2\"}'::jsonb ELSE '{\"via\":\"slack:B1\",\"gen\":1}'::jsonb END WHERE user_id = $1", [id]);
+  await w.send(w.fake.dmFrom(who, 'stop', { ts: '17.4' }));
+  assert.deepEqual(await marked(), [], 'another workspace, and an app of its own');
+  await db.query("ALTER TABLE surface_events ADD CONSTRAINT breaks CHECK (dedupe_key NOT LIKE 'slack:command:%') NOT VALID");
+  try { await w.command(who, 'stop notes').catch(() => {}); } finally { await db.query('ALTER TABLE surface_events DROP CONSTRAINT breaks'); }
+  assert.deepEqual(await marked(), [], 'it comes again, and may then not find the same one');
+  const press = w.fake.command(who, 'stop notes');
+  const answers = await Promise.all([w.send(press), w.send(press)].map(async (r) => (await (await r).json()).text));
+  assert.deepEqual([answers, await marked()], [['Stopping notes.', 'Stopping notes.'], ['one']]);
+  await db.query("UPDATE runs SET status = 'cancelled', finished_at = now() WHERE user_id = $1 AND stop_asked_at IS NOT NULL", [id]);
+  await w.send(press);
+  assert.deepEqual(await marked(), ['one'], 'sent again once that is over');
+  await db.query("DELETE FROM runs WHERE user_id = $1 AND status = 'queued'", [id]);
 });
 
 test('a stopped run that may still be going is not called stopped until it is certain; nothing of that bot starts before', async (t) => {

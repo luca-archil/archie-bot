@@ -290,10 +290,10 @@ test('the gateway reads the tables and columns on its list and nothing else; a n
     assert.equal(await store.remove(user, 'schedule', made.id), true);
     await denied(as(db, 'gateway', (tx) => tx.query('SELECT id FROM brand_new')));
     // Stop marks a run, and says no more than whether there was one.
-    await db.query("INSERT INTO runs (user_id, bot_id, trigger_kind, event, reply_to) VALUES ($1, $2, 'message', '{}', '{\"surface\":\"slack\",\"channelId\":\"D1\"}')", [user, bot]);
+    await db.query("INSERT INTO runs (user_id, bot_id, trigger_kind, event, reply_to) VALUES ($1, $2, 'message', '{}', '{\"surface\":\"slack\",\"workspaceId\":\"T1\",\"channelId\":\"D1\"}')", [user, bot]);
     for (const service of ['gateway', 'web']) {
-      assert.equal(await askStop(asService(db, service), { userId: user, botId: bot, surface: 'slack', channelId: 'D2' }), false);
-      assert.equal(await askStop(asService(db, service), { userId: user, botId: bot, surface: 'slack', channelId: 'D1' }), true);
+      assert.equal(await askStop(asService(db, service), { userId: user, botId: bot, at: { surface: 'slack', workspaceId: 'T1', channelId: 'D2' } }), false);
+      assert.equal(await askStop(asService(db, service), { userId: user, botId: bot, at: { surface: 'slack', workspaceId: 'T1', channelId: 'D1' } }), true);
     }
     await denied(as(db, 'gateway', (tx) => tx.query('SELECT stop_asked_at FROM runs')));
 

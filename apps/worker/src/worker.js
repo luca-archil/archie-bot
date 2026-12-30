@@ -273,15 +273,13 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     const stop = new AbortController();
     const asked = () => { if (!stop.signal.aborted) stop.abort(new Stopped()); };
     if (run.stopping) asked();
-    const look = setInterval(() => {
-      if (stop.signal.aborted) return;
-      rows('SELECT 1 FROM runs WHERE id = $1 AND claim_id = $2 AND stop_asked_at IS NOT NULL', [run.id, claim.id]).then((found) => { if (found.length) asked(); }, () => {}); // asked again soon
-    }, stopMs);
-    try { return await runOnce(run, claim, working, stop.signal); } finally { clearInterval(look); await working.stop?.(); }
+    const marked = async () => { if (!stop.signal.aborted && (await rows('SELECT 1 FROM runs WHERE id = $1 AND claim_id = $2 AND stop_asked_at IS NOT NULL', [run.id, claim.id])).length) asked(); };
+    const look = setInterval(() => { marked().catch(() => {}); }, stopMs); // asked again soon
+    try { return await runOnce(run, claim, working, stop.signal, marked); } finally { clearInterval(look); await working.stop?.(); }
   }
 
-  /** stop: aborts once its owner asked for the run to be stopped. The claim stays ours then: what is running is ended first, and they are told. */
-  async function runOnce(run, claim, working, stop) {
+  /** stop: aborts once its owner asked for the run to be stopped. The claim stays ours then: what is running is ended first, and they are told. marked: looks now whether they did. */
+  async function runOnce(run, claim, working, stop, marked) {
     // Everything posted for a bot's run, its notices too, shows "archie · <bot name>" and the bot's icon where the
     // surface can (Slack, once the install has chat:write.customize); the prefix keeps it plainly archie's.
     const home = run.to;
@@ -478,6 +476,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       if (files.some((f) => f.bytes) && await dropGone({ surface, to, files: attached, got: files, claim, over: (err) => err instanceof ClaimLost })) throw refuse();
       // One that may not read there any more: Claude gets nothing of what it read.
       if (readThere && still) await still().catch((err) => { throw err instanceof ClaimLost ? err : refuse(); });
+      await marked(); // not only what the last look found
       stop.throwIfAborted();
       started = true;
     };

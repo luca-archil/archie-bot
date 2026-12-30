@@ -125,6 +125,7 @@ test('no grant, a wrong one or a grant of another run is turned away alike, and 
 test('a grant ends with the run, the bot\'s access, the connection, a new key, the bot or the account', async (t) => {
   const ends = {
     'the run ends': (w) => w.db.query("UPDATE runs SET status = 'succeeded', finished_at = now() WHERE id = $1", [w.runId]),
+    'its owner asks for the run to be stopped, before the worker has seen it': (w) => w.db.query('UPDATE runs SET stop_asked_at = now() WHERE id = $1', [w.runId]),
     'the tool is taken off the bot': (w) => w.c.allow(w.sam.id, 'keyed', 'scout', false),
     'the tool is disconnected': (w) => w.c.remove(w.sam.id, 'keyed'),
     'the key is replaced': (w) => w.c.add(w.sam.id, { ...KEYED, key: 'newer-key' }, back),
@@ -241,9 +242,11 @@ test('an oversize schema is replaced; the run ending during an approval stops th
   const w = await setup(t);
   w.server.tools = [{ name: 'big', description: 'x', inputSchema: { type: 'object', properties: { a: { description: 'y'.repeat(20000) } } } }];
   assert.deepEqual((await w.say(w.token, rpc('tools/list', {}))).json.result.tools[0].inputSchema, { type: 'object' });
-  const v = await setup(t, { approve: async () => { await v.db.query("UPDATE runs SET status = 'cancelled' WHERE id = $1", [v.runId]); return { ok: true, tool: 'write_note', args: {} }; } });
-  assert.equal((await v.say(v.token, rpc('tools/call', { name: 'x', arguments: {} }))).status, 401);
-  assert.equal(v.server.calls.filter((c) => c.m.method === 'tools/call').length, 0);
+  for (const end of ["status = 'cancelled'", 'stop_asked_at = now()']) {
+    const v = await setup(t, { approve: async () => { await v.db.query(`UPDATE runs SET ${end} WHERE id = $1`, [v.runId]); return { ok: true, tool: 'write_note', args: {} }; } });
+    assert.equal((await v.say(v.token, rpc('tools/call', { name: 'x', arguments: {} }))).status, 401);
+    assert.equal(v.server.calls.filter((c) => c.m.method === 'tools/call').length, 0, end);
+  }
 });
 
 test('a grant ended while the relay waits (on the key, or on the tool) gets nothing more sent and nothing of the answer', async (t) => {
