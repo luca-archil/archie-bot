@@ -1183,17 +1183,17 @@ test('the settings page has a part for each thing that says how it stands, and s
   bot.guestTools = [];
   bot.slackApp = app({ public: true });
   await refresh(page);
-  assert.deepEqual([5, 7, 9, 10].map((i) => heads()[i][1]), ['Others can talk to it, it joins in', 'Nothing yet', 'Its own app, others can talk to it, joins in', 'Warning: its app is public']);
+  assert.deepEqual([6, 8, 10, 11].map((i) => heads()[i][1]), ['Others can talk to it, it joins in', 'Nothing yet', 'Its own app, others can talk to it, joins in', 'Warning: its app is public']);
   assert.deepEqual(inSight(), ['Discord']);
   assert.deepEqual(more().map((el) => el.open), [true, false, false]);
-  list()[7].onclick();
+  list()[8].onclick();
   assert.deepEqual(inSight(), ['What others can use']);
   bot.checkIns = { on: true, perDay: 2, from: 22, to: 8 };
   delete bot.slackApp;
   bot.discordApp = app({ status: 'broken', permissions: {} });
   await refresh(page);
-  assert.deepEqual(heads()[6], ['Message you first', 'At most twice a day, never between 22:00 and 08:00', 'On']);
-  assert.equal(heads()[8][1], 'Stopped working: needs a new token');
+  assert.deepEqual(heads()[7], ['Message you first', 'At most twice a day, never between 22:00 and 08:00', 'On']);
+  assert.equal(heads()[9][1], 'Stopped working: needs a new token');
   assert.deepEqual(inSight(), [], 'the part that was open is gone, and its window with it');
 
   const settings = () => within(page.$('bot-parts')).find((el) => el.className === 'more' && holds(el, 'App settings'));
