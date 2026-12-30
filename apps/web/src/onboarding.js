@@ -589,42 +589,42 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, relay
       const { time_zone: zone } = await one('SELECT time_zone FROM users WHERE id = $1', [userId]);
       const brings = from && broughtBy(from, zone, Date.now());
       if (typeof brings === 'string') throw new Refused(brings);
-      const known = async () => {
-        const bot = await one('SELECT id, ready_at, personality FROM bots WHERE user_id = $1 AND name = $2 AND deleted_at IS NULL', [userId, name]);
+      const known = async (on) => {
+        const [bot] = (await on.query('SELECT id, ready_at, personality FROM bots WHERE user_id = $1 AND name = $2 AND deleted_at IS NULL', [userId, name])).rows;
         if (bot?.ready_at) throw new Refused('name_taken');
         return bot;
       };
-      await known(); // said at once; what is asked under the lock below is what counts
+      await known(db); // said at once; what is asked under the lock below is what counts
       let bot;
       let shown = null; // the name it shows in its file, unless another bot here has it, or one like it
-      const draft = async () => {
-        bot = await known();
+      const draft = (own) => db.transaction(async (tx) => {
+        await own(tx);
+        bot = await known(tx);
         const again = !!bot;
         const voice = personality === undefined ? bot?.personality ?? null : personaValue(personality);
-        if (bot) await db.query('UPDATE bots SET job = $2, personality = $3 WHERE id = $1', [bot.id, text, voice]);
+        if (bot) await tx.query('UPDATE bots SET job = $2, personality = $3 WHERE id = $1', [bot.id, text, voice]);
         else {
-          const { n: place } = await one('SELECT count(*)::int AS n FROM bots WHERE user_id = $1 AND deleted_at IS NULL', [userId]);
+          const { n: place } = (await tx.query('SELECT count(*)::int AS n FROM bots WHERE user_id = $1 AND deleted_at IS NULL', [userId])).rows[0];
           const { figure, background } = defaultDrawing(place);
-          bot = await one(`INSERT INTO bots (user_id, name, job, personality, avatar_png, avatar_id, avatar_figure, avatar_background, avatar_drawn_id, home_channel) SELECT $1, $2, $3, $8, $6, $7, $9, $10, $7, coalesce($5::jsonb, (
+          [bot] = (await tx.query(`INSERT INTO bots (user_id, name, job, personality, avatar_png, avatar_id, avatar_figure, avatar_background, avatar_drawn_id, home_channel) SELECT $1, $2, $3, $8, $6, $7, $9, $10, $7, coalesce($5::jsonb, (
               SELECT jsonb_build_object('surface', surface, 'workspaceId', workspace_id, 'externalUserId', external_user_id)
               FROM identities WHERE user_id = $1 AND surface <> 'web' ORDER BY created_at, id LIMIT 1))
-            WHERE (SELECT count(*) FROM bots WHERE user_id = $1 AND deleted_at IS NULL) < $4 RETURNING id`, [userId, name, text, MAX_BOTS, home && JSON.stringify(home), drawnAvatar(figure, background), defaultPictureId(), voice, figure, background]);
+            WHERE (SELECT count(*) FROM bots WHERE user_id = $1 AND deleted_at IS NULL) < $4 RETURNING id`, [userId, name, text, MAX_BOTS, home && JSON.stringify(home), drawnAvatar(figure, background), defaultPictureId(), voice, figure, background])).rows;
           if (!bot) throw new Refused('too_many_bots');
         }
         const greeting = brings ? personaValue(brings.greeting) : null;
-        await db.transaction(async (tx) => {
-          await tx.query(`SELECT ${botNamesLock('$1')}`, [userId]);
-          const others = (await tx.query('SELECT name, display_name FROM bots WHERE user_id = $1 AND id <> $2 AND deleted_at IS NULL', [userId, bot.id])).rows.flatMap((b) => [b.name, b.display_name].filter(Boolean));
-          if (brings?.displayName && !nameProblem(brings.displayName, others)) shown = brings.displayName;
-          await tx.query('UPDATE bots SET display_name = $2, greeting = $3 WHERE id = $1', [bot.id, shown, greeting]);
-        });
+        await tx.query(`SELECT ${botNamesLock('$1')}`, [userId]);
+        const others = (await tx.query('SELECT name, display_name FROM bots WHERE user_id = $1 AND id <> $2 AND deleted_at IS NULL', [userId, bot.id])).rows.flatMap((b) => [b.name, b.display_name].filter(Boolean));
+        if (brings?.displayName && !nameProblem(brings.displayName, others)) shown = brings.displayName;
+        await tx.query('UPDATE bots SET display_name = $2, greeting = $3 WHERE id = $1', [bot.id, shown, greeting]);
         return {
           botId: bot.id, agents: renderAgents({ name, displayName: shown, personality: voice, greeting, job: text }),
           // One made again after it failed may have the notes of a file on its disk by now: it gets those of this request, or none.
           write: brings?.write.write.length || again ? brings?.write ?? { write: [] } : null,
         };
-      };
-      const publish = () => db.transaction(async (tx) => {
+      });
+      const publish = (own) => db.transaction(async (tx) => {
+        await own(tx);
         await claim?.(tx);
         const store = createTriggerStore(tx);
         for (const { kind, ...plan } of brings?.plans ?? []) { // paused: the bot in the file may still be at work itself

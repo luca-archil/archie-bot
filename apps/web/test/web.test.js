@@ -2728,13 +2728,16 @@ test('a bot asked for twice at once, on the page and in chat, is all of one requ
   const w = await start(t);
   const store = createTriggerStore(db);
   const { run } = w.archil;
-  for (const fails of [false, true]) {
+  // Also one that stands still after its notes are written, until the other has taken over.
+  for (const [fails, stalls] of [[false], [true], [false, true]]) {
     const who = { surface: 'slack', workspaceId: 'T1', externalUserId: `U${randomBytes(4).toString('hex')}` };
     await w.machine(await w.signIn(who));
     const [{ user_id: user }] = (await db.query('SELECT user_id FROM identities WHERE external_user_id = $1', [who.externalUserId])).rows;
     const imageId = 'x'.repeat(8);
     // As in the web process and the worker: nothing in common but the database and Archil.
-    const [page, chat] = [0, 1].map(() => createOnboarding({ db, vault: null, provisioner: createProvisioner({ api: w.archil, store: createPgStore(db), locks: createPgLocks(db, { ttlMs: 2000, pollMs: 5, graceMs: 50 }), imageId, approvedImageId: imageId, settle: { waitMs: 40, retryMs: 5, callMs: 20 } }) }));
+    let still = null;
+    const slow = { ...db, query: async (...a) => { await still; return db.query(...a); }, transaction: async (fn) => { await still; return db.transaction(fn); } };
+    const [page, chat] = [slow, db].map((on) => createOnboarding({ db: on, vault: null, provisioner: createProvisioner({ api: w.archil, store: createPgStore(on), locks: createPgLocks(on, { ttlMs: stalls ? 400 : 2000, pollMs: 5, graceMs: 50 }), imageId, approvedImageId: imageId, settle: { waitMs: 40, retryMs: 5, callMs: 20 } }) }));
     const writes = [];
     const writing = Promise.withResolvers();
     const go = Promise.withResolvers();
@@ -2750,10 +2753,14 @@ test('a bot asked for twice at once, on the page and in chat, is all of one requ
     await writing.promise;
     const two = chat.createBot(user, { name: 'owl', job: 'Of the chat.' }).then(() => 'made', (err) => err.code ?? 'failed');
     await new Promise((r) => { setTimeout(r, 60); });
+    const on = Promise.withResolvers();
+    if (stalls) still = on.promise;
     go.resolve();
-    assert.deepEqual([await one, await two], fails ? ['failed', 'made'] : ['made', 'name_taken']);
+    if (stalls) { assert.equal(await two, 'made'); on.resolve(); }
+    const over = fails || stalls;
+    assert.deepEqual([await one, await two], over ? ['failed', 'made'] : ['made', 'name_taken']);
     const { rows: [bot] } = await db.query('SELECT id, job, greeting, ready_at IS NOT NULL AS ready FROM bots WHERE user_id = $1', [user]);
-    assert.deepEqual([bot.ready, bot.job, bot.greeting, (await store.list(user, undefined, bot.id)).length], fails ? [true, 'Of the chat.', null, 0] : [true, 'Of the file.', 'Hoo.', 1]);
-    assert.deepEqual(writes, fails ? [notes, []] : [notes]);
+    assert.deepEqual([bot.ready, bot.job, bot.greeting, (await store.list(user, undefined, bot.id)).length], over ? [true, 'Of the chat.', null, 0] : [true, 'Of the file.', 'Hoo.', 1]);
+    assert.deepEqual(writes, over ? [notes, []] : [notes]);
   }
 });

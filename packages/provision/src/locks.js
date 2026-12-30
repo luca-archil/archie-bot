@@ -5,6 +5,7 @@
 //   id
 //   signal        aborts if the lease is lost. What was started under it must then be ended: someone else may take over
 //   hold()        throws unless the lease is certainly still ours. Call it right before starting anything in the sandbox
+//   own(tx)       the same inside a transaction, which then keeps the lease: nobody else gets it before that is over
 //   act(fn)       for changes to the sandbox or disks. fn(send) makes each one with send(() => api.change()), which checks
 //                 the lease first. Until the answer is in, nobody else gets the lock, even if this holder is gone.
 //                 send.record(save) saves what an answer said, unless someone else has taken over by then.
@@ -32,7 +33,7 @@ export function createLocalLocks() {
       const id = randomUUID();
       live.add(id);
       try {
-        return await fn({ id, signal: new AbortController().signal, hold: async () => {}, act: plainAct, leftover: false, reconciled: async () => {} });
+        return await fn({ id, signal: new AbortController().signal, hold: async () => {}, own: async () => {}, act: plainAct, leftover: false, reconciled: async () => {} });
       } finally { live.delete(id); }
     });
   };
@@ -120,6 +121,11 @@ export function createPgLocks(db, { ttlMs = 60_000, pollMs = 500, graceMs = 120_
       // No answer counts as lost: better to stop than to act without the lock.
       if (!await renew().catch(() => false) || lost.signal.aborted || Date.now() >= giveUpAt()) throw gone();
     };
+    /** hold() for a transaction that writes what goes with this change. Nobody else gets the lock before that transaction is over. */
+    const own = async (tx) => {
+      if (lost.signal.aborted) throw lost.signal.reason;
+      if (!(await tx.query(`SELECT 1 FROM user_locks WHERE user_id = $1 AND ${sql.live} FOR UPDATE`, [userId, id])).rows.length) throw gone('the database no longer had it');
+    };
     /** Say that a change is on its way. Waits for one that another run has sent. */
     const mark = async () => {
       for (;;) {
@@ -170,7 +176,7 @@ export function createPgLocks(db, { ttlMs = 60_000, pollMs = 500, graceMs = 120_
       await db.query('UPDATE user_locks SET busy_id = NULL, busy_until = NULL WHERE user_id = $1 AND busy_id = $2 AND busy_until < clock_timestamp()', [userId, left]);
     };
     try {
-      return await fn({ id, signal: lost.signal, hold, act, leftover: !!left, reconciled });
+      return await fn({ id, signal: lost.signal, hold, own, act, leftover: !!left, reconciled });
     } finally {
       over = true;
       clearTimeout(timer);

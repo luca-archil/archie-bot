@@ -733,15 +733,15 @@ export function createProvisioner({
 
     /**
      * Make a bot from start to end with nothing else changing for this user meanwhile, in any process: another attempt at
-     * the same bot waits, and finds it made. draft() saves it and gives { botId, agents, write }: what addBot takes, and the
-     * notes it starts with (memory-files.js, writing), if they have to be written. publish() is called once all of that is done. claim: as for addBot.
+     * the same bot waits, and finds it made. draft(own) saves it and gives { botId, agents, write }: what addBot takes, and the
+     * notes it starts with (memory-files.js, writing), if they have to be written. publish(own) is called once all of that is done. Each saves
+     * in one transaction and calls own(tx) first in it, which throws if another attempt has taken over by now. claim: as for addBot.
      */
     makeBot: (userId, { draft, publish, claim } = {}) => exclusive(userId, async (lease) => {
-      const { botId, agents, write } = await draft();
+      const { botId, agents, write } = await draft(lease.own);
       await mountBot(userId, botId, lease, { agents, claim });
       if (write) await inMemory(userId, botId, lease, write, { claim });
-      await lease.hold();
-      return publish();
+      return publish(lease.own);
     }, { claim }),
 
     /** Unmount the bot's disk (stop + cold start) and delete it. claim: as for addBot. */
