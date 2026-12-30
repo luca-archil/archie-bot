@@ -227,10 +227,11 @@ if (!missing(cut).length) {
     await sam.post('/api/connections', LINEAR);
     await sam.post('/api/connections/enable', { name: 'linear', bot: 'notes' });
     const run = await newRun(SAM, 'notes', 20);
-    const given = await until(async () => { const g = await grantsOf(run.id); return g.length ? g : null; }, 'a grant made by archie for the run');
-    assert.deepEqual(given.map((g) => g.name).sort(), ['linear', 'notebook']);
+    // They are made one after the other.
+    await until(async () => (await grantsOf(run.id)).length >= 2, 'the grants made by archie for the run');
     const kims = await newRun(KIM, 'kimbot', 5);
     await sleep(2000);
+    assert.deepEqual((await grantsOf(run.id)).map((g) => g.name).sort(), ['linear', 'notebook'], 'one for each of its tools, and no other');
     assert.deepEqual(await grantsOf(kims.id), [], 'a bot without tools gets no grant');
     assert.deepEqual(await filesWith(`${w.base}/disks`, [TOOL.key, LINEAR.key]), [], 'the keys are not on any machine disk');
   });
