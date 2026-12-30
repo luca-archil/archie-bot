@@ -62,7 +62,7 @@ export const quietAt = (hour, { from, to }) => (from < to ? hour >= from && hour
 
 /** The bot's: enabled, for a direct message to somebody who can use their Claude plan. */
 const OPEN = `c.enabled AND b.deleted_at IS NULL AND b.ready_at IS NOT NULL AND b.home_channel->>'externalUserId' IS NOT NULL AND b.home_channel->>'channelId' IS NULL
-  AND u.deleting_at IS NULL AND u.claude_signed_in AND u.login_expired_at IS NULL AND (u.limited_until IS NULL OR u.limited_until <= now())`;
+  AND u.deleting_at IS NULL AND u.paused_at IS NULL AND u.claude_signed_in AND u.login_expired_at IS NULL AND (u.limited_until IS NULL OR u.limited_until <= now())`;
 const HEARD = "(SELECT max(r.created_at) FROM runs r WHERE r.bot_id = c.bot_id AND r.trigger_kind = 'message' AND r.reply_to IS NOT NULL)";
 const FROM = 'FROM bot_check_ins c JOIN bots b ON b.id = c.bot_id JOIN users u ON u.id = c.user_id';
 const COLUMNS = `c.id, c.user_id, c.bot_id, c.per_day AS "perDay", c.quiet_from AS "from", c.quiet_to AS "to", coalesce(u.time_zone, c.time_zone) AS zone, u.time_zone AS "ownZone",

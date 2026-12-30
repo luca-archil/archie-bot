@@ -4,6 +4,7 @@ import { changeCall, changesOf, closedText, openCall } from '@archie/connectors'
 import { askedBy, ASKED_AGAIN, PAGE_CHAT } from '@archie/db';
 import { askedCardOver } from '@archie/triggers';
 import { Refused } from '../onboarding.js';
+import { isCommand } from '../page-chat.js';
 
 /** How many messages the page gets when it opens a chat, and how many of the owner's may wait to be taken in. */
 const FIRST = 100;
@@ -62,7 +63,7 @@ export const chat = {
   /**
    * One bot's chat: what was said with it, and what archie itself said (bot: null), oldest first. since: what the last answer gave, for only what is new or has changed.
    * whole: the messages are the newest ones there are, instead of all that the page has: the first time, and when more has changed than fits in one answer.
-   * waiting: something is still to be answered there. doing: what the bot is at just now, one of STEPS (@archie/core), or 'asks': a question of its waits for the owner's yes. null: not known.
+   * waiting: something is still to be answered there; not what only starts once their bots are turned back on. paused: they are all paused. doing: what the bot is at just now, one of STEPS (@archie/core), or 'asks': a question of its waits for the owner's yes. null: not known.
    * goesOn: the next message goes on with the conversation. Not after an answer from channels, say: the bot then no longer has what it answered.
    */
   'POST /api/chat': (user, { bot, since }, o) => o.db.transaction(async (tx) => {
@@ -83,10 +84,12 @@ export const chat = {
     const messages = await onlyOpen(tx, user, whole ? await read(null, FIRST) : changed);
     const { rows: [now] } = await tx.query(`SELECT now() AS since,
         EXISTS (SELECT 1 FROM page_inbox i JOIN page_messages m ON m.id = i.message_id WHERE m.user_id = $1 AND (m.bot_id = $2 OR m.bot_id IS NULL))
-        OR EXISTS (SELECT 1 FROM runs WHERE user_id = $1 AND bot_id = $2 AND status IN ('queued', 'running') AND reply_to->>'surface' = 'web') AS waiting,
+        OR EXISTS (SELECT 1 FROM runs WHERE user_id = $1 AND bot_id = $2 AND (status = 'running' OR status = 'queued' AND NOT p.paused) AND reply_to->>'surface' = 'web') AS waiting,
+        p.paused,
         (SELECT CASE WHEN EXISTS (SELECT 1 FROM tool_approvals a WHERE a.run_id = r.id AND a.status = 'pending' AND a.expires_at > now() AND a.card_ref IS NOT NULL) THEN 'asks' ELSE r.doing END
           FROM runs r WHERE r.user_id = $1 AND r.bot_id = $2 AND r.status = 'running' AND r.reply_to->>'surface' = 'web' ORDER BY r.created_at LIMIT 1) AS doing,
-        EXISTS (SELECT 1 FROM threads WHERE surface = 'web' AND workspace_id = '' AND channel_id = $1::text AND thread_id = $2::text AND user_id = $1 AND bot_id = $2 AND session_id IS NOT NULL) AS "goesOn"`, [user.id, id]);
+        EXISTS (SELECT 1 FROM threads WHERE surface = 'web' AND workspace_id = '' AND channel_id = $1::text AND thread_id = $2::text AND user_id = $1 AND bot_id = $2 AND session_id IS NOT NULL) AS "goesOn"
+      FROM (SELECT paused_at IS NOT NULL AS paused FROM users WHERE id = $1) p`, [user.id, id]);
     return { messages, whole, ...now };
   }),
 
@@ -97,6 +100,9 @@ export const chat = {
     await inTurn(tx, user);
     await owner(tx, user, o);
     const id = await botOf(tx, user, bot);
+    // Said here and not only when it is taken in, which can be after they are turned back on. Under the lock that pausing takes.
+    const { rows: [{ paused_at: paused }] } = await tx.query('SELECT paused_at FROM users WHERE id = $1 FOR SHARE', [user.id]);
+    if (paused && !isCommand(said)) throw new Refused('paused');
     const { rows: [waiting] } = await tx.query('SELECT count(*)::int AS n FROM page_inbox i JOIN page_messages m ON m.id = i.message_id WHERE m.user_id = $1', [user.id]);
     if (waiting.n >= WAITING) throw new Refused('too_many_waiting');
     const { rows: [made] } = await tx.query('INSERT INTO page_messages (user_id, bot_id, mine, text) VALUES ($1, $2, true, $3) RETURNING id::text AS id', [user.id, id, said]);
