@@ -16,7 +16,7 @@ export { guestsSql, slackGuestsSql, GUEST_LIMITS } from './guests.js';
 export { joinsSql, slackJoinsSql, JOIN_LIMITS } from './joins.js';
 export { GUEST_TOOLS, GUEST_TOOL_HOSTS, guestLinearSql } from './guest-tools.js';
 export { BOT_SWITCHES_ROUTINES, botSwitchesSql } from './bot-switches.js';
-export { BOT_TOOLS_ROUTINES, botToolsSql, KEYLESS_TOOLS, MOST_TOOLS } from './bot-tools.js';
+export { BOT_TOOLS_ROUTINES, botToolsSql, KEYLESS_52, KEYLESS_TOOLS, MOST_TOOLS } from './bot-tools.js';
 export { EDITABLE, editableFields, EDIT_APPROVALS_ROUTINES, editApprovalsSql } from './edit-approvals.js';
 export { ASKS_EACH_TIME, covered, mayStand, READING, ruleStands, STANDING, STANDING_ROUTINES, standingSql } from './standing-approvals.js';
 export { talkPageSql, talkSql, TALK_LIMITS, TALK_PAGE_ROUTINES, TALK_SHOWN } from './talk.js';

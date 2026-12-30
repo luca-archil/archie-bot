@@ -95,13 +95,18 @@ export const bare = (s) => {
 /** "in the next 4 minutes": until when a card can be answered. leftMs: for one that has less than the whole time, as after an edit. */
 const inTime = (where, leftMs) => { const n = Math.ceil(Math.min(where ? GUEST_WAIT_MS : WAIT_MS, leftMs ?? Infinity) / 60_000); return n > 1 ? `in the next ${n} minutes` : 'in the next minute'; };
 
+/** archie opens the page itself, at the address on the card: its own name for that look-up would tell nobody anything. */
+const goesTo = ({ host }) => (host === 'pages.archie-look-up' ? 'the website at this address' : null);
+const unless = (connection, where, leftMs) => (goesTo(connection) ? `This is not opened unless you press Allow, ${inTime(where, leftMs)}. The bot may then open this same address again until it has finished answering.`
+  : `This is not sent unless you press Allow, and then only once, ${inTime(where, leftMs)}.`);
+
 /** @param {{ tool: string, args: object, bot?: string, connection: { name: string, host: string, about?: string }, where?: string|null, leftMs?: number }} o   where: for somebody else's question, the link to it. The arguments are in a code block, so nothing in them is formatted (quote writes every ` as an escape) */
 export function cardText({ tool, args, bot, connection, where = null, leftMs }) {
   const body = show(args);
   if (body === null) return null;
   let name;
   try { name = quote(tool); } catch { return null; }
-  const text = `${where ? `Somebody else asked this bot something in a channel: ${where}\n` : ''}${plain(bot ?? 'One of your bots')} wants to use \`${name}\` on ${plain(connection.name)} (${plain(connection.url ?? connection.host)}). It will send:\n\`\`\`\n${body}\n\`\`\`\n${connection.about ? `${OPENS}: \`${plain(connection.about)}\`\n` : ''}${where ? 'If you press Allow, it can tell everybody in that channel what comes back. ' : ''}This is not sent unless you press Allow, and then only once, ${inTime(where, leftMs)}.`;
+  const text = `${where ? `Somebody else asked this bot something in a channel: ${where}\n` : ''}${plain(bot ?? 'One of your bots')} wants to use \`${name}\` on ${plain(connection.name)} (${goesTo(connection) ?? plain(connection.url ?? connection.host)}). It will send:\n\`\`\`\n${body}\n\`\`\`\n${connection.about ? `${OPENS}: \`${plain(connection.about)}\`\n` : ''}${where ? 'If you press Allow, it can tell everybody in that channel what comes back. ' : ''}${unless(connection, where, leftMs)}`;
   return text.replaceAll('](', ']\\(').length <= MAX_CARD ? text : null; // as the chat service writes it
 }
 /** Said before the words of `about`: they are from a search, and more can have come since. */
@@ -113,9 +118,9 @@ export function cardLook({ tool, args, bot, connection, where = null, leftMs }) 
     ...(where && { before: `Somebody else asked this bot something in a channel: ${where}` }),
     box: walked(args).map(({ deep, key, at, value, inside }) => ({ name: key === undefined ? `${at + 1}.` : bare(key), value: inside ?? (typeof value === 'string' ? bare(value) : String(value)), ...(deep && { deep }) })),
     after: [...(connection.about ? [`${OPENS}: ${connection.about}`] : []),
-      `It goes to ${connection.url ?? connection.host}`, // the address itself, to the letter (URL has written it, so it is plain ASCII): nothing here is formatted
+      `It goes to ${goesTo(connection) ?? connection.url ?? connection.host}`, // the address itself, to the letter (URL has written it, so it is plain ASCII): nothing here is formatted
        ...(where ? ['If you press Allow, it can tell everybody in that channel what comes back.'] : []),
-      `This is not sent unless you press Allow, and then only once, ${inTime(where, leftMs)}.`],
+      unless(connection, where, leftMs)],
   };
 }
 /** A link to where somebody else asked, as the chat service gives it: nothing else gets on the card. */
@@ -287,7 +292,7 @@ export const ENDED = {
   sent: 'Allowed. It was sent once.',
   failed: 'Allowed and sent once. The tool answered with an error.',
   unknown: "Allowed, but I can't tell whether it went through. Check before trying it again.",
-  not_sent: 'Allowed, but it was not sent: the request had ended or run out of time.',
+  not_sent: 'Allowed, but it was not sent: the request had ended, run out of time or could not be made.',
   declined: 'Declined. Nothing was sent.',
   expired: 'It ran out of time. Nothing was sent.',
   cancelled: 'That request ended before you answered. Nothing was sent.',
