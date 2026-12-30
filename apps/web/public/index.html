@@ -287,6 +287,11 @@
       <p>Every bot works through the shared archie. Give one an app of its own and it has its own name and picture on Discord or Slack, and you message it directly.</p>
       <ul id="account-bots" class="lines"></ul>
     </div>
+    <div id="account-folders" hidden>
+      <h2>Shared folders</h2>
+      <p>A folder that several of your bots work in. What one saves there, the others can read and change.</p>
+      <ul id="folder-list" class="lines"></ul>
+    </div>
     <h2>Your chat accounts</h2>
     <ul class="lines"><li><button id="to-accounts"><span class="words"><span class="name">Where you use archie from</span><span id="accounts-status" class="status"></span></span></button></li></ul>
     <h2>You</h2>
@@ -316,7 +321,7 @@
       <h2>What goes</h2>
       <ul class="rules">
         <li id="delete-bots"></li>
-        <li>Your machine and every file on it, and the Claude login or API key you gave archie.</li>
+        <li>Your machine and every file on it, your bots’ shared folders too, and the Claude login or API key you gave archie.</li>
         <li>What you saved for all your bots to know.</li>
         <li id="delete-tools"></li>
       </ul>
@@ -394,6 +399,7 @@
         </form>
       </div>
       <div id="account-claude" hidden></div>
+      <div id="account-folder" class="panels" hidden></div>
       <div id="account-digest" class="panels" hidden></div>
       <div id="account-chats" hidden>
         <p>You are one person to archie, whichever of these you write from: the same bots, memory and settings.</p>

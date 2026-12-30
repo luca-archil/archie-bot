@@ -6,6 +6,7 @@ export const GUEST = Object.freeze({
   home: '/mnt/archil/home',
   user: '/mnt/archil/user',
   bots: '/mnt/archil/bots',
+  shared: '/mnt/archil/bots/shared', // next to the bots' disks: no run may look there (runtime-cc/src/settings.js). shared-folders.js
 });
 
 /** Where a run works whose answer others can read (runtime-cc's --channel-dir): a folder per bot, on no disk, created by sandbox/Dockerfile. */
@@ -39,6 +40,7 @@ export function namesFor(prefix = 'archie') {
     deploymentLabels: ours,
     homeDisk: (userId) => `${prefix}-h-${assertId('user', userId)}`,
     profileDisk: (userId) => `${prefix}-u-${assertId('user', userId)}`,
+    sharedDisk: (userId) => `${prefix}-f-${assertId('user', userId)}`,
     botDisk: (botId) => `${prefix}-b-${assertId('bot', botId)}`,
     sandbox: (userId) => `${prefix}-s-${assertId('user', userId)}`,
     /** Labels every sandbox we create carries; deletion checks them. */
