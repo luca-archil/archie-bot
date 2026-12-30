@@ -232,7 +232,10 @@
     <div id="chat-quick" role="group" aria-label="Quick answers" hidden></div>
     <form id="chat-form">
       <p id="chat-problem" role="alert"></p>
+      <ul id="chat-files" aria-label="Files to send" hidden></ul>
       <div>
+        <input id="chat-pick" type="file" multiple hidden>
+        <button id="chat-attach" type="button" aria-label="Add pictures or files"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11.5l-8.2 8.2a5 5 0 0 1-7.1-7.1l8.5-8.5a3.4 3.4 0 0 1 4.8 4.8l-8.4 8.4a1.7 1.7 0 0 1-2.4-2.4l7.6-7.6"/></svg></button>
         <textarea id="chat-text" rows="1" aria-label="Your message" enterkeyhint="enter"></textarea>
         <button id="chat-send" aria-label="Send"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg></button>
       </div>
