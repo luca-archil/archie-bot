@@ -39,7 +39,7 @@ export function eventSpec({ what, from, word, minutes, prompt, connection, acces
 
 /** In words, after "Wakes": "when new mail from Ana arrives in your Gmail". */
 export function eventWords({ what, from, word, minutes }) {
-  if (what === 'mail') return `when new mail${from ? ` from ${from}` : ''}${word ? ` with “${word}” in it` : ''} arrives in your Gmail`;
+  if (what === 'mail') return `when new mail${from ? ` from ${from}` : ''}${word ? ` with “${word}” in its subject` : ''} arrives in your Gmail`;
   if (what === 'review') return 'when somebody asks for your review on GitHub';
   return `${minutes} minutes before a meeting in your Google Calendar`;
 }
@@ -71,8 +71,8 @@ export function eventFor(trigger, facts, more = 0) {
 /** Said once, when it can't be looked for. why: as of NoLook. */
 export const eventStopped = (trigger, why) => toldOf(trigger, () => {
   const tool = toolName[trigger.spec.what];
-  return `, but archie ${why === 'gone' ? `doesn't look for it any more: ${tool} was disconnected or turned off for you. Tell your owner that this has stopped, and that they can ask you for it again once ${tool} is on for you`
-    : why === 'sign_in' ? `can't look for it right now: ${tool} doesn't let archie in any more. Tell your owner to connect or sign in to ${tool} again under Tools on archie's web page, and that it goes on by itself after that`
+  return `, but archie ${why === 'gone' ? `doesn't look for it any more: ${tool} was disconnected, connected again or turned off for you, and what your owner allowed doesn't go on with a new sign-in, as that can be another account. Tell your owner that this has stopped, and that they can ask you for it again once ${tool} is on for you`
+    : why === 'sign_in' ? `can't look for it right now: ${tool} doesn't let archie in any more. Tell your owner to connect or sign in to ${tool} again under Tools on archie's web page, and then to ask you for this again, as it doesn't go on by itself after a new sign-in`
       : `couldn't look for it the last few times: ${tool} didn't answer as it should. Tell your owner that, and that archie goes on trying`}. Always write this one, never ${QUIET}. Nothing is known of what may have come up meanwhile.`;
 });
 

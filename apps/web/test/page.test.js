@@ -2617,7 +2617,7 @@ test('looking for mail, reviews and meetings is shown among the plans and in wha
     return { coming, plans: textOf(page.$('plans-list')), top: page.$('plans-wakes').textContent };
   };
   const on = await see(true);
-  assert.match(on.plans, /do m[^]*When new mail from ana@example\.com with “invoice” in it arrives in your Gmail[^]*Last looked [^]*looks every 5 minutes/);
+  assert.match(on.plans, /do m[^]*When new mail from ana@example\.com with “invoice” in its subject arrives in your Gmail[^]*Last looked [^]*looks every 5 minutes/);
   assert.match(on.plans, /do r[^]*review[^]*Can’t look right now\. It hasn’t worked yet/);
   assert.match(on.plans, /do c[^]*15 minutes before/);
   assert.match(on.coming, /mail from ana@example\.com/);

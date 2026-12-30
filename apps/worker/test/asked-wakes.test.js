@@ -5,10 +5,11 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { TRIGGER_KINDS } from '@archie/core';
 import { createPageChat } from '@archie/web/page-chat';
-import { connect, dmFits, DM_ORDER, endLeftCards, migrateUp } from '@archie/db';
+import { connect, dmFits, DM_ORDER, endLeftCards, LOOKS_PER_BOT, migrateUp } from '@archie/db';
 import { EXAMPLES } from '../src/examples.js';
 import { sharedExamples } from '../../../packages/provision/src/examples.js';
 import { createAskedWakes, inWords, previewWithoutWakes, readPlan, takeWakes, wakesNote } from '../src/asked-wakes.js';
+import { EVENTS_PER_BOT } from '@archie/triggers';
 import createWakeCards from '../src/steps/wake-cards.js';
 import { triggerCommand } from '../../../packages/triggers/src/chat.js';
 import { wakesPress } from '../../gateway/src/presses/wakes.js';
@@ -1075,6 +1076,22 @@ test('"tell me when mail from Ana comes in": the card says what is looked for an
   assert.match(await w.say('in a channel', { ...none, do: [mail] }, { to: { ...DM, channelId: 'C1', private: false } }), /Ask me that in a direct message/);
   assert.equal(await w.allow('stop that', { ...none, do: [{ cancel: 1 }] }).then((x) => /^Done/.test(x)), true);
   assert.deepEqual(await w.set(), []);
+});
+
+test('two cards made while there was room for one: the second Allow does nothing, and one that takes the place of another still counts', async () => {
+  assert.equal(LOOKS_PER_BOT, EVENTS_PER_BOT);
+  const w = await world({ events: { ready: async () => ({ connection: randomUUID(), access: '3.1' }) } });
+  const mail = { add: 'event', what: 'mail', prompt: 'Tell the user about it.' };
+  assert.match(await w.allow('four of them', { ...none, do: Array.from({ length: 4 }, () => mail) }), /^Done/);
+  const cards = [];
+  for (const text of ['one more', 'and another']) { await w.say(text, { ...none, do: [mail] }); await w.tick(); cards.push(w.cards.at(-1)); }
+  const swap = async () => { await w.say('another instead', { ...none, do: [{ cancel: 1 }, mail] }); await w.tick(); return w.cards.at(-1); };
+  const pressed = await Promise.all(cards.map((card) => w.press(true, { card })));
+  assert.deepEqual(pressed.map((p) => /^Done/.test(p)).sort(), [false, true], pressed.join(' | '));
+  assert.match(pressed.find((p) => !/^Done/.test(p)), /changed since, so nothing was done/);
+  assert.equal((await w.set()).length, 5);
+  assert.match(await w.press(true, { card: await swap() }), /^Done/);
+  assert.equal((await w.set()).length, 5);
 });
 
 test('where archie looks for nothing, a bot is told of no such thing and can set none', async () => {

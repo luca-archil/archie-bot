@@ -2288,7 +2288,7 @@ function line(title, text, run, first = null) {
 /** What archie looks at every now and then to wake a bot, without a time that it comes at. */
 const looksFor = (t) => t.kind === 'watch' || t.kind === 'event';
 /** "When new mail from Ana arrives in your Gmail": what one of these waits for. The same as eventWords() in packages/triggers/src/events.js. */
-const eventText = ({ what, from, word, minutes }) => (what === 'mail' ? `When new mail${from ? ` from ${from}` : ''}${word ? ` with “${word}” in it` : ''} arrives in your Gmail`
+const eventText = ({ what, from, word, minutes }) => (what === 'mail' ? `When new mail${from ? ` from ${from}` : ''}${word ? ` with “${word}” in its subject` : ''} arrives in your Gmail`
   : what === 'review' ? 'When somebody asks for your review on GitHub' : `${minutes} minutes before a meeting in your Google Calendar`);
 /** What the bots do by themselves next. The words were typed in a chat, so they are only ever set as text. */
 function renderComing() {

@@ -148,7 +148,7 @@ test('a review that is asked for again is new again, and many at once are counte
 
 test('what can be asked for, in plain letters only, and in words', () => {
   const words = (o) => eventWords(eventSpec({ ...IDS, ...o }));
-  assert.equal(words({ what: 'mail', from: ' Ana  O’Brien ', word: 'invoice' }), 'when new mail from Ana O’Brien with “invoice” in it arrives in your Gmail');
+  assert.equal(words({ what: 'mail', from: ' Ana  O’Brien ', word: 'invoice' }), 'when new mail from Ana O’Brien with “invoice” in its subject arrives in your Gmail');
   assert.equal(words({ what: 'review' }), 'when somebody asks for your review on GitHub');
   assert.equal(words({ what: 'meeting' }), '10 minutes before a meeting in your Google Calendar');
   for (const what of ['mail', 'review', 'meeting']) assert.match(eventAllows({ what }), /every 5 minutes, without asking each time/);

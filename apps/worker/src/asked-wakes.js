@@ -34,7 +34,7 @@ export function takeWakes(reply) {
 export const previewWithoutWakes = (text) => takeWakes(String(text ?? '').replace(/(^|\n)([^\n]*)$/, (all, start, last) => (HALF.test(last) ? start : all))).text;
 
 const EVENTS_HELP = `
-- {"add": "event", "what": "mail", "from": "ana@example.com" or null, "word": "invoice" or null, "prompt": "..."} for when new mail comes in, or only mail from somebody, or with a word or name in it. "from" is an address, a domain such as "example.com", or a name. The assistant is told who each mail is from and its subject, never what is in it. If they need more than that, such as a summary of each mail, say in "ask" that it can't be done.
+- {"add": "event", "what": "mail", "from": "ana@example.com" or null, "word": "invoice" or null, "prompt": "..."} for when new mail comes in, or only mail from somebody, or with a word or name in its subject. A word in the text of a mail can't be looked for: say that in "ask" if it is what they want. "from" is an address, a domain such as "example.com", or a name. The assistant is told who each mail is from and its subject, never what is in it. If they need more than that, such as a summary of each mail, say in "ask" that it can't be done.
 - {"add": "event", "what": "review", "prompt": "..."} for when somebody asks for their review of a pull request on GitHub.
 - {"add": "event", "what": "meeting", "minutes_before": 10, "prompt": "..."} for some minutes before each meeting in their calendar: 5 to 240, and 10 if they don't say.
 Those are looked for every 5 minutes, and always arrive in their direct messages. "prompt" says what to do then, and which of them they want to hear of if not all. Nothing else that happens in a tool can wake it.`;

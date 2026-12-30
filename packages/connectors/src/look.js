@@ -9,7 +9,7 @@ import { post as defaultPost } from './relay/upstream.js';
 
 const VERSION = '2025-03-26';
 const TIMEOUT_MS = 15_000;
-const PAGES = 4; // of mail, 50 conversations each
+const PAGES = 4; // of mail, 50 conversations each, and of a calendar, 100 events each
 const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;
 const REVIEWS = 30;
@@ -29,21 +29,41 @@ const failed = () => new NoLook('failed');
 const list = (x) => { if (x === undefined) return []; if (!Array.isArray(x)) throw failed(); return x.filter(isObject); };
 const idOf = (x, n = 300) => (typeof x === 'string' && x.length <= n && /^[\x21-\x7e]+$/.test(x) ? x : null);
 
-/** New mail in the inbox. newer_than keeps the search small; what counts as new is told by its id and its time. */
+// Upper and lower case and accents make no difference, as in Gmail's own search.
+const fold = (x) => x.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase();
+const wordsOf = (x) => fold(x).match(/[\p{L}\p{N}]+/gu) ?? [];
+const UNSPACED = /[\p{scx=Han}\p{scx=Hira}\p{scx=Kana}\p{scx=Hang}\p{scx=Thai}]/u; // written without spaces, or with more joined to a word
+/** Are these very words in it, next to each other? */
+const has = (text, part) => (UNSPACED.test(part) ? fold(text).includes(fold(part)) : ` ${wordsOf(text).join(' ')} `.includes(` ${wordsOf(part).join(' ')} `));
+
+/** Is this one mail from them? from: a whole address, a domain, or words of a name. Who sent it can write any name, also one with an address in it, so the first two only go by the address. */
+function isFrom(from, address, name) {
+  const [want, at] = [from.toLowerCase(), address.toLowerCase()];
+  if (want.includes('@')) return at === want;
+  if (/^[\w-]+(\.[\w-]+)+$/.test(want)) return at.endsWith(`@${want}`) || at.endsWith(`.${want}`);
+  const known = new Set(wordsOf(`${name} ${at.slice(0, at.lastIndexOf('@'))}`));
+  return wordsOf(from).every((w) => known.has(w));
+}
+
+/** New mail in the inbox. A search finds whole conversations, so each mail is held against what the owner allowed by itself: in the inbox, from them, with
+ * that word in its subject (whether it is in the text can't be told without reading that). newer_than keeps the search small; what counts as new is told by its id and its time. */
 async function mail(call, { from, word, since }, now) {
-  const query = ['in:inbox', 'newer_than:1d', ...(from ? [`from:(${from})`] : []), ...(word ? [`"${word}"`] : [])].join(' ');
+  const query = ['in:inbox', 'newer_than:1d', ...(from ? [`from:(${from})`] : []), ...(word ? [`subject:("${word}")`] : [])].join(' ');
   const found = [];
   let pageToken;
   for (let i = 0; i < PAGES; i += 1) {
     const page = await call('search_threads', { query, pageSize: 50, view: 'THREAD_VIEW_MINIMAL', ...(pageToken ? { pageToken } : {}) });
     for (const m of list(page.threads).flatMap((t) => list(t.messages))) {
-      const [id, at, sender] = [idOf(m.id), Date.parse(m.date), line(m.sender, 100)];
-      if (!id || !sender || m.labelIds?.some((l) => ['SENT', 'DRAFT'].includes(l.toUpperCase()))) continue;
+      const [id, at] = [idOf(m.id), Date.parse(m.date)];
+      // sender is the address alone, and the names are beside it. In either form only what is last in <> is the address.
+      const [, before, address] = (typeof m.sender === 'string' ? m.sender.slice(-1000) : '').match(/^(.*?)<?([^\s<>]+@[^\s<>@]+)>?\s*$/s) ?? [];
+      const labels = new Set(m.labelIds?.map((l) => l.toUpperCase()));
+      if (!id || !address || !labels.has('INBOX') || labels.has('SENT') || labels.has('DRAFT')) continue;
+      const name = line(list(m.addressDisplayNames).find((n) => typeof n.emailAddress === 'string' && n.emailAddress.toLowerCase() === address.toLowerCase())?.displayName, 100) || line(before, 100);
+      if ((from && !isFrom(from, address, name)) || (word && !has(typeof m.subject === 'string' ? m.subject : '', word))) continue;
       // Not one from before the last look, such as one put back in the inbox. An hour more, as mail can take a while to get there.
       if (!(at > Math.max(now - DAY, since ? since - 60 * MINUTE : 0))) continue;
-      // A search finds whole conversations: also the answers of others in it.
-      if (from?.includes('@') && !sender.toLowerCase().includes(from.toLowerCase())) continue;
-      found.push({ id, at, facts: { from: sender, subject: line(m.subject, 200) || '(none)' } });
+      found.push({ id, at, facts: { from: name ? `${name} <${line(address, 100)}>` : line(address, 100), subject: line(m.subject, 200) || '(none)' } });
     }
     pageToken = typeof page.nextPageToken === 'string' && page.nextPageToken ? page.nextPageToken : null;
     if (!pageToken) break;
@@ -70,9 +90,16 @@ async function review(call) {
 async function meeting(call, { minutes, every }, now) {
   const until = now + minutes * MINUTE + every;
   const iso = (t) => new Date(t).toISOString().replace(/\.\d+Z$/, 'Z');
-  const page = await call('list_events', { startTime: iso(now), endTime: iso(until), orderBy: 'startTime', pageSize: 50 });
+  const events = [];
+  let pageToken;
+  for (let i = 0; i < PAGES; i += 1) {
+    const page = await call('list_events', { startTime: iso(now), endTime: iso(until), orderBy: 'startTime', pageSize: 100, ...(pageToken ? { pageToken } : {}) });
+    events.push(...list(page.events));
+    pageToken = typeof page.nextPageToken === 'string' && page.nextPageToken ? page.nextPageToken : null;
+    if (!pageToken) break;
+  }
   return {
-    found: list(page.events).flatMap((e) => {
+    found: events.flatMap((e) => {
       const [id, starts, ends] = [idOf(e.id), Date.parse(e.start?.dateTime), Date.parse(e.end?.dateTime)]; // a whole day has only a date
       const people = list(e.attendees);
       if (!id || !(starts > now && starts <= until) || e.status === 'cancelled' || ![undefined, 'DEFAULT', 'FROM_GMAIL'].includes(e.eventType?.toUpperCase?.())
@@ -92,9 +119,10 @@ const LOOKS = { mail, review, meeting };
  * @param {typeof defaultPost} [o.post]
  */
 export function createLook({ db, eligible, key, post = defaultPost, clock = Date.now }) {
-  /** The one tool this look is made in, as this bot has it now. access: bot_connections.access_gen, which is another one once it was taken from the bot. */
+  /** The one tool this look is made in, as this bot has it now. access: what the owner allowed goes for this very turning on (access_gen) and this very sign-in
+   * or key (conn_gen). It is another one once the tool was taken from the bot, or connected again: that can be with another account. Renewing a token by itself leaves it. */
   async function toolOf(userId, botId, what) {
-    const { rows: [c] } = await db.query(`SELECT c.id, c.host, c.url, c.auth, c.secret_ref, c.expires_at, c.status, c.taken_off_at, c.conn_gen, bc.access_gen::text AS access,
+    const { rows: [c] } = await db.query(`SELECT c.id, c.host, c.url, c.auth, c.secret_ref, c.expires_at, c.status, c.taken_off_at, bc.access_gen || '.' || c.conn_gen AS access,
         bc.connection_id IS NOT NULL AND (bc.with_approval OR c.host = ANY($4::text[])) AS "on"
       FROM connections c JOIN users u ON u.id = c.user_id AND u.deleting_at IS NULL
         JOIN bots b ON b.id = $2 AND b.user_id = c.user_id AND b.deleted_at IS NULL
@@ -119,14 +147,12 @@ export function createLook({ db, eligible, key, post = defaultPost, clock = Date
      */
     async look({ userId, botId, spec, since, every, admitted }) {
       const { host } = LOOK_TOOLS[spec.what];
-      let gen; // of the connection as this look found it: one that is changed meanwhile isn't asked any more
       async function live() {
         if (!await admitted() || !await eligible(userId)) throw new NoLook('closed');
         const c = await toolOf(userId, botId, spec.what);
-        if (!c || c.taken_off_at || c.id !== spec.connection || !c.on || c.access !== spec.access) throw new NoLook('gone');
+        if (!c || c.taken_off_at || c.id !== spec.connection || !c.on) throw new NoLook('gone');
         if (c.status !== 'active') throw new NoLook('sign_in');
-        gen ??= c.conn_gen;
-        if (c.conn_gen !== gen) throw new NoLook('closed');
+        if (c.access !== spec.access) throw new NoLook('gone');
         return c;
       }
       let n = 0;
