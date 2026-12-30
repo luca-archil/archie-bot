@@ -82,7 +82,7 @@ test('the migrations leave exactly the routines and the layout that runtime.js b
     await migrateDown(db, { steps: 1 }); // 0068: a table and a routine
     const { 'reminder_press(text,text,text,uuid,text)': reminded, ...at63 } = at62;
     assert.ok(reminded);
-    const rights60 = rights68.filter((r) => r.name !== 'reminder_cards');
+    const rights60 = rights68.filter((r) => !r.name.startsWith('reminder_cards'));
     assert.deepEqual([await routines(db), await rights(db)], [at63, rights60], 'undoing 0068 takes only what it gave');
     assert.ok(rights68.length > rights60.length);
     await migrateDown(db, { steps: 1 }); // 0063 is two columns of usage_events: no routine and no right of its own

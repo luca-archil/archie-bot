@@ -75,6 +75,7 @@ const COLUMN_UPDATES = {
       'limited_until', 'limit_noticed_at', 'limit_notice_pending', 'limit_reset_known', 'background_resume_after', 'tools_revocation_attempted_at'],
     chores: ['status', 'attempts', 'waits', 'not_before', 'claim_id', 'lease_until'],
     bot_check_ins: ['status', 'claim_id', 'lease_until', 'next_at', 'looked_on', 'looks', 'wrote_on', 'writes', 'said_at', 'unanswered'], // never what the owner chose
+    reminder_cards: ['sent_at'], // never the words, whose it is or what was pressed
     page_messages: PAGE_EDITS,
   },
 };

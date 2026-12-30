@@ -18,7 +18,7 @@ CREATE TABLE reminder_cards (
 -- The rights runtime.js gives: only the worker's.
 DO $rights$
 BEGIN
-  EXECUTE format('GRANT SELECT, INSERT ON %I.reminder_cards TO archie_worker', current_schema());
+  EXECUTE format('GRANT SELECT, INSERT, UPDATE (sent_at) ON %I.reminder_cards TO archie_worker', current_schema());
 END
 $rights$;
 

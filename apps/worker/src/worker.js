@@ -342,6 +342,12 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     /** o: what is asked before each request (guarded below). */
     let buttons = null; // those of a reminder, in its owner's own messages
     let begun = false; // some of the answer is there, or may be
+    /** Right before every request that sends it, a second try as well: "Tomorrow" goes by when it was sent, and opening the messages or being told to wait can take a while. */
+    const sending = async (x) => {
+      if (x?.opening) return;
+      await rows('UPDATE reminder_cards SET sent_at = clock_timestamp() WHERE run_id = $1 AND pressed IS NULL', [run.id])
+        .catch((err) => log('reminder time not kept', { run: run.id, ...dbError(err) })); // it has the time it was written down, moments ago
+    };
     const answer = async (text, o = claim) => {
       begun = false;
       await stopWorking();
@@ -366,7 +372,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
           } };
         }
         await claim.check();
-        await (buttons ? surface.card(to, part, buttons, { ...how, single: true }) : post(to, part, how)).catch((err) => {
+        await (buttons ? surface.card(to, part, buttons, { ...how, single: true, last: sending }) : post(to, part, how)).catch((err) => {
           if (over(err) || err.refused) throw err;
           failure ??= err;
         });

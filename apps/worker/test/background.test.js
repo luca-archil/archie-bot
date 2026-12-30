@@ -1,5 +1,7 @@
 // Runs nobody asked for, and the worker's steps: the real queue, database and worker, with a fake chat service and
 // a stand-in for the machines.
+import { createDiscord } from '@archie/discord';
+import { createSlack } from '@archie/slack';
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -357,9 +359,37 @@ test('a reminder in its owner\'s own messages has buttons: once more in an hour 
   await db.query('UPDATE bots SET deleted_at = now() WHERE id = $1', [w.bot]);
   assert.match(await press(`remind:hour:${late}`), /That bot isn't there any more, so this won't come again\.$/);
   // The gateway can neither make a reminder of another run nor open one again, nor read any.
-  for (const sql of ["UPDATE reminder_cards SET pressed = NULL", 'SELECT words FROM reminder_cards', 'DELETE FROM reminder_cards',
+  for (const sql of ["UPDATE reminder_cards SET pressed = NULL", 'UPDATE reminder_cards SET sent_at = now()', 'SELECT words FROM reminder_cards', 'DELETE FROM reminder_cards',
     `INSERT INTO reminder_cards (run_id, user_id, bot_id, words, surface, workspace_id, external_user_id) VALUES ('${tea}', '${w.user}', '${w.bot}', 'x', 'discord', '', '${w.who}')`]) await assert.rejects(gateway.query(sql), /permission denied/, sql);
+  // The worker only writes down when it was sent.
+  for (const set of ['pressed = NULL', "words = 'x'", "external_user_id = 'x'", 'next_at = NULL']) await assert.rejects(asService(db, 'worker').query(`UPDATE reminder_cards SET ${set}`), /permission denied/);
   for (const service of ['web', 'worker']) await assert.rejects(asService(db, service).query("SELECT reminder_press('discord', '', $1, $2, 'done')", [w.who, tea]), /permission denied/);
+});
+
+test('"Tomorrow" goes by when a reminder was really sent: after its messages were opened, and at the try that went through', async (t) => {
+  const json = (body, status = 200, headers = {}) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', ...headers } });
+  const slow = { discord: () => json({ retry_after: 0.4, global: false }, 429), slack: () => json({ ok: false }, 429, { 'retry-after': '0.4' }) };
+  for (const kind of ['discord', 'slack']) {
+    const w = await start(t);
+    const tries = [];
+    const fetch = async (url) => {
+      if (/users\/@me\/channels|conversations\.open/.test(url)) { await pause(400); return json({ id: '77', ok: true, channel: { id: 'D77' } }); }
+      if (!/\/messages$|chat\.postMessage/.test(url)) return json({ ok: true });
+      tries.push({ at: Date.now(), sent: (await one('SELECT sent_at FROM reminder_cards WHERE user_id = $1', [w.user])).sent_at.getTime() });
+      return tries.length === 1 ? slow[kind]() : json({ id: '88', ok: true, ts: '1.2', channel: 'D77' });
+    };
+    const real = kind === 'discord' ? createDiscord({ appId: '1', botToken: 'x', fetch }) : createSlack({ appId: 'A1', teamId: 'T1', botToken: 'x', signingSecret: 'x', fetch, allowed: () => true });
+    w.surface.parts = (x) => [x];
+    w.surface.card = (to, ...more) => real.card({ externalUserId: kind === 'discord' ? to.externalUserId : 'U1' }, ...more);
+    await w.worker.start();
+    const id = await woken(w, { say: true }, 'tea');
+    await w.over(id);
+    assert.equal((await w.status(id)).status, 'succeeded', kind);
+    assert.equal(tries.length, 2, kind);
+    assert.ok(tries[1].at - tries[0].at >= 390, `${kind}: it was told to wait`);
+    for (const { at, sent } of tries) assert.ok(at - sent < 200, `${kind}: written ${at - sent} ms before it was sent`);
+    await w.worker.stop({ graceMs: 500 });
+  }
 });
 
 test('a background run whose worker died is closed, its home is told, and steps hear of it', async (t) => {
