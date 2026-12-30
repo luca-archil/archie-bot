@@ -52,7 +52,7 @@ export const PRESETS = Object.freeze([
   // https://developers.google.com/workspace/gmail/api/guides/configure-mcp-server. The same app as for the calendar does.
   { name: 'gmail', label: 'Gmail (your email)', url: 'https://gmailmcp.googleapis.com/mcp/v1', how: 'app', personal: true,
     make: 'https://console.cloud.google.com/auth/overview/personal?apis=ws,wsmcp,tasksmcp&clientType=web&isAgent=true',
-    does: 'Your bots can only read, and only when you alone see the answer. They ask before each search and each conversation. What they open goes to the AI, sign-in codes in it too, and a mail can try to trick them.' },
+    does: 'Your bots can only read, and only when you alone see the answer. They ask before each search and each conversation. What they open goes to the AI, sign-in codes in it too. A mail can try to trick them, and web searches don’t ask first, so text from your mail could end up in one.' },
   // https://docs.granola.ai/help-center/sharing/integrations/mcp
   { name: 'granola', label: 'Granola (meeting notes)', url: 'https://mcp.granola.ai/mcp', how: 'sign_in', personal: true },
   // https://docs.mem.ai/mcp/setup

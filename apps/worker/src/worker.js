@@ -206,22 +206,35 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     // The oldest message of each bot first, also when that one has to wait: an answer may build on the one before. A run
     // nobody is waiting for doesn't hold up others while it has to. The database allows one running run per bot.
     // A verified credential change invalidates only quota-related holds.
+    // The lock on the account: once pausing has answered, nothing that was still queued starts (pauseBots). Held by something else just now: next time.
     const due = (r) => `(${r}.not_before IS NULL OR ${r}.not_before <= now() OR ${r}.quota_hold_epoch <> u.quota_epoch)`;
     const taken = await rows(
       `UPDATE runs SET status = 'running', started_at = now(), claim_id = $1, lease_until = ${LEASE}, attempts = attempts + 1, quota_hold_epoch = NULL
        WHERE id = (SELECT r.id FROM runs r JOIN bots b ON b.id = r.bot_id AND b.deleted_at IS NULL
-         JOIN users u ON u.id = r.user_id AND u.deleting_at IS NULL
+         JOIN users u ON u.id = r.user_id AND u.deleting_at IS NULL AND u.paused_at IS NULL
          WHERE r.status = 'queued' AND (r.reply_to IS NOT NULL OR b.home_channel IS NOT NULL) AND ${due('r')}
            AND NOT EXISTS (SELECT 1 FROM runs o WHERE o.bot_id = r.bot_id AND (o.status = 'running' OR (o.status = 'queued' AND (o.created_at, o.id) < (r.created_at, r.id)
              AND (o.reply_to IS NOT NULL OR (b.home_channel IS NOT NULL AND ${due('o')})))))
-         ORDER BY r.created_at, r.id LIMIT 1 FOR UPDATE OF r SKIP LOCKED)
+         ORDER BY r.created_at, r.id LIMIT 1 FOR UPDATE OF r SKIP LOCKED FOR SHARE OF u SKIP LOCKED)
        RETURNING ${RUN}`, [randomUUID()]).catch((err) => { if (err.code === '23505') return []; throw err; });
     return taken[0] ?? null;
   }
 
-  /** Close a run without a result, and only then tell the steps: if it is someone else's by now, they do both. */
-  async function end(run, claim, { status, reason }) {
-    const closed = await rows("UPDATE runs SET status = $3, error = $4, finished_at = now(), lease_until = NULL WHERE id = $1 AND claim_id = $2 AND status = 'running' AND lease_until > now() RETURNING 1", [run.id, claim.id, status, reason]);
+  /** Close a run without a result, and only then tell the steps: if it is someone else's by now, they do both.
+   * kept: { place, text, era }, what it said, kept by the statement that ends the run, so with the same time: that is how the page knows they belong together. */
+  async function end(run, claim, { status, reason, kept = null }) {
+    const END = "UPDATE runs SET status = $3, error = $4, finished_at = now(), lease_until = NULL WHERE id = $1 AND claim_id = $2 AND status = 'running' AND lease_until > now()";
+    const ended = [run.id, claim.id, status, reason];
+    const closed = await (async () => {
+      if (kept) {
+        try {
+          return await rows(`WITH done AS (${END} RETURNING user_id, bot_id), since AS (${botSince('(SELECT bot_id FROM done)', '$7')}),
+            k AS (INSERT INTO talk (user_id, bot_id, place, answer, tools) SELECT done.user_id, done.bot_id, $5, $6, since.tooled FROM done JOIN since ON since.id = done.bot_id)
+            SELECT 1 FROM done`, [...ended, kept.place, kept.text, kept.era]);
+        } catch (err) { log('reminder not kept', { run: run.id, ...dbError(err) }); }
+      }
+      return rows(`${END} RETURNING 1`, ended);
+    })();
     if (!closed.length) throw new ClaimLost();
     await each('afterRun', run, { status, reason });
   }
@@ -428,8 +441,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       const text = `You asked me to remind you: ${run.event.text}`;
       const delivery = await tell(text);
       // Kept like all it says there, so that it knows what an answer to it is about.
-      if (!delivery) await rows(`WITH since AS (${botSince('$2', '$5')}) INSERT INTO talk (user_id, bot_id, place, answer, tools) SELECT $1, since.id, $3, $4, since.tooled FROM since`, [run.user_id, run.bot_id, saidAt(), forTalk(text), era]).catch((err) => log('reminder not kept', { run: run.id, ...dbError(err) }));
-      await end(run, claim, { status: delivery ? 'failed' : 'succeeded', reason: delivery });
+      await end(run, claim, delivery ? { status: 'failed', reason: delivery } : { status: 'succeeded', reason: null, kept: { place: saidAt(), text: forTalk(text), era } });
       return;
     }
     // Where others can read the answer the bot works without its notes, files, logs and profile. A sandbox image that can't keep them from it

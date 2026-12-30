@@ -210,6 +210,18 @@ test('switched off before it starts: Claude isn\'t asked. Switched off while it 
   assert.deepEqual([late.asked.length, late.typed.length, late.said.length], [1, 1, 0]);
 });
 
+test('all bots of the owner paused, before it starts or while it thinks: no answer', async () => {
+  const paused = () => db.query('UPDATE users SET paused_at = now()');
+  const w = await world();
+  await w.say('hi');
+  await paused();
+  await w.go();
+  const late = await world({ reply: async () => { await paused(); return { ok: true, reply: 'too late' }; } });
+  await late.say('hi');
+  await late.go();
+  assert.deepEqual([w.asked.length, w.said, late.asked.length, late.said], [0, [], 1, []]);
+});
+
 test('the owner must still be on the list, with the switch on', async () => {
   const w = await world();
   await w.say('hi');

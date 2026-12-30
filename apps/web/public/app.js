@@ -4,6 +4,7 @@ import { WebLinksAddon } from '/xterm-links.js';
 import * as figures from '/figures.js';
 import { PERSONALITIES, SAMPLES } from '/personalities.js';
 import { createChat } from '/chat.js';
+import { createFeed } from '/feed.js';
 import { createPhone } from '/phone.js';
 import { readShared, shareLink, tidy } from '/share.js';
 
@@ -187,7 +188,7 @@ let listed = 0; // which look at the tools is the newest
 let timer = 0;
 let working = false;
 let terminalOpen = null; // the open terminal, so that one closing late can't be taken for the one after it
-let want = null; // a screen the person asked for: 'claude', 'tools', 'account' (the page called Settings), 'bot', 'settings' (a bot's), 'chat', 'plans' (what that bot does by itself), 'know', 'ready' or 'delete'
+let want = null; // a screen the person asked for: 'claude', 'tools', 'account' (the page called Settings), 'bot', 'settings' (a bot's), 'chat', 'plans' (what that bot does by itself), 'know', 'feed' (what they did), 'ready' or 'delete'
 let setting = null; // the bot whose settings, chat or plans that is, by name
 let part = 'look'; // and the part of them that is on the screen
 let opened = null; // what the small window shows over Tools or Settings: 'tool:' and its name, 'new' (connecting one) 'claude', or 'accounts' (their chat accounts, also over the steps before the first bot). null: it is closed
@@ -221,6 +222,7 @@ const stale = () => { for (const id of ['bots', 'rail-bots', 'coming-list', 'bot
 const wait = (buttons, on) => { for (const b of buttons) { b.disabled = on; if (on) b.dataset.waits = 'yes'; else delete b.dataset.waits; } };
 const closeNotes = new Set(); // takes away the notes of a bot that are on the page, or on their way to it
 const chat = createChat({ $, call, wait, document, setTimeout, clearTimeout, AbortSignal, touch: () => !!window.matchMedia?.('(pointer: coarse)').matches, over: () => refresh(), storage: () => window.localStorage });
+const feed = createFeed({ $, call, document, AbortSignal, line: (...a) => line(...a), face: (...a) => smallFace(...a), problem: (err) => PROBLEMS[err.code] ?? PROBLEMS.failed, open: (b, kind) => (kind === 'plan' ? openPlans(b) : openBot(b)) });
 const phone = createPhone({ window, navigator, call, signedIn: () => state?.phone?.as ?? null });
 let phoneIs = 'none'; // whether this browser gets notifications: see look() in phone.js
 
@@ -315,6 +317,7 @@ async function refresh(quiet = false) {
     if (!quiet) { offline = true; problem(err.code); }
   }
   render();
+  if (known) feed.again();
   if (state.machine === 'starting' && !state.waiting) timer = setTimeout(refresh, 2000);
   else if (!document.hidden) timer = setTimeout(refresh, ASK_MS, true);
   if (state.bots.length) lookAtWakes(mine);
@@ -380,7 +383,7 @@ async function lookAtWakes(mine) {
 
 // Someone else may have signed in to this browser since this tab last asked. So its facts go when another tab signs in or
 // out and when it is out of sight, and come back only with a fresh answer.
-function hideNotes() { chat.hide(); for (const close of closeNotes) close(); }
+function hideNotes() { chat.hide(); feed.hide(); for (const close of closeNotes) close(); }
 function hideMemory() {
   hideNotes();
   known = null;
@@ -456,6 +459,7 @@ function forget() {
   openFolds.clear();
   closeNotes.clear();
   chat.drop();
+  feed.hide();
   for (const id of ['key', 'bot-name', 'bot-job', 'tool-name', 'tool-url', 'tool-client', 'tool-key', 'tool-find', 'delete-words']) $(id).value = '';
   railOpen(false);
   for (const id of ['bot-templates', 'bot-voice', 'bots', 'rail-bots', 'coming-list', 'part-list', 'bot-parts', 'account-bots', 'claude-use', 'chat-figure', 'plans-figure', 'settings-figure', 'terminal', 'delete-chats', 'delete-again', 'chat-accounts', 'people-list']) $(id).replaceChildren();
@@ -625,7 +629,7 @@ function screen() {
   if (want === 'settings' && bots.some((b) => b.ready && b.name === setting)) return 'settings';
   if (want === 'chat' && state.chat && bots.some((b) => b.ready && b.name === setting)) return 'chat';
   if (want === 'plans' && bots.some((b) => b.ready && b.name === setting)) return 'plans';
-  if (want === 'know' && bots.length) return 'know';
+  if (['know', 'feed'].includes(want) && bots.length) return want;
   if (bots.length) return 'home';
   return claude.signedIn && signInOpen ? 'step-bot' : 'step-claude';
 }
@@ -657,7 +661,7 @@ function render() {
     li.className = i < step && (i !== 1 || state.claude.signedIn) ? 'done' : i === step ? 'now' : '';
     if (i === step) li.setAttribute('aria-current', 'step'); else li.removeAttribute('aria-current');
   });
-  for (const [id, on] of [['to-home', now === 'home'], ['to-make', now === 'step-bot' && !finishing], ['to-tools', now === 'tools'], ['to-know', now === 'know'], ['to-account', now === 'account' || (inside && now === 'delete')], ['to-delete', now === 'delete']]) {
+  for (const [id, on] of [['to-home', now === 'home'], ['to-make', now === 'step-bot' && !finishing], ['to-tools', now === 'tools'], ['to-feed', now === 'feed'], ['to-know', now === 'know'], ['to-account', now === 'account' || (inside && now === 'delete')], ['to-delete', now === 'delete']]) {
     if (on) $(id).setAttribute('aria-current', 'page'); else $(id).removeAttribute('aria-current');
   }
   const tab = { chat: 'chat', plans: 'plans', settings: 'about' }[now];
@@ -666,12 +670,13 @@ function render() {
   for (const id of ['chat', 'plans', 'about']) if (id === tab) $(`tab-${id}`).setAttribute('aria-current', 'page'); else $(`tab-${id}`).removeAttribute('aria-current');
   renderRail(inside, now);
   for (const c of document.querySelectorAll('.count')) c.hidden = bots.length > 0;
-  const colour = { adding: renderAdding, 'step-machine': renderMachine, 'step-claude': renderClaude, 'step-bot': renderBot, 'step-ready': renderReady, tools: renderTools, account: renderAccount, delete: renderDelete, settings: renderSettings, chat: renderChat, plans: renderPlans, know: () => 'paper', home: renderHome }[now]();
+  const colour = { adding: renderAdding, 'step-machine': renderMachine, 'step-claude': renderClaude, 'step-bot': renderBot, 'step-ready': renderReady, tools: renderTools, account: renderAccount, delete: renderDelete, settings: renderSettings, chat: renderChat, plans: renderPlans, know: () => 'paper', feed: renderFeed, home: renderHome }[now]();
   if (inWindow(now) === 'accounts') renderAccounts();
   if (now !== 'chat') chat.hide();
+  if (now !== 'feed') feed.hide();
   renderMemory(state.memory);
   for (const b of document.querySelectorAll('main button')) b.disabled = working || state.machine === 'starting' || !!b.dataset.waits;
-  for (const b of document.querySelectorAll('#nav button, #memory button, #known button, #bot-tabs button, #plans button, #sheet-close, #part-list button, #tool-list button, #account button, #chat button')) b.disabled = working || !!b.dataset.waits; // these don't need the machine
+  for (const b of document.querySelectorAll('#nav button, #memory button, #known button, #bot-tabs button, #plans button, #feed button, #sheet-close, #part-list button, #tool-list button, #account button, #chat button')) b.disabled = working || !!b.dataset.waits; // these don't need the machine
   if (state.waiting) for (const b of document.querySelectorAll('#tool-parts [data-off]')) b.disabled = working; // that can take long, and a tool can be taken away meanwhile
   for (const i of document.querySelectorAll('#tool-parts input')) i.disabled = working || (state.machine === 'starting' && !(state.waiting && i.checked)) || (!tools?.open && !i.checked);
   $('login-cancel').disabled = false;
@@ -686,6 +691,9 @@ function renderRail(inside, now) {
   show('rail-open', inside);
   if (!inside) { railOpen(false); $('rail').classList.toggle('slides', false); }
   show('to-make', bots.length < maxBots && machine === 'ready');
+  show('to-pause', !!state.paused || bots.some((b) => b.ready));
+  $('pause-text').textContent = state.paused ? 'Turn bots back on' : 'Pause all bots';
+  $('pause-mark').setAttribute('d', state.paused ? 'M8 5l11 7-11 7z' : 'M8 5v14M16 5v14');
   const drawn = JSON.stringify(bots.map((b) => [b.id, b.name, b.displayName, b.avatarId, b.ready]));
   if ($('rail-bots').dataset.drawn !== drawn) { // keeps the place of someone who is tabbing
     $('rail-bots').dataset.drawn = drawn;
@@ -1545,8 +1553,9 @@ const CAME_OF_IT = {
   },
 };
 /** Why a bot is quiet now, as sentences. at: writes a time. */
-function quietNow({ claude, apps, reached, lookedAt }, at) {
+function quietNow({ claude, apps, reached, lookedAt }, at, paused) {
   const now = [];
+  if (paused) now.push('All your bots are paused. Press “Turn bots back on” in the menu.');
   if (!claude.signedIn) now.push(claude.expiredAt ? `Your Claude sign-in expired on ${at(claude.expiredAt)}. It can’t answer until you sign in again.` : 'You aren’t signed in to Claude, so it can’t answer.');
   if (claude.limitedUntil) now.push(`Your Claude plan is at its usage limit until about ${at(claude.limitedUntil)}.`);
   for (const a of apps) if (!a.works) now.push(`Its own ${SERVICE[a.service]} app has stopped working, so it hears nothing there.`);
@@ -1638,7 +1647,7 @@ function quietBox(card, b) {
       const why = await call('/api/bots/quiet', { bot: b.name });
       box.replaceChildren();
       const title = add(box, 'h3', '', 'Right now', { tabIndex: -1 });
-      for (const text of quietNow(why, at)) add(box, 'p', 'job', text);
+      for (const text of quietNow(why, at, !!state.paused)) add(box, 'p', 'job', text);
       if (why.last.length) {
         add(box, 'h3', '', 'In the last day');
         const list = add(box, 'ul', '', '');
@@ -1988,6 +1997,7 @@ const openSettings = (b, at = null) => {
   notice();
   render();
 };
+const openFeed = () => { want = 'feed'; failure = finishing = null; notice(); render(); };
 const openKnow = () => { want = 'know'; failure = finishing = null; notice(); render(); };
 const openPlans = (b) => { want = 'plans'; setting = b.name; plan = {}; failure = finishing = null; notice(); render(); };
 const openChat = (b) => { want = 'chat'; setting = b.name; failure = finishing = null; notice(); render(); };
@@ -1996,6 +2006,7 @@ const openBot = (b) => (state.chat ? openChat(b) : openSettings(b));
 function renderHome() {
   const { machine, claude, bots, signInOpen } = state;
   const [text, button, run] = machine === 'starting' ? [atWork()]
+    : state.paused ? ['All your bots are paused. They don’t answer, and nothing starts by itself.', 'Turn them back on', pauseAll]
     : machine === 'old' ? ['Your machine needs an update. Your bots and their files stay.', 'Update my machine', provision]
     : machine === 'failed' ? ['Updating your machine didn’t work. Try again; it picks up where it stopped.', 'Try again', provision]
     : !signInOpen ? [PROBLEMS.gate_closed]
@@ -2115,6 +2126,12 @@ function renderChat() {
   return colourOf(b, index);
 }
 
+/** What the bots did in the last days. Only while it is known whose session this is. */
+function renderFeed() {
+  if (known) feed.show(state.bots.filter((b) => b.ready)); else feed.hide();
+  return 'paper';
+}
+
 /** One line of a list on home: all of it is a button. */
 function line(title, text, run, first = null) {
   const make = (tag, className, textContent) => Object.assign(document.createElement(tag), { className, textContent });
@@ -2131,7 +2148,7 @@ function renderComing() {
   const { bots } = state;
   const all = (comingShown && wakes || []).filter((t) => t.enabled && t.nextRunAt && bots.some((b) => b.ready && b.id === t.botId));
   const next = [...all.filter((t) => t.kind !== 'watch').sort((a, b) => new Date(a.nextRunAt) - new Date(b.nextRunAt)), ...all.filter((t) => t.kind === 'watch')].slice(0, 4);
-  show('coming', next.length > 0);
+  show('coming', next.length > 0 && !state.paused);
   const lines = next.map((t) => {
     const i = bots.findIndex((b) => b.id === t.botId);
     const name = bots[i].displayName || bots[i].name;
@@ -2171,7 +2188,7 @@ function renderPlans() {
       what: kind === 'schedule' ? `Repeats: ${spec.when}` : kind === 'task' ? `Once: ${at(spec.due)}` : `Watches ${spec.url}, every ${spec.intervalMinutes} minutes`,
       next: enabled && kind === 'schedule' && nextRunAt ? `Next: ${whenText(nextRunAt)}` : '',
       where: spec.to ? `Arrives in the ${spec.to.surface === 'slack' ? 'Slack' : 'Discord'} channel where you asked for it` : 'Arrives in your direct messages' }));
-  const now = JSON.stringify([b.id, name, comingShown, list, plan, !!state.chat]);
+  const now = JSON.stringify([b.id, name, comingShown, list, plan, !!state.chat, !!state.paused]);
   const box = $('plans-list');
   if (box.dataset.drawn === now) return colour; // keeps the place of someone who is tabbing
   const held = box.contains(document.activeElement) ? document.activeElement.dataset.key : null;
@@ -2191,7 +2208,7 @@ function renderPlans() {
       const li = add(rows, 'li', '', '');
       const words = add(li, 'div', 'plan', '');
       add(words, 'p', 'name', t.prompt || t.what);
-      const facts = [t.prompt && t.what, t.paused ? 'Paused' : t.next, t.where].filter(Boolean);
+      const facts = [t.prompt && t.what, t.paused ? 'Paused' : state.paused ? 'Paused with all your bots' : t.next, t.where].filter(Boolean);
       for (const text of facts) add(words, 'p', 'status', text);
       const button = (to, className, textContent, key, onclick) => {
         const made = add(to, 'button', className, textContent, { onclick });
@@ -2717,6 +2734,7 @@ async function connectTool(tool) {
 
 /** When a bot wakes by itself next, from what is really set up for it. */
 function wakeText(id) {
+  if (state.paused) return 'Paused';
   if (!wakes || !comingShown) return ''; // a watched address was typed in a chat too
   const on = wakes.filter((t) => t.botId === id && t.enabled && t.nextRunAt);
   const next = on.filter((t) => t.kind !== 'watch').map((t) => new Date(t.nextRunAt)).sort((a, b) => a - b)[0];
@@ -2871,6 +2889,7 @@ $('to-accounts').onclick = $('to-chats').onclick = () => {
   notice();
   openWindow('accounts');
 };
+$('to-feed').onclick = () => fromRail(openFeed);
 $('phone').onclick = () => {
   if (phoneIs === 'home_screen') { location.assign('/how-to#phone'); return; }
   if (!['on', 'off'].includes(phoneIs)) { notice(phoneIs === 'blocked' ? 'Your browser blocks notifications from this page. Allow them in the browser’s settings, then come back here.' : PHONE[phoneIs]); return; }
@@ -2885,6 +2904,15 @@ function fromPhone(hash) {
 }
 phone.onOpen(fromPhone);
 $('to-know').onclick = () => fromRail(openKnow);
+/** One switch for all bots. Pressed twice by mistake nothing is lost, so it isn't asked about. */
+function pauseAll() {
+  const on = !state.paused;
+  act(async () => {
+    await call('/api/bots/pause', { on });
+    notice(on ? 'Paused. A bot that is in the middle of something still finishes it.' : 'Your bots are back on.', true);
+  });
+}
+$('to-pause').onclick = () => fromRail(pauseAll);
 $('to-make').onclick = () => fromRail(() => makeBot());
 $('rail-open').onclick = () => railOpen(true);
 $('rail-over').onclick = railBack;

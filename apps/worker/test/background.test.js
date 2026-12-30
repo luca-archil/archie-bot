@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { allowList } from '@archie/core';
 import { createRouter } from '@archie/gateway/router';
-import { migrateUp } from '@archie/db';
+import { connect, migrateUp } from '@archie/db';
 import { createWorker } from '@archie/worker';
 import { UnresolvedRunError } from '@archie/provision';
 import { createDuePicker, createWakeStep } from '@archie/triggers';
@@ -269,6 +269,7 @@ test('a plain reminder is only its words, where it was asked for: no Claude, and
   assert.deepEqual(w.posted, [{ how: 'post', to: 'c9', text: 'You asked me to remind you: water the plants', mention: w.who }, { how: 'dm', to: w.who, text: 'You asked me to remind you: pills' }]);
   assert.deepEqual(w.ran, []);
   assert.deepEqual((await placesOf(w)).map((k) => k.answer), ['You asked me to remind you: water the plants', 'You asked me to remind you: pills']);
+  assert.deepEqual((await db.query('SELECT 1 FROM runs r JOIN talk k ON k.bot_id = r.bot_id AND k.created_at = r.finished_at WHERE k.user_id = $1', [w.user])).rows.length, 2, 'each ended by the statement that kept it, which is how the page pairs them');
   assert.deepEqual((await db.query('SELECT status, wake_state FROM runs WHERE id = ANY($1)', [ids])).rows, Array(2).fill({ status: 'succeeded', wake_state: 'dispatched' }));
 });
 
@@ -745,4 +746,37 @@ test('a notice held up by the service is not sent once they are off the list', a
   await until(() => tries, 'it tried to tell');
   await pause(50);
   assert.deepEqual([tries, w.posted], [1, []]);
+});
+
+test('while all bots of a person are paused what is queued waits, also what they asked; then it runs', async (t) => {
+  const w = await start(t);
+  const ids = [await w.queue('tea'), await w.queue('cake', { asked: true })];
+  await db.query('UPDATE users SET paused_at = now() WHERE id = $1', [w.user]);
+  await w.worker.start();
+  await pause(200);
+  assert.deepEqual([w.ran, (await w.status(ids[0])).status, (await w.status(ids[1])).status], [[], 'queued', 'queued']);
+  await db.query('UPDATE users SET paused_at = NULL WHERE id = $1', [w.user]);
+  for (const id of ids) await w.over(id);
+  assert.deepEqual([...w.ran].sort(), ['cake', 'tea']);
+});
+
+test('all bots of a person are being paused just as a queued run is taken: it is not started', { skip: !process.env.TEST_DATABASE_URL }, async (t) => {
+  const w = await start(t);
+  const id = await w.queue('tea');
+  const other = await connect(process.env.TEST_DATABASE_URL);
+  t.after(() => other.close());
+  await other.exec(`SET search_path TO ${db.schema}`);
+  await other.exec('BEGIN');
+  try {
+    await other.query('UPDATE users SET paused_at = now() WHERE id = $1', [w.user]); // not to be seen yet
+    await w.worker.start();
+    await pause(200);
+    // Asked here: a worker that had taken it would be waiting for this lock by now, and hold up its own connection.
+    assert.deepEqual((await other.query('SELECT status FROM runs WHERE id = $1', [id])).rows, [{ status: 'queued' }]);
+  } finally { await other.exec('COMMIT'); }
+  await pause(200);
+  assert.deepEqual([w.ran, (await w.status(id)).status], [[], 'queued']);
+  await db.query('UPDATE users SET paused_at = NULL WHERE id = $1', [w.user]);
+  await w.over(id);
+  assert.deepEqual(w.ran, ['tea']);
 });

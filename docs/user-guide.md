@@ -226,6 +226,13 @@ A schedule repeats, a task runs once at a set time, and a watch wakes the bot wh
 On the web page, press the bot and open **Plans** to see everything set up for that bot and when each schedule runs next. **Cancel** next to one
 deletes it. Work the bot has already started on goes on.
 
+### Pause all your bots
+
+**Pause all bots** in the menu of the web page stops all of them with one press, and **Turn bots back on** in the same place undoes it. While they are paused
+no bot answers: write to one and you are only told that it is paused; others get no answer. Schedules are skipped, and go on with their next time afterwards. A
+task or reminder that comes due waits and arrives when you turn them back on, and so does a message you sent before you paused them, if its turn hadn't come.
+Watched pages are looked at again from then on. A reminder somebody else asked for is dropped if it is more than a day late. What a bot is in the middle of when you press it still finishes.
+
 ### Let it check in with you
 
 A bot can also message you first when it thinks it has something for you: a thing you were waiting for, a question that was left open, a date that is close. This is
@@ -322,7 +329,7 @@ Allow, and the card for a conversation says who wrote it and its subject, as the
 don't use it for six months, you sign in again.
 
 Know before you allow it: what a bot opens goes to the AI model that runs it, sign-in codes and password links in it included. And anybody can write you a mail, so its text can try to talk a bot into something. A bot can't answer a
-mail or change anything in Gmail, and your other tools ask as they always do, but read what a card says before you press Allow. Then ask, for example, "Did the landlord write this week?"
+mail or change anything in Gmail, and your other tools ask as they always do, but read what a card says before you press Allow. Web searches are the exception: a bot makes them without asking, so a mail could get it to put something it read into one. Then ask, for example, "Did the landlord write this week?"
 
 **Everyday look-ups.** The Tools page also lists things archie can look up itself, with no account and no key: books, TV shows and exchange rates, and also
 weather, Wikipedia and films if your operator has given a contact for them. They are there once your operator has turned approvals on. Press **Add**, then
@@ -440,6 +447,11 @@ thread's last 50 (not the channel message a thread was started from). What other
 it stays in the bot's own conversation with Claude. The bot is told it is background and not instructions, but it can still
 be swayed by what it reads, and it works with your tools, so leave this off for a bot in a server with people you don't trust.
 Without your mention it reads nothing, unless you let it join in (below). Switch the intent off again and it stops at once.
+
+**What did they do?** **What they did**, in the menu of the web page, lists your bots' last 7 days, newest first: the plans they worked on, what they answered you,
+what they wrote to you by themselves, and the calls to your tools that needed your OK, with how each ended. Of talks with other people it only says when, and whether
+it was a Slack or Discord channel. What you had a bot forget isn't in it either, only that it answered. What a bot only looked up in a tool isn't kept, so it isn't listed. Press a
+line to open the chat with that bot, or its plans.
 
 **How much is it used, and by whom?** Under **Activity** in a bot's **About**, **See how much it's used** counts what it did in the last 7 and 30 days: your
 messages it answered, the times it worked on its own (schedules, tasks and watches), and the messages of other people it answered, for each person. It

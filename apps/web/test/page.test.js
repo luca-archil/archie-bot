@@ -6,6 +6,7 @@ import { GUEST_LEVELS, JOIN_LEVELS, WHY } from '@archie/db';
 import { readFile } from 'node:fs/promises';
 import { PERSONALITIES, SAMPLES } from '../public/personalities.js';
 import { createChat, written } from '../public/chat.js';
+import { createFeed } from '../public/feed.js';
 import { readShared, shareLink, tidy } from '../public/share.js';
 
 const script = (await readFile(new URL('../public/app.js', import.meta.url), 'utf8')).replace(/^import .*$/gm, '');
@@ -62,8 +63,8 @@ async function open(answers, browser = new Set()) {
   }
   const show = (visible) => { document.hidden = !visible; on.visibilitychange(); };
   answers.opened?.({ show, $, been, walk, at: () => at }); // for a test that acts before the page has finished opening
-  await new AsyncFunction('readShared', 'shareLink', 'tidy', 'createPhone', 'PERSONALITIES', 'SAMPLES', 'createChat', 'window', 'figures', 'requestAnimationFrame', 'document', 'BroadcastChannel', 'location', 'history', 'fetch', 'setTimeout', 'clearTimeout', 'AbortSignal', 'navigator', 'sessionStorage', 'performance', script)(
-    readShared, shareLink, tidy, () => ({ look: async () => 'none', on: async () => {}, off: async () => {}, leave() {}, onOpen() {}, ...answers.phone }), PERSONALITIES, SAMPLES, createChat, window, figures, () => {}, document, BroadcastChannel,
+  await new AsyncFunction('readShared', 'shareLink', 'tidy', 'createPhone', 'PERSONALITIES', 'SAMPLES', 'createChat', 'createFeed', 'window', 'figures', 'requestAnimationFrame', 'document', 'BroadcastChannel', 'location', 'history', 'fetch', 'setTimeout', 'clearTimeout', 'AbortSignal', 'navigator', 'sessionStorage', 'performance', script)(
+    readShared, shareLink, tidy, () => ({ look: async () => 'none', on: async () => {}, off: async () => {}, leave() {}, onOpen() {}, ...answers.phone }), PERSONALITIES, SAMPLES, createChat, createFeed, window, figures, () => {}, document, BroadcastChannel,
     { hash: answers.hash ?? '', search: answers.search ?? '', origin: 'https://archie.test', assign: (to) => { went.push(to); } }, history, fetch, (fn, ms, ...args) => { waits.set(++n, { ms, fn: () => fn(...args) }); return n; }, (id) => { waits.delete(id); }, AbortSignal, { locks: { request: async (...args) => args.at(-1)() } }, sessionStorage, { getEntriesByType: () => [{ type: answers.arrived ?? 'navigate' }] });
   const due = () => [...waits.values()].map((w) => w.ms);
   const clock = () => { const now = [...waits.values()]; waits.clear(); for (const w of now) w.fn(); };
@@ -1852,6 +1853,27 @@ test('the starting point fills in a new bot, and its picture is sent after it is
   assert.equal(page.$('notice').textContent, 'chef is made, but its picture wasn’t saved. Pick it again in About, under Look and personality.');
 });
 
+test('all bots are paused with one press in the side list, and the page says so until they are back on', async () => {
+  let paused = null;
+  const asked = [];
+  const state = () => { const s = stateOf('Sam'); s.body.bots = [{ id: 'b1', name: 'owl', job: 'x', ready: true }]; s.body.paused = paused; return s; };
+  const page = await open({ state, other: (path, body) => { if (path !== '/api/bots/pause') return {}; asked.push(body); paused = body.on ? '2026-12-24T10:00:00Z' : null; return { body: { ok: true } }; } });
+  await settle();
+  assert.deepEqual([page.$('to-pause').hidden, page.$('pause-text').textContent, page.$('home-alert').hidden], [false, 'Pause all bots', true]);
+  page.$('to-pause').onclick();
+  await settle();
+  assert.deepEqual(asked, [{ on: true }]);
+  assert.match(page.$('notice').textContent, /^Paused\./);
+  assert.equal(page.$('pause-text').textContent, 'Turn bots back on');
+  assert.match(page.$('home-alert-text').textContent, /All your bots are paused/);
+  assert.match(textOf(page.$('rail-bots')), /Paused/);
+  page.$('home-alert-do').onclick();
+  await settle();
+  assert.deepEqual(asked, [{ on: true }, { on: false }]);
+  assert.deepEqual([page.$('pause-text').textContent, page.$('home-alert').hidden], ['Pause all bots', true]);
+  assert.doesNotMatch(textOf(page.$('rail-bots')), /Paused/);
+});
+
 test('a card says why its bot has been quiet, when its owner asks', async () => {
   const state = () => { const s = stateOf('Sam'); s.body.bots = [{ name: 'owl', job: 'x', ready: true }]; return s; };
   const calm = { claude: { signedIn: true, expiredAt: null, limitedUntil: null }, apps: [{ service: 'discord', works: true, joins: true, guests: true }], reached: [], lookedAt: null, last: [] };
@@ -3132,13 +3154,15 @@ test('the line under the name says what the bot is doing, in fixed words only', 
   const chat = chatty();
   const page = await open(chat.answers);
   await chatWith(page);
-  const says = async (waiting, doing) => { chat.said = { messages: [], whole: false, since: 's2', waiting, doing }; page.clock(); await settle(); return page.$('chat-waiting').textContent; };
+  const says = async (waiting, doing, paused = false) => { chat.said = { messages: [], whole: false, since: 's2', waiting, doing, paused }; page.clock(); await settle(); return page.$('chat-waiting').textContent; };
   const seen = [];
   for (const step of [...STEPS, 'asks']) seen.push(await says(true, step));
   assert.equal(new Set(seen).size, STEPS.length + 1, 'each has its own words');
   assert.ok(!seen.includes('On it…'));
   for (const other of [null, undefined, 'later', 'constructor']) assert.equal(await says(true, other), 'On it…');
   assert.equal(await says(false, 'reads'), 'Here when you need me');
+  assert.equal(await says(false, null, true), 'Paused');
+  assert.equal(await says(true, null, true), 'On it…', 'what was going when they were paused still finishes');
 });
 
 test('quick answers fit what was said last, send at once, and stay away while something is open, typed or being answered', async () => {
@@ -3332,6 +3356,117 @@ test('before the first bot Back closes the chat accounts and leaves the page abo
   assert.deepEqual(now(), ['home', false, 0], 'the first bot takes the place of the steps');
 });
 
+test('What they did: newest first by day, answers in a row are one line, one bot at a time, and nothing of it stays when the page is left', async () => {
+  const bots = [{ id: 'b1', name: 'owl', displayName: 'Owl', job: 'x', ready: true }, { id: 'b2', name: 'fox', job: 'x', ready: true }];
+  const noon = new Date().setHours(12, 0, 0, 0);
+  const at = (minutes) => new Date(noon - minutes * 60_000).toISOString();
+  const answer = (minutes, said, more = {}) => ({ bot: 'b1', at: at(minutes), kind: 'answer', status: 'succeeded', ...said && { said, answer: `re ${said}` }, ...more });
+  const did = [
+    { bot: 'b2', at: at(0), kind: 'plan', status: 'running', plan: 'the <b>news</b>' },
+    { bot: 'b2', at: at(1), kind: 'tool', status: 'sent', tool: 'create_issue', service: 'Linear' },
+    { bot: 'b2', at: at(2), kind: 'tool', status: 'declined', tool: 'delete_issue', service: 'Linear' },
+    answer(3, 'three'), answer(4, 'two'), answer(5, 'one'),
+    answer(6, null, { status: 'failed' }),
+    answer(7, 'in a channel', { channel: 'slack' }),
+    { bot: 'b1', at: at(8), kind: 'others', status: 'succeeded', channel: 'discord' }, { bot: 'b1', at: at(9), kind: 'others', status: 'succeeded', channel: 'discord' },
+    { bot: 'b9', at: at(10), kind: 'wrote', status: 'succeeded', answer: 'of a bot that is gone' },
+    { bot: 'b2', at: at(1440), kind: 'plan', status: 'failed' },
+    { bot: 'b1', at: at(1441), kind: 'wrote', status: 'succeeded', answer: 'How was it?' },
+  ];
+  let reply = { body: { days: 7, did, more: true } };
+  let asked = 0;
+  const answers = { state: async () => ({ body: { ...stateOf('Ann').body, bots } }), other: (path) => { if (path !== '/api/feed') return {}; asked++; return reply; } };
+  const page = await open(answers);
+  await settle();
+  assert.equal(asked, 0, 'only when it is opened');
+  page.$('to-feed').onclick();
+  await settle();
+  const names = () => within(page.$('feed-list')).filter((el) => el.className === 'name').map((el) => el.textContent);
+  const all = ['the <b>news</b>', 'Used Linear: create issue', 'Wanted to use Linear: delete issue', 'Answered you 3 times', 'Couldn’t answer you', 'Answered “in a channel”', 'Talked to others 2 times', 'Something it was set to do', 'Wrote to you by itself'];
+  assert.deepEqual([page.$('feed').hidden, names()], [false, all]);
+  const text = () => textOf(page.$('feed-list'));
+  assert.match(text(), /Today[^]*fox, 12:00.PM, working on it now[^]*with your OK[^]*you said no, so nothing was sent[^]*Owl, 11:55.AM to 11:57.AM\. Last: “three”[^]*in a Slack channel\. re in a channel[^]*in a Discord channel[^]*Yesterday[^]*couldn’t finish this[^]*How was it\?[^]*Only the latest is shown/);
+  assert.doesNotMatch(text(), /gone/);
+  const pick = (name) => page.$('feed-bots').children.find((b) => b.textContent === name).onclick();
+  pick('fox');
+  assert.deepEqual(names(), [all[0], all[1], all[2], all[7]]);
+  pick('Everyone');
+  assert.equal(names().length, all.length);
+
+  page.show(false);
+  assert.deepEqual([page.$('feed-list').children, page.$('feed-bots').children], [[], []], 'somebody else may be at the screen next');
+  reply = { status: 500, body: { error: 'failed' } };
+  page.show(true);
+  await settle();
+  assert.deepEqual([asked, names()], [2, []]);
+  reply = { body: { days: 7, did: did.slice(0, 1), more: false } };
+  within(page.$('feed-list')).find((el) => el.textContent === 'Try again').onclick();
+  await settle();
+  within(page.$('feed-list')).find((el) => el.onclick).onclick();
+  assert.deepEqual([page.$('plans').hidden, page.$('plans-title').textContent, page.$('feed-list').children], [false, 'What fox does by itself', []]);
+  page.$('to-feed').onclick();
+  await settle();
+  answers.state = async () => signedOut;
+  await page.$('logout').onclick();
+  await settle();
+  assert.deepEqual(page.$('feed-list').children, []);
+});
+
+test('What they did: an answer that comes after the page was left is not shown', async () => {
+  let give;
+  const page = await open({ state: async () => stateOf('Ann'), other: (path) => (path === '/api/feed' ? new Promise((done) => { give = done; }) : {}) });
+  await settle();
+  page.$('to-feed').onclick();
+  await settle();
+  page.show(false);
+  give({ body: { days: 7, did: [{ bot: 'b-notes', at: new Date().toISOString(), kind: 'wrote', status: 'succeeded', answer: 'PRIVATE' }], more: false } });
+  await settle();
+  assert.deepEqual(page.$('feed-list').children, []);
+});
+
+test('What they did: with each look at the account the open list is asked for again, so what was forgotten elsewhere goes, and with no answer all of it', async () => {
+  const thing = (said) => ({ bot: 'b-notes', at: new Date().toISOString(), kind: 'answer', status: 'succeeded', said });
+  let reply = { body: { days: 7, did: [thing('one'), thing('two')], more: false } };
+  const page = await open({ state: async () => stateOf('Ann'), other: (path) => (path === '/api/feed' ? reply : {}) });
+  await settle();
+  page.$('to-feed').onclick();
+  await settle();
+  const text = () => textOf(page.$('feed-list'));
+  assert.match(text(), /one[^]*two/);
+  reply = { body: { days: 7, did: [thing('two')], more: false } };
+  page.clock();
+  await settle();
+  assert.match(text(), /two/);
+  assert.doesNotMatch(text(), /one/);
+  reply = { status: 500, body: { error: 'failed' } };
+  page.clock();
+  await settle();
+  assert.doesNotMatch(text(), /two/);
+  reply = { body: { days: 7, did: [thing('three')], more: false } };
+  page.clock();
+  await settle();
+  assert.match(text(), /three/);
+});
+
+test('What they did: an account answer that comes while the page is out of sight doesn’t start the list again', async () => {
+  let held = null;
+  let asked = 0;
+  const page = await open({ state: () => (held ? new Promise((done) => { held.push(() => done(stateOf('Ann'))); }) : stateOf('Ann')), other: (path) => { if (path !== '/api/feed') return {}; asked++; return { body: { days: 7, did: [], more: false } }; } });
+  await settle();
+  page.$('to-feed').onclick();
+  await settle();
+  assert.equal(asked, 1);
+  held = [];
+  page.clock();
+  await settle();
+  assert.equal(held.length, 1);
+  page.show(false);
+  held[0]();
+  await settle();
+  assert.deepEqual([asked, page.$('feed-list').children], [1, []]);
+});
+
+const CALENDAR = { name: 'google-calendar', label: 'Google Calendar (your events)', url: 'https://calendarmcp.googleapis.com/mcp/v1', how: 'app', personal: true,
 const CALENDAR = { name: 'google-calendar', does: 'Your bots can only read.', label: 'Google Calendar (your events)', url: 'https://calendarmcp.googleapis.com/mcp/v1', how: 'app', personal: true,
   make: 'https://console.cloud.google.com/auth/overview/personal', back: 'https://archie.example/tools/callback/abc' };
 
