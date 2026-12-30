@@ -93,7 +93,7 @@ test('caps DNS time, response size and retained text, and refuses compressed or 
   const a = 'a'.repeat(60_000);
   const one = createPageFetcher({ lookupAll, getResponse: async () => response([a + 'b']) });
   const two = createPageFetcher({ lookupAll, getResponse: async () => response([a + 'c']) });
-  assert.equal((await one(url)).text, a);
+  assert.equal((await one(url)).text, `${a}b`, 'all of it, so that a change anywhere can be shown');
   assert.notEqual((await one(url)).hash, (await two(url)).hash);
 });
 

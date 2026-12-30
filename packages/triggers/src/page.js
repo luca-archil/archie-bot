@@ -6,7 +6,6 @@ import { networkInterfaces } from 'node:os';
 import { tidyLines, wordsOfHtml } from './words.js';
 
 const MAX_BYTES = 256 * 1024;
-const MAX_TEXT = 60_000; // kept of a page, to compare the next look with
 const MAX_REDIRECTS = 3;
 const DEADLINE_MS = 8_000;
 
@@ -118,11 +117,11 @@ async function readPage(response) {
   const body = Buffer.concat(chunks, size);
   const raw = createHash('sha256').update(body).digest('hex');
   const source = body.toString('utf8');
-  const words = type === 'text/plain' ? tidyLines(source) : wordsOfHtml(source);
-  return { hash: `words:${createHash('sha256').update(words).digest('hex')}`, raw, text: words.slice(0, MAX_TEXT).toWellFormed() };
+  const words = type === 'text/plain' ? tidyLines(source) : wordsOfHtml(source, { xml: type === 'application/xhtml+xml' });
+  return { hash: `words:${createHash('sha256').update(words).digest('hex')}`, raw, text: words };
 }
 
-/** Fetch a bounded snapshot of a public page: its words, a hash of all of them, and `raw`, the hash of what was sent, as watches kept it before.
+/** Fetch a bounded snapshot of a public page: its words, their hash, and `raw`, the hash of what was sent, as watches kept it before.
  * The optional dependencies are for local stand-ins. */
 export function createPageFetcher({ lookupAll = lookup, getResponse = get, timeoutMs = DEADLINE_MS } = {}) {
   return async (source, { admitted = () => true } = {}) => {

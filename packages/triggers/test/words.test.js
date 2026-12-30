@@ -11,9 +11,10 @@ test('a page is its words, a line for each block, whatever stands between them',
   'Lamp & Co\nA red lamp\nPrice € 60.50\nIn stock\nsince May\n1 < 2 &unknown; more');
   const page = (token) => `<script nonce="${token}">${token}</script><a href="/?s=${token}">Buy</a><!-- ${token} -->`;
   assert.equal(wordsOfHtml(page('a')), wordsOfHtml(page('b')), 'what is made anew for every visitor is no change');
-  for (const [html, words] of [['a<script>b', 'a'], ['a<!-- b', 'a'], ['a<svg/>b', 'ab'.split('').join('\n')], ['a<b title="c', 'a'], ['', ''], ['<div id=app></div>', ''], ['a\0b\ud800', 'a b\ufffd'], ['a <', 'a <']]) {
+  for (const [html, words] of [['a<script>b', 'a'], ['a<!-- b', 'a'], ['a<svg/>b', 'a\nb'], ['<svg class="i" /><p>Price: $199</p><svg><circle/></svg><p>Buy now</p>', 'Price: $199\nBuy now'], ['a<script src="x"/>b</script>c', 'a\nc'], ['a<b title="c', 'a'], ['', ''], ['<div id=app></div>', ''], ['a\0b\ud800', 'a b\ufffd'], ['a <', 'a <']]) {
     assert.equal(wordsOfHtml(html), words, JSON.stringify(html));
   }
+  assert.equal(wordsOfHtml('a<script src="x"/><p>b</p><script>c</script>', { xml: true }), 'a\nb');
   assert.equal(tidyLines(' a \r\n\n\tb\u200b '), 'a\nb');
 });
 
@@ -29,13 +30,17 @@ test('what is new and what is gone, line by line and not without end', () => {
   assert.deepEqual(whatChanged('Lamp\n60 dollars\nBuy\nBuy', 'Lamp\n49 dollars\nBuy'), { new: ['49 dollars'], gone: ['60 dollars', 'Buy'] });
   assert.deepEqual(whatChanged('a\nb', 'b\na'), { new: [], gone: [] });
   assert.deepEqual(whatChanged('', 'a'), { new: ['a'], gone: [] });
+  const [start, end] = ['start '.repeat(2000), ' end'.repeat(2000)];
+  const inLong = whatChanged(`${start}60 dollars${end}`, `${start}49 dollars${end}`);
+  assert.match(inLong.new[0], /^….{200}49 dollars.{190,200}…$/);
+  assert.match(inLong.gone[0], /^….{200}60 dollars.{190,200}…$/);
   const long = whatChanged('', `${'x'.repeat(3000)}\n${'y'.repeat(3000)}\nz`);
   assert.deepEqual(long.new.map((l) => l.length), [3000, 1001]);
 });
 
-test('only a line of its own means that there is nothing to say', () => {
-  for (const yes of ['[quiet]', ' **[quiet]** \n', '`[Quiet]`.', 'Still 60 dollars.\n[quiet]', '[quiet]\nStill 60 dollars.']) assert.ok(saysNothing(yes), yes);
-  for (const no of ['', null, 'quiet', 'It is [quiet] there now.', '49 dollars!']) assert.ok(!saysNothing(no), String(no));
+test('only an answer of nothing else means that there is nothing to say', () => {
+  for (const yes of ['[quiet]', ' **[quiet]** \n', '`[Quiet]`.']) assert.ok(saysNothing(yes), yes);
+  for (const no of ['', null, 'quiet', 'It is [quiet] there now.', 'It is 49 dollars now! The page says:\n[quiet]', '[quiet]\nStill 60 dollars.', '49 dollars!']) assert.ok(!saysNothing(no), String(no));
 });
 
 test('the fetcher gives the words, and plain text as it is', async () => {

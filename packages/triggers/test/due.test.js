@@ -125,6 +125,23 @@ test('a watch with a wish: looked at right away, then shown what is new and gone
   assert.deepEqual(read(runs[2]).data.gone, ['49 dollars'], 'and what was there before it still counts');
 });
 
+test('every change that wakes the bot can be seen, also far down a long page or when lines only changed places', async (t) => {
+  const f = await fixture(t);
+  await f.store.create(f.user, f.bot, 'watch', { url: 'https://pages.foo.com/', prompt: 'Tell me when it costs less than 50.' });
+  const long = 'Some words\n'.repeat(9000);
+  const texts = [`${long}60 dollars\nBuy`, `${long}49 dollars\nBuy`, `${long}Buy\n49 dollars`];
+  for (const [i, text] of texts.entries()) {
+    f.move(new Date(Date.parse('2027-03-12T17:00:00Z') + i * 15 * 60_000).toISOString());
+    await f.picker({ fetchPage: async () => ({ hash: `words:${i}`, raw: `r${i}`, text }) }).tick();
+    await f.db.query("UPDATE runs SET status = 'succeeded'");
+  }
+  const [first, changed, moved] = (await f.runs()).map((r) => r.event.text);
+  assert.match(first, /only the first 12000 characters[^]*you only saw the start/);
+  assert.match(changed, /"new":\["49 dollars"\],"gone":\["60 dollars"\][^]*only the first 12000 characters of the page\.\)$/);
+  assert.match(moved, /in another order/);
+  assert.doesNotMatch(moved, /"new"/);
+});
+
 test('a watch from before: no wake for a page that is as it was, and one without its old words for one that is not', async (t) => {
   const f = await fixture(t);
   const { id } = await f.store.create(f.user, f.bot, 'watch', { url: 'https://pages.foo.com/', prompt: 'x' });
@@ -143,14 +160,19 @@ test('a page without words: its owner hears once that it can\'t be watched', asy
   const f = await fixture(t);
   await f.store.create(f.user, f.bot, 'watch', { url: 'https://pages.foo.com/' });
   let raw = 0;
-  const fetchPage = async () => ({ hash: 'words:', raw: `r${raw++}`, text: '' });
-  await f.picker({ fetchPage }).tick();
-  await f.db.query("UPDATE runs SET status = 'succeeded'");
-  f.move('2027-03-12T17:15:00Z');
-  await f.picker({ fetchPage }).tick();
-  const runs = await f.runs();
-  assert.equal(raw, 2);
-  assert.deepEqual([runs.length, /no words that archie can read/.test(runs[0].event.text)], [1, true]);
+  let text = '';
+  const look = async () => {
+    f.move(new Date(Date.parse('2027-03-12T17:00:00Z') + raw * 15 * 60_000).toISOString());
+    await f.picker({ fetchPage: async () => ({ hash: `words:${text}`, raw: `r${raw++}`, text }) }).tick();
+    await f.db.query("UPDATE runs SET status = 'succeeded'");
+    const [{ lookedAt, failedLooks }] = await f.store.list(f.user, 'watch', undefined, { looks: true });
+    return [(await f.runs()).length, !!lookedAt, failedLooks];
+  };
+  for (const n of [1, 2, 3, 4]) assert.deepEqual(await look(), [1, false, n], 'said once, and Plans goes on showing that it can\'t be read');
+  assert.match((await f.runs())[0].event.text, /no words that archie can read/);
+  text = 'Open now';
+  assert.deepEqual(await look(), [2, true, 0]);
+  assert.match((await f.runs())[1].event.text, /"new":\["Open now"\]/);
 });
 
 test('a page that can\'t be read any more: its owner hears after three looks, once, and again only after it could be read', async (t) => {
