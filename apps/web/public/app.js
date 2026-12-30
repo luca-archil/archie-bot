@@ -5,6 +5,7 @@ import * as figures from '/figures.js';
 import { PERSONALITIES, SAMPLES } from '/personalities.js';
 import { createChat } from '/chat.js';
 import { createPhone } from '/phone.js';
+import { readShared, shareLink, tidy } from '/share.js';
 
 const $ = (id) => document.getElementById(id);
 const show = (id, on) => { $(id).hidden = !on; };
@@ -121,6 +122,7 @@ const CHECKS = {
 /** What the sign-in screen is called after a check that didn't pass. */
 const CHECK_TITLES = { usage_limit: 'Your plan is used up for now', key_unchecked: 'We couldn’t check it', busy: 'We couldn’t check it', error: 'We couldn’t check it' };
 const WELCOME_TITLES = { link_expired: 'That link is used up.', not_invited: 'You’re not on the list yet.', cancelled: 'Sign-in cancelled.', sign_in_cancelled: 'Sign-in cancelled.', owner_only: 'You need a link.', wrong_account: 'That’s another account.' };
+const OPEN_SHARED = 'Somebody shared a bot with you. Sign in first and keep this tab open: the bot is here when you’re back. To sign in, open the link archie sent you in a direct message, or write /archie sign-in in Slack or Discord.';
 const OPEN_LINK = 'Open the link archie sent you in a direct message to start, or to sign in again.';
 /** Something to try with a new bot, by what it started from. */
 const EXAMPLES = { notes: 'remember that the plumber comes on Tuesday', research: 'what should I check before I rent a van?', writing: 'make this shorter: …', planner: 'what should I do first today?', ideas: 'give me five names for a book club', study: 'explain compound interest to me', cooking: 'what can I make with eggs and rice?', travel: 'plan a weekend in Lisbon', habits: 'I want to read every evening', '': 'what can you do for me?' };
@@ -281,6 +283,7 @@ async function refresh(quiet = false) {
     unsure = false;
     if (offline) notice();
     offline = false;
+    if (shared !== null && !sharedOpen) openShared();
     if (unasked && !(quiet && $('notice').querySelector('button'))) { // Try again is there for the person, so the clock leaves it alone
       renderMemory(null); // until it is known what to show
       await lookAtOffer(mine, quiet);
@@ -292,7 +295,7 @@ async function refresh(quiet = false) {
     if (err.code === 'signed_out') answered(); // the account it was to be added to is gone from this browser
     if (quiet && !state && !unsure) return; // nobody is signed in here still, so the screen keeps its words
     if (err.code === 'signed_out') {
-      if (!unsure) { signedOut(OPEN_LINK); return 'signed_out'; }
+      if (!unsure) { signedOut(shared ? OPEN_SHARED : OPEN_LINK); return 'signed_out'; }
       welcome(`Your account may be on its way out. Send archie a direct message to check: it tells you if the account is being deleted. ${signOutOfClaude({})}`, 'You’re signed out.');
       tabs.postMessage('ended');
       return;
@@ -388,6 +391,7 @@ function hideMemory() {
 /** What was typed, made or asked may be an earlier person's: it doesn't stay for the next one. */
 function dropTyped() {
   changes++;
+  if (state) dropShared();
   hideNotes();
   chat.drop();
   hideComing();
@@ -437,6 +441,7 @@ function hear(news) {
 
 /** Nothing of the person stays on the page, and nothing still on its way can bring it back. */
 function forget() {
+  if (state) dropShared();
   session++;
   asked++;
   clearTimeout(timer);
@@ -846,11 +851,12 @@ function renderBot() {
   $('bot-title').textContent = again >= 0 ? `Finish ${finishing}` : bots.length ? 'Make another bot' : 'Make your first bot';
   $('bot-unfinished').textContent = again >= 0 ? `${finishing} isn’t finished yet. Check its job and create it again.` : '';
   show('bot-unfinished', again >= 0);
+  show('bot-shared', !!shared);
   $('bot-name').readOnly = again >= 0;
   $('bot-cancel').textContent = bots.length ? 'Cancel' : 'Back to Claude account';
   if (!$('bot-templates').children.length) {
-    startFrom = pickRow($('bot-templates'), [...templates, { id: '', title: 'Describe it myself' }].map((t) => [t.id, t.title]), () => fillBot(startFrom.value));
-    fillBot(templates[0].id);
+    startFrom = pickRow($('bot-templates'), [...(shared ? [{ id: SHARED, title: 'Shared with you' }] : []), ...templates, { id: '', title: 'Describe it myself' }].map((t) => [t.id, t.title]), () => fillBot(startFrom.value));
+    fillBot(shared ? SHARED : templates[0].id);
   }
   if (!newPicture) {
     $('bot-pictures').replaceChildren();
@@ -859,10 +865,11 @@ function renderBot() {
   }
   if (!newVoice) {
     const voice = newVoice = {};
-    const field = voice.field = Object.assign(document.createElement('textarea'), { id: 'bot-personality', value: bots[again]?.personality ?? '', maxLength: 4000, rows: 3, placeholder: 'Warm, short and a little funny.' });
+    const field = voice.field = Object.assign(document.createElement('textarea'), { id: 'bot-personality', value: bots[again]?.personality ?? shared?.personality ?? '', maxLength: 4000, rows: 3, placeholder: 'Warm, short and a little funny.' });
     $('bot-voice').replaceChildren(Object.assign(document.createElement('label'), { textContent: 'Personality', htmlFor: field.id }));
     readyMade($('bot-voice'), field, { choices: PERSONALITIES, none: 'Nothing special', always: true, row: true, title: 'Personality to start from', onset: () => { voice.text = field.value; sample(); grow(field); } });
     $('bot-voice').append(field);
+    if (shared) { voice.text = field.value; grow(field); }
   }
   $('bot-tag').textContent = $('bot-name').value || 'No name yet';
   sample();
@@ -874,6 +881,37 @@ function sample() {
   const [name] = PERSONALITIES.find(([, text]) => text === newVoice.field.value.trim()) ?? [];
   $('bot-sample').textContent = SAMPLES[name] ?? '';
   show('bot-sample', !!name);
+}
+// A bot somebody shared, from the link that opened this page: { name, personality, job }, false if the link can't be used,
+// null if there is none. It waits here, also while this tab is away to sign in, until it is on the form for a new bot.
+let shared = null;
+let sharedOpen = false;
+const SHARED = 'shared-bot';
+function dropShared() {
+  if (shared) { // none of it stays on the form
+    for (const id of ['bot-templates', 'bot-voice']) $(id).replaceChildren();
+    for (const id of ['bot-name', 'bot-job']) $(id).value = '';
+    newVoice = null;
+  }
+  shared = null;
+  sharedOpen = false;
+  sessionStorage.removeItem(SHARED);
+}
+/** Puts the shared bot on the form. Nothing is made until the person has read it and presses the button there. */
+function openShared() {
+  const full = state.bots.length >= state.maxBots;
+  if (!shared || full) {
+    notice(shared ? `Somebody shared a bot with you, but you already have ${state.maxBots}. Delete one first, then open the link again.` : 'The link to that bot isn’t complete. Ask for it again, and copy all of it.');
+    dropShared();
+    return;
+  }
+  sharedOpen = true;
+  sessionStorage.removeItem(SHARED); // it is this person's now: the next one to open this tab doesn't get it
+  finishing = formFor = null;
+  newPicture = newVoice = null;
+  $('bot-name').value = '';
+  $('bot-templates').replaceChildren();
+  if (state.bots.length) want = 'bot'; // before there is one, they get there step by step
 }
 let startFrom = null; // the row of templates on the form for a new bot
 const option = (value, textContent) => Object.assign(document.createElement('option'), { value, textContent });
@@ -937,8 +975,9 @@ function fillBot(id, bot = null) {
   if (startFrom) startFrom.value = id;
   const name = $('bot-name');
   if (bot) name.value = bot.name;
+  else if (id === SHARED) { if (!name.value || state.templates.some((t) => t.id === name.value)) name.value = state.bots.some((b) => b.name === shared.name) ? '' : shared.name; }
   else if (!name.readOnly && (!name.value || state.templates.some((t) => t.id === name.value))) name.value = state.bots.some((b) => b.name === id) ? '' : id;
-  $('bot-job').value = bot?.job ?? state.templates.find((t) => t.id === id)?.job ?? '';
+  $('bot-job').value = bot?.job ?? (id === SHARED ? shared.job : null) ?? state.templates.find((t) => t.id === id)?.job ?? '';
   typed();
 }
 function typed() {
@@ -974,6 +1013,43 @@ const PERMISSIONS = [{
     'Nothing happens unless Message Content Intent is switched on, on the Bot tab in Discord’s developer portal. To keep it out of a channel, take away its permission to view that channel in Discord. Keep private things out of its personality, greeting and instructions: people may get them out of it.'],
 }];
 /** How much the bot does of a permission that is on. The numbers are those of packages/db/src/levels.js; a test compares them. */
+/** A link that gives somebody else this bot's job and personality to start from. What they see is what is in the fields here. */
+function shareBox(to, b) {
+  const make = (tag, more) => Object.assign(document.createElement(tag), more);
+  const box = panel(to, 'What goes into the link', undefined, 'Somebody else who may use this archie can make their own bot from this. They get what is written here and nothing more: not its memory, your chats, its tools, plans or files.');
+  const form = make('form', { className: 'persona share' });
+  const field = (label, value, rows, more = {}) => {
+    const wrap = make('label', { textContent: label });
+    const input = make(rows ? 'textarea' : 'input', { value, ariaLabel: label, oninput: () => { done.hidden = true; }, ...(rows && { rows }), ...more });
+    wrap.append(input);
+    form.append(wrap);
+    return input;
+  };
+  form.append(make('p', { className: 'job', textContent: 'Take out anything private first. Its job can hold answers and rules you taught it. What you change here is only for the link: your bot stays as it is.' }));
+  const done = make('div', { hidden: true });
+  const name = field('Name', b.name, 0, { maxLength: 40, pattern: '[a-z0-9][a-z0-9\\-]*', required: true, autocapitalize: 'none', spellcheck: false });
+  const personality = field('Personality', tidy(b.personality), 4, { maxLength: 4000 });
+  const job = field('Its job', tidy(b.instructions ?? b.job, true), 8, { maxLength: 4000, required: true });
+  const row = make('div', { className: 'row' });
+  row.append(make('button', { type: 'submit', className: 'small', textContent: 'Copy link' }));
+  const link = make('input', { readOnly: true, ariaLabel: 'The link', onfocus: () => link.select() });
+  const said = make('p', { className: 'job', role: 'status' });
+  done.append(link);
+  form.append(row, said, done);
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    if (!tidy(job.value)) { said.textContent = 'Its job is empty.'; return; }
+    link.value = shareLink(location.origin, { name: name.value, personality: personality.value, job: job.value });
+    done.hidden = false;
+    const copied = await (async () => navigator.clipboard.writeText(link.value))().then(() => true, () => false); // refused, or a browser without it
+    said.textContent = [copied ? 'Copied. Send it to whoever you like.' : 'Copy the link below and send it to whoever you like.',
+      'The texts are in the link itself, so whoever has it can read them, and it can’t be taken back.',
+      link.value.length > 2000 && 'It is too long for a Discord message, which takes 2,000 characters.'].filter(Boolean).join(' ');
+    done.scrollIntoView({ block: 'nearest' });
+  };
+  box.append(form);
+}
+
 const EACH = { less: 2, normal: 5, more: 10 };
 const LEVELS = {
   guests: ['How much others can talk to it', [
@@ -1845,6 +1921,7 @@ function editBot(card, b) {
 }
 
 function makeBot(bot = null) {
+  dropShared();
   finishing = bot?.name ?? null;
   formFor = bot?.id ?? null;
   want = 'bot';
@@ -2218,6 +2295,7 @@ function renderSettings() {
         botMemoryBox(notes, b, talkBox(panel(to, 'Your latest conversations', undefined, 'What it remembers of what you said to each other: up to 50 exchanges in your direct messages and in each channel, for at most 30 days.'), b));
       }],
       ['activity', 'Activity', 'How much it’s used, and why it was quiet', (to) => { useBox(panel(to, 'How much it’s used', undefined, 'How often it answered you and others lately. Only numbers, never what anybody wrote.'), b); quietBox(panel(to, 'When it’s quiet', undefined, 'What holds it back right now, and what it did in the last day.'), b); }],
+      ['share', 'Share as a template', 'A link to its job and personality', (to) => shareBox(to, b)],
     ]],
     ['What it may do', [
       ['may', 'Everything in one list', [othersCanTalk(b) ? 'Others can talk to it' : 'Others can’t talk to it', joinsIn(b) && 'it joins in'].filter(Boolean).join(', '), (to) => mayBox(to, b, (key) => drawn.find((p) => p.key === key).open())],
@@ -2760,7 +2838,7 @@ $('key-form').onsubmit = (e) => {
 $('bot-first').onclick = () => { want = 'bot'; notice(); render(); }; // what was typed before going back is still there
 $('bot-name').oninput = typed;
 $('bot-job').oninput = typed;
-$('bot-cancel').onclick = () => { if (state.bots.length) home(); else toClaude(); };
+$('bot-cancel').onclick = () => { dropShared(); if (state.bots.length) home(); else toClaude(); };
 $('bot-form').onsubmit = (e) => {
   e.preventDefault();
   const bot = { name: $('bot-name').value, template: startFrom?.value ?? '', job: $('bot-job').value, personality: newVoice?.text };
@@ -2777,6 +2855,7 @@ $('bot-form').onsubmit = (e) => {
     made = bot;
     want = 'ready';
     finishing = null;
+    dropShared();
     $('bot-name').value = '';
   }, `Making ${bot.name}…`);
 };
@@ -2924,6 +3003,8 @@ const change = /^#people(?:=([\da-f-]{36}))?$/.exec(location.hash); // the owner
 const came = new URLSearchParams(location.search).get('problem');
 const account = location.hash === '#account'; // from /archie delete-account
 const accountsFirst = location.hash === '#accounts'; // back from signing in again
+const code = location.hash.startsWith('#bot=') ? location.hash : sessionStorage.getItem(SHARED); // a bot somebody shared
+if (code) { shared = readShared(code); if (shared) sessionStorage.setItem(SHARED, code); }
 const fromNotice = location.hash; // '#chat=' and a bot: a notification was pressed
 const toolsFirst = location.hash === '#tools'; // back from a tool's sign-in
 const [atTool, wellKnown] = sessionStorage.getItem(AT_TOOL)?.split(' ') ?? [];
