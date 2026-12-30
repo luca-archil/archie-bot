@@ -193,6 +193,11 @@ mounted, hashes the result, and compares it to the last hash on the bot disk. It
 That puts a Claude call only behind real changes, which keeps the free tier affordable. Watches need a minimum
 interval (e.g. 15 min free, 1 min paid).
 
+What is built is a public web page, looked at by the worker (`packages/triggers/src/due.js`). Two looks are compared by the page's words (`words.js`), not by what was sent, and the words of the last look
+are kept (`triggers.last_text`, all of them: a page is at most 256 KB, readable by web and worker but not the gateway). On a change the bot is given the lines that are new, those that are gone and the start of the page. Its whole answer is
+`[quiet]` when what its owner waits for isn't so; the worker then sends nothing and doesn't keep it as something that was said. Only a watch's run can do that. With a prompt, the first look wakes the
+bot too, since what is waited for may be so already. After three looks in a row that couldn't read the page (`failed_looks`) the bot tells its owner, once until it could be read again; Plans shows when it was last read (`looked_at`). Each of these runs counts toward the 20 a day, also a quiet one. A page can hold text that tells the bot to be quiet: the page is marked as untrusted, but that is an instruction and no guarantee.
+
 ### Memory model v1
 
 - Bot disk `memory/`: `job.md` (what this bot is for, editable by the user in chat), `facts/*.md` (one fact per
