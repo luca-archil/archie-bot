@@ -154,9 +154,10 @@ async function readForBot(response, url) {
  * leaving: asked once, before the first request; false stops it. It may answer too late, so it isn't proof that anything left: sending is, called as the first request goes out. onward: may a redirect be followed to this address? Without it, any that is allowed here.
  * The optional dependencies are for local stand-ins. */
 export function createPageFetcher({ lookupAll = lookup, getResponse = get, reading = false, notHosts = [], timeoutMs = reading ? READ.ms : DEADLINE_MS } = {}) {
+  const own = notHosts.map((h) => hostnameOf(new URL(`https://${h}`))); // spelled as the asked one is, without a final dot
   const allowedUrl = (...of) => {
     const url = watchUrl(...of);
-    if (notHosts.some((h) => hostnameOf(url) === h || hostnameOf(url).endsWith(`.${h}`))) throw new PageError('The page address must be public.');
+    if (own.some((h) => hostnameOf(url) === h || hostnameOf(url).endsWith(`.${h}`))) throw new PageError('The page address must be public.');
     return url;
   };
   return async (source, { admitted = () => true, leaving = () => true, sending = () => {}, onward = () => true } = {}) => {

@@ -195,10 +195,10 @@ test('a page for a bot: a long one is cut, its own letters are used, and files, 
 
 test('a page for a bot can be no private address and none of archie itself, at the start, after a redirect or by its name', async () => {
   const never = async () => assert.fail('nothing may be asked');
-  for (const bad of ['http://foo.com/', 'https://127.0.0.1/', 'https://169.254.169.254/latest', 'https://[::1]/', 'https://db.internal/', 'https://foo.com:5432/', 'https://archie.foo.com/', 'https://x.archie.foo.com./']) {
-    await assert.rejects(reader(never, { notHosts: ['archie.foo.com'] })(bad), /public/, bad);
+  for (const own of ['archie.foo.com', 'archie.foo.com.', 'Archie.foo.com']) for (const bad of ['http://foo.com/', 'https://127.0.0.1/', 'https://169.254.169.254/latest', 'https://[::1]/', 'https://db.internal/', 'https://foo.com:5432/', 'https://archie.foo.com/', 'https://x.archie.foo.com./']) {
+    await assert.rejects(reader(never, { notHosts: [own] })(bad), /public/, bad);
     let asked = 0;
-    await assert.rejects(reader(async () => { asked += 1; return response([], { location: bad }, 302); }, { notHosts: ['archie.foo.com'] })(PAGE), /public/, bad);
+    await assert.rejects(reader(async () => { asked += 1; return response([], { location: bad }, 302); }, { notHosts: [own] })(PAGE), /public/, bad);
     assert.equal(asked, 1);
   }
   await assert.rejects(reader(never, { lookupAll: async () => [PUBLIC, { address: '10.0.0.5', family: 4 }] })(PAGE), /public IP/);
