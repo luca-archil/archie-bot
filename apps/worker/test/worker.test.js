@@ -667,7 +667,7 @@ test('stopped only while a lost run is being settled: it is called stopped, and 
   const w = await start(t, { bot: ({ text }) => (text === 'long' ? new Promise(() => {}) : {}) });
   const { who, id } = await w.person('notes');
   const p = cutOff('UPDATE runs');
-  await w.work({ db: p, leaseMs: 400, stopMs: 3_600_000 });
+  await w.work({ db: p, stopMs: 3_600_000 });
   await w.send(w.fake.dmFrom(who, 'long', { ts: '18.1' }));
   await until(() => w.runs.length === 1);
   const { run } = w.archil;
@@ -675,6 +675,7 @@ test('stopped only while a lost run is being settled: it is called stopped, and 
   const held = new Promise((r) => { settled = r; });
   w.archil.run = async (sid, argv, o) => { if (argv[1] === 'end') { settling = true; await held; } return run(sid, argv, o); };
   p.cut = true;
+  await db.query('UPDATE runs SET lease_until = now() WHERE user_id = $1', [id]); // its claim runs out
   await w.work({ stopMs: 3_600_000 });
   const taken = async () => (await db.query("SELECT 1 FROM runs WHERE user_id = $1 AND status = 'running' AND lease_until > now() + interval '1 second'", [id])).rows.length === 1;
   await until(async () => settling && await taken());
@@ -694,14 +695,15 @@ test('a worker that is cut off as it closes a stopped run: another one closes it
       if (sql.includes("'interrupted' ELSE 'stopped'")) p.cut = true;
       return p.cut && sql.includes('UPDATE runs') ? Promise.reject(new Error('cut off')) : db.query(sql, ...a);
     } };
-    await w.work({ db: p, stopMs: 20, leaseMs: 400 });
+    await w.work({ db: p, stopMs: 20 });
     await w.send(w.fake.dmFrom(who, 'long', { ts: '19.1' }));
     await until(() => w.runs.length === 1);
     await w.command(who, 'stop notes');
     await until(() => p.cut);
     assert.deepEqual(await kept(id), [], 'only together with the end of the run');
     if (forget) await db.query('UPDATE bots SET forgot_at = now() WHERE user_id = $1', [id]);
-    await w.work({ leaseMs: 400 });
+    await db.query('UPDATE runs SET lease_until = now() WHERE user_id = $1', [id]); // its claim runs out
+    await w.work();
     await until(async () => (await ends(id))[0].status === 'cancelled');
     assert.deepEqual(await kept(id), forget ? [] : [{ said: 'long', answer: STOPPED }]);
   }
