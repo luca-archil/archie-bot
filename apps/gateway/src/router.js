@@ -150,8 +150,9 @@ export function createRouter({ db, surfaces, origin, botsOn, allowed = () => fal
     // Wait for any earlier admission by this user. The next statement takes a fresh snapshot
     // under READ COMMITTED, and event, run and thread are still written atomically.
     const made = await db.transaction(async (tx) => {
-      const active = await tx.query('SELECT id FROM users WHERE id = $1 AND deleting_at IS NULL FOR NO KEY UPDATE', [user.id]);
+      const active = await tx.query('SELECT paused_at FROM users WHERE id = $1 AND deleting_at IS NULL FOR NO KEY UPDATE', [user.id]);
       if (!active.rows.length) return [];
+      if (active.rows[0].paused_at) return null;
       return (await tx.query(
         `WITH event AS (INSERT INTO surface_events (dedupe_key, user_id) VALUES ($5, $1) ON CONFLICT DO NOTHING RETURNING 1),
          run AS (
@@ -168,6 +169,7 @@ export function createRouter({ db, surfaces, origin, botsOn, allowed = () => fal
           JSON.stringify({ surface: m.surface, workspaceId: m.workspaceId, channelId: m.channelId, threadId: m.threadId, externalUserId: m.externalUserId, ...(m.private === true ? { private: true } : {}), ...(m.react ? { react: m.react } : {}), ...(m.answers ? { answers: m.answers } : {}), ...(m.via ? { via: m.via, botId: m.botId, gen: m.gen, userId: m.userId } : {}) }), m.dedupeKey, MAX_QUEUED,
           m.surface, here(m), m.channelId, m.threadId])).rows;
     });
+    if (!made) return say(`Your bots are paused. Press “Turn bots back on” ${linksHere(m) ? `on archie's page (${origin})` : 'in the menu'}, then ask again.`);
     if (!made.length || made[0].runs) return {}; // another delivery decided, or it is queued
     const full = 'Your bots have a lot waiting already. Try again when they have caught up.';
     return { later: (o) => (m.private ? surface.reply(m, full, o) : surface.whisper(m, full, o)) };

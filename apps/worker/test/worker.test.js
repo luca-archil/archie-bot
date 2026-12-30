@@ -585,6 +585,23 @@ test('/archie stop: by name, and only their own bot; a message that waits is end
   assert.deepEqual([w.runs.length, await ends(id)], [0, [{ status: 'cancelled', error: 'stopped' }]]);
 });
 
+test('while their bots are paused, a message that waits can still be stopped: that starts nothing, and the one before it stays for later', async (t) => {
+  const w = await start(t, { worker: { stopMs: 20 } });
+  const { who, id } = await w.person('notes');
+  await w.send(w.fake.dmFrom(who, 'first', { ts: '15.1' }));
+  await w.send(w.fake.dmFrom(who, 'second', { ts: '15.2' }));
+  await db.query('UPDATE users SET paused_at = now() WHERE id = $1', [id]);
+  await db.query("UPDATE runs SET stop_asked_at = now() WHERE user_id = $1 AND reply_to->>'threadId' = '15.2'", [id]);
+  await w.work();
+  await until(() => w.fake.texts(`D${who}`, '15.2').includes('Stopped before I started.'));
+  await until(async () => (await ends(id))[1].status === 'cancelled');
+  assert.deepEqual([w.runs.length, (await ends(id)).map((r) => r.status)], [0, ['queued', 'cancelled']]);
+  await db.query('UPDATE users SET paused_at = NULL WHERE id = $1', [id]);
+  await until(() => w.fake.texts(`D${who}`, '15.1').includes('did: first'));
+  await idle();
+  assert.equal(w.runs.length, 1);
+});
+
 test('stopped while the machine starts, after the last look at it: Claude is not started', async (t) => {
   const w = await start(t, { worker: { stopMs: 3_600_000 } });
   const { who, id } = await w.person('notes');

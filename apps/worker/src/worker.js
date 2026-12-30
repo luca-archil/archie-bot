@@ -211,16 +211,17 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     // The oldest message of each bot first, also when that one has to wait: an answer may build on the one before. A run
     // nobody is waiting for doesn't hold up others while it has to. The database allows one running run per bot.
     // A verified credential change invalidates only quota-related holds.
-    // One its owner stopped has nothing to wait for: it is taken only to end it and say so.
-    const due = (r) => `(${r}.stop_asked_at IS NOT NULL OR ${r}.not_before IS NULL OR ${r}.not_before <= now() OR ${r}.quota_hold_epoch <> u.quota_epoch)`;
+    // One its owner stopped has nothing to wait for, not even for their bots to be turned back on: it is taken only to end it and say so.
+    // The lock on the account: once pausing has answered, nothing that was still queued starts (pauseBots). Held by something else just now: next time.
+    const due = (r) => `(${r}.stop_asked_at IS NOT NULL OR (u.paused_at IS NULL AND (${r}.not_before IS NULL OR ${r}.not_before <= now() OR ${r}.quota_hold_epoch <> u.quota_epoch)))`;
     const taken = await rows(
       `UPDATE runs SET status = 'running', started_at = now(), claim_id = $1, lease_until = ${LEASE}, attempts = attempts + 1, quota_hold_epoch = NULL
        WHERE id = (SELECT r.id FROM runs r JOIN bots b ON b.id = r.bot_id AND b.deleted_at IS NULL
          JOIN users u ON u.id = r.user_id AND u.deleting_at IS NULL
          WHERE r.status = 'queued' AND (r.reply_to IS NOT NULL OR b.home_channel IS NOT NULL) AND ${due('r')}
-           AND NOT EXISTS (SELECT 1 FROM runs o WHERE o.bot_id = r.bot_id AND (o.status = 'running' OR (o.status = 'queued' AND (o.created_at, o.id) < (r.created_at, r.id)
+           AND NOT EXISTS (SELECT 1 FROM runs o WHERE o.bot_id = r.bot_id AND (o.status = 'running' OR (o.status = 'queued' AND (u.paused_at IS NULL OR o.stop_asked_at IS NOT NULL) AND (o.created_at, o.id) < (r.created_at, r.id)
              AND (o.reply_to IS NOT NULL OR (b.home_channel IS NOT NULL AND ${due('o')})))))
-         ORDER BY r.created_at, r.id LIMIT 1 FOR UPDATE OF r SKIP LOCKED)
+         ORDER BY r.created_at, r.id LIMIT 1 FOR UPDATE OF r SKIP LOCKED FOR SHARE OF u SKIP LOCKED)
        RETURNING ${RUN}`, [randomUUID()]).catch((err) => { if (err.code === '23505') return []; throw err; });
     return taken[0] ?? null;
   }
