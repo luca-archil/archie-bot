@@ -169,7 +169,8 @@ test('undoing the migration ends every link and keeps what was done', async (t) 
   await f.hooks.take(secret, 'two');
   await f.hooks.take(secret, 'three');
   const has = await claim(f);
-  await migrateDown(f.db, { steps: 1 });
+  const since = (await f.db.query("SELECT version FROM schema_migrations WHERE version >= '0072'")).rows.length;
+  await migrateDown(f.db, { steps: since }); // 0072 and what came after it
   for (const sql of ['SELECT wait_for_room($1, $2, NULL, 1000)', 'SELECT finish_unstarted_run($1, $2, NULL, 1000, false)']) await f.db.query(sql, [has.id, has.claim_id]);
   assert.deepEqual((await f.db.query('SELECT trigger_kind, status FROM runs ORDER BY created_at, id')).rows, [{ trigger_kind: 'watch', status: 'succeeded' }, ...Array(2).fill({ trigger_kind: 'watch', status: 'cancelled' })], 'a worker that has one can\'t put it back');
   assert.equal((await f.db.query('SELECT 1 FROM triggers')).rows.length, 0);
