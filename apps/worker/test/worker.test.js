@@ -306,7 +306,7 @@ test('what a run sent without asking is said under its answer, and also when the
       await db.query("UPDATE runs SET claim_id = $2 WHERE user_id = $1 AND status = 'running'", [id, randomUUID()]);
       go();
     }
-    const said = await until(() => { const all = w.fake.texts(`D${who}`, at).join('\n'); return (text === 'lost' ? /interrupted/ : text === 'crash' ? /\S/ : /did: /).test(all) && all; }, text);
+    const said = await until(() => { const all = w.fake.texts(`D${who}`, at).join('\n'); return (text === 'lost' ? /interrupted/ : text === 'crash' ? /^(?!On it…$)[^]*\S/ : /did: /).test(all) && all; }, text);
     if (text === 'nothing') assert.doesNotMatch(said, LINE); else assert.match(said, LINE, text);
     if (text !== 'lost') await idle();
   }
