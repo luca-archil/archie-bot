@@ -16,12 +16,14 @@ import { phoneTurn } from '../src/phone.js';
 import { WebSocket } from 'ws';
 import { STEPS } from '@archie/core';
 import { botNamesLock, connect, isDefaultPicture, createPeople, migrateUp, startPeople } from '@archie/db';
-import { createPgStore, createProvisioner, MachineLimitError } from '@archie/provision';
+import { createPgLocks, createPgStore, createProvisioner, MachineLimitError } from '@archie/provision';
+import { createTriggerStore } from '@archie/triggers';
 import { claudeKeyFrom, createConnectLink, createOAuth, createOnboarding, createOwnerSignIn, createPeopleChange, createWeb, openVault, TEMPLATES } from '../src/index.js';
 import { Refused } from '../src/onboarding.js';
 import { createPageChat } from '../src/page-chat.js';
 import { drawnAvatar, drawnSums } from '../src/drawn.js';
 import { avatars, backgrounds } from '../public/figures.js';
+import { FILE_MAX, readBotFile } from '../public/move.js';
 import { VaultWriteUncertain } from '../src/vault.js';
 import { accountPlace, addAccount, closeSession, closeWithoutLink, dropOffer, findSession, offerAccount, offeredAccount, openSession, redeemLink } from '../src/access.js';
 import { asService, openTestDb } from '../../../packages/db/test/helpers.js';
@@ -85,6 +87,7 @@ async function start(t, { gatePassed = true, withVault = true, configured = true
     },
     onRun: async ({ sandbox, argv }) => {
       if (argv[1] === 'end') return {};
+      if (argv.includes('-e')) return { stdout: JSON.stringify({ files: [], lines: [], more: 0 }) }; // a bot's notes: memory-files.js
       const rule = archil.sandboxes.get(sandbox.id).spec.network.egress.allow.find((x) => x.target);
       if (claude.broken) return { stdout: claude.broken, exitCode: 1 };
       if (claude.refusal) return { stdout: said({ is_error: true, result: claude.refusal }), exitCode: 1 };
@@ -533,7 +536,7 @@ test('other sites and people without a session get nowhere', async (t) => {
   const w = await start(t);
   const me = await w.signIn();
   await w.machine(me);
-  for (const [p, body] of [['/api/provision', {}], ['/api/claude/check', {}], ['/api/claude/key', { key: API_KEY }], ['/api/claude/key/remove', {}], ['/api/bots', { name: 'x', job: 'y' }], ['/api/logout', {}]]) {
+  for (const [p, body] of [['/api/provision', {}], ['/api/claude/check', {}], ['/api/claude/key', { key: API_KEY }], ['/api/claude/key/remove', {}], ['/api/bots', { name: 'x', job: 'y' }], ['/api/bots/export', { id: 'x' }], ['/api/bots/import', { name: 'x', job: 'y' }], ['/api/logout', {}]]) {
     assert.equal((await w.post(p, body, { ...me, from: 'https://evil.example' })).status, 403, p);
     assert.equal((await w.post(p, body, { ...me, from: null })).status, 403, p);
     assert.equal((await w.post(p, body)).status, 401, p);
@@ -2754,6 +2757,164 @@ test('the page is told what a bot is doing: of a run of this chat that is runnin
   assert.deepEqual((await owner.open()).messages.find((m) => m.bot === null).text, 'That request is over. Nothing was sent.');
   for (const step of STEPS) await db.query('UPDATE runs SET doing = $1', [step]);
   for (const other of ['my notes.txt', 'secret', '']) await assert.rejects(db.query('UPDATE runs SET doing = $1', [other]), { code: '23514' }, other);
+});
+
+test('a bot can be saved as a file by its owner and made again from it, with its plans paused', async (t) => {
+  const w = await start(t);
+  const me = await w.signIn();
+  const kim = await w.signIn();
+  for (const who of [me, kim]) await w.machine(who);
+  const post = async (path, body, who = me) => { const r = await w.post(`/api/bots${path}`, body, who); const b = await r.json(); return r.status === 200 ? b : b.error; };
+  const find = async (name, who = me) => (await w.state(who)).bots.find((b) => b.name === name);
+  await post('', { name: 'owl', job: 'Watch the PRIVATE pond.', personality: 'Dry.' });
+  await post('/persona', { bot: 'owl', displayName: 'Night Owl', greeting: 'Hoo.' });
+  const { id } = await find('owl');
+  const inputs = [];
+  const { run } = w.archil;
+  let answer = { files: [{ path: 'index.md', text: '- PRIVATE' }, { path: 'big.md', text: 'x', cut: true }, { path: 'raw.bin', text: null }, { path: 'bad\nname', text: 'x' }], lines: [], more: 1 };
+  w.archil.run = async (box, argv, opts) => {
+    if (argv[1] !== 'start' || !argv.includes('-e')) return run(box, argv, opts);
+    inputs.push(JSON.parse(opts.input));
+    return { output: (async function* () { yield { stream: 'stdout', data: new TextEncoder().encode(JSON.stringify(answer)) }; })(), wait: async () => ({ exitCode: answer ? 0 : 1 }) };
+  };
+  const store = createTriggerStore(db);
+  const [user] = (await db.query('SELECT user_id AS id FROM bots WHERE id = $1', [id])).rows;
+  await store.create(user.id, id, 'schedule', { when: 'daily 09:00', prompt: 'PRIVATE news' });
+  await store.create(user.id, id, 'watch', { url: 'https://example.com/a', intervalMinutes: 60, prompt: 'Look' });
+  await store.create(user.id, id, 'task', { due: new Date(Date.now() + 7_200_000).toISOString(), prompt: 'Once' });
+
+  const { file, left } = await post('/export', { id });
+  assert.deepEqual(file, { archie: 'bot', version: 1, name: 'owl', displayName: 'Night Owl', personality: 'Dry.', greeting: 'Hoo.', job: 'Watch the PRIVATE pond.', picture: { figure: 'page', background: 'lilac' },
+    notes: [{ file: 'index.md', text: '- PRIVATE' }], plans: [{ kind: 'schedule', when: 'daily 09:00', prompt: 'PRIVATE news' }, { kind: 'watch', url: 'https://example.com/a', intervalMinutes: 60, prompt: 'Look' }] });
+  assert.deepEqual(left, { notes: 3, more: true, plans: 0 });
+  assert.equal(inputs.splice(0)[0].forget, null);
+  for (const other of [id, 'owl', undefined, [id]]) assert.equal(await post('/export', { id: other }, kim), 'no_such_bot');
+  assert.deepEqual(inputs, []);
+
+  // Somebody else's own archie, from that file.
+  answer = { files: [], lines: [], more: 0 };
+  assert.deepEqual(await post('/import', file, kim), { ok: true, shown: 'Night Owl' });
+  assert.deepEqual(inputs.splice(0).map((i) => i.forget), [{ write: file.notes }]);
+  const copy = await find('owl', kim);
+  assert.deepEqual([copy.ready, copy.displayName, copy.personality, copy.greeting, copy.job], [true, 'Night Owl', 'Dry.', 'Hoo.', file.job]);
+  const plansOf = async (bot) => (await db.query('SELECT kind, enabled FROM triggers WHERE bot_id = $1 ORDER BY kind', [bot])).rows;
+  assert.deepEqual(await plansOf(copy.id), [{ kind: 'schedule', enabled: false }, { kind: 'watch', enabled: false }]);
+  assert.deepEqual((await plansOf(id)).map((p) => p.enabled), [true, true, true], 'the first one goes on');
+
+  // Beside the first one: the name it shows is taken.
+  assert.equal(await post('/import', file), 'name_taken');
+  assert.deepEqual(await post('/import', { ...file, name: 'owl-2' }), { ok: true, shown: null });
+  assert.equal((await find('owl-2')).displayName, null);
+
+  // A file somebody wrote themselves. Nothing is made from it.
+  for (const bad of [{ notes: [{ file: '../AGENTS.md', text: 'x' }] }, { notes: 'x' }, { plans: [{ kind: 'task', due: '2099-01-01T09:00:00Z', prompt: 'x' }] }, { plans: [{ kind: 'constructor' }] }, { plans: [null] },
+    { plans: [{ kind: 'schedule', when: 'whenever', prompt: 'x' }] }, { plans: [{ kind: 'watch', url: 'file:///etc/passwd', intervalMinutes: 60, prompt: 'x' }] }, { plans: Array(101).fill(file.plans[0]) }, { displayName: 5 }]) {
+    assert.equal(await post('/import', { ...file, name: 'bad', ...bad }), 'bad_file', JSON.stringify(bad).slice(0, 80));
+  }
+  assert.equal(await post('/import', { ...file, name: 'bad', greeting: 'x'.repeat(501) }), 'too_long');
+  assert.equal(await post('/import', { ...file, name: 'bad', notes: [{ file: 'a.md', text: 'x'.repeat(5_000_000) }] }), 'bad_file');
+  assert.equal(await find('bad'), undefined);
+  inputs.splice(0);
+
+  // Its notes could not be written: it isn't ready and has no plans. Made again without the file, nothing of it stays.
+  answer = null;
+  assert.equal(await post('/import', { ...file, name: 'half', displayName: 'Halfling' }), 'failed');
+  const half = await find('half');
+  assert.deepEqual([half.ready, await plansOf(half.id)], [false, []]);
+  answer = { files: [], lines: [], more: 0 };
+  inputs.splice(0);
+  assert.deepEqual(await post('', { name: 'half', job: 'Mine.', personality: '' }), { ok: true });
+  assert.deepEqual(inputs.map((i) => i.forget), [{ write: [] }]);
+  const now = await find('half');
+  assert.deepEqual([now.ready, now.job, now.displayName, now.greeting, now.personality, await plansOf(half.id)], [true, 'Mine.', null, null, null, []]);
+
+  // Signed out while the notes are written: it isn't made.
+  const gone = await w.signIn();
+  await w.machine(gone);
+  let written = 0;
+  w.archil.run = async (box, argv, opts) => {
+    if (argv[1] !== 'start' || !argv.includes('-e')) return run(box, argv, opts);
+    return { output: (async function* () { yield { stream: 'stdout', data: new TextEncoder().encode(JSON.stringify(answer)) }; })(),
+      wait: async () => { written++; await w.post('/api/logout', {}, gone); return { exitCode: 0 }; } };
+  };
+  assert.equal(await post('/import', { ...file, name: 'late' }, gone), 'signed_out');
+  const [late] = (await db.query("SELECT id, ready_at FROM bots WHERE name = 'late'")).rows;
+  assert.deepEqual([written, late.ready_at, await plansOf(late.id)], [1, null, []]);
+  assert.doesNotMatch(logged.join(), /PRIVATE|index\.md/);
+});
+
+test('a file is never bigger than what the page reads and a request holds', async (t) => {
+  const w = await start(t);
+  const [me, kim] = [await w.signIn(), await w.signIn()];
+  for (const who of [me, kim]) await w.machine(who);
+  assert.equal((await w.post('/api/bots', { name: 'owl', job: 'Watch.' }, me)).status, 200);
+  const { id } = (await w.state(me)).bots.find((b) => b.name === 'owl');
+  const { run } = w.archil;
+  let answer;
+  let input;
+  w.archil.run = async (box, argv, opts) => {
+    if (argv[1] !== 'start' || !argv.includes('-e')) return run(box, argv, opts);
+    input = JSON.parse(opts.input);
+    return { output: (async function* () { yield { stream: 'stdout', data: new TextEncoder().encode(JSON.stringify(answer)) }; })(), wait: async () => ({ exitCode: 0 }) };
+  };
+  const odd = '\u0001'.repeat(500_000); // three million bytes as JSON
+  const note = (path, text) => ({ path, text });
+  for (const [files, names] of [[[note('a.md', '\u0001'.repeat(1_000_000))], []], [[note('a.md', odd), note('b.md', odd.slice(1)), note('c.md', 'a\u200bb')], ['a.md', 'c.md']], [Array.from({ length: 200 }, (_, i) => note(`${i}.md`, '"\n'.repeat(2500))), null]]) {
+    answer = { files, lines: [], more: 0 };
+    const { file, left } = await (await w.post('/api/bots/export', { id }, me)).json();
+    assert.deepEqual(file.notes.map((n) => n.file), names ?? files.map((f) => f.path));
+    assert.equal(left.notes, files.length - file.notes.length);
+    const saved = `${JSON.stringify(file, null, 2)}\n`;
+    assert.ok(Buffer.byteLength(saved) <= FILE_MAX);
+    const { greeting, displayName, notes, plans } = readBotFile(saved);
+    const name = `owl-${files.length}`;
+    answer = { files: [], lines: [], more: 0 };
+    input = null;
+    const made = await w.post('/api/bots/import', { greeting, displayName, notes, plans, name, job: 'é'.repeat(4000) }, kim);
+    assert.deepEqual([made.status, await made.json()], [200, { ok: true, shown: null }]);
+    assert.deepEqual(input?.forget.write ?? [], file.notes, 'just as they were');
+  }
+});
+
+test('a bot asked for twice at once, on the page and in chat, is all of one request', async (t) => {
+  const w = await start(t);
+  const store = createTriggerStore(db);
+  const { run } = w.archil;
+  // Also one that stands still after its notes are written, until the other has taken over.
+  for (const [fails, stalls] of [[false], [true], [false, true]]) {
+    const who = { surface: 'slack', workspaceId: 'T1', externalUserId: `U${randomBytes(4).toString('hex')}` };
+    await w.machine(await w.signIn(who));
+    const [{ user_id: user }] = (await db.query('SELECT user_id FROM identities WHERE external_user_id = $1', [who.externalUserId])).rows;
+    const imageId = 'x'.repeat(8);
+    // As in the web process and the worker: nothing in common but the database and Archil.
+    let still = null;
+    const slow = { ...db, query: async (...a) => { await still; return db.query(...a); }, transaction: async (fn) => { await still; return db.transaction(fn); } };
+    const [page, chat] = [slow, db].map((on) => createOnboarding({ db: on, vault: null, provisioner: createProvisioner({ api: w.archil, store: createPgStore(on), locks: createPgLocks(on, { ttlMs: stalls ? 400 : 2000, pollMs: 5, graceMs: 50 }), imageId, approvedImageId: imageId, settle: { waitMs: 40, retryMs: 5, callMs: 20 } }) }));
+    const writes = [];
+    const writing = Promise.withResolvers();
+    const go = Promise.withResolvers();
+    w.archil.run = async (box, argv, opts) => {
+      if (argv[1] !== 'start' || !argv.includes('-e')) return run(box, argv, opts);
+      writes.push(JSON.parse(opts.input).forget.write);
+      const first = writes.length === 1;
+      return { output: (async function* () { yield { stream: 'stdout', data: new TextEncoder().encode('{"files":[],"lines":[],"more":0}') }; })(),
+        wait: async () => { if (first) { writing.resolve(); await go.promise; } return { exitCode: first && fails ? 1 : 0 }; } };
+    };
+    const notes = [{ file: 'a.md', text: 'From the file' }];
+    const one = page.createBot(user, { name: 'owl', job: 'Of the file.', from: { greeting: 'Hoo.', notes, plans: [{ kind: 'schedule', when: 'daily 09:00', prompt: 'News' }] } }).then(() => 'made', (err) => err.code ?? 'failed');
+    await writing.promise;
+    const two = chat.createBot(user, { name: 'owl', job: 'Of the chat.' }).then(() => 'made', (err) => err.code ?? 'failed');
+    await new Promise((r) => { setTimeout(r, 60); });
+    const on = Promise.withResolvers();
+    if (stalls) still = on.promise;
+    go.resolve();
+    if (stalls) { assert.equal(await two, 'made'); on.resolve(); }
+    const over = fails || stalls;
+    assert.deepEqual([await one, await two], over ? ['failed', 'made'] : ['made', 'name_taken']);
+    const { rows: [bot] } = await db.query('SELECT id, job, greeting, ready_at IS NOT NULL AS ready FROM bots WHERE user_id = $1', [user]);
+    assert.deepEqual([bot.ready, bot.job, bot.greeting, (await store.list(user, undefined, bot.id)).length], over ? [true, 'Of the chat.', null, 0] : [true, 'Of the file.', 'Hoo.', 1]);
+    assert.deepEqual(writes, over ? [notes, []] : [notes]);
+  }
 });
 
 test('on the page the owner changes the text of a request on its card: only they, only there, only while it waits; nothing is sent by it', async (t) => {
