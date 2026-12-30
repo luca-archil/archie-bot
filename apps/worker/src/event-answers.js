@@ -24,7 +24,8 @@ export function createEventAnswers({ rows, provisioner, events, log, clock = Dat
     /** Is what the owner allowed still so: the same tool, with the same sign-in, on for this bot? What was found with it goes nowhere after that. True without any facts, as when archie only says that it stopped. */
     stands: async (run) => !run.event.news || !!await events?.stands(run.user_id, run.bot_id, run.event.news),
 
-    /** @returns {Promise<{ result: { status: string, reason?: string, reply?: string, limitHit?: object, loginExpired?: boolean } }>}  as provisioner.runBot. What it used is counted already (onUse). */
+    /** claim: { check, signal }, over also when its owner stopped the run.
+     * @returns {Promise<{ result: { status: string, reason?: string, reply?: string, limitHit?: object, loginExpired?: boolean } }>}  as provisioner.runBot. What it used is counted already (onUse). */
     async answer(run, { claim, ready }) {
       const [bot] = await rows(`SELECT coalesce(b.display_name, b.name) AS name, b.personality, b.job AS instructions, coalesce(u.time_zone, 'UTC') AS zone
         FROM bots b JOIN users u ON u.id = b.user_id WHERE b.id = $1 AND b.user_id = $2 AND b.deleted_at IS NULL`, [run.bot_id, run.user_id]);
@@ -33,6 +34,7 @@ export function createEventAnswers({ rows, provisioner, events, log, clock = Dat
       const out = await provisioner.guestReply(run.user_id, run.bot_id, { id: run.id, claim: claim.check, ready, signal: claim.signal, plan: { system: SYSTEM, input: {
         you, task: run.event.text, ...(run.event.news && { new: run.event.news.facts }), now: clockAt(clock(), zone), time_zone: zone } } });
       if (out.ok) return { result: { status: 'succeeded', reply: out.reply } };
+      await claim.check(); // also when its owner stopped it: that isn't a failure
       log('new thing not answered', { run: run.id, reason: out.reason, detail: out.detail });
       return { result: { status: 'failed', reason: out.reason, ...(out.reason === 'usage_limit' && { limitHit: {} }), ...(out.reason === 'login_expired' && { loginExpired: true }) } };
     },

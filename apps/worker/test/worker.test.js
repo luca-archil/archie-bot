@@ -518,6 +518,197 @@ const cutOff = (update) => {
 const told = (w, who, thread) => w.fake.texts(`D${who}`, thread).filter((x) => /interrupted/.test(x)).length;
 const sent = (w, what) => w.archil.calls.findIndex(([m, , argv]) => m === 'run' && what(argv));
 
+const ends = async (id) => (await db.query('SELECT status, error FROM runs WHERE user_id = $1 ORDER BY created_at, id', [id])).rows;
+const kept = async (id) => (await db.query('SELECT said, answer FROM talk WHERE user_id = $1 ORDER BY id', [id])).rows;
+const STOPPED = 'Stopped. I may have done part of it already.';
+
+test('"stop" where they asked: what the bot does is ended first, then it says so, and goes on with the next message, knowing what was stopped', async (t) => {
+  const w = await start(t, { bot: ({ text }) => (text === 'long' ? new Promise(() => {}) : {}), worker: { stopMs: 20 } });
+  const { who, id } = await w.person('notes');
+  await w.work();
+  await w.send(w.fake.dmFrom(who, 'long', { ts: '12.1' }));
+  await until(() => w.runs.length === 1);
+  await w.send(w.fake.dmFrom(who, 'next', { ts: '12.2' }));
+  const word = w.fake.dmFrom(who, ' Stop. ', { ts: '12.3' });
+  await w.send(word);
+  await until(() => w.fake.texts(`D${who}`, '12.2').includes('did: next'));
+  await idle();
+  assert.deepEqual([w.fake.texts(`D${who}`, '12.1'), w.fake.texts(`D${who}`, '12.3')], [[STOPPED], []]);
+  assert.deepEqual(await ends(id), [{ status: 'cancelled', error: 'stopped' }, { status: 'succeeded', error: null }], 'the word itself is no message for the bot');
+  const starts = w.archil.calls.map(([m, , argv], i) => (m === 'run' && argv.includes('archie-cc-run') ? i : -1)).filter((i) => i >= 0);
+  const end = sent(w, (argv) => argv[1] === 'end' && argv[2] === w.archil.calls[starts[0]][2][2]);
+  assert.ok(end > starts[0] && end < starts[1], 'it is over before anything else of that bot starts');
+  assert.match(w.runs[1].event.context, /"text":"long"[^]*Stopped\. I may/);
+  await db.query("INSERT INTO runs (user_id, bot_id, trigger_kind, event, reply_to, not_before) SELECT user_id, bot_id, trigger_kind, event, reply_to, now() + interval '1 hour' FROM runs WHERE user_id = $1 LIMIT 1", [id]);
+  await w.send(word);
+  assert.equal((await db.query('SELECT 1 FROM runs WHERE user_id = $1 AND stop_asked_at IS NOT NULL', [id])).rows.length, 1, 'the same one sent again stops nothing else');
+  await db.query("DELETE FROM runs WHERE user_id = $1 AND status = 'queued'", [id]);
+  await w.send(w.fake.dmFrom(who, 'stop', { ts: '12.4' }));
+  await until(() => w.fake.texts(`D${who}`, '12.4').includes('did: stop'), 'with nothing to stop it is a message like any other');
+});
+
+test('in a conversation that goes on, the bot hears that the message before was stopped: its session may hold a part of it', async (t) => {
+  const w = await start(t, { bot: ({ text }) => (text === 'long' ? new Promise(() => {}) : {}), worker: { stopMs: 20 } });
+  const { who } = await w.person('notes');
+  await w.work();
+  await w.send(w.fake.dmFrom(who, 'hello', { ts: '13.1' }));
+  await until(() => w.fake.texts(`D${who}`, '13.1').includes('did: hello'));
+  await idle();
+  await w.send(w.fake.dmFrom(who, 'long', { ts: '13.2', thread_ts: '13.1' }));
+  await until(() => w.runs.length === 2);
+  assert.equal(await w.command(who, 'stop'), 'Stopping notes.');
+  await until(() => w.fake.texts(`D${who}`, '13.1').includes(STOPPED));
+  await idle();
+  await w.send(w.fake.dmFrom(who, 'only the first half', { ts: '13.3', thread_ts: '13.1' }));
+  await until(() => w.runs.length === 3);
+  assert.ok(w.runs[2].resume && w.runs[2].resume === w.runs[1].resume);
+  assert.match(w.runs[2].event.context, /"text":"long"[^]*Stopped\. I may/);
+  assert.doesNotMatch(w.runs[2].event.context, /hello/, 'that is in its session');
+  await idle();
+});
+
+test('/archie stop: by name, and only their own bot; a message that waits is ended without starting anything, however long it had to wait', async (t) => {
+  const w = await start(t, { worker: { stopMs: 20 } });
+  const { who, id } = await w.person('notes', 'scout');
+  const other = await w.person('notes');
+  assert.equal(await w.command(who, 'stop'), 'Which bot? Write /archie stop and its name: notes, scout.');
+  assert.equal(await w.command(who, 'stop nobody'), 'You have no bot called nobody.');
+  assert.equal(await w.command(who, 'stop notes'), "notes isn't working on anything.");
+  await w.send(w.fake.dmFrom(who, 'notes later', { ts: '14.1' }));
+  await db.query("UPDATE runs SET not_before = now() + interval '3 hours' WHERE user_id = $1", [id]);
+  assert.equal(await w.command(other.who, 'stop notes'), "notes isn't working on anything.");
+  assert.equal(await w.command(who, 'stop scout'), "scout isn't working on anything.");
+  assert.equal(await w.command(who, 'stop Notes'), 'Stopping notes.');
+  await w.work();
+  await until(() => w.fake.texts(`D${who}`, '14.1').includes('Stopped before I started.'));
+  await idle();
+  assert.deepEqual([w.runs.length, await ends(id)], [0, [{ status: 'cancelled', error: 'stopped' }]]);
+});
+
+test('while their bots are paused, a message that waits can still be stopped: that starts nothing, and the one before it stays for later', async (t) => {
+  const w = await start(t, { worker: { stopMs: 20 } });
+  const { who, id } = await w.person('notes');
+  await w.send(w.fake.dmFrom(who, 'first', { ts: '15.1' }));
+  await w.send(w.fake.dmFrom(who, 'second', { ts: '15.2' }));
+  await db.query('UPDATE users SET paused_at = now() WHERE id = $1', [id]);
+  await db.query("UPDATE runs SET stop_asked_at = now() WHERE user_id = $1 AND reply_to->>'threadId' = '15.2'", [id]);
+  await w.work();
+  await until(() => w.fake.texts(`D${who}`, '15.2').includes('Stopped before I started.'));
+  await until(async () => (await ends(id))[1].status === 'cancelled');
+  assert.deepEqual([w.runs.length, (await ends(id)).map((r) => r.status)], [0, ['queued', 'cancelled']]);
+  await db.query('UPDATE users SET paused_at = NULL WHERE id = $1', [id]);
+  await until(() => w.fake.texts(`D${who}`, '15.1').includes('did: first'));
+  await idle();
+  assert.equal(w.runs.length, 1);
+});
+
+test('stopped while the machine starts, after the last look at it: Claude is not started', async (t) => {
+  const w = await start(t, { worker: { stopMs: 3_600_000 } });
+  const { who, id } = await w.person('notes');
+  const store = createPgStore(db);
+  await w.archil.stopSandbox((await store.getUser(id)).sandboxId);
+  const { startSandbox } = w.archil;
+  let waking; let wake;
+  w.archil.startSandbox = async (...a) => { waking = true; await new Promise((r) => { wake = r; }); return startSandbox(...a); };
+  await w.work();
+  await w.send(w.fake.dmFrom(who, 'long', { ts: '15.1' }));
+  await until(() => waking);
+  await w.command(who, 'stop notes');
+  wake();
+  await until(() => w.fake.texts(`D${who}`, '15.1').includes('Stopped before I started.'));
+  await idle();
+  assert.equal(w.runs.length, 0);
+});
+
+test('"stop" ends only what was asked in that very place: a reply only its own conversation; /archie stop is saved with its delivery, or not at all', async (t) => {
+  const w = await start(t);
+  const { who, id } = await w.person('notes');
+  const marked = async () => (await db.query("SELECT event->>'text' AS text FROM runs WHERE user_id = $1 AND stop_asked_at IS NOT NULL ORDER BY created_at", [id])).rows.map((r) => r.text);
+  await w.send(w.fake.dmFrom(who, 'one', { ts: '17.1' }));
+  await w.send(w.fake.dmFrom(who, 'two', { ts: '17.2' }));
+  await w.send(w.fake.dmFrom(who, 'stop', { ts: '17.3', thread_ts: '17.2' }));
+  assert.deepEqual(await marked(), ['two'], 'not the older one, which is another conversation');
+  await db.query("UPDATE runs SET stop_asked_at = NULL, reply_to = reply_to || CASE WHEN event->>'text' = 'one' THEN '{\"workspaceId\":\"T2\"}'::jsonb ELSE '{\"via\":\"slack:B1\",\"gen\":1}'::jsonb END WHERE user_id = $1", [id]);
+  await w.send(w.fake.dmFrom(who, 'stop', { ts: '17.4' }));
+  assert.deepEqual(await marked(), [], 'another workspace, and an app of its own');
+  await db.query("ALTER TABLE surface_events ADD CONSTRAINT breaks CHECK (dedupe_key NOT LIKE 'slack:command:%') NOT VALID");
+  try { await w.command(who, 'stop notes').catch(() => {}); } finally { await db.query('ALTER TABLE surface_events DROP CONSTRAINT breaks'); }
+  assert.deepEqual(await marked(), [], 'it comes again, and may then not find the same one');
+  const press = w.fake.command(who, 'stop notes');
+  const answers = await Promise.all([w.send(press), w.send(press)].map(async (r) => (await (await r).json()).text));
+  assert.deepEqual([answers, await marked()], [['Stopping notes.', 'Stopping notes.'], ['one']]);
+  await db.query("UPDATE runs SET status = 'cancelled', finished_at = now() WHERE user_id = $1 AND stop_asked_at IS NOT NULL", [id]);
+  await w.send(press);
+  assert.deepEqual(await marked(), ['one'], 'sent again once that is over');
+  await db.query("DELETE FROM runs WHERE user_id = $1 AND status = 'queued'", [id]);
+});
+
+test('a stopped run that may still be going is not called stopped until it is certain; nothing of that bot starts before', async (t) => {
+  let answers = false;
+  const w = await start(t, { bot: ({ text }) => (text === 'long' ? new Promise(() => {}) : {}), worker: { stopMs: 20, leaseMs: 400 } });
+  const { who, id } = await w.person('notes');
+  const { run } = w.archil;
+  w.archil.run = async (sid, argv, o) => { if (argv[1] === 'end' && !answers) throw new Error('no answer'); return run(sid, argv, o); };
+  await w.work();
+  await w.send(w.fake.dmFrom(who, 'long', { ts: '16.1' }));
+  await until(() => w.runs.length === 1);
+  await w.send(w.fake.dmFrom(who, 'next', { ts: '16.2' }));
+  await w.command(who, 'stop notes');
+  await sleep(800);
+  assert.deepEqual([w.runs.length, w.fake.texts(`D${who}`, '16.1').filter((x) => /Stopped|interrupted/.test(x))], [1, []]);
+  answers = true;
+  await until(() => w.fake.texts(`D${who}`, '16.2').includes('did: next'));
+  assert.deepEqual([told(w, who, '16.1'), w.fake.texts(`D${who}`, '16.1').filter((x) => x === STOPPED).length], [0, 1]);
+  assert.equal((await ends(id))[0].error, 'stopped');
+  assert.match(w.runs[1].event.context, /"text":"long"[^]*Stopped\. I may/, 'the bot knows, also when another worker was the one to end it');
+});
+
+test('stopped only while a lost run is being settled: it is called stopped, and the bot knows', async (t) => {
+  const w = await start(t, { bot: ({ text }) => (text === 'long' ? new Promise(() => {}) : {}) });
+  const { who, id } = await w.person('notes');
+  const p = cutOff('UPDATE runs');
+  await w.work({ db: p, stopMs: 3_600_000 });
+  await w.send(w.fake.dmFrom(who, 'long', { ts: '18.1' }));
+  await until(() => w.runs.length === 1);
+  const { run } = w.archil;
+  let settling; let settled;
+  const held = new Promise((r) => { settled = r; });
+  w.archil.run = async (sid, argv, o) => { if (argv[1] === 'end') { settling = true; await held; } return run(sid, argv, o); };
+  p.cut = true;
+  await db.query('UPDATE runs SET lease_until = now() WHERE user_id = $1', [id]); // its claim runs out
+  await w.work({ stopMs: 3_600_000 });
+  const taken = async () => (await db.query("SELECT 1 FROM runs WHERE user_id = $1 AND status = 'running' AND lease_until > now() + interval '1 second'", [id])).rows.length === 1;
+  await until(async () => settling && await taken());
+  await w.command(who, 'stop notes');
+  settled();
+  await until(() => w.fake.texts(`D${who}`, '18.1').includes(STOPPED));
+  assert.equal(told(w, who, '18.1'), 0);
+  assert.deepEqual(await ends(id), [{ status: 'cancelled', error: 'stopped' }]);
+  assert.deepEqual(await kept(id), [{ said: 'long', answer: STOPPED }]);
+});
+
+test('a worker that is cut off as it closes a stopped run: another one closes it, and it is kept once; not at all if the bot was to forget everything', async (t) => {
+  for (const forget of [false, true]) {
+    const w = await start(t, { bot: () => new Promise(() => {}) });
+    const { who, id } = await w.person('notes');
+    const p = { cut: false, query: (sql, ...a) => {
+      if (sql.includes("'interrupted' ELSE 'stopped'")) p.cut = true;
+      return p.cut && sql.includes('UPDATE runs') ? Promise.reject(new Error('cut off')) : db.query(sql, ...a);
+    } };
+    await w.work({ db: p, stopMs: 20 });
+    await w.send(w.fake.dmFrom(who, 'long', { ts: '19.1' }));
+    await until(() => w.runs.length === 1);
+    await w.command(who, 'stop notes');
+    await until(() => p.cut);
+    assert.deepEqual(await kept(id), [], 'only together with the end of the run');
+    if (forget) await db.query('UPDATE bots SET forgot_at = now() WHERE user_id = $1', [id]);
+    await db.query('UPDATE runs SET lease_until = now() WHERE user_id = $1', [id]); // its claim runs out
+    await w.work();
+    await until(async () => (await ends(id))[0].status === 'cancelled');
+    assert.deepEqual(await kept(id), forget ? [] : [{ said: 'long', answer: STOPPED }]);
+  }
+});
+
 test('a worker that comes back after its run was closed as interrupted does not start the bot', async (t) => {
   const w = await start(t);
   const { who } = await w.person('notes');
@@ -1807,7 +1998,7 @@ async function newThing(t, { say = () => 'Ana wrote', on = true, news = NEWS, gu
   const events = on === null ? null : { ready: async () => 'connect', stands: async (user, bot, o) => { e.stood.push([user === id, o]); return typeof e.on === 'function' ? e.on() : e.on; } };
   await w.work({ grants: relayOn, events, provisioner: Object.assign(Object.create(w.provisioner), {
     runBot: async (...a) => { e.ran += 1; return w.provisioner.runBot(...a); },
-    guestReply: async (user, bot, o) => { await o.claim(); await o.ready(); e.asked.push(o); if (guest) return guest; return { ok: true, reply: await say(e) }; } }) });
+    guestReply: async (user, bot, o) => { await o.claim(); await o.ready(); e.asked.push(o); if (guest) return typeof guest === 'function' ? guest(e, o) : guest; return { ok: true, reply: await say(e) }; } }) });
   e.wakes = (event = { kind: 'watch', text: 'Tell me who wrote', ...(news && { news }) }) => db.query("INSERT INTO runs (user_id, bot_id, trigger_kind, event) SELECT user_id, id, 'event', $2 FROM bots WHERE user_id = $1", [id, event]);
   e.over = (n = 1) => until(async () => { const { rows } = await db.query("SELECT status, error, event FROM runs WHERE user_id = $1 AND trigger_kind = 'event' AND finished_at IS NOT NULL ORDER BY created_at", [id]); return rows.length === n && rows; });
   return e;
@@ -1861,6 +2052,20 @@ test('that looking stopped is told also when the tool is gone', async (t) => {
   await e.wakes();
   assert.equal((await e.over())[0].status, 'succeeded');
   assert.match(e.w.fake.texts(`D${e.who}`).join(), /It stopped/);
+});
+
+test('something new can be stopped while Claude writes: that isn\'t a failure, and nothing of it is sent or kept', async (t) => {
+  const e = await newThing(t, { guest: async (e, { signal }) => {
+    await db.query("UPDATE runs SET stop_asked_at = now() WHERE user_id = $1", [e.id]);
+    await new Promise((over) => { if (signal.aborted) over(); else signal.addEventListener('abort', over); });
+    return { ok: false, reason: 'cancelled' };
+  } });
+  await e.wakes();
+  const [run] = await e.over();
+  assert.deepEqual([run.status, run.event.news], ['cancelled', undefined]);
+  await idle();
+  assert.equal(e.asked.length, 1);
+  assert.match(e.w.fake.texts(`D${e.who}`).join(), /^Stopped\./);
 });
 
 test('a used up plan is noted from what is new too', async (t) => {
