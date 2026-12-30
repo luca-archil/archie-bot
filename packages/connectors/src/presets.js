@@ -47,6 +47,9 @@ export const PRESETS = Object.freeze([
   // https://developers.google.com/workspace/calendar/api/guides/configure-mcp-server
   { name: 'google-calendar', label: 'Google Calendar (your events)', url: 'https://calendarmcp.googleapis.com/mcp/v1', how: 'app', personal: true,
     make: 'https://console.cloud.google.com/auth/overview/personal?apis=ws,wsmcp,tasksmcp&clientType=web&isAgent=true' },
+  // https://developers.google.com/workspace/gmail/api/guides/configure-mcp-server. The same app as for the calendar does.
+  { name: 'gmail', label: 'Gmail (your email)', url: 'https://gmailmcp.googleapis.com/mcp/v1', how: 'app', personal: true,
+    make: 'https://console.cloud.google.com/auth/overview/personal?apis=ws,wsmcp,tasksmcp&clientType=web&isAgent=true' },
   // https://docs.granola.ai/help-center/sharing/integrations/mcp
   { name: 'granola', label: 'Granola (meeting notes)', url: 'https://mcp.granola.ai/mcp', how: 'sign_in', personal: true },
   // https://docs.mem.ai/mcp/setup

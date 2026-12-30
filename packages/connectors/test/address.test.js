@@ -94,7 +94,7 @@ test('an answer that is too long is dropped, and a redirect is not followed', as
 
 test('every preset passes the same checks as a typed address, once each, and says how to connect', async () => {
   const { PRESETS } = await import('../src/presets.js');
-  assert.ok(PRESETS.length >= 10 && PRESETS.length <= 20);
+  assert.ok(PRESETS.length >= 10 && PRESETS.length <= 23);
   const { ownAppOf } = await import('../src/own-app.js');
   const hosts = new Set();
   for (const p of PRESETS) {

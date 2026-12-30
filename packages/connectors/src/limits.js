@@ -9,11 +9,18 @@ const inNotion = (x) => typeof x === 'string' && IN_NOTION.test(x);
 const isObject = (x) => x !== null && typeof x === 'object' && !Array.isArray(x);
 /** A day that exists, as 2026-01-31. */
 const isDay = (x) => typeof x === 'string' && /^\d{4}-\d\d-\d\d$/.test(x) && !Number.isNaN(Date.parse(x)) && new Date(x).toISOString().startsWith(x);
+/** A text of somebody else's for a card: one line, nothing in it that hides or reorders, and not long. */
+const line = (x, n) => (typeof x === 'string' ? [...x.replace(/[\p{C}\p{Zl}\p{Zp}\s]+/gu, ' ').trim()].slice(0, n).join('') : '');
+/** A search in Gmail that would also look where thrown away mail is: any of those words with an operator for a place, or one of Gmail's own hidden labels (^). */
+const inTrash = (q) => { const s = q.normalize('NFKC'); return s.includes('^') || (/\b(?:in|is|l|label)\s*:/i.test(s) && /trash|spam|anywhere|\bbin\b/i.test(s)); };
+const isThread = (x) => typeof x === 'string' && /^[\w-]{1,64}$/.test(x);
 const only = (args, names) => Object.keys(args).every((k) => names.includes(k));
 
 /**
  * calls: the calls that are left. asks: for some of them, whether what is asked is within it too. no: what the bot is told otherwise; openly: the same without the tool's name, where others can read its answer.
- * @type {Readonly<Record<string, Readonly<{ calls: readonly string[], asks?: Readonly<Record<string, (args: Record<string, unknown>) => boolean>>, headers: Readonly<Record<string, string>>, no: string, openly: string }>>>}
+ * alone: only where its owner alone reads the answer. finds: a call that opens something by an id says nothing on a card, so it opens only what an earlier search of the same run
+ * found, and the card says what that is. search, opens: the two calls; id: what is opened; of: what a search found, each id with words for the card; no: what the bot is told of any other id.
+ * @type {Readonly<Record<string, Readonly<{ calls: readonly string[], alone?: true, finds?: Readonly<{ search: string, opens: string, id: (args: Record<string, unknown>) => unknown, of: (result: object) => [string, string][], no: string }>, asks?: Readonly<Record<string, (args: Record<string, unknown>) => boolean>>, headers: Readonly<Record<string, string>>, no: string, openly: string }>>>}
  */
 const LIMITS = Object.freeze({
   // Names: https://github.com/github/github-mcp-server#tools (Issues, Pull Requests). The headers ask GitHub's server for the same, as a second
@@ -50,6 +57,39 @@ const LIMITS = Object.freeze({
     headers: Object.freeze({}),
     no: 'archie only lets bots read your Google Calendar: list calendars and events, open or search for an event, and find a free time. Nothing was sent.',
     openly: "archie doesn't let bots make that call: a calendar can only be read. Nothing was sent.",
+  }),
+  // Names, fields and what comes back: https://developers.google.com/workspace/gmail/api/reference/mcp. The sign-in only asks to read, here too. Mail holds
+  // codes and links to sign in with, so more is held back than for the others: no drafts, nothing thrown away, no web page of a mail (it can hold what
+  // nobody sees), and never where others read the answer. Google takes spam out itself.
+  'gmailmcp.googleapis.com': Object.freeze({
+    calls: Object.freeze(['search_threads', 'get_thread', 'list_labels']),
+    alone: true,
+    asks: Object.freeze({
+      'search_threads': (a) => only(a, ['query', 'pageSize', 'pageToken', 'includeTrash', 'view'])
+        && (a.query === undefined || (typeof a.query === 'string' && !inTrash(a.query))) && [undefined, false].includes(a.includeTrash)
+        && (a.pageSize === undefined || (Number.isInteger(a.pageSize) && a.pageSize >= 1 && a.pageSize <= 50)) && ['undefined', 'string'].includes(typeof a.pageToken)
+        && [undefined, 'THREAD_VIEW_MINIMAL', 'THREAD_VIEW_SUMMARY'].includes(a.view), // the others leave out the subject, which the next card needs
+      'get_thread': (a) => only(a, ['threadId', 'messageFormat']) && isThread(a.threadId) && [undefined, 'PLAIN_TEXT', 'MINIMAL', 'METADATA_ONLY'].includes(a.messageFormat),
+      'list_labels': (a) => only(a, []),
+    }),
+    finds: Object.freeze({
+      search: 'search_threads', opens: 'get_thread', id: (a) => a.threadId,
+      of: (result) => {
+        let found = result?.structuredContent;
+        try { found ??= JSON.parse(result.content.find((c) => c?.type === 'text').text); } catch { return []; }
+        return (Array.isArray(found?.threads) ? found.threads : []).slice(0, 50).flatMap((t) => {
+          const last = Array.isArray(t?.messages) ? t.messages.at(-1) : null;
+          const from = line(last?.sender, 100);
+          if (!isThread(t?.id) || !from) return []; // nothing to tell them by
+          // Who first: the subject is the sender's own words, and could name somebody else.
+          return [[t.id, `mail from ${from}${Number.isInteger(t.messageCount) && t.messageCount > 1 ? ` (${t.messageCount} messages)` : ''}, subject: ${line(last.subject, 120) || '(none)'}`]];
+        });
+      },
+      no: 'archie only opens a conversation that a search_threads call in this same run found, so that the user can see which one it is. Search for it first. Nothing was sent.',
+    }),
+    headers: Object.freeze({}),
+    no: "archie only lets bots read your Gmail: search_threads (with the subject in its view, and not in trash or spam), get_thread (as text, not FULL_CONTENT) and list_labels. Nothing was sent.",
+    openly: 'archie only lets bots read mail where their owner alone reads the answer. Say only that your owner can ask you that in a direct message. Nothing was sent.',
   }),
 });
 

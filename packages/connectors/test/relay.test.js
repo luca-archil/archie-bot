@@ -1547,3 +1547,129 @@ test('Google Calendar: a bot is told of reading only, and a call that changes so
   }
   assert.deepEqual([w.server.calls.length, (await w.db.query('SELECT 1 FROM tool_approvals')).rows.length], [before, 0]);
 });
+
+/** Gmail with an app of Sam's, allowed for scout, in a run whose answer Sam alone reads. */
+async function withGmail(t) {
+  const w = await asked(t, { waitMs: 5000 });
+  w.logs = [];
+  w.relay = createRelay({ grants: w.grants, key: (row) => w.c.key(row), post: (u, o) => w.server.post(u, o), names: true, approve: approveHook({ approvals: w.approvals, log: (...x) => w.logs.push(x) }), log: (...x) => w.logs.push(x) });
+  const { name, url } = PRESETS.find((p) => p.name === 'gmail');
+  const { rows: [c] } = await w.db.query(`INSERT INTO connections (user_id, name, provider, url, host, auth, secret_ref, status)
+    SELECT user_id, $2, 'mcp:' || $2, $3, $4, 'sign_in', secret_ref, 'active' FROM connections WHERE id = $1 RETURNING id`, [w.conn, name, url, new URL(url).hostname]);
+  await w.c.allow(w.sam.id, name, 'scout', true);
+  await answersIn(w, DM);
+  w.gmail = await w.mint({ connectionId: c.id });
+  w.mail = [{ id: '18c-a_1', messageCount: 3, messages: [{ sender: 'old@shop.example', subject: 'first' }, { sender: 'news@shop.example', subject: 'Your\n parcel `now` \u202e<@U1>' }] }];
+  const post = w.server.post;
+  w.server.post = async (u, o) => {
+    const m = o.body ? JSON.parse(o.body) : {};
+    if (m.params?.name !== 'search_threads') return post(u, o);
+    await post(u, o);
+    return { status: 200, headers: {}, messages: [JSON.stringify({ jsonrpc: '2.0', id: m.id, result: w.found?.(w.mail) ?? { content: [{ type: 'text', text: JSON.stringify({ threads: w.mail }) }] } })] };
+  };
+  w.use = (tool, args = {}, token = w.gmail) => w.say(token, rpc('tools/call', { name: tool, arguments: args }, 7));
+  /** Used, and allowed on its card. @returns {Promise<{ card: object, row: object, result: object }>} */
+  w.allowed = async (tool, args) => {
+    const done = w.use(tool, args);
+    const row = await w.waitFor();
+    const card = await w.deliver();
+    assert.equal(await w.approvals.decide({ userId: w.sam.id, id: row.id, yes: true, message: msg, surface: 'slack', workspaceId: 'T1', actor: 'USAM' }), 'approved');
+    return { row, card, result: (await done).json.result };
+  };
+  w.asks = async () => (await w.db.query('SELECT 1 FROM tool_approvals')).rows.length;
+  return w;
+}
+
+test('Gmail: a bot is told of three calls that read, and anything else is refused before the owner is asked', async (t) => {
+  const w = await withGmail(t);
+  const reads = ['get_thread', 'search_threads', 'list_labels'];
+  const others = ['create_draft', 'send_message', 'reply', 'get_draft', 'get_message', 'label_thread', 'trash_thread', 'create_filter', 'list_filters', 'Search_Threads', 'constructor'];
+  w.server.tools = [...reads, ...others].map((n) => ({ name: n, description: n, inputSchema: { type: 'object' } }));
+  assert.deepEqual((await w.say(w.gmail, rpc('tools/list', {}))).json.result.tools.map((x) => x.name), reads);
+  const wrong = [...others.map((n) => [n, {}]),
+    ...['in:trash', 'IN:Trash x', 'in:"spam"', 'in:(inbox OR trash)', '{in:anywhere from:a@b.c}', 'label:trash', 'l:spam', 'is:spam', 'in : anywhere', 'label:^k', '\uff49\uff4e:\uff54rash'].map((query) => ['search_threads', { query }]),
+    ['search_threads', { includeTrash: true }], ['search_threads', { view: 'THREAD_VIEW_IDS_ONLY' }], ['search_threads', { view: 'THREAD_VIEW_METADATA_ONLY' }], ['search_threads', { pageSize: 51 }],
+    ['search_threads', { query: ['in:trash'] }], ['search_threads', { query: 'x', include_trash: true }],
+    ['get_thread', {}], ['get_thread', { threadId: 'a', messageFormat: 'FULL_CONTENT' }], ['get_thread', { threadId: 'a', messageFormat: 'RAW' }], ['get_thread', { threadId: '../a' }], ['list_labels', { x: 1 }]];
+  for (const [tool, args] of wrong) {
+    const { result } = (await w.use(tool, args)).json;
+    assert.equal(result.isError, true, `${tool} ${JSON.stringify(args)}`);
+    assert.match(result.content[0].text, /only lets bots read your Gmail/);
+  }
+  assert.deepEqual([sent(w).length, await w.asks()], [0, 0]);
+  assert.equal((await w.allowed('search_threads', { query: 'from:a@b.c subject:(dinner) newer_than:7d', pageSize: 10, view: 'THREAD_VIEW_SUMMARY' })).result.isError, undefined);
+  assert.equal((await w.allowed('list_labels', {})).result.content[0].text, 'ok');
+});
+
+test('Gmail: only a conversation a search of the same run found can be opened, and its card says whose it is', async (t) => {
+  const w = await withGmail(t);
+  const open = { threadId: '18c-a_1' };
+  const refused = async (args = open, token = w.gmail) => {
+    const asks = await w.asks();
+    const { result } = (await w.use('get_thread', args, token)).json;
+    assert.match(result.content[0].text, /only opens a conversation that a search_threads call in this same run found/);
+    assert.deepEqual([result.isError, await w.asks()], [true, asks]);
+  };
+  await refused();
+  const search = await w.allowed('search_threads', { query: 'parcel' });
+  assert.ok(!('about' in search.row.shown));
+  const { row, card, result } = await w.allowed('get_thread', open);
+  assert.equal(result.content[0].text, 'ok');
+  const words = 'mail from news@shop.example (3 messages), subject: Your parcel `now` <@U1>';
+  assert.equal(row.shown.about, words);
+  assert.match(card.text, /This is what it opens: `mail from news@\u200b?shop\.example \(3 messages\), subject: Your parcel 'now' ‹@\u200b?U1›`/u);
+  assert.ok(card.look.after.includes(`This is what it opens: ${words}`));
+  assert.ok(!card.buttons.some((b) => b.action.startsWith('tool:edit')), 'which one it opens can\'t be changed');
+  // What it was about goes with what was asked, and no log has it.
+  assert.deepEqual((await w.db.query("SELECT 1 FROM tool_approvals WHERE shown ? 'about' OR args_json LIKE '%18c%'")).rows, []);
+  assert.doesNotMatch(JSON.stringify(w.logs), /parcel|shop\.example|18c/);
+  await refused({ threadId: 'other' });
+  // Another run of the same bot has to search again.
+  await w.db.query("UPDATE runs SET status = 'succeeded' WHERE id = $1", [w.runId]);
+  assert.equal((await w.use('get_thread', open)).status, 401);
+  w.runId = await w.run(w.sam, 'scout');
+  await answersIn(w, DM);
+  await refused(open, await w.mint({ connectionId: row.connection_id }));
+});
+
+test('Gmail: the words for a card come from either form of an answer, are cut short, and are missing for what can\'t be told apart', async (t) => {
+  const w = await withGmail(t);
+  w.mail = [{ id: 'long', messages: [{ sender: 'a'.repeat(300), subject: '\u{1F4E6}'.repeat(300) }] }, { id: 'bare', messages: [{ sender: 'a@b.c' }] }, { id: 'nobody', messages: [{ subject: 'x' }] }, { id: 'empty' }, { id: 'b/ad', messages: [{ sender: 'a@b.c' }] }, null];
+  w.found = (threads) => ({ content: [{ type: 'text', text: 'see the data' }], structuredContent: { threads } });
+  await w.allowed('search_threads', {});
+  const about = async (threadId) => (await w.allowed('get_thread', { threadId })).row.shown.about;
+  assert.equal(await about('long'), `mail from ${'a'.repeat(100)}, subject: ${'\u{1F4E6}'.repeat(120)}`);
+  assert.equal(await about('bare'), 'mail from a@b.c, subject: (none)');
+  for (const threadId of ['nobody', 'empty']) assert.match((await w.use('get_thread', { threadId })).json.result.content[0].text, /Search for it first/);
+  // An error, an empty answer and one that isn't as Google writes it find nothing.
+  for (const found of [{ isError: true, content: [{ type: 'text', text: '{"threads":[{"id":"n1","messages":[{"sender":"a@b.c"}]}]}' }] }, { content: [] }, { content: [{ type: 'text', text: 'null' }] }, { content: [{ type: 'text', text: '{"threads":{}}' }] }]) {
+    w.found = () => found;
+    await w.allowed('search_threads', {});
+    assert.match((await w.use('get_thread', { threadId: 'n1' })).json.result.content[0].text, /Search for it first/);
+  }
+});
+
+test('Gmail: where others read the answer a bot is told of no call, and nobody is asked; also when that changes while a card waits', async (t) => {
+  const w = await withGmail(t);
+  w.server.tools = [{ name: 'search_threads', description: 'x', inputSchema: { type: 'object' } }];
+  for (const to of [{ surface: 'slack', channelId: 'C1' }, null]) {
+    await w.db.query('UPDATE runs SET reply_to = $2 WHERE id = $1', [w.runId, to && JSON.stringify(to)]);
+    assert.deepEqual((await w.say(w.gmail, rpc('tools/list', {}))).json.result.tools, []);
+    for (const [tool, args] of [['search_threads', { query: 'x' }], ['list_labels', {}], ['send_message', {}]]) {
+      const { result } = (await w.use(tool, args)).json;
+      assert.equal(result.isError, true);
+      assert.match(result.content[0].text, /direct message/);
+      assert.doesNotMatch(result.content[0].text, /gmail/i);
+    }
+  }
+  assert.deepEqual([await w.asks(), sent(w).length], [0, 0]);
+  await answersIn(w, DM);
+  const done = w.use('search_threads', { query: 'x' });
+  const row = await w.waitFor();
+  await w.deliver();
+  await answersIn(w, { surface: 'slack', channelId: 'C1' });
+  assert.equal(await w.approvals.decide({ userId: w.sam.id, id: row.id, yes: true, message: msg, surface: 'slack', workspaceId: 'T1', actor: 'USAM' }), 'approved');
+  assert.match((await done).json.result.content[0].text, /direct message/);
+  assert.equal(sent(w).length, 0);
+  assert.equal((await w.db.query('SELECT outcome FROM tool_approvals')).rows[0].outcome, 'not_sent');
+});
