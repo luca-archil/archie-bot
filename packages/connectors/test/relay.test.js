@@ -521,7 +521,7 @@ test('a call counted on one day is not sent on the next, so no day has more than
   await call('midnight at the last look');
   w.approvals.dispatch = dispatch;
   // While the last look itself waits: every condition held when it was read, and one no longer does when it is done.
-  const during = async (what, does) => {
+  const during = async (what, does, undo) => {
     const before = await ruleRows(w);
     await w.db.exec(`CREATE FUNCTION meanwhile() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN ${does}; RETURN NEW; END $$;
       CREATE TRIGGER meanwhile BEFORE UPDATE OF dispatched_at ON tool_approvals FOR EACH ROW EXECUTE FUNCTION meanwhile()`);
@@ -529,6 +529,7 @@ test('a call counted on one day is not sent on the next, so no day has more than
     await w.db.exec('DROP TRIGGER meanwhile ON tool_approvals; DROP FUNCTION meanwhile()');
     assert.equal(sent(w).length, 1, what);
     assert.equal((await w.db.query("SELECT 1 FROM tool_approvals WHERE rule_id IS NOT NULL AND dispatched_at IS NOT NULL AND outcome IS DISTINCT FROM 'not_sent'")).rows.length, 0, `${what}: put down as not sent`);
+    if (undo) await w.db.query(undo);
     await w.db.query('DELETE FROM standing_approvals');
     await w.db.query('INSERT INTO standing_approvals SELECT * FROM jsonb_populate_record(NULL::standing_approvals, $1)', [JSON.stringify({ ...before[0], used_today: 3 })]);
   };
@@ -536,6 +537,14 @@ test('a call counted on one day is not sent on the next, so no day has more than
   await during('its two minutes', "NEW.expires_at := now() - interval '1 second'");
   await during('stopped', 'DELETE FROM standing_approvals');
   await during('its days', "UPDATE standing_approvals SET expires_at = now() - interval '1 second'");
+  await w.db.exec('ALTER TABLE connections DISABLE TRIGGER connections_gen'); // each on its own
+  await during('grant taken back', "UPDATE relay_grants SET revoked_at = 'infinity' WHERE revoked_at IS NULL", "UPDATE relay_grants SET revoked_at = NULL WHERE revoked_at = 'infinity'");
+  await during('another worker has the run', 'UPDATE runs SET claim_id = gen_random_uuid()', 'UPDATE runs r SET claim_id = g.claim_id FROM relay_grants g WHERE g.run_id = r.id');
+  await during('the lease ran out', "UPDATE runs SET lease_until = now() - interval '1 second'", "UPDATE runs SET lease_until = now() + interval '1 hour'");
+  await during('tool taken off', 'UPDATE connections SET taken_off_at = now()', 'UPDATE connections SET taken_off_at = NULL');
+  await during('signed in to again', 'UPDATE connections SET conn_gen = conn_gen + 1', 'UPDATE connections SET conn_gen = conn_gen - 1');
+  await during('account going', 'UPDATE users SET deleting_at = now()', 'UPDATE users SET deleting_at = NULL');
+  await w.db.exec('ALTER TABLE connections ENABLE TRIGGER connections_gen');
   assert.equal(sent(w).length, 1, 'none of them went');
   assert.equal(await w.approvals.withoutAsking(w.runId), '', 'and none is said to have gone');
   await call('today');
@@ -628,9 +637,33 @@ test('Stop and the last look on two connections: stopped first, nothing goes; lo
   await call('over while it waits');
   assert.deepEqual([sent(w).length, waits], [2, [true, true]], 'its days ended during the wait: not sent');
 
+  // The rule stays, and what the call needs goes, by a third connection, while the look waits for the rule.
+  const { rows: [{ claim_id: claim }] } = await w.db.query('SELECT claim_id FROM runs WHERE id = $1', [w.runId]);
+  for (const [what, sql, undo] of [['the run was lost', 'UPDATE runs SET claim_id = gen_random_uuid() WHERE id = $1', 'UPDATE runs SET claim_id = $2 WHERE id = $1'],
+    ['the grant was taken back', "UPDATE relay_grants SET revoked_at = 'infinity' WHERE run_id = $1 AND revoked_at IS NULL", "UPDATE relay_grants SET revoked_at = NULL WHERE run_id = $1 AND revoked_at = 'infinity'"]]) {
+    w.approvals.dispatch = dispatch;
+    await w.db.query('DELETE FROM standing_approvals');
+    await rule();
+    const before = sent(w).length;
+    w.approvals.dispatch = async (id) => {
+      let look;
+      await w.db.transaction(async (tx) => {
+        await tx.query('SELECT 1 FROM standing_approvals FOR UPDATE');
+        look = dispatch.call(w.approvals, id);
+        assert.equal(await settled(look), false, `${what}: it waits for the rule`);
+        await w.db.query(sql, [w.runId]);
+      });
+      return look;
+    };
+    await call(what);
+    assert.equal(sent(w).length, before, `${what}: not sent`);
+    await w.db.query(undo, undo.includes('$2') ? [w.runId, claim] : [w.runId]);
+  }
+
   w.approvals.dispatch = dispatch;
   await w.db.query('DELETE FROM standing_approvals');
   await rule();
+  const soFar = sent(w).length;
   let stop;
   w.approvals.dispatch = (id) => w.db.transaction(async (tx) => {
     const goes = await createApprovals({ db: tx }).dispatch(id);
@@ -640,7 +673,7 @@ test('Stop and the last look on two connections: stopped first, nothing goes; lo
   });
   await call('looked at first');
   await stop;
-  assert.deepEqual([sent(w).length, await ruleRows(w)], [4, []]);
+  assert.deepEqual([sent(w).length, await ruleRows(w)], [soFar + 1, []]);
 });
 
 test('what can be changed in a call: words, in the calls of the tools we have looked up, by their exact names', () => {

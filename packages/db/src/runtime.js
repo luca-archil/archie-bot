@@ -150,7 +150,7 @@ export const RUNTIME_ROUTINES = Object.freeze({
   'tool_approval_open(uuid, uuid, text, text, text, text, text)': ['gateway', 'web'], 'tool_approval_change(uuid, uuid, text, text, text, text, jsonb)': ['gateway', 'web'],
   // migration 0074: a call its owner doesn't want to be asked about again, from the card of one; and the one way such a call goes without a card
   'standing_shape(jsonb, text[])': [], 'tool_approval_always(uuid, uuid, text, text, text, text, integer)': ['gateway', 'web'], 'use_standing_approval(uuid, uuid, uuid, uuid, uuid, text, text, text, text)': ['web'],
-  'standing_goes(uuid, uuid, uuid, uuid, text, timestamp with time zone, timestamp with time zone)': ['web'], 'sweep_standing_approvals()': ['worker'],
+  'standing_goes(uuid, uuid, uuid, uuid, uuid, uuid, text, timestamp with time zone, timestamp with time zone)': ['web'], 'sweep_standing_approvals()': ['worker'],
   'people_may(text, boolean)': ['gateway', 'web', 'worker'],
   'people_propose(text, text, text, text, text, text, boolean, text)': ['gateway'],
   'people_open(uuid)': [],

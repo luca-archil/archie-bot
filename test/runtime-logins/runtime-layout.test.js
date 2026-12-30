@@ -81,7 +81,7 @@ test('the migrations leave exactly the routines and the layout that runtime.js b
     const MAY = 'people_may(text,boolean)';
     await migrateDown(db, { steps: 1 }); // 0074: what a bot may do without asking, its five routines and rights
     const { 'standing_shape(jsonb,text[])': shape, 'tool_approval_always(uuid,uuid,text,text,text,text,integer)': always, 'use_standing_approval(uuid,uuid,uuid,uuid,uuid,text,text,text,text)': use,
-      'standing_goes(uuid,uuid,uuid,uuid,text,timestamp with time zone,timestamp with time zone)': goes, 'sweep_standing_approvals()': sweeps, ...at62 } = at74;
+      'standing_goes(uuid,uuid,uuid,uuid,uuid,uuid,text,timestamp with time zone,timestamp with time zone)': goes, 'sweep_standing_approvals()': sweeps, ...at62 } = at74;
     const rights60 = await rights(db);
     assert.ok(shape && always && use && goes && sweeps);
     assert.deepEqual([await routines(db), rights60], [at62, rights74.filter((r) => !r.name.startsWith('standing_approvals'))], 'undoing 0074 takes only what it gave');

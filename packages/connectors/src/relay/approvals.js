@@ -197,11 +197,11 @@ export function createApprovals({ db, eligible = async () => true, lists = [], s
     async dispatch(id) {
       const [owner] = await rows('SELECT a.user_id FROM tool_approvals a JOIN users u ON u.id = a.user_id AND u.deleting_at IS NULL WHERE a.id = $1', [id]);
       if (!owner || (!lists.length && !await eligible(owner.user_id))) return false;
-      // This may wait, for somebody changing the lists for one. What it returns is worked out after that: still in time by the clock, and a rule still there (standing_goes).
+      // This may wait, for somebody changing the lists for one. What it returns is worked out after that: still in time by the clock, and by a rule, with that rule and all the call needs still there (standing_goes).
       // False there leaves it marked, and the caller writes down that it was not sent.
       const [r] = await rows(`UPDATE tool_approvals SET dispatched_at = now() WHERE id = $1 AND status = 'consumed' AND outcome IS NULL AND dispatched_at IS NULL AND expires_at > now()
       AND EXISTS (SELECT 1 FROM users u WHERE u.id = tool_approvals.user_id AND u.deleting_at IS NULL) AND ${LIVE('tool_approvals')} AND ${ALLOWED('tool_approvals')}${listedSql('tool_approvals.user_id', 2, lists)} RETURNING CASE WHEN rule_id IS NULL THEN expires_at > clock_timestamp()
-        ELSE standing_goes(rule_id, user_id, bot_id, connection_id, tool, created_at, expires_at) END AS goes`, [id, ...listParams(lists)]); // the identities are looked at in this same statement
+        ELSE standing_goes(rule_id, grant_id, run_id, user_id, bot_id, connection_id, tool, created_at, expires_at) END AS goes`, [id, ...listParams(lists)]); // the identities are looked at in this same statement
       return r?.goes === true;
     },
     /** A restarted service has no one waiting: what was pending or approved but unused ends, and a call that was sent without a receipt is unknown. Presses after it fail closed. */

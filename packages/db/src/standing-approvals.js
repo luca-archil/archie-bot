@@ -42,7 +42,7 @@ const GOES_ON = `g.guest_id IS NULL AND g.revoked_at IS NULL AND g.expires_at > 
       AND EXISTS (SELECT 1 FROM runs r WHERE r.id = g.run_id AND r.user_id = g.user_id AND r.bot_id = g.bot_id AND r.status = 'running' AND r.claim_id = g.claim_id AND r.lease_until > clock_timestamp())`;
 
 export const STANDING_ROUTINES = Object.freeze(['standing_shape(jsonb, text[])', 'tool_approval_always(uuid, uuid, text, text, text, text, integer)',
-  'use_standing_approval(uuid, uuid, uuid, uuid, uuid, text, text, text, text)', 'standing_goes(uuid, uuid, uuid, uuid, text, timestamp with time zone, timestamp with time zone)', 'sweep_standing_approvals()']);
+  'use_standing_approval(uuid, uuid, uuid, uuid, uuid, text, text, text, text)', 'standing_goes(uuid, uuid, uuid, uuid, uuid, uuid, text, timestamp with time zone, timestamp with time zone)', 'sweep_standing_approvals()']);
 
 export const standingSql = () => `-- What a bot may do without asking: one call, on one tool, for a while. Made only by tool_approval_always.
 CREATE TABLE standing_approvals (
@@ -166,13 +166,23 @@ END
 $f$;
 
 -- The end of the last look before such a call is sent, after everything else that look had to wait for. It reads the rule as it is now and holds it until the call is
--- marked as going out: a rule that was stopped first is not found here, and one that is being stopped goes after this call. By the clock, once the rule is held.
-CREATE FUNCTION standing_goes(p_rule uuid, p_user uuid, p_bot uuid, p_conn uuid, p_tool text, p_counted timestamptz, p_until timestamptz)
+-- marked as going out: a rule that was stopped first is not found here, and one that is being stopped goes after this call. That may take a while too, so then everything
+-- the call needs is read once more, as it is now and by the clock: the account, the bot, its access to the tool, the sign-in, the grant, and the run with its claim.
+CREATE FUNCTION standing_goes(p_rule uuid, p_grant uuid, p_run uuid, p_user uuid, p_bot uuid, p_conn uuid, p_tool text, p_counted timestamptz, p_until timestamptz)
 RETURNS boolean LANGUAGE plpgsql VOLATILE SECURITY DEFINER AS $f$
-DECLARE v_ends timestamptz;
+DECLARE v_rule standing_approvals%ROWTYPE;
 BEGIN
-  SELECT s.expires_at INTO v_ends FROM standing_approvals s WHERE s.id = p_rule AND s.user_id = p_user AND s.bot_id = p_bot AND s.connection_id = p_conn AND s.tool = p_tool FOR SHARE;
-  RETURN FOUND AND v_ends > clock_timestamp() AND p_until > clock_timestamp()
+  SELECT s.* INTO v_rule FROM standing_approvals s WHERE s.id = p_rule AND s.user_id = p_user AND s.bot_id = p_bot AND s.connection_id = p_conn AND s.tool = p_tool FOR SHARE;
+  IF NOT FOUND THEN RETURN false; END IF;
+  PERFORM 1 FROM relay_grants g
+    JOIN users u ON u.id = g.user_id AND u.deleting_at IS NULL
+    JOIN bots b ON b.id = g.bot_id AND b.user_id = g.user_id AND b.deleted_at IS NULL
+    JOIN bot_connections bc ON bc.bot_id = g.bot_id AND bc.connection_id = g.connection_id AND bc.user_id = g.user_id AND bc.access_gen = g.access_gen
+    JOIN connections c ON c.id = g.connection_id AND c.user_id = g.user_id AND c.status = 'active' AND c.taken_off_at IS NULL AND c.secret_ref IS NOT DISTINCT FROM g.secret_ref AND c.url = g.url AND c.conn_gen = g.conn_gen
+    WHERE g.id = p_grant AND g.run_id = p_run AND g.user_id = p_user AND g.bot_id = p_bot AND g.connection_id = p_conn
+      AND g.access_gen = v_rule.access_gen AND g.conn_gen = v_rule.conn_gen AND g.url = v_rule.url
+      AND ${GOES_ON};
+  RETURN FOUND AND v_rule.expires_at > clock_timestamp() AND p_until > clock_timestamp()
     AND (p_counted AT TIME ZONE 'UTC')::date = (clock_timestamp() AT TIME ZONE 'UTC')::date;
 END
 $f$;
