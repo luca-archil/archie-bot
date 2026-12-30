@@ -290,7 +290,7 @@ test('what a run sent without asking is said under its answer, and also when the
         INSERT INTO tool_approvals (user_id, bot_id, run_id, connection_id, tool, args_json, digest, expires_at, shown, status, rule_id, dispatched_at, outcome) SELECT r.user_id, r.bot_id, r.id, c.id, 'comment', '{}', 'd', now(), '{"name":"Linear"}', 'consumed', gen_random_uuid(), now(), 'sent' FROM r, c`, [account]);
     }
     if (text === 'lost') await new Promise((r) => { go = r; });
-    return text === 'crash' ? null : undefined;
+    return text === 'crash' ? null : text === 'look' ? { reply: '[quiet]' } : undefined;
   } });
   const { who, id } = await w.person('notes');
   account = id;
@@ -310,6 +310,12 @@ test('what a run sent without asking is said under its answer, and also when the
     if (text === 'nothing') assert.doesNotMatch(said, LINE); else assert.match(said, LINE, text);
     if (text !== 'lost') await idle();
   }
+  // A watch with nothing to tell: only what it sent.
+  const before = TALK.slack(w).alone(who).length;
+  await db.query("INSERT INTO runs (user_id, bot_id, trigger_kind, event) SELECT user_id, id, 'watch', $2 FROM bots WHERE user_id = $1", [id, JSON.stringify({ kind: 'watch', text: 'look' })]);
+  const told = await until(() => TALK.slack(w).alone(who).slice(before).at(-1), 'what the watch sent is said');
+  assert.match(told, /^Sent without asking you: comment on Linear\./);
+  await idle();
   const kept = (await db.query('SELECT answer FROM talk WHERE user_id = $1', [id])).rows;
   assert.ok(kept.length);
   assert.ok(kept.every((k) => !/without asking/.test(k.answer)));
