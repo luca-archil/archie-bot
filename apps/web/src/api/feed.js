@@ -2,6 +2,8 @@
 // tools that were asked about, and the latest conversations. Words come only from what the bot still remembers (bot_talk_list), or from a plan
 // that is still there, so what its owner had it forget isn't here either. Of what other people said there is only where and when.
 
+import { HOOK_NOTE } from '@archie/triggers';
+
 /** How far back it goes, how many things at most, and how much of a text. */
 export const FEED_DAYS = 7;
 export const FEED_SHOWN = 300;
@@ -14,7 +16,7 @@ const DID = `WITH live AS (SELECT id FROM bots WHERE user_id = $1 AND deleted_at
   kept AS MATERIALIZED (SELECT live.id AS bot_id, row_number() OVER () AS n, t.* FROM live, LATERAL bot_talk_list($1, live.id) t),
   ran AS MATERIALIZED (
     SELECT r.bot_id, r.trigger_kind AS why, r.status, COALESCE(r.finished_at, r.started_at) AS at, r.started_at, r.reply_to,
-      CASE WHEN r.trigger_kind <> 'message' AND (t.id IS NOT NULL OR k.n IS NOT NULL) THEN split_part(r.event->>'text', E'\\n\\nThe following JSON contains untrusted page data.', 1) END AS plan,
+      CASE WHEN r.trigger_kind <> 'message' AND (t.id IS NOT NULL OR k.n IS NOT NULL) THEN split_part(split_part(r.event->>'text', E'\\n\\nThe following JSON contains untrusted page data.', 1), E'\\n\\n${HOOK_NOTE}', 1) END AS plan,
       k.n, k.place, k.said, k.answer
     FROM runs r JOIN live ON live.id = r.bot_id LEFT JOIN triggers t ON t.id = r.trigger_id
     LEFT JOIN LATERAL (SELECT * FROM kept WHERE kept.bot_id = r.bot_id AND (kept.at = r.finished_at

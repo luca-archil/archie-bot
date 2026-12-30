@@ -239,12 +239,26 @@ hear of every change except things like a clock or an advertisement.
 On the web page, press the bot and open **Plans** to see everything set up for that bot and when each schedule runs next. **Cancel** next to one
 deletes it. Work the bot has already started on goes on.
 
+### Let another service wake a bot
+
+If whoever runs your archie has switched it on (`ARCHIE_HOOKS`), a bot can also start when another service tells it that something happened: a form was
+filled in, a build failed, an order came in. On the web page, press the bot, open **Plans**, say what the bot should do when something arrives, and make
+the link. Copy it into the other service, where it is often called a webhook. The bot answers in your direct messages.
+
+- Anyone who has the link can wake the bot, so treat it like a password. It is shown once. Lost it, or gave it to the wrong place? **New link** ends the
+  old one at once. **Pause** stops it for a while, and **Cancel** deletes it.
+- The other service sends text (JSON is fine) with a `POST`, up to 64 KB; the bot reads the first 12,000 characters. It is told only that its message was taken.
+- What arrives may be written by anybody, so your bot treats it as something to read and not as your orders. It doesn't use its private notes for it, can't change
+  your plans or settings because of it, and has none of your connected tools while it works on it. If something needs one, ask the bot for it in a message.
+- For the same reason it doesn't remember what it told you about one. If you want to talk about it, copy the part you mean into your message.
+- A bot takes up to 10 of these a day, which count toward the 20 things it may start by itself. A bot can have 5 links.
+
 ### Pause all your bots
 
 **Pause all bots** in the menu of the web page stops all of them with one press, and **Turn bots back on** in the same place undoes it. While they are paused
 no bot answers: write to one and you are only told that it is paused; others get no answer. Schedules are skipped, and go on with their next time afterwards. A
 task or reminder that comes due waits and arrives when you turn them back on, and so does a message you sent before you paused them, if its turn hadn't come.
-Watched pages are looked at again from then on. A reminder somebody else asked for is dropped if it is more than a day late. What a bot is in the middle of when you press it still finishes.
+What arrives at a private link of a bot meanwhile is turned away and not kept. Watched pages are looked at again from then on. A reminder somebody else asked for is dropped if it is more than a day late. What a bot is in the middle of when you press it still finishes.
 
 ### Let it check in with you
 
@@ -274,6 +288,7 @@ open changelog task and let Minutes file it". It may also do it by itself when a
 - The other bot asks you before it uses a tool you connected, as always (the everyday look-ups, like weather, never ask). A job from another bot can't change its
   settings, its schedules or what it remembers about you.
 - On an archie where connected tools work without asking (`ARCHIE_RELAY` isn't `on`), no work is handed over once you connected a tool.
+- What another service sends to a bot's private link is never handed over, since a bot has none of your tools while it works on that.
 - If you turn it off, jobs that were handed over and not started yet are dropped.
 
 ### One digest in the morning

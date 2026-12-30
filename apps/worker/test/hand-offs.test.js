@@ -53,7 +53,7 @@ async function start(t, replies, { on = ['scout'], names = ['scout', 'minutes'],
       o.onText(reply);
       return { result: { status: 'succeeded', reason: null, reply, sessionId: randomUUID() } };
     } };
-  const worker = createWorker({ roomMs: 10, tools, db: asService(db, 'worker'), provisioner, onboarding: { createBot: async () => {} }, surfaces: { slack }, origin: 'https://a.example', allowed: () => true, steps: [], log: () => {}, leaseMs: 2000, pollMs: 10 });
+  const worker = createWorker({ roomMs: 10, tools, grants: { endDead: async () => {}, mint: async () => null, revokeRun: async () => {} }, db: asService(db, 'worker'), provisioner, onboarding: { createBot: async () => {} }, surfaces: { slack }, origin: 'https://a.example', allowed: () => true, steps: [], log: () => {}, leaseMs: 2000, pollMs: 10 });
   t.after(() => worker.stop({ graceMs: 500 }));
   /** What the owner writes to a bot, privately or in a channel, until every run it led to is over. */
   const say = async (name, { place = { channelId: 'D1', threadId: '1', private: true } } = {}) => {
@@ -63,8 +63,8 @@ async function start(t, replies, { on = ['scout'], names = ['scout', 'minutes'],
   };
   const handed = async () => (await db.query('SELECT b.name, r.status FROM runs r JOIN bots b ON b.id = r.bot_id WHERE r.user_id = $1 AND r.handed_from IS NOT NULL ORDER BY r.created_at', [user])).rows;
   /** One look of a watch, which nobody asked for just now. */
-  const look = async (name) => {
-    await db.query("INSERT INTO runs (user_id, bot_id, trigger_kind, event) VALUES ($1, $2, 'watch', $3)", [user, ids[name], JSON.stringify({ kind: 'watch', text: 'look at the page' })]);
+  const look = async (name, kind = 'watch') => {
+    await db.query("INSERT INTO runs (user_id, bot_id, trigger_kind, event) VALUES ($1, $2, $4, $3)", [user, ids[name], JSON.stringify({ kind: 'watch', text: 'look at the page' }), kind]);
     await worker.start();
     await until(async () => !(await db.query("SELECT 1 FROM runs WHERE user_id = $1 AND status IN ('queued', 'running')", [user])).rowCount, 'every run is over');
   };
@@ -101,6 +101,16 @@ test('a watch with nothing to tell that hands something over: its owner is told 
   await w.look('scout');
   assert.deepEqual(w.posted.map((p) => p.text).filter((x) => !x.includes('Filed.')), ['Handed to minutes: “File the changelog task.”. minutes will write to you when it\'s done.']);
   assert.deepEqual(await w.handed(), [{ name: 'minutes', status: 'succeeded' }]);
+});
+
+test('what came in at a private link is never handed over: the other bot would have its tools for it', async (t) => {
+  const w = await start(t, { scout: HAND, minutes: 'Filed.' });
+  await w.look('scout', 'hook');
+  assert.deepEqual(w.given.map((g) => g.name), ['scout']);
+  assert.doesNotMatch(w.given[0].text, /hand to/, 'and it isn\'t told that it could');
+  assert.deepEqual(await w.handed(), []);
+  await w.look('scout');
+  assert.deepEqual(await w.handed(), [{ name: 'minutes', status: 'succeeded' }], 'the same words from a watch are');
 });
 
 test('two bots that hand everything on don\'t go round in circles, and it says why', async (t) => {
