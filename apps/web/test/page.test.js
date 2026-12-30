@@ -2604,6 +2604,31 @@ test('home says on a bot’s card what is wrong with its app, and only that', as
   assert.equal(page.$('home-lead').textContent.includes('Slack'), true, 'where this person writes to them');
 });
 
+test('looking for mail, reviews and meetings is shown among the plans and in what comes next, and as switched off where archie looks for none', async () => {
+  const soon = new Date(Date.now() + 60_000).toISOString();
+  const row = (id, spec, more) => ({ id, botId: 'b-notes', botName: 'notes', kind: 'event', enabled: true, nextRunAt: soon, spec: { prompt: `do ${id}`, ...spec }, lookedAt: null, failedLooks: 0, ...more });
+  const triggers = [row('m', { what: 'mail', from: 'ana@example.com', word: 'invoice' }, { lookedAt: '2026-02-03T12:00:00Z' }), row('r', { what: 'review' }, { failedLooks: 2 }), row('c', { what: 'meeting', minutes: 15 })];
+  const see = async (events) => {
+    const page = await open({ state: async () => ({ body: { ...stateOf('Sam').body, events } }), other: (path) => (path === '/api/triggers/list' ? { body: { triggers } } : {}) });
+    await settle();
+    const coming = textOf(page.$('coming-list'));
+    openSettings(page);
+    page.$('tab-plans').onclick();
+    return { coming, plans: textOf(page.$('plans-list')), top: page.$('plans-wakes').textContent };
+  };
+  const on = await see(true);
+  assert.match(on.plans, /do m[^]*When new mail from ana@example\.com with “invoice” in it arrives in your Gmail[^]*Last looked [^]*looks every 5 minutes/);
+  assert.match(on.plans, /do r[^]*review[^]*Can’t look right now\. It hasn’t worked yet/);
+  assert.match(on.plans, /do c[^]*15 minutes before/);
+  assert.match(on.coming, /mail from ana@example\.com/);
+  assert.notEqual(on.top, '');
+  const off = await see(false);
+  assert.match(off.plans, /do m[^]*Switched off here for now/);
+  assert.doesNotMatch(off.plans, /Last looked|Can’t look/);
+  assert.doesNotMatch(off.coming, /mail/);
+  assert.doesNotMatch(off.top, /mail|review|meeting/);
+});
+
 test('home shows what comes next, soonest first, leads to that bot’s plans, and is empty when the page is left or signed out', async () => {
   const bots = [{ id: 'b1', name: 'owl', displayName: 'Owl', job: 'x', ready: true }, { id: 'b2', name: 'fox', job: 'x', ready: true }];
   const at = (hours) => new Date(Date.now() + hours * 3_600_000).toISOString();

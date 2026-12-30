@@ -6,18 +6,18 @@ const PAGE = '[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}';
 // connected apps, other people's public sites, and "memory".
 const IN_NOTION = new RegExp(`^(?:(?:(?:collection|view)://)?${PAGE}|https://(?:(?:www\\.)?notion\\.(?:so|com)|app\\.notion\\.com)/(?:[\\w%.~-]+/)*(?:[\\w%.~-]*-)?${PAGE}(?:[?#][\\x21-\\x7e]*)?)$`, 'i');
 const inNotion = (x) => typeof x === 'string' && IN_NOTION.test(x);
-const isObject = (x) => x !== null && typeof x === 'object' && !Array.isArray(x);
+export const isObject = (x) => x !== null && typeof x === 'object' && !Array.isArray(x);
 /** A day that exists, as 2026-01-31. */
 const isDay = (x) => typeof x === 'string' && /^\d{4}-\d\d-\d\d$/.test(x) && !Number.isNaN(Date.parse(x)) && new Date(x).toISOString().startsWith(x);
 /** A text of somebody else's for a card: one line, nothing in it that hides or reorders, and not long. */
-const line = (x, n) => (typeof x === 'string' ? [...x.replace(/[\p{C}\p{Zl}\p{Zp}\s]+/gu, ' ').trim()].slice(0, n).join('') : '');
+export const line = (x, n) => (typeof x === 'string' ? [...x.replace(/[\p{C}\p{Zl}\p{Zp}\s]+/gu, ' ').trim()].slice(0, n).join('') : '');
 /** A search in Gmail that would also look where thrown away mail is: one of those words as the place an operator names (all that follows, once a bracket opens),
  * or one of Gmail's own hidden labels (^). The same words in a subject or as text are an ordinary search. */
 const inTrash = (q) => { const s = q.normalize('NFKC'); return s.includes('^')
   || [...s.matchAll(/\b(?:in|is|l|label)\s*:\s*((?:"[^"]*"?|[({].*|[^\s"({])+)/gis)].some(([, place]) => /trash|spam|anywhere|\bbin\b/i.test(place)); };
 const isThread = (x) => typeof x === 'string' && /^[\w-]{1,64}$/.test(x);
 /** What a tool found, from either form of its answer, or null. */
-const foundIn = (result) => {
+export const foundIn = (result) => {
   let found = result?.structuredContent;
   try { found ??= JSON.parse(result.content.find((c) => c?.type === 'text').text); } catch { return null; }
   return isObject(found) ? found : null;

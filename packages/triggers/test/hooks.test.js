@@ -1,7 +1,7 @@
 // Private links that wake a bot: who can make one, what a link that works lets in, and how much.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { connect, migrateDown, migrateUp } from '@archie/db';
+import { connect, listMigrations, migrateDown, migrateUp } from '@archie/db';
 import { asService, openTestDb } from '../../db/test/helpers.js';
 import { createDuePicker, createHooks, createHookStore, createTriggerStore, HOOK_SECRET, HOOKS_PER_DAY } from '../src/index.js';
 
@@ -169,7 +169,7 @@ test('undoing the migration ends every link and keeps what was done', async (t) 
   await f.hooks.take(secret, 'two');
   await f.hooks.take(secret, 'three');
   const has = await claim(f);
-  await migrateDown(f.db, { steps: 1 });
+  await migrateDown(f.db, { steps: (await listMigrations()).filter((m) => m.version >= '0072').length });
   for (const sql of ['SELECT wait_for_room($1, $2, NULL, 1000)', 'SELECT finish_unstarted_run($1, $2, NULL, 1000, false)']) await f.db.query(sql, [has.id, has.claim_id]);
   assert.deepEqual((await f.db.query('SELECT trigger_kind, status FROM runs ORDER BY created_at, id')).rows, [{ trigger_kind: 'watch', status: 'succeeded' }, ...Array(2).fill({ trigger_kind: 'watch', status: 'cancelled' })], 'a worker that has one can\'t put it back');
   assert.equal((await f.db.query('SELECT 1 FROM triggers')).rows.length, 0);

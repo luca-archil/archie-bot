@@ -1,6 +1,6 @@
 // The parts that work on people's machines, put together from the settings. archie web and the worker share them.
 import { allowList, ownAppsOn } from '@archie/core';
-import { approveHook, createApprovals, createConnections, createEveryday, createGrants, createRelay, IN_DATABASE } from '@archie/connectors';
+import { approveHook, createApprovals, createConnections, createEveryday, createGrants, createLook, createRelay, IN_DATABASE } from '@archie/connectors';
 import { keepUse } from '@archie/db';
 import { inspectToken } from '@archie/discord';
 import { inspectTokens } from '@archie/slack';
@@ -52,7 +52,9 @@ export async function createMachines({ config, env, db, log, serves = false, peo
   // Nothing is waiting after a restart: what was pending or approved but unused ends, and presses on those cards fail closed.
   const approvals = createApprovals({ db, eligible, lists }); // the last gate before a call is sent asks again
   const relay = vault && relayOn ? createRelay({ grants, key: (row, options) => connections.key(row, options), approve: approveHook({ approvals, log }), names: provisioner?.closesNotes === true, everyday: createEveryday({ contact: env.ARCHIE_CONTACT || null }), log }) : null;
+  // The looks for new mail, reviews and meetings that wake a bot (ARCHIE_EVENTS): made by the worker, with the same key and for the same people as the relay.
+  const events = relay && relayUrl && config.events ? createLook({ db, eligible, key: (row, options) => connections.key(row, options) }) : null;
   // Only the process that serves the relay ends what was waiting on it: the worker starting again must not end approvals the web process is still holding.
   if (relay && serves) await approvals.endAll();
-  return { vault, discordVault, provisioner, connections, discordApps, slackApps, grants, relay, onboarding: createOnboarding({ db, provisioner, vault, log, relay: !!relay && !!relayUrl }) };
+  return { vault, discordVault, provisioner, connections, discordApps, slackApps, grants, relay, events, onboarding: createOnboarding({ db, provisioner, vault, log, relay: !!relay && !!relayUrl }) };
 }

@@ -53,6 +53,7 @@ const SAY = {
   no_answer: "I couldn't finish looking through the channels for this. Ask me again, maybe about one channel.",
   channels_over: "I can't read one of the channels I looked at any more, so I left out my answer. Ask me again.",
   no_links: 'Something arrived at a private link of mine, but I can’t work on those right now, so I left it.',
+  no_events: 'Something you asked me to look for came up, but I can’t work on that right now, so I left it. Look in your mail, on GitHub or in your calendar yourself.',
   no_channels: "I can't answer you in channels right now. Send me a direct message instead.",
   not_there: "I can't post this where you asked for it, so here it is:",
   no_room: "I'm busy, I'll start as soon as there's room.",
@@ -74,13 +75,14 @@ const NEW_BOT = {
  * @param {string} o.origin
  * @param {{ open(userId: string): Promise<boolean>, direct(userId: string): Promise<boolean> }|null} [o.tools]  the connected tools: who may have them, and whether a sandbox holds them itself
  * @param {(who: { surface: string, externalUserId: string }) => boolean} [o.allowed]   allowList() in packages/core; without it, nobody
+ * @param {ReturnType<typeof import('@archie/connectors').createLook>|null} [o.events]  the looks for something new in a tool, when that is on
  * @param {(who: { surface: string, externalUserId: string }) => boolean} [o.watchAllowed]
  * @param {import('@archie/core').CreateStep[]} [o.steps]
  * @param {ReturnType<import('@archie/core').createPush>} [o.push]   sends a notification to a phone; without it there are none
  * @param {boolean} [o.cleanTools]  take what direct tools left behind out of every sandbox (clean-tools.js)
  * @param {(event: string, fields?: Record<string, string>) => void} [o.log]
  */
-export function createWorker({ db, provisioner, onboarding, surfaces, origin, vault, revokers, discordApps = null, slackApps = null, discordVault = null, ownApps = false, profileWrites = false, push = null, grants = null, tools = null, cleanTools = false, allowed = () => false, watchAllowed = allowed, steps: makers = STEPS, log = () => {}, slots = 10, pollMs = 1000, leaseMs = 60_000, editMs = 1500, retryMs = 30_000, roomMs = 15_000 }) {
+export function createWorker({ db, provisioner, onboarding, surfaces, origin, vault, revokers, discordApps = null, slackApps = null, discordVault = null, ownApps = false, profileWrites = false, push = null, grants = null, tools = null, events = null, cleanTools = false, allowed = () => false, watchAllowed = allowed, steps: makers = STEPS, log = () => {}, slots = 10, pollMs = 1000, leaseMs = 60_000, editMs = 1500, retryMs = 30_000, roomMs = 15_000 }) {
   const rows = async (sql, params) => (await db.query(sql, params)).rows;
   /** Where an answer goes out: the shared surface, or a bot's own Discord app (`to.via`). */
   // With own apps off nothing goes out through one, but the vault stays: deleting an account still deletes its saved tokens.
@@ -112,7 +114,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
   const sayWhile = async (may, send) => { if (await may()) await send({ check: async () => { if (!await may()) throw new NotInvited(); } }); };
   const sayTo = (run, send) => sayWhile(() => hears(run), send);
   const botsOn = !!provisioner?.approved && Object.keys(surfaces).length > 0;
-  const steps = makers.map((make) => make({ db, surfaces, surfaceOf, origin, log, allowed, watchAllowed, provisioner, profileWrites, push }));
+  const steps = makers.map((make) => make({ db, surfaces, surfaceOf, origin, log, allowed, watchAllowed, provisioner, profileWrites, push, events }));
   /** Each step's part, in turn. A hold ends it: the run isn't for the steps after that yet. */
   async function each(part, ...args) {
     for (const step of steps) {
@@ -127,7 +129,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
   const talk = createTalk({ rows });
   const [guests, joins] = [createGuests({ ...others, talk, grants }), createJoins({ ...others, talk })];
   const checkIns = createCheckIns({ ...others, talk, reaches });
-  const askedWakes = createAskedWakes({ rows, provisioner, log });
+  const askedWakes = createAskedWakes({ rows, provisioner, log, events });
   const askedMemory = createAskedMemory({ rows, provisioner, talk, log });
   const busy = new Set();
   let running = false;
@@ -452,10 +454,11 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     // Where others can read the answer the bot works without its notes, files, logs and profile. A sandbox image that can't keep them from it
     // (after a rollback) isn't started for that at all: the logs hold what was said in direct messages.
     // The same for what came in at a bot's link: only its owner reads the answer, but anyone may have sent it, and that must not get at the notes, or into them.
-    const cameIn = run.trigger_kind === 'hook';
+    // And for what came up in a tool of its owner's (packages/triggers/src/events.js): others wrote that, and it says who writes to them. That goes nowhere but to their direct messages.
+    const cameIn = ['hook', 'event'].includes(run.trigger_kind);
     const inChannel = place !== PRIVATE || cameIn;
     // Nor at a tool that doesn't ask: only at the relay does each call wait for the owner. And what it says of it isn't told to the bot again later, when its notes are open (saidAt).
-    if (inChannel && (provisioner.closesNotes !== true || (cameIn && !grants))) { await onlySay(cameIn ? SAY.no_links : SAY.no_channels); return; }
+    if (inChannel && (provisioner.closesNotes !== true || (cameIn && !grants) || (run.trigger_kind === 'event' && place !== PRIVATE))) { await onlySay(cameIn ? (run.trigger_kind === 'event' ? SAY.no_events : SAY.no_links) : SAY.no_channels); return; }
     // Where the surface can show it is at work, that and no message; where it can't, or that failed, "On it…".
     // They know already if it had to wait for room.
     if (asked && surface.working) working.stop = await aside(() => surface.working(to, claim));
@@ -498,7 +501,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
         log: (err) => log('channels not read', { run: run.id, ...dbError(err) }) }));
     }
     let still = surface.current && (() => surface.current(to)); // may Claude be given the context?
-    const notes = `${reactable ? reactionNote() : ''}${mayAsk ? `${wakesNote()}${memoryNote()}` : ''}`; // with every start: only the last reply counts for them
+    const notes = `${reactable ? reactionNote() : ''}${mayAsk ? `${wakesNote(!!events)}${memoryNote()}` : ''}`; // with every start: only the last reply counts for them
     const bare = { ...run.event, ...(written && { text: wrote }), files: undefined };
     let said = notes || reader ? { ...bare, text: `${bare.text}${notes}${reader?.note ?? ''}` } : bare; // without what was read
     // And what was said with the bot there lately: every message starts from that, a new conversation too. In one that goes on, only what its session doesn't have.
@@ -526,7 +529,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     const launch = () => {
       refused = null;
       doing?.(null);
-      return provisioner.runBot(run.user_id, run.bot_id, { event, ...(typeof run.event?.text === 'string' && { last: `${voiceNote()}${run.trigger_kind === 'watch' ? quietNote() : ''}` }), ...(files.length ? { files } : {}), runId: run.id, approvedOnly: true, inChannel, othersRead: place !== PRIVATE, ...(cameIn && { noTools: true }), waited, onText: show, ...(doing && { onStep: doing }), claim: claim.check, ready, signal: claim.signal, ...(own ? { grants: own } : {}), ...(session ? { resumeSessionId: session } : {}), ...again });
+      return provisioner.runBot(run.user_id, run.bot_id, { event, ...(typeof run.event?.text === 'string' && { last: `${voiceNote()}${['watch', 'event'].includes(run.trigger_kind) ? quietNote() : ''}` }), ...(files.length ? { files } : {}), runId: run.id, approvedOnly: true, inChannel, othersRead: place !== PRIVATE, ...(cameIn && { noTools: true }), waited, onText: show, ...(doing && { onStep: doing }), claim: claim.check, ready, signal: claim.signal, ...(own ? { grants: own } : {}), ...(session ? { resumeSessionId: session } : {}), ...again });
     };
     // For tools at the relay (grants: it is on): good for this run, this bot and one tool, only while we hold this claim.
     // None for what came in at a link: even looking up which tools there are asks the service, and the everyday ones never ask the owner.
@@ -657,7 +660,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     const spoken = [taken.text, changed].filter(Boolean).join('\n\n') || (mayAsk && wakes.learn && ok ? SAY.heard : '');
     const words = [spoken, recalled?.says].filter(Boolean).join('\n\n') || (reactable && result?.status === 'succeeded' && taken.names.length ? taken.names.map((n) => REACTIONS[n]).join(' ') : '');
     // A watch that found nothing its owner waits for: nothing is sent, now or with the digest, and it isn't kept as something that was said.
-    const quiet = run.trigger_kind === 'watch' && ok && saysNothing(taken.text);
+    const quiet = ['watch', 'event'].includes(run.trigger_kind) && ok && saysNothing(taken.text);
     // For the morning digest: kept here instead of sent, and sent by steps/digest.js. What came from other channels goes by itself: whether they may still be read is asked as it is sent.
     const nothing = reader && ok && result.reply ? SAY.no_answer : SAY.failed;
     const later = !quiet && !short && !reader?.looked && !begun && await keepForDigest(rows, run, claim, words || nothing);

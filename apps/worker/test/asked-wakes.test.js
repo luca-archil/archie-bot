@@ -20,7 +20,7 @@ const ASKED = /^I'm sending you a card in your direct message with archie.*Nothi
 const LA = 'America/Los_Angeles';
 const NOW = Date.parse('2027-01-14T18:00:00Z'); // Thursday, 10:00 in Los Angeles
 
-async function world({ zone = LA, home = true, dm = true } = {}) {
+async function world({ zone = LA, home = true, dm = true, events = null } = {}) {
   const { rows: [{ id: userId }] } = await db.query('INSERT INTO users (time_zone) VALUES ($1) RETURNING id', [zone]);
   const bot = async (name) => (await db.query('INSERT INTO bots (user_id, name, ready_at, home_channel) VALUES ($1, $2, now(), $3) RETURNING id', [userId, name, home ? { surface: 'slack', workspaceId: 'T1', channelId: 'D1' } : null])).rows[0].id;
   const botId = await bot('scout');
@@ -30,7 +30,7 @@ async function world({ zone = LA, home = true, dm = true } = {}) {
   const [given, logged] = [[], []];
   const worker = asService(db, 'worker');
   let reply = {};
-  const asked = createAskedWakes({ rows: async (sql, params) => (await worker.query(sql, params)).rows, log: (...a) => logged.push(a), clock: () => NOW,
+  const asked = createAskedWakes({ rows: async (sql, params) => (await worker.query(sql, params)).rows, log: (...a) => logged.push(a), clock: () => NOW, events,
     provisioner: { guestReply: async (...a) => { given.push(a); const r = typeof reply === 'function' ? await reply() : reply; return r.ok === undefined ? { ok: true, reply: JSON.stringify(r) } : r; } } });
   const message = async (text, { kind = 'message', to = DM, status = 'running', bot: b = botId, trigger = null } = {}) => (await db.query(
     `INSERT INTO runs (user_id, bot_id, trigger_kind, trigger_id, event, reply_to, status, claim_id, lease_until, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now() + interval '5 minutes', clock_timestamp()) RETURNING *`,
@@ -924,4 +924,37 @@ test('with the chat on the page off, what was asked there is over for good, its 
   // Switched on again: the gateway takes in the press that waited, and it counts for nothing.
   const { rows: [item] } = await db.query('SELECT action, message, text FROM page_inbox_take()');
   assert.deepEqual(item, { action: null, message: String(card), text: null });
+});
+
+test('"tell me when mail from Ana comes in": the card says what is looked for and what the bot gets to see, and one Allow is for all of it', async () => {
+  const IDS = { connection: randomUUID(), access: '3' };
+  const asked = [];
+  let ready = IDS;
+  const w = await world({ events: { ready: async (...a) => { asked.push(a); return ready; } } });
+  const mail = { add: 'event', what: 'mail', from: 'ana@example.com', prompt: 'Tell the user about it.' };
+  for (const [is, says] of [['connect', /need Gmail, and it isn't connected yet/], ['sign_in', /doesn't let archie in any more/], ['turn_on', /isn't turned on for me/]]) {
+    ready = is;
+    assert.match(await w.say('tell me when mail from ana@example.com comes in', { ...none, do: [mail] }), says);
+  }
+  ready = IDS;
+  assert.match(w.given.at(-1)[2].plan.system, /"add": "event", "what": "mail"/);
+  const line = 'Set: when new mail from ana\\u{40}example.com arrives in your Gmail, looked for every 5 minutes: “Tell the user about it.”. archie looks for that itself every 5 minutes, without asking each time. I am told only who each mail is from and its subject, not what is in it. It arrives in your direct messages.';
+  assert.equal(await w.allow('tell me when mail from ana@example.com comes in', { ...none, do: [mail] }), `Done, scout has saved it:\n\`\`\`\n${line}\n\`\`\``);
+  assert.deepEqual(asked.at(-1), [w.userId, w.botId, 'mail']);
+  const [one] = await w.set();
+  assert.deepEqual([one.kind, one.spec, one.enabled], ['event', { what: 'mail', ...IDS, from: 'ana@example.com', prompt: 'Tell the user about it.' }, true]);
+  assert.match(await w.say('what do you have set?', { ...none, list: true }), /when new mail from ana@example\.com arrives in your Gmail/);
+  assert.match(await w.say('mail from "a) OR (b"', { ...none, do: [{ ...mail, from: 'a) OR (b' }] }), /plain letters and numbers/);
+  assert.match(await w.say('five more', { ...none, do: Array.from({ length: 5 }, () => mail) }), /5 of these at most/);
+  assert.match(await w.say('in a channel', { ...none, do: [mail] }, { to: { ...DM, channelId: 'C1', private: false } }), /Ask me that in a direct message/);
+  assert.equal(await w.allow('stop that', { ...none, do: [{ cancel: 1 }] }).then((x) => /^Done/.test(x)), true);
+  assert.deepEqual(await w.set(), []);
+});
+
+test('where archie looks for nothing, a bot is told of no such thing and can set none', async () => {
+  const w = await world();
+  assert.match(await w.say('tell me when mail comes in', { ...none, do: [{ add: 'event', what: 'mail', prompt: 'x' }] }), /can't look for new mail, reviews or meetings here/);
+  assert.doesNotMatch(w.given.at(-1)[2].plan.system, /"event"/);
+  assert.doesNotMatch(wakesNote(), /new mail/);
+  assert.match(wakesNote(true), /when new mail comes in[^]*review on GitHub[^]*before a meeting/);
 });

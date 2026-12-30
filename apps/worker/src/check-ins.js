@@ -97,7 +97,7 @@ export function createCheckIns({ rows, provisioner, surfaceOf, invited, reaches,
 
   /** The short question whether there is anything. */
   async function decide(c, bot, claim, check) {
-    const set = await rows("SELECT kind, spec FROM triggers WHERE bot_id = $1 AND kind IN ('schedule', 'task', 'watch') AND enabled ORDER BY created_at, id", [c.bot_id]);
+    const set = await rows("SELECT kind, spec FROM triggers WHERE bot_id = $1 AND kind IN ('schedule', 'task', 'watch', 'event') AND enabled ORDER BY created_at, id", [c.bot_id]);
     const lately = await talk.recall({ botId: c.bot_id, place: PRIVATE }, RECALL.owner);
     const notes = await notesOf(c, claim);
     const here = clockAt(clock(), c.zone);

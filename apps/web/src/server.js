@@ -93,7 +93,7 @@ const RELAY_AT_ONCE = 32;
 const RELAY_BODY_MS = 10_000;
 const RELAY_STREAM = { afterMs: 10_000, everyMs: 15_000 };
 
-export function createWeb({ db, origin, oauth, onboarding, connections = null, discordApps = null, slackApps = null, relay = null, people = null, owner = null, slackTeam = null, pageChat = false, hooks = null, phoneKey = null, allowed = () => false, api = API, log = () => {}, recheckMs = RECHECK_MS, relayStream = RELAY_STREAM }) {
+export function createWeb({ db, origin, oauth, onboarding, connections = null, discordApps = null, slackApps = null, relay = null, people = null, owner = null, slackTeam = null, pageChat = false, hooks = null, events = false, phoneKey = null, allowed = () => false, api = API, log = () => {}, recheckMs = RECHECK_MS, relayStream = RELAY_STREAM }) {
   const accounts = createAccounts(db, { slackTeam, people: !!people });
   const hookIn = createHookIn({ hooks });
   let uploads = 0; // messages with files being read or written down
@@ -298,7 +298,7 @@ export function createWeb({ db, origin, oauth, onboarding, connections = null, d
       // In one answer, so that the page can't show one person's facts with another's account.
       return send(res, 200, { ...await onboarding.state(session.user), memory: await createMemoryStore(db).list(session.user),
         accounts: { ...await accounts.waysIn(session.user, SIGN_IN_SURFACES.filter((s) => oauth.configured?.(s))), kept: await accounts.recorded(session.user),
-          here: session.by && `${session.by.surface}:${session.by.externalUserId}`, fresh: session.fresh }, chat: pageChat && await ownsArchie(session.user), links: !!hooks,
+          here: session.by && `${session.by.surface}:${session.by.externalUserId}`, fresh: session.fresh }, chat: pageChat && await ownsArchie(session.user), links: !!hooks, events,
         phone: phoneKey && { key: phoneKey, id: null, endpoint: null, ...await phoneOf(db, session.id), as: signInName(session.id) } });
     }
     if (at === 'GET /api/phone') { // push.js, before it shows one: is it for who is signed in here now? This is no visit

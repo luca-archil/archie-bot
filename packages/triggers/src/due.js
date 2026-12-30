@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { allAllowed } from '@archie/core';
 import { createPageFetcher } from './page.js';
+import { EVENT_EVERY_MS, eventFor as toldOf, eventStopped, seenOf, sortOut } from './events.js';
 import { localDay, nextRun, parseWhen } from './time.js';
 import { QUIET, whatChanged } from './words.js';
 
-/** What a bot may start by itself in a day, for its owner's schedules, tasks and watches, for what arrives at its links (hooks.js) and for what it thinks of itself. */
+/** What a bot may start by itself in a day, for its owner's schedules, tasks and watches, for what it is woken by (events.js), for what arrives at its links (hooks.js) and for what it thinks of itself. */
 export const RUNS_PER_DAY = 20;
 /** What may come in at a bot's links in a day, and start, out of those: the rest stays for its owner's schedules, tasks and watches. */
 export const HOOKS_PER_DAY = 10;
@@ -69,7 +70,7 @@ function commitSql(match) {
     RETURNING bot_id
   ), advanced AS (
     UPDATE triggers t SET
-      enabled = NOT (e.kind = 'task' AND EXISTS (SELECT 1 FROM budget)),
+      enabled = NOT ((e.kind = 'task' OR $13::boolean) AND EXISTS (SELECT 1 FROM budget)),
       next_run_at = CASE WHEN $4::jsonb IS NULL OR EXISTS (SELECT 1 FROM budget) OR EXISTS (SELECT 1 FROM pending)
         THEN $5::timestamptz ELSE $6::timestamptz END,
       looked_at = coalesce($11::timestamptz, t.looked_at),
@@ -89,6 +90,7 @@ function commitSql(match) {
 // Keep the original PostgreSQL timestamp for fencing. Date drops sub-millisecond precision.
 const finishDue = commitSql("t.kind IN ('task', 'schedule') AND t.next_run_at = $2::timestamptz");
 const finishWatch = commitSql("t.kind = 'watch' AND t.watch_claim = $2::uuid");
+const finishEvent = commitSql("t.kind = 'event' AND t.watch_claim = $2::uuid");
 
 /** Before somebody's paused bots are turned back on, in that transaction: schedules that came due meanwhile go on to their next time, so that none comes at an odd hour. Tasks and watches stay due. */
 export async function skipSchedules(tx, userId, now = Date.now()) {
@@ -99,7 +101,7 @@ export async function skipSchedules(tx, userId, now = Date.now()) {
     [rows.map((t) => t.id), rows.map((t) => new Date(nextRun(parseWhen(t.spec.when), t.timezone, now, +t.created_at)).toISOString()), new Date(now)]);
 }
 
-export function createDuePicker({ db, allowed = () => false, watchAllowed = allowed, fetchPage = createPageFetcher(), clock = Date.now, log = () => {} }) {
+export function createDuePicker({ db, allowed = () => false, watchAllowed = allowed, fetchPage = createPageFetcher(), events = null, clock = Date.now, log = () => {} }) {
   async function eligibleIdentities(scope, params) {
     const { rows } = await db.query(
       `SELECT DISTINCT i.user_id, i.surface, i.external_user_id AS "externalUserId"
@@ -123,9 +125,39 @@ export function createDuePicker({ db, allowed = () => false, watchAllowed = allo
     await db.query('UPDATE triggers SET watch_claim = NULL, next_run_at = $3 WHERE id = $1 AND watch_claim = $2',
       [trigger.id, claim, next]);
   }
+  /** One look for something new in a tool (events.js). */
+  async function lookFor(trigger, now) {
+    const claim = randomUUID();
+    const next = new Date(now + EVENT_EVERY_MS);
+    const { rows: [taken] } = await db.query(
+      `UPDATE triggers t SET next_run_at = $3, watch_claim = $4
+       FROM bots b WHERE t.id = $1 AND t.enabled AND t.kind = 'event' AND t.next_run_at = $2
+       AND b.id = t.bot_id AND ${READY} RETURNING t.last_text, t.failed_looks`, [trigger.id, trigger.due_token, next, claim]);
+    if (!taken) return;
+    const admitted = async () => (await allAllowed(await eligibleIdentities(
+      `SELECT 1 FROM triggers t JOIN bots b ON b.id = t.bot_id
+       WHERE t.id = $1 AND t.enabled AND t.watch_claim = $2 AND b.user_id = i.user_id AND ${READY}`, [trigger.id, claim]), allowed)).length > 0;
+    const before = seenOf(taken.last_text);
+    let [found, why] = [null, null];
+    try {
+      found = await events.look({ userId: trigger.user_id, botId: trigger.bot_id, spec: trigger.spec, since: before?.at ?? null, every: EVENT_EVERY_MS, admitted });
+    } catch (err) {
+      why = err.why ?? 'failed';
+      if (why !== 'closed') log('look for something new failed', { trigger: trigger.id, why, ...(err.why ? {} : { error: err.name }) });
+    }
+    if (why === 'closed' || !await admitted()) return releaseWatch(trigger, claim, next);
+    const { date, reset } = localDay(trigger.timezone, clock());
+    const news = found && sortOut(trigger.spec.what, before, found, now);
+    const failed = found ? 0 : taken.failed_looks + 1;
+    const event = news ? (news.facts.length ? toldOf(trigger, news.facts, news.more) : null)
+      : why === 'gone' || failed === FAILED_LOOKS ? eventStopped(trigger, why) : null; // said once, until a look works again
+    await db.query(finishEvent, [trigger.id, claim, date, event && JSON.stringify(event), next, new Date(Math.max(+next, reset)), null, new Date(clock()), PER_DAY,
+      news?.kept ?? null, found ? new Date(clock()) : null, failed, why === 'gone']);
+  }
   async function processDue(trigger) {
     if (!await invited(trigger.user_id)) return;
     const now = clock();
+    if (trigger.kind === 'event') return lookFor(trigger, now);
     if (trigger.kind === 'watch') {
       const claim = randomUUID();
       const next = nextCheck(trigger.spec, now);
@@ -157,7 +189,7 @@ export function createDuePicker({ db, allowed = () => false, watchAllowed = allo
         : failed === FAILED_LOOKS && taken.last_text !== '' ? eventFor(trigger, { broken: true, text: '' }) : null; // said once, until it could be read again, and not when they know that it has no words
       await db.query(finishWatch, [
         trigger.id, claim, date, event && JSON.stringify(event),
-        new Date(next), new Date(Math.max(next, reset)), page?.hash ?? null, new Date(checked), PER_DAY, page?.text ?? null, page?.text ? new Date(checked) : null, failed,
+        new Date(next), new Date(Math.max(next, reset)), page?.hash ?? null, new Date(checked), PER_DAY, page?.text ?? null, page?.text ? new Date(checked) : null, failed, false,
       ]);
       return;
     }
@@ -168,7 +200,7 @@ export function createDuePicker({ db, allowed = () => false, watchAllowed = allo
       trigger.id, trigger.due_token, date, JSON.stringify(eventFor(trigger)),
       schedule ? new Date(nextRun(schedule, trigger.timezone, now, +trigger.created_at)) : null,
       new Date(schedule ? nextRun(schedule, trigger.timezone, reset - 1, +trigger.created_at) : reset),
-      null, new Date(now), PER_DAY, null, null, null,
+      null, new Date(now), PER_DAY, null, null, null, false,
     ]);
   }
 
@@ -184,17 +216,19 @@ export function createDuePicker({ db, allowed = () => false, watchAllowed = allo
       const watchOwners = ownersOf(await allAllowed(identities, watchAllowed));
       const { rows } = await db.query(
         `WITH due AS NOT MATERIALIZED (
-           SELECT t.id, t.kind, t.spec, t.created_at, t.next_run_at, t.next_run_at::text AS due_token, u.time_zone AS timezone, b.user_id
+           SELECT t.id, t.bot_id, t.kind, t.spec, t.created_at, t.next_run_at, t.next_run_at::text AS due_token, u.time_zone AS timezone, b.user_id
            FROM triggers t JOIN bots b ON b.id = t.bot_id JOIN users u ON u.id = b.user_id
            WHERE t.enabled AND t.next_run_at <= $1 AND b.user_id = ANY($4::uuid[]) AND ${READY}
          )
          (SELECT * FROM due WHERE kind IN ('schedule', 'task') ORDER BY next_run_at, id LIMIT $2)
          UNION ALL
-         (SELECT * FROM due WHERE kind = 'watch' AND user_id = ANY($5::uuid[]) ORDER BY next_run_at, id LIMIT $3)`,
-        [now, DUE_BATCH, 8, owners, watchOwners]);
+         (SELECT * FROM due WHERE kind = 'watch' AND user_id = ANY($5::uuid[]) ORDER BY next_run_at, id LIMIT $3)
+         UNION ALL
+         (SELECT * FROM due WHERE kind = 'event' AND $6 ORDER BY next_run_at, id LIMIT $3)`,
+        [now, DUE_BATCH, 8, owners, watchOwners, events !== null]);
       // Separate batches prevent slow or numerous watches from delaying timed triggers.
-      const timed = rows.filter((trigger) => trigger.kind !== 'watch');
-      const watches = rows.filter((trigger) => trigger.kind === 'watch');
+      const timed = rows.filter((trigger) => !['watch', 'event'].includes(trigger.kind));
+      const watches = rows.filter((trigger) => ['watch', 'event'].includes(trigger.kind));
       const runTimed = async () => {
         for (const trigger of timed) await processDue(trigger);
       };
@@ -214,7 +248,7 @@ export function createDuePicker({ db, allowed = () => false, watchAllowed = allo
         `WITH mine AS (
            SELECT id, bot_id, background_budget_day, (trigger_kind = 'hook')::int AS hook FROM runs
            WHERE id = $1 AND claim_id = $2 AND status = 'running' AND lease_until > $3
-             AND trigger_kind IN ('schedule', 'task', 'watch', 'hook') AND reply_to IS NULL
+             AND trigger_kind IN ('schedule', 'task', 'watch', 'hook', 'event') AND reply_to IS NULL
            FOR UPDATE
          ), slot AS (
            INSERT INTO background_run_days AS d (bot_id, day, started, hooks_started)

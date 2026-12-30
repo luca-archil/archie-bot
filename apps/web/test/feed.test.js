@@ -2,7 +2,7 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { migrateUp } from '@archie/db';
-import { createHooks, createHookStore } from '@archie/triggers';
+import { EVENT_NOTE, createHooks, createHookStore } from '@archie/triggers';
 import { feed, FEED_SHOWN } from '../src/api/feed.js';
 import { asService, openTestDb } from '../../../packages/db/test/helpers.js';
 
@@ -63,6 +63,16 @@ test('what arrived at a private link: the owner\'s words for it, never what was 
   assert.equal(await createHooks({ db: web, allowed: () => true }).take(secret, 'SENT'), 'taken');
   await db.query("UPDATE runs SET status = 'succeeded', started_at = now(), finished_at = now() WHERE bot_id = $1", [bot]);
   assert.deepEqual(brief(await look(user)), [{ kind: 'plan', status: 'succeeded', plan: 'Say who wrote' }]);
+});
+
+test('of new mail it says what the bot was asked to do, and never what the mail is', async () => {
+  const user = await newUser();
+  const bot = await newBot(user, 'owl');
+  const trigger = await one("INSERT INTO triggers (bot_id, kind, spec) VALUES ($1, 'event', '{\"what\":\"mail\",\"prompt\":\"Tell me about it\"}') RETURNING id::text", [bot]);
+  await ran(user, bot, 10, { kind: 'event', trigger, text: `Tell me about it\n\n${EVENT_NOTE} SECRET SUBJECT` });
+  const shown = await look(user);
+  assert.deepEqual(brief(shown), [{ kind: 'plan', status: 'succeeded', plan: 'Tell me about it' }]);
+  assert.doesNotMatch(JSON.stringify(shown), /SECRET/);
 });
 
 test('what the owner had it forget is gone here too, also the words of a plan that isn’t there any more', async () => {
