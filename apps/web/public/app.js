@@ -696,6 +696,9 @@ function renderRail(inside, now) {
   show('rail-open', inside);
   if (!inside) { railOpen(false); $('rail').classList.toggle('slides', false); }
   show('to-make', bots.length < maxBots && machine === 'ready');
+  show('to-pause', !!state.paused || bots.some((b) => b.ready));
+  $('pause-text').textContent = state.paused ? 'Turn bots back on' : 'Pause all bots';
+  $('pause-mark').setAttribute('d', state.paused ? 'M8 5l11 7-11 7z' : 'M8 5v14M16 5v14');
   const drawn = JSON.stringify(bots.map((b) => [b.id, b.name, b.displayName, b.avatarId, b.ready]));
   if ($('rail-bots').dataset.drawn !== drawn) { // keeps the place of someone who is tabbing
     $('rail-bots').dataset.drawn = drawn;
@@ -1556,8 +1559,9 @@ const CAME_OF_IT = {
   },
 };
 /** Why a bot is quiet now, as sentences. at: writes a time. */
-function quietNow({ claude, apps, reached, lookedAt }, at) {
+function quietNow({ claude, apps, reached, lookedAt }, at, paused) {
   const now = [];
+  if (paused) now.push('All your bots are paused. Press “Turn bots back on” in the menu.');
   if (!claude.signedIn) now.push(claude.expiredAt ? `Your Claude sign-in expired on ${at(claude.expiredAt)}. It can’t answer until you sign in again.` : 'You aren’t signed in to Claude, so it can’t answer.');
   if (claude.limitedUntil) now.push(`Your Claude plan is at its usage limit until about ${at(claude.limitedUntil)}.`);
   for (const a of apps) if (!a.works) now.push(`Its own ${SERVICE[a.service]} app has stopped working, so it hears nothing there.`);
@@ -1649,7 +1653,7 @@ function quietBox(card, b) {
       const why = await call('/api/bots/quiet', { bot: b.name });
       box.replaceChildren();
       const title = add(box, 'h3', '', 'Right now', { tabIndex: -1 });
-      for (const text of quietNow(why, at)) add(box, 'p', 'job', text);
+      for (const text of quietNow(why, at, !!state.paused)) add(box, 'p', 'job', text);
       if (why.last.length) {
         add(box, 'h3', '', 'In the last day');
         const list = add(box, 'ul', '', '');
@@ -2007,6 +2011,7 @@ const openBot = (b) => (state.chat ? openChat(b) : openSettings(b));
 function renderHome() {
   const { machine, claude, bots, signInOpen } = state;
   const [text, button, run] = machine === 'starting' ? [atWork()]
+    : state.paused ? ['All your bots are paused. They don’t answer, and nothing starts by itself.', 'Turn them back on', pauseAll]
     : machine === 'old' ? ['Your machine needs an update. Your bots and their files stay.', 'Update my machine', provision]
     : machine === 'failed' ? ['Updating your machine didn’t work. Try again; it picks up where it stopped.', 'Try again', provision]
     : !signInOpen ? [PROBLEMS.gate_closed]
@@ -2142,7 +2147,7 @@ function renderComing() {
   const { bots } = state;
   const all = (comingShown && wakes || []).filter((t) => t.enabled && t.nextRunAt && bots.some((b) => b.ready && b.id === t.botId));
   const next = [...all.filter((t) => t.kind !== 'watch').sort((a, b) => new Date(a.nextRunAt) - new Date(b.nextRunAt)), ...all.filter((t) => t.kind === 'watch')].slice(0, 4);
-  show('coming', next.length > 0);
+  show('coming', next.length > 0 && !state.paused);
   const lines = next.map((t) => {
     const i = bots.findIndex((b) => b.id === t.botId);
     const name = bots[i].displayName || bots[i].name;
@@ -2182,7 +2187,7 @@ function renderPlans() {
       what: kind === 'schedule' ? `Repeats: ${spec.when}` : kind === 'task' ? `Once: ${at(spec.due)}` : `Watches ${spec.url}, every ${spec.intervalMinutes} minutes`,
       next: enabled && kind === 'schedule' && nextRunAt ? `Next: ${whenText(nextRunAt)}` : '',
       where: spec.to ? `Arrives in the ${spec.to.surface === 'slack' ? 'Slack' : 'Discord'} channel where you asked for it` : 'Arrives in your direct messages' }));
-  const now = JSON.stringify([b.id, name, comingShown, list, plan, !!state.chat]);
+  const now = JSON.stringify([b.id, name, comingShown, list, plan, !!state.chat, !!state.paused]);
   const box = $('plans-list');
   if (box.dataset.drawn === now) return colour; // keeps the place of someone who is tabbing
   const held = box.contains(document.activeElement) ? document.activeElement.dataset.key : null;
@@ -2202,7 +2207,7 @@ function renderPlans() {
       const li = add(rows, 'li', '', '');
       const words = add(li, 'div', 'plan', '');
       add(words, 'p', 'name', t.prompt || t.what);
-      const facts = [t.prompt && t.what, t.paused ? 'Paused' : t.next, t.where].filter(Boolean);
+      const facts = [t.prompt && t.what, t.paused ? 'Paused' : state.paused ? 'Paused with all your bots' : t.next, t.where].filter(Boolean);
       for (const text of facts) add(words, 'p', 'status', text);
       const button = (to, className, textContent, key, onclick) => {
         const made = add(to, 'button', className, textContent, { onclick });
@@ -2826,6 +2831,7 @@ async function connectTool(tool) {
 
 /** When a bot wakes by itself next, from what is really set up for it. */
 function wakeText(id) {
+  if (state.paused) return 'Paused';
   if (!wakes || !comingShown) return ''; // a watched address was typed in a chat too
   const on = wakes.filter((t) => t.botId === id && t.enabled && t.nextRunAt);
   const next = on.filter((t) => t.kind !== 'watch').map((t) => new Date(t.nextRunAt)).sort((a, b) => a - b)[0];
@@ -2994,6 +3000,15 @@ function fromPhone(hash) {
 }
 phone.onOpen(fromPhone);
 $('to-know').onclick = () => fromRail(openKnow);
+/** One switch for all bots. Pressed twice by mistake nothing is lost, so it isn't asked about. */
+function pauseAll() {
+  const on = !state.paused;
+  act(async () => {
+    await call('/api/bots/pause', { on });
+    notice(on ? 'Paused. A bot that is in the middle of something still finishes it.' : 'Your bots are back on.', true);
+  });
+}
+$('to-pause').onclick = () => fromRail(pauseAll);
 $('to-make').onclick = () => fromRail(() => makeBot());
 $('rail-open').onclick = () => railOpen(true);
 $('rail-over').onclick = railBack;
