@@ -19,6 +19,7 @@ const url = await createConnectLink(db, { origin, surface: 'slack', workspaceId,
 | `src/accounts.js` | a person's own chat accounts: which there are, which can be added, disconnecting one |
 | `src/api/search.js`, `public/search.js` | "Search": what someone said with their bots, in what is kept anyway |
 | `src/page-chat.js`, `src/api/chat.js` | the owner's chat with their bots on this page, off unless `ARCHIE_PAGE_CHAT` is `on`: the surface the gateway and worker use, and what the page asks |
+| `src/api/feed.js`, `public/feed.js` | "What they did": the bots' last 7 days, read from what is kept anyway |
 | `src/phone.js`, `src/api/phone.js`, `public/phone.js`, `public/push.js` | notifications in a browser: its address is kept with its sign-in; `push.js` runs there without the page. The worker sends them (`apps/worker/src/steps/push.js`) |
 | `src/oauth.js` | asks Slack or Discord who is at the browser; the token is dropped right after |
 | `src/onboarding.js` | the steps, one at a time per user; the hard gate; what is stored about Claude |

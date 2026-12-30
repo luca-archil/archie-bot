@@ -47,6 +47,7 @@ const FILES = new Map(Object.entries({
   '/personalities.js': [own('personalities.js'), JS],
   '/chat.js': [own('chat.js'), JS],
   '/search.js': [own('search.js'), JS],
+  '/feed.js': [own('feed.js'), JS],
   '/share.js': [own('share.js'), JS],
   '/phone.js': [own('phone.js'), JS],
   '/push.js': [own('push.js'), JS],

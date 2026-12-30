@@ -30,6 +30,7 @@
       <div id="rail-more">
         <button id="to-pause" hidden><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path id="pause-mark" d="M8 5v14M16 5v14"/></svg><span id="pause-text"></span></button>
         <button id="to-tools" hidden><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3v6M15 3v6M6 9h12v3a6 6 0 0 1-12 0zM12 18v3"/></svg>Tools</button>
+        <button id="to-feed"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h2M10 6h10M4 12h2M10 12h10M4 18h2M10 18h7"/></svg>What they did</button>
         <button id="to-find"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M10.5 4a6.5 6.5 0 1 1 0 13 6.5 6.5 0 0 1 0-13zM15.5 15.5L21 21"/></svg>Search</button>
         <button id="to-know"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4h12v16l-6-4-6 4z"/></svg>What they all know<span id="know-waits" hidden><span class="unseen">, something to decide</span></span></button>
         <button id="to-account"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M19 7h1M4 17h1M11 17h9M16 4.5v5M8 14.5v5"/></svg>Settings</button>
@@ -199,6 +200,13 @@
     <p id="find-say" role="status"></p>
     <ul id="find-list"></ul>
     <p id="find-text-more">It looks in what your bots still remember of the last 30 days<span id="find-here" hidden>, and in your chats on this page</span>. What other people wrote in a channel isn’t in it. To have a bot forget something, open <b>About</b>, <b>What it remembers</b>.</p>
+  </section>
+
+  <section id="feed" hidden>
+    <h1 id="feed-title" tabindex="-1">What they did</h1>
+    <p id="feed-text">Your bots’ last 7 days. What they only looked up in a tool isn’t listed.</p>
+    <div id="feed-bots" role="group" aria-label="Whose" hidden></div>
+    <div id="feed-list"></div>
   </section>
 
   <section id="know" hidden>
