@@ -6,6 +6,7 @@ import { triggers } from './triggers.js';
 import { memory } from './memory.js';
 import { accountRoutes } from './account.js';
 import { chat } from './chat.js';
+import { feed } from './feed.js';
 
 /** @type {Record<string, import('@archie/core').ApiHandler>} */
-export const API = { ...setup, ...claude, ...connections, ...triggers, ...memory, ...accountRoutes, ...chat };
+export const API = { ...setup, ...claude, ...connections, ...triggers, ...memory, ...accountRoutes, ...chat, ...feed };

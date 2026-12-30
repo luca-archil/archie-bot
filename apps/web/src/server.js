@@ -45,6 +45,7 @@ const FILES = new Map(Object.entries({
   '/figures.js': [own('figures.js'), JS],
   '/personalities.js': [own('personalities.js'), JS],
   '/chat.js': [own('chat.js'), JS],
+  '/feed.js': [own('feed.js'), JS],
   '/style.css': [own('style.css'), CSS],
   '/chat.css': [own('chat.css'), CSS],
   '/manifest.webmanifest': [own('manifest.webmanifest'), 'application/manifest+json'],
