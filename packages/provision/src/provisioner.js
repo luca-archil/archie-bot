@@ -224,7 +224,8 @@ export function createProvisioner({
     if (noTools) {
       // Without the relay the way out itself adds their keys, whatever is mounted: then there is no run without tools.
       if (connected.any && !connected.relay) throw new Error('a run without tools needs the relay');
-      Object.assign(connected, { bots: {}, failed: {}, idle: [] });
+      connected.bots = { ...connected.bots, [botId]: [] }; // the others' stay: another bot of theirs may be using its own right now
+      Object.assign(connected, { failed: {}, idle: [] });
     }
     const logged = IMAGES_WITHOUT_CHANNELS.includes(user.sandboxImageId); // a run in a channel can read the logs of the others there
     if (!connected.any) return connected.may ? { dir: null, note: noTools ? NO_TOOLS : toolsNote([], { othersRead, logged }), asks: false } : null;

@@ -463,6 +463,21 @@ test('at the relay: each run mounts its tools anew, and another bot\'s run is le
   assert.equal(new Set(w.minted.map((m) => m.token)).size, 5, 'never one from before');
 });
 
+test('a run without tools leaves those of another bot that is at work', async (t) => {
+  const w = await atRelay(t);
+  let start;
+  w.during = async () => {
+    w.during = async () => { w.both = [...w.mounts]; };
+    ({ start } = await w.go('writer', { noTools: true, inChannel: true }));
+    w.after = [...w.mounts];
+  };
+  const { out } = await w.go('scout');
+  const own = ['linear', 'notes'].map((x) => `/mcp/${w.bot.scout}/${x}`);
+  assert.ok(start, 'it ran in the meantime');
+  assert.equal(out.result.status, 'succeeded');
+  assert.deepEqual([w.both, w.after, w.minted.length], [own, own, 2]);
+});
+
 test('at the relay: grants and mounts also end when the run fails, isn\'t started, or its text can\'t be shown', async (t) => {
   const w = await atRelay(t);
   for (const more of [{ ready: async () => { throw new Error('not now'); } }, { onText: () => { throw new Error('chat is down'); } }, { resumeSessionId: 'x', during: async () => { throw new Error('lost'); } }]) {
