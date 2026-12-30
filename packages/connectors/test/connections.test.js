@@ -715,7 +715,7 @@ test('everyday look-ups are there only with the relay and what the service needs
   const all = at(offered('ops@archie.example'));
   const some = at(offered(null));
   const [weather, books] = ['weather', 'books'].map((n) => EVERYDAY.find((e) => e.name === n));
-  assert.deepEqual([all.everyday().length, some.everyday().map((e) => e.name), at(offered(null), null).everyday(), at(offered(null), { url: null }).everyday()], [6, ['books', 'tv', 'currency'], [], []]);
+  assert.deepEqual([all.everyday().length, some.everyday().map((e) => e.name), at(offered(null), null).everyday(), at(offered(null), { url: null }).everyday()], [7, ['books', 'tv', 'currency', 'pages'], [], []]);
   assert.ok(all.everyday().every((e) => !('calls' in e)));
   for (const c of [some, at(offered('ops@archie.example'), null)]) await assert.rejects(c.add(w.sam.id, { name: 'weather', url: weather.url }, back), refused('not_yet'));
   await all.add(w.sam.id, { name: 'weather', url: weather.url, key: 'typed-by-mistake' }, back);
@@ -843,6 +843,15 @@ test('Google Calendar: they sign in with an app of their own, to read only, and 
   await w.come(again);
   assert.equal((await w.secret()).clientSecret, w.app.clientSecret);
   await assert.rejects(w.start(w.tool, w.kim), { code: 'needs_app' });
+});
+
+test('Gmail: the same app and way back as for the calendar, and the sign-in asks to read mail and nothing more', async (t) => {
+  const w = await withCalendar(t);
+  const calendar = new URL((await w.on.add(w.sam.id, w.app, back)).signIn);
+  const { name, url } = w.on.presets().find((p) => p.name === 'gmail');
+  const q = Object.fromEntries((await w.start({ name, url, clientId: w.app.clientId, clientSecret: w.app.clientSecret })).searchParams);
+  assert.deepEqual([q.scope, q.client_id, q.access_type, q.redirect_uri], ['https://www.googleapis.com/auth/gmail.readonly', w.app.clientId, 'offline', calendar.searchParams.get('redirect_uri')]);
+  for (const on of w.without) assert.ok(!on.presets().some((p) => p.name === 'gmail'), 'only where every call goes through archie');
 });
 
 test('Google Calendar: without an app, with half of one or a wrong one, nothing is saved', async (t) => {

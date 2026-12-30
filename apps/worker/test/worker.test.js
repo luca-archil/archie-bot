@@ -721,6 +721,25 @@ test('a worker that lost its claim on a new bot leaves it to the next one', asyn
   assert.equal(w.fake.texts(`D${who}`).length, 1);
 });
 
+test('a new bot asked for in chat is made with a single database connection', async (t) => {
+  const w = await start(t);
+  const { who } = await w.person();
+  // What is asked outside a transaction waits until that is over, as with a pool of one.
+  const { query, transaction } = db;
+  let open = null;
+  t.after(() => Object.assign(db, { query, transaction }));
+  db.query = async (...a) => { while (open) await open; return query(...a); };
+  db.transaction = async (fn) => {
+    while (open) await open;
+    const over = Promise.withResolvers();
+    open = over.promise;
+    try { return await transaction(fn); } finally { open = null; over.resolve(); }
+  };
+  await w.work({ leaseMs: 1000, allowed: async (_who, tx) => { await (tx ?? db).query('SELECT 1'); return true; } });
+  await w.command(who, 'new notes "x"');
+  await until(() => w.fake.texts(`D${who}`).some((x) => /notes is ready/.test(x)));
+});
+
 test('an answer Slack may have shown already is not posted again; one it refused to edit in is', async (t) => {
   const w = await start(t);
   const { who, id } = await w.person('notes');
@@ -2282,4 +2301,37 @@ test('what a bot is doing is kept with its run while it goes, only for a surface
     shows = false;
   }
   assert.deepEqual(seen, ['function', 'undefined']);
+});
+
+for (const on of ['slack', 'discord']) test(`${on}: what a schedule finds before the morning digest is kept for it with the end of its run, and the bot knows it said it`, async (t) => {
+  let quiet = false;
+  const w = await start(t, { on, bot: async () => (quiet ? { reply: '[quiet]' } : undefined) });
+  const { who, id } = await w.person('notes');
+  w.fake.allowed?.push(`slack:${who}`);
+  await w.work();
+  await db.query("INSERT INTO digests (user_id, enabled, minute, surface, time_zone) VALUES ($1, true, 1439, $2, 'UTC')", [id, on]);
+  await db.query('INSERT INTO digest_bots (bot_id, user_id) SELECT id, user_id FROM bots WHERE user_id = $1', [id]);
+  const wake = async (kind) => {
+    const { rows: [trigger] } = await db.query("INSERT INTO triggers (bot_id, kind, spec, enabled) SELECT id, $2, '{}', false FROM bots WHERE user_id = $1 RETURNING id, bot_id", [id, kind]);
+    await db.query('INSERT INTO runs (user_id, bot_id, trigger_kind, trigger_id, event) VALUES ($1, $2, $3, $4, $5)', [id, trigger.bot_id, kind, trigger.id, JSON.stringify({ kind, text: `${kind} please` })]);
+    const n = w.runs.length;
+    await until(() => w.runs.length > n);
+    await idle();
+  };
+  const kept = async () => (await db.query('SELECT said FROM digest_answers WHERE user_id = $1', [id])).rows.length;
+  const alone = () => TALK[on](w).alone(who).length;
+  const before = alone();
+  await wake('schedule');
+  assert.deepEqual([await kept(), alone()], [1, before], 'nothing was sent');
+  assert.equal((await db.query("SELECT 1 FROM talk JOIN bots ON bots.id = talk.bot_id WHERE bots.user_id = $1 AND place = 'private'", [id])).rows.length, 1);
+  quiet = true;
+  await wake('watch');
+  assert.deepEqual([await kept(), alone()], [1, before], 'a watch that found nothing: not sent, and not in the digest');
+  quiet = false;
+  await wake('task');
+  assert.deepEqual([await kept(), alone()], [1, before + 1], 'a task comes when it is due');
+  await db.query("UPDATE digest_answers SET due_at = now() - interval '16 minutes'");
+  await until(async () => await kept() === 0);
+  await until(() => alone() === before + 2);
+  assert.match(TALK[on](w).alone(who).at(-1), /^Your morning digest\./);
 });

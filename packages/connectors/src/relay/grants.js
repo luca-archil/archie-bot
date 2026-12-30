@@ -7,6 +7,7 @@ import { GUEST_TOOL_HOSTS } from '@archie/db';
 
 export const GRANT_MS = 45 * 60_000; // a run ends at 40 minutes at the latest (provision/clock.js), waits for cards included; the grant dies with its run, claim and lease long before that in practice
 const hash = (token) => createHash('sha256').update(token).digest('hex');
+const MAIL_HOST = 'gmailmcp.googleapis.com'; // Gmail, as the Tools page connects it
 export const TOKEN = /^[A-Za-z0-9_-]{43}$/;
 /** Is what this grant (g) was made for still going on, under the claim it was made with: the run, or the message from somebody else (guest_grant_live, migration 0039)? */
 export const GOING = `(CASE WHEN g.run_id IS NULL THEN guest_grant_live(g.id) ELSE EXISTS (SELECT 1 FROM runs r
@@ -100,6 +101,16 @@ export function createGrants({ db, ttlMs = GRANT_MS, eligible = async () => true
       if (!r || !await eligible(r.user_id)) return null;
       return { grantId: r.grant_id, userId: r.user_id, botId: r.bot_id, runId: r.run_id, guestId: r.guest_id, alone: r.alone === true, accessGen: r.access_gen,
         connection: { id: r.id, conn_gen: r.conn_gen, name: r.name, url: r.url, host: r.host, auth: r.auth, secret_ref: r.secret_ref, expires_at: r.expires_at } };
+    },
+
+    /**
+     * Has this bot the person's mail: is Gmail on for it, or was it for this run, which may have read some before it was turned off?
+     * Whether Gmail works just now makes no difference. Then the owner is asked before the bot opens a page (relay.js).
+     */
+    async readsMail({ userId, botId, runId }) {
+      const { rows: [r] } = await db.query(`SELECT EXISTS (SELECT 1 FROM bot_connections bc JOIN connections c ON c.id = bc.connection_id WHERE bc.bot_id = $1 AND bc.user_id = $2 AND c.host = $4)
+        OR EXISTS (SELECT 1 FROM relay_grants g WHERE g.run_id = $3 AND g.url LIKE 'https://' || $4 || '/%') AS yes`, [botId, userId, runId, MAIL_HOST]);
+      return r.yes === true;
     },
 
     /** Of these grants, the ones that would still pass check: for the relay to let go of sessions whose run has ended. */

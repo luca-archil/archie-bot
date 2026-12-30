@@ -259,6 +259,22 @@ off until you turn it on: on the web page, press the bot, open **Message you fir
 - It uses your Claude plan: each day up to the number of full answers you chose, also when it finds nothing worth sending, and up to 8 short looks to decide. It
   counts toward the 20 things a bot may start by itself in a day.
 
+### One digest in the morning
+
+On your archie page, open **Settings**, then **Morning digest**. Pick a time, every day or Monday to Friday, Slack or Discord if you use both, and tick the bots that are
+in it. Then press **Turn it on**.
+
+From midnight until that time, what the schedules and page watches of those bots would have sent you directly waits. Then archie sends it all as one direct message, with a
+part for each bot. After that, everything comes by itself again until midnight.
+
+- **These never wait:** reminders and tasks for an exact time, approval cards, check-ins, answers to something you wrote, and anything that goes to a channel.
+- **Set schedules earlier than the digest.** If a bot is still working when it is time, the digest waits for it for up to 15 minutes, then goes without it; that answer comes
+  by itself later.
+- **Nothing to tell you:** nothing is sent. The digest takes nothing extra from your Claude plan, because it is your bots' own words.
+- **To answer something in it,** write to that bot itself. A new bot isn't in the digest until you tick it.
+- **Turning it off** sends what is waiting right away.
+- **While all your bots are paused** it isn't sent either. What was waiting comes when you turn them back on, unless that is more than 2 days later.
+
 ## 6. What archie remembers about you
 
 Just ask the bot in a direct message: "what do you remember about me?", or "forget that I have a cat". It shows what all your
@@ -279,6 +295,14 @@ contain it.
 open **What it remembers** and press **See what it remembers** to read them, and **Forget** next to one to delete it, or **Forget everything**. This wakes the bot's
 machine if it is asleep. The bot's earlier conversations and work files can still contain what you deleted, and it can
 write it down again.
+
+**A bot as a file.** To keep a copy of a bot, or to move it to another archie, press the bot, open **About**, then **Save as a file**, and
+press **Save the file**. In it are its name, picture, personality, greeting and job, all of its own notes, and its schedules and
+watches. Not in it: its tools, your conversations, its own Slack or Discord app, who may talk to it, one-time tasks, its
+work files, and a picture you uploaded. The page says so if a note is too big or not text, or if all of them together are too much for one file. The notes can be private, so keep the file to yourself.
+To make a bot from it, press **Import from a file** on the page for a new bot. You see everything the file brings, also characters that normally can’t be seen, before you
+press the button that makes the bot. Its schedules and watches start paused, so that the old bot and the new one don't both
+do the work: turn on the ones you want under **Plans**. Only use a file you trust, as the bot goes by what is in it.
 
 **What you talked about lately.** A bot also remembers its latest conversations, so a new message doesn't start from nothing:
 
@@ -336,6 +360,14 @@ shows into archie's page, never into a chat, and sign in. Only the Google accoun
 you make a new secret at Google later, press **Use a new client ID or secret** at the tool. Like GitHub, it is offered only once your operator has turned approvals on, each
 look at your calendar waits for your Allow, and your bots can't use it for other people. Then ask, for example, "What's on my calendar tomorrow?"
 
+**Gmail is read-only too, and only for you.** Your bots can search your mail, open one conversation as text and list your labels, and nothing else: they can't send, draft, label or delete anything, open an attachment, or
+look in trash or spam. It works only where you alone read the answer: in your direct messages and on archie's page, never in a channel. It is off for every bot until you pick one. Every search and every conversation waits for your
+Allow, and the card for a conversation says who wrote it and its subject, as the search last showed them. Allow opens the whole conversation, also mail that came later. It is set up like Google Calendar, and the same small app does for both: make it with the account whose mail it is. After you change your Google password, or
+don't use it for six months, you sign in again.
+
+Know before you allow it: what a bot opens goes to the AI model that runs it, sign-in codes and password links in it included. And anybody can write you a mail, so its text can try to talk a bot into something. A bot can't answer a
+mail or change anything in Gmail, and your other tools ask as they always do, but read what a card says before you press Allow. Web searches and the everyday look-ups below are the exception: a bot makes them without asking, so a mail could get it to put something it read into one, and that goes to the service it looks in. Then ask, for example, "Did the landlord write this week?"
+
 **Everyday look-ups.** The Tools page also lists things archie can look up itself, with no account and no key: web pages, books, TV shows and exchange rates, and also
 weather, Wikipedia and films if your operator has given a contact for them. They are there once your operator has turned approvals on. Press **Add**, then
 choose which of your bots may use it: each one is off for every bot until you do. Then just ask, for example:
@@ -356,6 +388,7 @@ rates and not what your bank charges, and your bots can't use look-ups for other
 **Web pages** lets a bot open any public page, read it and follow its links. It can't sign in, fill in forms or open files such as PDFs, and a page that is
 put together by scripts comes back almost empty. Here the bot chooses the address, and that goes to whoever runs the site. A page, a mail or a message
 could try to trick a bot into putting something private in an address, so think twice before you turn it on for a bot that sees private things.
+A bot that also has Gmail on shows you the full address and waits for your **Allow** before it opens a page; an address you allowed stays allowed until it has answered.
 
 A tool whose key can't be read back fails only that tool: your other tools and
 bots keep working, and the bot tells you it needs you.
@@ -366,7 +399,7 @@ something it needs isn't working and that you can ask it in a direct message. Ot
 sandbox version, a direct message doesn't give the reason either and only sends you to **Tools**.
 
 **Approve a tool call.** This works once your operator has turned approvals on. From then on archie asks you before
-**every** call a bot makes with a tool, even one that only reads, and there is no "always allow". Only the everyday look-ups above don't ask. That goes for every tool you connect:
+**every** call a bot makes with a tool, even one that only reads, and there is no "always allow". Only the everyday look-ups above don't ask, except a bot with Gmail that wants to open a web page. That goes for every tool you connect:
 Linear, GitHub and Notion, others such as Exa and Honeycomb, and your own MCP server. A new tool is off for all your bots until you turn it on for one. If you
 connected a tool other than Linear, GitHub or Notion earlier, it is off too: turn it on again for the bots that may use it, on the Tools page. An address with a ? in it can't
 be connected, because the card can't show it safely. Until approvals are on, bots use tools without

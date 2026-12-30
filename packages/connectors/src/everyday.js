@@ -185,7 +185,7 @@ export const EVERYDAY = Object.freeze([
         if (typeof r?.rate !== 'number' || !(r.rate > 0)) throw new Error('no rate');
         return `${amount} ${a} = ${Number((amount * r.rate).toPrecision(8))} ${b}, at ${r.rate} ${b} for 1 ${a} (${str(r.date)}).\nA reference rate: a bank or card gives a somewhat different one. From Frankfurter (frankfurter.dev).`;
       } } } },
-  { name: 'pages', label: 'Web pages', url: 'https://pages.archie-look-up/', about: 'Open a public web page and read it.', sends: 'The bot chooses the address, and it goes to that website. A page or message could trick a bot into putting something private in it.',
+  { name: 'pages', label: 'Web pages', url: 'https://pages.archie-look-up/', asksWithMail: true, about: 'Open a public web page and read it.', sends: 'The bot chooses the address, and it goes to that website. A page or message could trick a bot into putting something private in it. A bot that also has Gmail asks you first, each time.',
     calls: {
       read: { description: 'Open a public web page and read its words. It can\'t sign in, fill in forms or run scripts, and files such as PDFs don\'t work. Never put anything private in an address.', input: input({ address: ADDRESS, from: FROM }, ['address']),
         async run({ address, from = 0 }, _get, open) {

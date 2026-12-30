@@ -19,6 +19,7 @@ import { channelReader, linkedSources, ROUND_MS, ROUNDS } from './channels.js';
 import { createCheckIns } from './check-ins.js';
 import { createCleanTools } from './clean-tools.js';
 import { cantOpen, dropGone, fetchFiles, saidWith, tooMany, wordsOf } from './files.js';
+import { keepForDigest } from './digest.js';
 import { createGuests } from './guests.js';
 import { createJoins } from './joins.js';
 import { ownSurfaces } from './own-surfaces.js';
@@ -94,7 +95,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
    * May this run's person still use archie, through the chat account it is for? The one that wrote, or the one a background run's answer goes to.
    * Another account of theirs that may is not enough, and neither is one that may but isn't theirs any more: it was disconnected while this waited. A channel, or a run from before the account was kept, has none: then any of theirs.
    */
-  const reaches = async (userId, to) => !to?.externalUserId || (await allowed(to) && await isTheirs(db, userId, to));
+  const reaches = async (userId, to, tx) => !to?.externalUserId || (await allowed(to, tx) && await isTheirs(tx ?? db, userId, to));
   const hears = async (run) => await isInvited(db, run.user_id, allowed) && await reaches(run.user_id, run.to);
   /**
    * Is what this run was given still its person's to use? A tool that is in the sandbox itself is asked for nowhere else while the run goes on, so
@@ -133,7 +134,8 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
 
   /**
    * Keep a claimed row while fn(claim) works.
-   * claim: { id, signal, check() }. check() throws ClaimLost unless it is certainly still ours; signal aborts when it isn't.
+   * claim: { id, signal, check(tx) }. check() throws ClaimLost unless it is certainly still ours; signal aborts when it isn't. In a transaction
+   * it asks through that (tx), as there may be no other connection, and the claim stays ours until that is over.
    * wanted: is it still for somebody who may use archie? Asked before every renewal; false ends it as a lost claim does. When that cannot be
    * read nothing is renewed, so the work ends when the claim does, though the database would still extend it.
    */
@@ -142,17 +144,18 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     const gone = (why = new ClaimLost()) => { if (!lost.signal.aborted) lost.abort(why); return lost.signal.reason; };
     // A little before the database does, measured from before the request.
     const late = () => Date.now() > from + leaseMs * 0.8;
-    const renew = async () => {
+    const renew = async (tx) => {
+      const ask = tx ? async (sql, params) => (await tx.query(sql, params)).rows : rows;
       const asked = Date.now();
-      if (!await wanted()) throw gone(new NotInvited());
+      if (!await wanted(tx)) throw gone(new NotInvited());
       const ok = kind === 'delete_user' // a deletion's claim is the database's to give and to keep (packages/db/src/runtime.js)
-        ? (await rows('SELECT account_deletion_renew($1, $2, $3, $4) AS ok', [userId, id, claimId, Math.ceil(leaseMs)]))[0].ok
-        : (await rows(`UPDATE ${table} SET lease_until = ${LEASE} WHERE id = $1 AND claim_id = $2 AND status = 'running' AND lease_until > now() RETURNING 1`, [id, claimId])).length > 0;
-      if (ok) from = Math.max(from, asked);
+        ? (await ask('SELECT account_deletion_renew($1, $2, $3, $4) AS ok', [userId, id, claimId, Math.ceil(leaseMs)]))[0].ok
+        : (await ask(`UPDATE ${table} SET lease_until = ${LEASE} WHERE id = $1 AND claim_id = $2 AND status = 'running' AND lease_until > now() RETURNING 1`, [id, claimId])).length > 0;
+      if (ok && !tx) from = Math.max(from, asked); // a transaction may still be undone
       return ok;
     };
-    const check = async () => {
-      const verified = !lost.signal.aborted && await renew().catch((err) => {
+    const check = async (tx) => {
+      const verified = !lost.signal.aborted && await renew(tx).catch((err) => {
         if (err instanceof ClaimLost) return false;
         log('work claim check failed', { id, ...dbError(err) });
         return false;
@@ -648,11 +651,14 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     const recalled = mayAsk && memory.asked && result?.status === 'succeeded' ? await askedMemory.handle(run, claim, async () => surface.fence?.()) : null;
     const spoken = [taken.text, changed].filter(Boolean).join('\n\n') || (mayAsk && wakes.learn && ok ? SAY.heard : '');
     const words = [spoken, recalled?.says].filter(Boolean).join('\n\n') || (reactable && result?.status === 'succeeded' && taken.names.length ? taken.names.map((n) => REACTIONS[n]).join(' ') : '');
-    // A watch that found nothing its owner waits for: nothing is sent, and it isn't kept as something that was said.
+    // A watch that found nothing its owner waits for: nothing is sent, now or with the digest, and it isn't kept as something that was said.
     const quiet = run.trigger_kind === 'watch' && ok && saysNothing(taken.text);
+    // For the morning digest: kept here instead of sent, and sent by steps/digest.js. What came from other channels goes by itself: whether they may still be read is asked as it is sent.
+    const nothing = reader && ok && result.reply ? SAY.no_answer : SAY.failed;
+    const later = !quiet && !short && !reader?.looked && !begun && await keepForDigest(rows, run, claim, words || nothing);
     let undelivered;
     let gone = false;
-    try { undelivered = quiet ? null : short ? (asked ? await tell(short) : null) : words ? await tell(words, guarded) : await tell(reader && ok && result.reply ? SAY.no_answer : SAY.failed); } catch (err) {
+    try { undelivered = quiet || later ? null : short ? (asked ? await tell(short) : null) : words ? await tell(words, guarded) : await tell(nothing); } catch (err) {
       if (!(err instanceof ChannelsOver)) throw err;
       gone = true;
       log('answer from other channels left out', { run: run.id });
@@ -760,7 +766,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
 
   /** Decided and saved already, and it only takes away: it is finished also for somebody who was taken off the list since. */
   const goesOn = (c) => c.kind === 'delete_user' || (c.kind === 'edit_bot' && !!c.args.tools);
-  const askerInvited = async (c) => await reaches(c.user_id, c.tell) && await isInvited(db, c.user_id, allowed);
+  const askerInvited = async (c, tx) => await reaches(c.user_id, c.tell, tx) && await isInvited(tx ?? db, c.user_id, allowed);
   const tellAsker = (c, text) => sayWhile(() => askerInvited(c), (o) => surfaces[c.tell.surface].dm(c.tell, text, o)).catch((err) => log('could not tell', { chore: c.id, ...dbError(err) }));
   async function doChore(c, claim) {
     // The person confirmed deletion while signed in. Finish that privacy
@@ -830,7 +836,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
 
   function start(table, job, from, work) {
     // Settling what a lost run left behind, deleting an account and taking a tool out of a sandbox go on for somebody taken off the list too.
-    const wanted = work === doRun ? async () => await hears(job) && await keepsTools(job) : work === doChore && !goesOn(job) ? () => askerInvited(job) : work === guests.answer ? () => guests.wanted(job) : work === joins.look ? () => joins.wanted(job) : work === checkIns.look ? () => checkIns.wanted(job) : undefined;
+    const wanted = work === doRun ? async () => await hears(job) && await keepsTools(job) : work === doChore && !goesOn(job) ? (tx) => askerInvited(job, tx) : work === guests.answer ? () => guests.wanted(job) : work === joins.look ? () => joins.wanted(job) : work === checkIns.look ? () => checkIns.wanted(job) : undefined;
     const p = claimed(table, job, from, (claim) => work(job, claim), wanted)
       .catch((err) => log(err instanceof NotInvited ? `${table} stopped: not invited` : err instanceof ClaimLost ? `${table} claim lost` : `${table} job broke`, { id: job.id, ...dbError(err) })) // its claim runs out, and it is dealt with then
       .finally(() => { busy.delete(p); if (running) wake(0); });
