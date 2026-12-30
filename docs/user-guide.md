@@ -353,6 +353,23 @@ there, so it can't tell them to the others. That has a price: ask it in a direct
 remember something or work on its files. A file it makes in a channel isn't kept. It still has its personality and instructions there, what was said
 in that channel, and the tools you connected, so be careful what you ask it to look up in front of others.
 
+### A folder several bots work in
+
+On your archie page, open **Settings**, then **Shared folders**, then **New shared folder** (you see it once you have two bots). Give it a name, like `launch-plans`,
+and tick the bots that may use it. No bot is in a folder until you tick it, and you can have five folders.
+
+Each bot you ticked finds it as `shared/launch-plans` among its own files. It can read, add, change and delete everything there, and sees what the others change
+while it works. Tell a bot "put the research in launch-plans", and another "write the post from what's in launch-plans".
+
+- **What one bot saves there, the others read.** If a bot took in something misleading from outside, it can reach the others that way. They are told to treat it as
+  information, not as orders, which makes this less likely but not impossible.
+- **In a channel, no bot can open it.** There a bot works without its files.
+- **Taking a bot out** works from the next time it starts. What it copied into its own files stays there.
+- **Deleting a folder** deletes every file in it, after a question. You can't undo it. Bots that are working finish first.
+- **Undo** in a bot's settings doesn't change a shared folder: it only puts back that bot's own memory and work files.
+
+The first folder takes about a minute to make, because your bots' machine starts again.
+
 ## 7. Connect a tool and approve a tool call
 
 **Connect a tool.** Type:

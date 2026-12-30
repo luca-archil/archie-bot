@@ -12,7 +12,7 @@
 //   listLaunches(userId)       → the user's launches not confirmed over, oldest first
 //   listAbandoned()            → ids of users with launches whose lease is over and that aren't a running run's
 
-const USER_COLS = { homeDiskId: 'home_disk_id', profileDiskId: 'profile_disk_id', sandboxId: 'sandbox_id', sandboxImageId: 'sandbox_image_id' };
+const USER_COLS = { homeDiskId: 'home_disk_id', profileDiskId: 'profile_disk_id', sharedDiskId: 'shared_disk_id', sandboxId: 'sandbox_id', sandboxImageId: 'sandbox_image_id' };
 const BOT_COLS = { diskId: 'disk_id' };
 
 function setClause(patch, cols) {
@@ -27,11 +27,11 @@ export function createPgStore(db) {
   return {
     async getUser(userId) {
       const { rows } = await db.query(
-        'SELECT id, home_disk_id, profile_disk_id, sandbox_id, sandbox_image_id, deleting_at FROM users WHERE id = $1', [userId]);
+        'SELECT id, home_disk_id, profile_disk_id, shared_disk_id, sandbox_id, sandbox_image_id, deleting_at FROM users WHERE id = $1', [userId]);
       const r = rows[0];
       if (!r) return null;
       const user = {
-        id: r.id, homeDiskId: r.home_disk_id, profileDiskId: r.profile_disk_id,
+        id: r.id, homeDiskId: r.home_disk_id, profileDiskId: r.profile_disk_id, sharedDiskId: r.shared_disk_id,
         sandboxId: r.sandbox_id, sandboxImageId: r.sandbox_image_id,
       };
       if (r.deleting_at) user.deletingAt = r.deleting_at;
@@ -56,6 +56,11 @@ export function createPgStore(db) {
       const { rows } = await db.query(
         'SELECT id, disk_id FROM bots WHERE user_id = $1 AND disk_id IS NOT NULL ORDER BY created_at, id', [userId]);
       return rows.map((r) => ({ id: r.id, diskId: r.disk_id }));
+    },
+    async listBotFolders(botId) {
+      const { rows } = await db.query(`SELECT f.id, f.name FROM shared_folder_bots m JOIN shared_folders f ON f.id = m.folder_id
+        WHERE m.bot_id = $1 AND f.deleted_at IS NULL ORDER BY f.name`, [botId]);
+      return rows;
     },
     async addLaunch({ handle, userId, botId, sandboxId, runId, leaseId = null }) {
       await db.query('INSERT INTO run_launches (handle, user_id, bot_id, sandbox_id, run_id, lease_id) VALUES ($1, $2, $3, $4, $5, $6)',
@@ -86,11 +91,14 @@ export function createMemoryStore() {
   const users = new Map();
   const bots = new Map();
   const launches = new Map();
+  const folders = new Map(); // bot id -> [{ id, name }]
   let seq = 0;
   return {
     users,
     bots,
-    addUser(id) { users.set(id, { id, homeDiskId: null, profileDiskId: null, sandboxId: null, sandboxImageId: null }); },
+    folders,
+    async listBotFolders(botId) { return folders.get(botId) ?? []; },
+    addUser(id) { users.set(id, { id, homeDiskId: null, profileDiskId: null, sharedDiskId: null, sandboxId: null, sandboxImageId: null }); },
     addBot(id, userId) { bots.set(id, { id, userId, diskId: null, deleted: false, seq: seq++ }); },
     async getUser(id) { const u = users.get(id); return u ? { ...u } : null; },
     async updateUser(id, patch) {
