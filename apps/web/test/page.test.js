@@ -3224,3 +3224,43 @@ test('before the first bot Back closes the chat accounts and leaves the page abo
   await refresh(page);
   assert.deepEqual(now(), ['home', false, 0], 'the first bot takes the place of the steps');
 });
+
+test('Settings has a switch for notifications in this browser, which says how it is, and pressing one opens that bot\'s chat', async () => {
+  let is = 'off';
+  let press;
+  const did = [];
+  const phone = { look: async (server) => (server ? is : 'none'), on: async (server) => { did.push(['on', server.key]); is = 'on'; }, off: async () => { did.push(['off']); is = 'off'; }, leave: () => did.push(['left']), onOpen: (fn) => { press = fn; } };
+  const withPhone = () => { const s = stateOf('Sam'); s.body.phone = { key: 'k', endpoint: null }; s.body.chat = true; return s; };
+  const answers = { phone, state: withPhone };
+  const page = await open(answers);
+  await settle();
+  page.$('to-account').onclick();
+  const seen = () => [page.$('phone-row').hidden, page.$('phone-status').textContent.split(/[.:]/)[0]];
+  assert.deepEqual(seen(), [false, 'Off']);
+  page.$('phone').onclick(); await settle();
+  assert.deepEqual([did, seen()], [[['on', 'k']], [false, 'On']]);
+  page.$('phone').onclick(); await settle();
+  assert.deepEqual([did[1], seen()], [['off'], [false, 'Off']]);
+  is = 'blocked';
+  await refresh(page);
+  page.$('phone').onclick(); await settle();
+  assert.equal(did.length, 2, 'only the browser\'s own settings change that');
+  assert.match(textOf(page.$('notice')), /browser blocks them/);
+  is = 'home_screen';
+  await refresh(page);
+  page.$('phone').onclick();
+  assert.deepEqual(page.went, ['/how-to#phone']);
+
+  press('#chat=nobody'); press('#account');
+  assert.equal(page.$('account').hidden, false);
+  press('#chat=notes');
+  assert.equal(page.$('chat').hidden, false);
+  assert.equal((await open({ ...answers, hash: '#chat=notes' })).$('chat').hidden, false, 'also when the page was not open yet');
+  await page.$('leave').onclick();
+  assert.deepEqual(did.at(-1), ['left']);
+
+  const none = await open({ phone, state: () => stateOf('Sam') });
+  await settle();
+  none.$('to-account').onclick();
+  assert.equal(none.$('phone-row').hidden, true, 'not where this archie sends none');
+});

@@ -2126,10 +2126,10 @@ const cancelling = async (t) => {
 
 /** The page called Settings: the Claude account, the way to each bot's own apps, and leaving. */
 const PHONE = {
-  on: 'On: when a bot needs your OK, or writes to you by itself. Press to turn off.',
-  off: 'Off. Press to hear when a bot needs your OK, or writes to you by itself.',
-  blocked: 'Your browser blocks them. Allow notifications for this page in its settings.',
-  home_screen: 'First put archie on your home screen, and open it from there. Press to see how.',
+  on: 'On: approvals and check-ins. Press to turn off.',
+  off: 'Off. Press to hear about approvals and check-ins.',
+  blocked: 'Blocked in your browser’s settings.',
+  home_screen: 'Only from your home screen. Press to see how.',
   cannot: 'This browser can’t show them.',
 };
 function renderPhone() {
