@@ -150,11 +150,26 @@ test('access to a channel it read ends after the first job: the second isn\'t qu
   for (const name of ['a', 'b', 'c']) bots.push((await db.query("INSERT INTO bots (user_id, name, ready_at, hands_off, home_channel) VALUES ($1, $2, now(), true, '{\"surface\":\"slack\",\"workspaceId\":\"T1\",\"externalUserId\":\"U1\"}') RETURNING id", [user, name])).rows[0].id);
   const run = (await db.query("INSERT INTO runs (user_id, bot_id, trigger_kind, event, status, claim_id, lease_until) VALUES ($1, $2, 'message', '{}', 'running', $3, now() + interval '5 minutes') RETURNING *", [user, bots[0], randomUUID()])).rows[0];
   const hands = await createHandOffs({ rows: async (sql, p) => (await worker.query(sql, p)).rows })(run);
-  const asked = [];
-  const said = await hands.give({ id: run.claim_id, check: async () => {} }, [{ to: 'b', job: 'one' }, { to: 'c', job: 'two' }], async () => asked.push(1) === 1);
-  assert.equal(asked.length, 2);
+  let [checks, readable] = [0, true];
+  // It ends while the claim is looked at for the second one.
+  const check = async () => { checks += 1; if (checks === 2) { await new Promise((r) => { setTimeout(r, 20); }); readable = false; } };
+  const said = await hands.give({ id: run.claim_id, check }, [{ to: 'b', job: 'one' }, { to: 'c', job: 'two' }], async () => readable);
+  assert.equal(checks, 2);
   assert.ok(said.includes('Handed to b') && !said.includes('two'));
   assert.deepEqual((await db.query('SELECT bot_id FROM runs WHERE handed_from = $1', [run.id])).rows, [{ bot_id: bots[1] }]);
   assert.deepEqual((await db.query('SELECT bot_id FROM background_run_days WHERE bot_id = ANY ($1)', [bots])).rows, [{ bot_id: bots[1] }]);
   await db.query("UPDATE runs SET status = 'cancelled' WHERE user_id = $1", [user]);
+});
+
+test('switched off while the last things before the start are asked: it never starts', async (t) => {
+  let ids = null; // once minutes is about to be started
+  let off = 0;
+  const tools = toolsThat(async (user) => {
+    if (ids && !off) { off += 1; await db.query(STOP_HANDED, [ids.scout, user]); }
+    return false;
+  });
+  const w = await start(t, { scout: HAND, minutes: 'Filed.' }, { tools, starting: async (name, user, all) => { if (name === 'minutes') ids = all; } });
+  await w.say('scout');
+  assert.equal(off, 1);
+  assert.deepEqual([w.given.map((g) => g.name), await w.handed()], [['scout'], [{ name: 'minutes', status: 'cancelled' }]]);
 });

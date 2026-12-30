@@ -82,8 +82,8 @@ export function createHandOffs({ rows, unasked = async () => false, log = () => 
           if (!bot) { said.push(`I couldn't hand that to ${name}: there is no such bot of yours I can give work to.`); continue; }
           if (!job) { said.push(`I couldn't hand anything to ${name}: I didn't write down what it should do.`); continue; }
           if ([...job].length > HAND_OFFS.chars) { said.push(`I couldn't hand that to ${name}: what I wrote for it was too long.`); continue; }
-          if (!await may()) break;
           await claim.check();
+          if (!await may()) break; // last: the claim can take a while, and the routine looks at it itself
           let how;
           try {
             [{ how }] = await rows('SELECT bot_hand_off($1, $2, $3, $4, $5) AS how', [run.id, claim.id, bot.id, JSON.stringify({ kind: 'task', text: handedText(from, job.replaceAll('\0', '')) }), RUNS_PER_DAY]);
