@@ -3,29 +3,26 @@
 export const EDIT_APPROVALS_ROUTINES = Object.freeze(['tool_approval_open(uuid, uuid, text, text, text, text, text)', 'tool_approval_change(uuid, uuid, text, text, text, text, jsonb)']);
 
 /**
- * What of a call its owner can change: by the tool's address, the exact name of the call, and the fields at its top that hold words somebody wrote. Only what the
+ * What of a call its owner can change: by the tool's whole address, the exact name of the call, and the fields at its top that hold words somebody wrote. Only what the
  * tool's own docs or code show to be that, never what says who or what a call is about: a name alone can't tell ("text" may be how something is found). So no Edit
  * for any other tool or call, and none for a call that is renamed. The form (packages/connectors/src/relay/edit.js) and the database both go by this.
  */
 export const EDITABLE = Object.freeze({
-  // Linear publishes no list of names. Both sets are in public listings of this server; a call it doesn't have is never asked for.
-  'mcp.linear.app': {
-    save_issue: ['title', 'description'], create_issue: ['title', 'description'], update_issue: ['title', 'description'],
-    save_comment: ['body'], create_comment: ['body'], save_status_update: ['body'],
-  },
+  // Linear publishes no list: these are in two public listings of this server, with their fields. Others name create_issue, update_issue and create_comment, but not their fields: no Edit for those.
+  'https://mcp.linear.app/mcp': { save_issue: ['title', 'description'], save_comment: ['body'], save_status_update: ['body'] },
   // https://github.com/mondaycom/mcp, packages/agent-toolkit/src/core/tools/platform-api-tools
-  'mcp.monday.com': { create_update: ['body'], create_item: ['name'], create_doc: ['doc_name', 'markdown'], add_content_to_doc: ['markdown'], create_notification: ['text'] },
+  'https://mcp.monday.com/mcp': { create_update: ['body'], create_item: ['name'], create_doc: ['doc_name', 'markdown'], add_content_to_doc: ['markdown'], create_notification: ['text'] },
   // https://developers.intercom.com/docs/guides/mcp
-  'mcp.intercom.com': { create_article: ['title', 'description', 'body'], update_article: ['title', 'description', 'body'], add_internal_note: ['body'] },
+  'https://mcp.intercom.com/mcp': { create_article: ['title', 'description', 'body'], update_article: ['title', 'description', 'body'], add_internal_note: ['body'] },
   // https://github.com/getsentry/sentry-mcp, packages/mcp-core/src/tools/catalog (reason: posted as a comment)
-  'mcp.sentry.dev': { add_issue_note: ['text'], update_issue: ['reason'] },
+  'https://mcp.sentry.dev/mcp': { add_issue_note: ['text'], update_issue: ['reason'] },
   // https://docs.mem.ai/mcp/supported-tools
-  'mcp.mem.ai': { create_note: ['content'], update_note: ['content'] },
+  'https://mcp.mem.ai/mcp': { create_note: ['content'], update_note: ['content'] },
 });
-/** The fields of this call that can be changed. @param {string} host   @param {string} tool   @returns {readonly string[]} */
-export const editableFields = (host, tool) => (Object.hasOwn(EDITABLE, host) && Object.hasOwn(EDITABLE[host], tool) ? EDITABLE[host][tool] : []);
+/** The fields of this call that can be changed. @param {string} url   @param {string} tool   @returns {readonly string[]} */
+export const editableFields = (url, tool) => (Object.hasOwn(EDITABLE, url) && Object.hasOwn(EDITABLE[url], tool) ? EDITABLE[url][tool] : []);
 const quoted = (names) => names.map((n) => `'${n}'`).join(', ');
-const MAY_CHANGE = Object.entries(EDITABLE).flatMap(([host, calls]) => Object.entries(calls).map(([tool, fields]) => `(v_host = '${host}' AND old.tool = '${tool}' AND v_path[1] IN (${quoted(fields)}))`)).join('\n      OR ');
+const MAY_CHANGE = Object.entries(EDITABLE).flatMap(([url, calls]) => Object.entries(calls).map(([tool, fields]) => `(v_url = '${url}' AND old.tool = '${tool}' AND v_path[1] IN (${quoted(fields)}))`)).join('\n      OR ');
 
 /** The same person, service and direct message as tool_approval_press asks for, and still in time. */
 const THEIRS = `a.id = p_approval AND a.user_id = p_user AND a.status = 'pending' AND a.expires_at > now()
@@ -52,7 +49,7 @@ $f$;
 -- wait any more, or p_args is not the old request with only those texts changed, and then nothing is.
 CREATE FUNCTION tool_approval_change(p_user uuid, p_approval uuid, p_surface text, p_workspace text, p_actor text, p_args text, p_changes jsonb)
 RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER AS $f$
-DECLARE old tool_approvals; v_args jsonb; c jsonb; v_path text[]; v_host text; v_new uuid := gen_random_uuid();
+DECLARE old tool_approvals; v_args jsonb; c jsonb; v_path text[]; v_url text; v_new uuid := gen_random_uuid();
 BEGIN
   PERFORM pg_advisory_xact_lock(hashtextextended('tool_approvals:' || p_user::text, 0)); -- as ask_tool_approval
   SELECT a.* INTO old FROM tool_approvals a
@@ -60,7 +57,7 @@ BEGIN
     FOR UPDATE;
   IF NOT FOUND THEN RETURN false; END IF;
   v_args := old.args_json::jsonb;
-  SELECT c2.host INTO v_host FROM connections c2 WHERE c2.id = old.connection_id AND c2.user_id = old.user_id;
+  SELECT c2.url INTO v_url FROM connections c2 WHERE c2.id = old.connection_id AND c2.user_id = old.user_id;
   FOR c IN SELECT * FROM jsonb_array_elements(p_changes) LOOP
     v_path := ARRAY(SELECT p.name FROM jsonb_array_elements_text(c->'path') WITH ORDINALITY p (name, nr) ORDER BY p.nr);
     IF cardinality(v_path) <> 1 OR NOT (${MAY_CHANGE}) THEN RETURN false; END IF;

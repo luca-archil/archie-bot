@@ -117,7 +117,7 @@ export const LONGEST = `https://${'x'.repeat(192)}`; // the most room it may tak
 /** Is there a card for this call, whatever the bot is called (a name has 40 characters at most) and wherever somebody else asked? */
 export const fitsCard = ({ tool, args, connection, guest }) => cardText({ tool, args, bot: 'x'.repeat(40), connection, where: guest ? LONGEST : null }) !== null;
 /** Allow comes first: by it the page knows which request a card is for (askedBy in packages/db). call: with it there is an Edit button, if something in them can be changed. */
-export const cardButtons = (id, call) => [{ action: `tool:ok:${id}`, label: 'Allow once', style: 'primary' }, ...(call && editable(call.connection.host, call.tool, call.args).length ? [{ action: `tool:edit:${id}`, label: 'Edit' }] : []), { action: `tool:no:${id}`, label: 'Decline' }];
+export const cardButtons = (id, call) => [{ action: `tool:ok:${id}`, label: 'Allow once', style: 'primary' }, ...(call && editable(call.connection.url, call.tool, call.args).length ? [{ action: `tool:edit:${id}`, label: 'Edit' }] : []), { action: `tool:no:${id}`, label: 'Decline' }];
 export const hashOf = (tool, argsJson) => createHash('sha256').update(`${tool}\n${argsJson}`).digest('hex');
 
 /** @param {{ db: { query: Function }, sleep?: (ms: number) => Promise<void>, pollMs?: number, waitMs?: number }} o */

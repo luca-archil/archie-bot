@@ -362,7 +362,7 @@ test('the text of a request is changed only by its owner, where its card is, whi
     const conn = await one("INSERT INTO connections (user_id, provider, secret_ref, url, name, host, auth) VALUES ($1, 'mcp:x', 'r', 'https://mcp.linear.app/mcp', 'x', 'mcp.linear.app', 'none') RETURNING id", [user]);
     const args = { title: 'Old', n: 1, description: 5, to: [{ name: 'Sam' }], cc: 'Sam' };
     const asked = await one(`INSERT INTO tool_approvals (user_id, bot_id, run_id, connection_id, tool, args_json, digest, expires_at, card_surface, card_workspace, card_actor, card_dm, card_ref, shown)
-      VALUES ($1, $2, $3, $4, 'save_issue', $6, 'd', now() + interval '1 hour', 'slack', 'T1', 'U1', $5, '{"channelId":"D1","messageId":"M1"}', '{"name":"x","host":"mcp.linear.app"}') RETURNING id`, [user, bot, run.id, conn.id, dm.verif, JSON.stringify(args)]);
+      VALUES ($1, $2, $3, $4, 'save_issue', $6, 'd', now() + interval '1 hour', 'slack', 'T1', 'U1', $5, '{"channelId":"D1","messageId":"M1"}', '{"name":"x","host":"mcp.linear.app","url":"https://mcp.linear.app/mcp"}') RETURNING id`, [user, bot, run.id, conn.id, dm.verif, JSON.stringify(args)]);
     const who = { userId: user, id: asked.id, surface: 'slack', workspaceId: 'T1', actor: 'U1' };
     const message = { channelId: 'D1', messageId: 'M1' };
     const others = [{ userId: crypto.randomUUID() }, { id: crypto.randomUUID() }, { actor: 'U2' }, { workspaceId: 'T2' }, { surface: 'discord' }];
@@ -383,9 +383,12 @@ test('the text of a request is changed only by its owner, where its card is, whi
       'no text put there': to(['title'], { a: 1 }, { ...args, title: { a: 1 } }),
       'the whole request': to([], 'Kim', 'Kim'),
     })) assert.equal(await changeCall(gateway, who, bad), false, what);
-    await db.query("UPDATE connections SET host = 'x.example' WHERE id = $1", [conn.id]);
-    assert.equal(await changeCall(gateway, who, good), false, 'a tool archie does not know: the database goes by where the call would go');
-    await db.query("UPDATE connections SET host = 'mcp.linear.app' WHERE id = $1", [conn.id]);
+    const at = (url) => db.query('UPDATE connections SET url = $2 WHERE id = $1', [conn.id, url]);
+    for (const url of ['https://x.example/mcp', 'https://mcp.linear.app/other', 'https://mcp.linear.app/mcp/', 'https://mcp.linear.app:8443/mcp']) {
+      await at(url);
+      assert.equal(await changeCall(gateway, who, good), false, `${url}: the database goes by the whole address the call would go to`);
+    }
+    await at('https://mcp.linear.app/mcp');
     await db.query('UPDATE owner_dms SET verif = gen_random_uuid()');
     assert.deepEqual([await openCall(gateway, who), await changeCall(gateway, who, good)], [null, false], 'the direct message is not the one the card went to any more');
     await db.query('UPDATE owner_dms SET verif = $1', [dm.verif]);

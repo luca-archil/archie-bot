@@ -266,7 +266,7 @@ async function asks(user, surface, who, args) {
   const [workspace, channel] = [surface === 'slack' ? 'T1' : '', `D${who}`];
   const { rows: [dm] } = await db.query("INSERT INTO owner_dms (user_id, surface, workspace_id, external_user_id, channel_id, app) VALUES ($1, $2, $3, $4, $5, 'A') RETURNING verif", [user, surface, workspace, who, channel]);
   const { rows: [a] } = await db.query(`INSERT INTO tool_approvals (user_id, bot_id, run_id, connection_id, tool, args_json, digest, expires_at, shown, card_surface, card_workspace, card_actor, card_dm, card_ref)
-    VALUES ($1, $2, $3, $4, 'save_issue', $5, 'd', now() + interval '5 minutes', '{"name":"x","host":"mcp.linear.app"}', $6, $7, $8, $9, $10) RETURNING id`, [user, bot.id, run.id, c.id, JSON.stringify(args), surface, workspace, who, dm.verif, JSON.stringify({ channelId: channel, messageId: '2.2' })]);
+    VALUES ($1, $2, $3, $4, 'save_issue', $5, 'd', now() + interval '5 minutes', '{"name":"x","host":"mcp.linear.app","url":"https://mcp.linear.app/mcp"}', $6, $7, $8, $9, $10) RETURNING id`, [user, bot.id, run.id, c.id, JSON.stringify(args), surface, workspace, who, dm.verif, JSON.stringify({ channelId: channel, messageId: '2.2' })]);
   return { id: a.id, channel };
 }
 const waitingOf = async (user) => (await db.query("SELECT id, args_json FROM tool_approvals WHERE user_id = $1 AND status = 'pending'", [user])).rows;

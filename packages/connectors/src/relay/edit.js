@@ -15,11 +15,11 @@ const tidy = (s) => s.replace(/\r\n?/g, '\n').trim();
 
 /**
  * The texts of a call that its owner can change.
- * @param {string} host   the tool's address   @param {string} tool   @param {object} args
+ * @param {string} url   the tool's whole address   @param {string} tool   @param {object} args
  * @returns {{ id: string, path: string[], label: string, value: string, lines: boolean }[]}
  */
-export function editable(host, tool, args) {
-  const names = editableFields(host, tool);
+export function editable(url, tool, args) {
+  const names = editableFields(url, tool);
   const texts = (walked(args) ?? []).filter(({ path, value }) => path.length === 1 && names.includes(path[0]) && typeof value === 'string' && tidy(value) && !UNSEEN.test(value.replaceAll('\r\n', '\n')));
   return texts.map(({ path, value }, i) => ({ id: IDS[i], path, value: tidy(value), lines: value.length > 60 || value.includes('\n'), label: bare(path[0]) }));
 }
@@ -36,7 +36,7 @@ export async function openCall(db, { userId, id, surface, workspaceId, actor, me
   const { rows: [r] } = await db.query('SELECT * FROM tool_approval_open($1, $2, $3, $4, $5, $6, $7)', [userId, id, String(surface ?? ''), String(workspaceId ?? ''), String(actor ?? ''), ...at]);
   if (!r) return null;
   const args = JSON.parse(r.args_json);
-  return { tool: r.tool, args, connection: r.shown, guest: r.guest, leftMs: r.left_ms, fields: editable(r.shown.host, r.tool, args) };
+  return { tool: r.tool, args, connection: r.shown, guest: r.guest, leftMs: r.left_ms, fields: editable(r.shown.url, r.tool, args) };
 }
 
 /**

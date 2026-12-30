@@ -396,9 +396,9 @@ test('an edit can only change words: the database itself refuses who and what a 
   const args = { title: 'A', to: 'Kim', body: 'B', more: { description: 'C' } };
   const who = { userId: w.sam.id, surface: 'slack', workspaceId: 'T1', actor: 'USAM' };
   const to = (path, value, of = args) => { const next = structuredClone(of); path.slice(0, -1).reduce((x, p) => x[p], next)[path.at(-1)] = value; return { args: next, changes: [{ path, value }] }; };
-  for (const [name, path, host = LINEAR] of [['save_issue', ['to']], ['save_issue', ['body']], ['save_issue', ['more', 'description']], ['save_comment', ['title']], ['get_issue', ['title']], ['Save_issue', ['title']], ['run\nsave_issue', ['title']],
-    ['save_issue', ['title'], 'keyed.docs.dev'], ['save_issue', ['title'], 'mcp.linear.app.evil.dev'], ['save_issue', ['title'], 'mcp.sentry.dev']]) {
-    await toolAt(w, host);
+  for (const [name, path, host = LINEAR, at] of [['save_issue', ['to']], ['save_issue', ['body']], ['save_issue', ['more', 'description']], ['save_comment', ['title']], ['get_issue', ['title']], ['Save_issue', ['title']], ['run\nsave_issue', ['title']],
+    ['save_issue', ['title'], 'keyed.docs.dev'], ['save_issue', ['title'], 'mcp.linear.app.evil.dev'], ['save_issue', ['title'], 'mcp.sentry.dev'], ['save_issue', ['title'], LINEAR, '/other'], ['create_issue', ['title']]]) {
+    await toolAt(w, host, at);
     const done = callOf(w, args, name);
     const row = await w.waitFor();
     await w.deliver();
@@ -412,8 +412,8 @@ test('an edit can only change words: the database itself refuses who and what a 
 test('an edit that fits no card under a bot\'s long name is refused, and the old request still waits; one that is accepted always has a card', async (t) => {
   const w = await asked(t);
   await w.db.query("UPDATE bots SET name = $2 WHERE id = $1", [w.sam.bots.scout, 'b'.repeat(40)]);
-  await toolAt(w, 'mcp.intercom.com', `/${'p'.repeat(500)}`);
-  const done = callOf(w, { title: 'x'.repeat(400), description: 'x'.repeat(600), body: 'Short' }, 'create_article');
+  await toolAt(w, 'mcp.intercom.com');
+  const done = callOf(w, { title: 'x'.repeat(500), description: 'x'.repeat(500), body: 'Short' }, 'create_article');
   const row = await w.waitFor();
   await w.deliver();
   const call = await openCall(w.db, { userId: w.sam.id, id: row.id, surface: 'slack', workspaceId: 'T1', actor: 'USAM', message: msg });
@@ -450,21 +450,21 @@ test('an edit that had to wait until the time was up changes nothing', { skip: !
 });
 
 test('what can be changed in a call: words, in the calls of the tools we have looked up, by their exact names', () => {
-  const of = (args, tool = 'save_issue', host = LINEAR) => textsIn(host, tool, args).map((f) => [f.label, f.value]);
+  const of = (args, tool = 'save_issue', host = LINEAR, at = '/mcp') => textsIn(`https://${host}${at}`, tool, args).map((f) => [f.label, f.value]);
   assert.deepEqual(of({ id: 'ABC-1', team: 'Core', body: 'a', text: 'b', summary: 'c', filter: { title: 'd' }, title: 'Hi', description: 'one\r\ntwo' }), [['title', 'Hi'], ['description', 'one\ntwo']]);
   for (const title of ['', ' ', null, 1, ['x'], { text: 'x' }, 'a\u200bb', 'a\u0007', '\ud800x']) assert.deepEqual(of({ title, description: 'B' }), [['description', 'B']], JSON.stringify(title));
   const all = { title: 'A', description: 'B', body: 'C', content: 'D', text: 'E', message: 'F', name: 'G' };
   assert.deepEqual(of(all, 'save_comment'), [['body', 'C']]);
   assert.deepEqual(of(all, 'update_note', 'mcp.mem.ai'), [['content', 'D']]);
-  for (const [tool, host] of [['get_issue', LINEAR], ['delete_issue', LINEAR], ['SAVE_ISSUE', LINEAR], ['save_issue2', LINEAR], ['toString', LINEAR], ['constructor', LINEAR], ['create_note', LINEAR],
-    ['save_issue', 'keyed.docs.dev'], ['save_issue', 'x.mcp.linear.app'], ['save_issue', 'constructor'], ['save_issue', null], ['save_issue', 'mcp.sentry.dev']]) assert.deepEqual(of(all, tool, host), [], `${host} ${tool}`);
+  for (const [tool, host, at] of [['get_issue', LINEAR], ['delete_issue', LINEAR], ['SAVE_ISSUE', LINEAR], ['save_issue2', LINEAR], ['toString', LINEAR], ['constructor', LINEAR], ['create_note', LINEAR], ['create_issue', LINEAR], ['update_issue', LINEAR], ['create_comment', LINEAR], ['save_issue', LINEAR, '/'], ['save_issue', LINEAR, '/other'], ['save_issue', `${LINEAR}:8443`],
+    ['save_issue', 'keyed.docs.dev'], ['save_issue', 'x.mcp.linear.app'], ['save_issue', 'constructor'], ['save_issue', null], ['save_issue', 'mcp.sentry.dev']]) assert.deepEqual(of(all, tool, host, at), [], `${host}${at ?? ''} ${tool}`);
   assert.deepEqual(of({}), []);
 });
 
 test('what was typed: tidied, refused when the card could not show it, and the rest of the call stays to the letter', () => {
   const args = { title: ' Old ', body: 'a\r\nb', n: 2 };
-  const connection = { name: 'x', host: 'mcp.intercom.com' };
-  const textsOf = (of) => textsIn(connection.host, 'create_article', of);
+  const connection = { name: 'x', host: 'mcp.intercom.com', url: 'https://mcp.intercom.com/mcp' };
+  const textsOf = (of) => textsIn(connection.url, 'create_article', of);
   const call = { tool: 'create_article', args, connection, guest: false, fields: textsOf(args) };
   assert.deepEqual(changesOf(call, { a: 'Old', b: 'a\r\nb ', c: 'no such field' }), { changes: [], args }, 'untouched: also the space and the line end a text box takes away');
   assert.deepEqual(changesOf(call, { a: 'N\0ew \ud800' }).args, { ...args, title: 'New \ufffd' });
@@ -475,6 +475,14 @@ test('what was typed: tidied, refused when the card could not show it, and the r
   assert.match(changesOf(call, { a: 'x'.repeat(601) }).errors.a, /600/);
   const big = { title: 'x'.repeat(500), description: 'x'.repeat(500), body: 'short' };
   assert.match(changesOf({ ...call, args: big, fields: textsOf(big) }, { c: 'y'.repeat(400) }).errors.c, /can't show/, 'too much for one card');
+  // Whatever the bot is called and wherever the tool is: what is accepted has a card, up to the last letter.
+  const far = { ...call, connection: { ...connection, url: `https://x.example/${'p'.repeat(500)}` } };
+  const wide = { title: 'x'.repeat(500), description: 'x'.repeat(300), body: 'short' };
+  const taken = (n) => !changesOf({ ...far, args: wide, fields: textsOf(wide) }, { c: 'y'.repeat(n) }).errors;
+  const shown = (n) => cardText({ ...far, args: { ...wide, body: 'y'.repeat(n) }, bot: 'b'.repeat(40) }) !== null;
+  const sizes = Array.from({ length: 600 }, (_, i) => i + 1);
+  assert.deepEqual(sizes.filter(taken), sizes.filter(shown));
+  assert.ok(shown(1) && !shown(600));
   const turned = changesOf(call, { b: 'a\u202eb' }).args;
   assert.match(cardText({ ...call, args: turned }), /a\\u202eb/, 'what a card can only show as an escape is shown as one');
 });
