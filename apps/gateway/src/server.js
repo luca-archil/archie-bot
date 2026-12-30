@@ -57,6 +57,10 @@ export function createGateway(config, { surfaces = {}, route, log = () => {} } =
     const { answer, errors, link, form, later } = await route(incoming);
     // A form that doesn't open is told, in the same three seconds.
     const opened = form && await surface.open(incoming, form).catch((err) => { log('could not open a form', { surface: surface.name, ...dbError(err) }); return null; });
+    if (!opened && incoming.kind === 'press') { // a button that opens a form: there was nothing to open, or it failed, which is told
+      if (await sent(res, surface.defer(incoming)) && form) await surface.finish(incoming, null, true).catch((err) => log('could not answer', dbError(err)));
+      return;
+    }
     send(res, 200, opened ?? surface.answer(form ? 'I couldn\'t open the form. Try again in a moment.' : answer ?? null, incoming, errors, link));
     await later?.().catch((err) => log('could not answer', dbError(err)));
   }

@@ -151,6 +151,8 @@ export const SURFACE_METHODS = Object.freeze(['receive', 'answer', 'parts', 'rep
  * @property {(action: string) => boolean} handles
  * @property {(o: { user: object, action: string, message: object, db: object }) => Promise<string|null>} run   what the card
  *   says from now on, without its buttons. null: leave it
+ * @property {(action: string) => boolean} [opensForm]   this button opens a form over the chat (apps/gateway/src/forms) instead, where the service has them
+ * @property {(o: object) => Promise<object|null>} [form]   that form, for what run() gets. null: there is nothing to open
  */
 
 /**

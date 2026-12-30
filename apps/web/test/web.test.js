@@ -2664,3 +2664,39 @@ test('the page is told what a bot is doing: of a run of this chat that is runnin
   for (const step of STEPS) await db.query('UPDATE runs SET doing = $1', [step]);
   for (const other of ['my notes.txt', 'secret', '']) await assert.rejects(db.query('UPDATE runs SET doing = $1', [other]), { code: '23514' }, other);
 });
+
+test('on the page the owner changes the text of a request on its card: only they, only there, only while it waits; nothing is sent by it', async (t) => {
+  const w = await chatting(t);
+  const { owner, ann } = w;
+  await owner.open();
+  const { rows: [run] } = await db.query("INSERT INTO runs (user_id, bot_id, trigger_kind, status) VALUES ($1, $2, 'message', 'queued') RETURNING id", [owner.id, owner.bot]);
+  const { rows: [tool] } = await db.query("INSERT INTO connections (user_id, name, provider, url, host, auth, status) VALUES ($1, 'x', 'mcp:x', 'https://mcp.linear.app/mcp', 'mcp.linear.app', 'none', 'active') RETURNING id", [owner.id]);
+  const { rows: [dm] } = await db.query("INSERT INTO owner_dms (user_id, surface, workspace_id, external_user_id, channel_id, app) VALUES ($1::uuid, 'web', '', $1::text, $1::text, '') RETURNING verif", [owner.id]);
+  const { rows: [{ id }] } = await db.query(`INSERT INTO tool_approvals (user_id, bot_id, run_id, connection_id, tool, args_json, digest, expires_at, shown, card_surface, card_workspace, card_actor, card_dm)
+    VALUES ($1::uuid, $2, $3, $4, 'save_issue', '{"title":"Old","n":1}', 'd', now() + interval '5 minutes', '{"name":"x","host":"mcp.linear.app","url":"https://mcp.linear.app/mcp"}', 'web', '', $1::text, $5) RETURNING id`, [owner.id, owner.bot, run.id, tool.id, dm.verif]);
+  const action = `tool:edit:${id}`;
+  const cardOf = async (user) => (await db.query("INSERT INTO page_messages (user_id, text, buttons) VALUES ($1, 'Allow?', $2) RETURNING id::text", [user, JSON.stringify([{ action: `tool:ok:${id}`, label: 'Allow once' }, { action, label: 'Edit' }])])).rows[0].id;
+  const message = await cardOf(owner.id);
+  await db.query('UPDATE tool_approvals SET card_ref = $1', [JSON.stringify({ channelId: owner.id, messageId: message })]);
+  const ask = async (path, body, who = owner.me) => { const res = await w.post(`/api/chat/${path}`, { message, action, ...body }, who); return { status: res.status, ...await res.json() }; };
+  const requests = async () => (await db.query('SELECT args_json, status FROM tool_approvals ORDER BY created_at, status')).rows.map((r) => [r.args_json, r.status]);
+
+  assert.deepEqual(await ask('edit'), { status: 200, fields: [{ id: 'a', label: 'title', value: 'Old' }] });
+  assert.deepEqual(await ask('change', { values: { a: ' ' } }), { status: 200, errors: { a: "This can't be empty." } });
+  assert.deepEqual(await ask('change', { values: { a: 'Old ' } }), { status: 200, changed: false });
+  for (const path of ['edit', 'change']) {
+    const values = { a: 'Stolen' };
+    assert.equal((await ask(path, { values }, ann.me)).error, 'owner_only');
+    assert.equal((await ask(path, { values }, '')).status, 401);
+    assert.equal((await ask(path, { values, message: await cardOf(owner.id) })).error, 'no_such_button', 'a copy of the card');
+    for (const bad of [{ action: `tool:ok:${id}` }, { action: null }, { message: 'x' }]) assert.equal((await ask(path, { values, ...bad })).error, 'bad_field');
+  }
+  assert.equal((await ask('change', { values: 'x' })).error, 'bad_field');
+  assert.deepEqual(await requests(), [['{"title":"Old","n":1}', 'pending']]);
+  assert.deepEqual(await ask('change', { values: { a: 'New', n: '2', z: 'x' } }), { status: 200, changed: true });
+  assert.deepEqual((await requests()).sort(), [['', 'cancelled'], ['{"title":"New","n":1}', 'pending']]);
+  assert.deepEqual(await inbox(), [], 'nothing is pressed by it');
+  assert.equal((await ask('edit')).error, 'no_such_button');
+  assert.equal((await ask('change', { values: { a: 'Newer' } })).error, 'no_such_button');
+  assert.equal((await owner.open()).messages.find((m) => m.id === message).text, 'You changed this request, so nothing was sent. The new one has its own card.');
+});

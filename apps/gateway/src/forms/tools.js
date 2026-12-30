@@ -37,7 +37,7 @@ const stamp = (options, tools) => hash([tools.relay, options.map((o) => [o.id, o
 /** And of what could be connected. By itself, because the button comes after the tools were saved, and also when the same answer is given again. */
 const offers = (connects) => hash(connects.map((c) => [c.id, c.was, c.host, c.how]));
 
-const HINTS = { sign_in: 'You sign in on its own page', key: 'Takes a key, on your private page' };
+const HINTS = { sign_in: 'You sign in on its own page', key: 'Takes a key, on your private page', app: 'Takes a short setup, on your private page' };
 const short = (label) => label.replace(/ \(.*/, ''); // without what it is for
 /** What the button leads to. The page says the rest before a key is given there; a sign-in starts at once, so it is said here. */
 function next(c, bot) {
@@ -45,6 +45,7 @@ function next(c, bot) {
   const name = short(c.label);
   if (c.again) return `The button goes on with ${name}: you sign in again or give a new key, never here.`;
   return c.how === 'key' ? `${name} needs a key. The button opens your private page right where you paste it. Never send a key in a chat.`
+    : c.how === 'app' ? `${name} needs a short setup first. The button opens your private page, which takes you through it. Never send a secret in a chat.`
     : `The button takes you to ${name}'s own page to sign in. Then ${bot.name} can use it. The company may get what your bots send it, and what the tool answers goes to your bots: connect it only if you trust it.`;
 }
 

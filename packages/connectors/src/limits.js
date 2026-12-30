@@ -44,7 +44,19 @@ const LIMITS = Object.freeze({
     no: "archie only lets bots search Notion's pages and open one by its id or notion.so address, without comments or transcripts. A search needs filters.created_date_range.start_date (2000-01-01 covers every page), so that it stays in Notion. Nothing was sent.",
     openly: "archie doesn't let bots make that call: only pages can be searched, and opened by id, without comments or transcripts. A search needs filters.created_date_range.start_date (2000-01-01 covers every page). Nothing was sent.",
   }),
+  // Names: https://developers.google.com/workspace/calendar/api/v3/reference/mcp. The second lock: the sign-in only asks to read (own-app.js).
+  'calendarmcp.googleapis.com': Object.freeze({
+    calls: Object.freeze(['list_calendars', 'list_events', 'get_event', 'search_events', 'suggest_time']),
+    headers: Object.freeze({}),
+    no: 'archie only lets bots read your Google Calendar: list calendars and events, open or search for an event, and find a free time. Nothing was sent.',
+    openly: "archie doesn't let bots make that call: a calendar can only be read. Nothing was sent.",
+  }),
 });
 
 /** What a tool at this host is held to, or null. */
 export const limitOf = (host) => (Object.hasOwn(LIMITS, host) ? LIMITS[host] : null);
+/** May this call go to a tool at this host? Asked before its owner is, when they change it, and once more of what is about to be sent. */
+export function mayCall(host, name, args) {
+  const limit = limitOf(host);
+  return !limit || (limit.calls.includes(name) && (limit.asks?.[name]?.(args) ?? true));
+}
