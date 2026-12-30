@@ -304,6 +304,13 @@ shows and removes nothing. The commands do the same for what all your bots know:
 /archie forget <code or fact>        remove one of those facts
 ```
 
+**Undo.** Before a bot works for you in a direct message, on its page or by itself, archie keeps a copy of its memory and work
+files. In its settings, under **Undo**, you pick one of those points, see which files would change, and go back; `/archie undo
+[bot]` gives you the link. archie keeps the last 10 points that differ, for up to 7 days, and going back can be undone the same
+way. It can't take back messages the bot sent or things it did with a tool, and it leaves reminders, schedules, settings,
+instructions, the shared profile and your latest conversations as they are. What you have forgotten with archie, in the bot's settings or by
+asking, is also gone from the earlier points; a note the bot deletes by itself while it works can still be in one for up to 7 days.
+
 Your bots share this profile of you, so each one gets more useful over time. Suggestions a bot makes about you are
 pending and are not part of the shared profile until you save them. `/archie forget` removes a fact from the profile. A
 bot that is already starting or working can still use it, and a bot's own notes or earlier conversations can still

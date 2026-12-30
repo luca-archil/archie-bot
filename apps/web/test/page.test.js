@@ -1168,32 +1168,32 @@ test('the settings page has a part for each thing that says how it stands, and s
   const heads = () => list().map((el) => within(el).filter((x) => ['name', 'status', 'value'].includes(x.className)).map((x) => x.textContent));
   const inSight = () => (page.$('sheet').open ? parts().map((el, i) => (el.hidden ? null : heads()[i][0])).filter(Boolean) : []);
   const holds = (el, text) => within(el).some((x) => x.textContent === text);
-  assert.deepEqual(groups().map((el) => el.textContent || el.children.length), ['The bot itself', 5, 'What it may do', 5, 'Where it talks', 2]);
-  assert.deepEqual(heads(), [['Look and personality', 'Name, picture and how it talks'], ['What it remembers', 'Its notes and latest conversations'], ['Activity', 'How much it’s used, and why it was quiet'], ['Save as a file', 'To keep, or to make another bot from'], ['Share as a template', 'A link to its job and personality'],
+  assert.deepEqual(groups().map((el) => el.textContent || el.children.length), ['The bot itself', 6, 'What it may do', 5, 'Where it talks', 2]);
+  assert.deepEqual(heads(), [['Look and personality', 'Name, picture and how it talks'], ['What it remembers', 'Its notes and latest conversations'], ['Undo', 'Put its memory and files back'], ['Activity', 'How much it’s used, and why it was quiet'], ['Save as a file', 'To keep, or to make another bot from'], ['Share as a template', 'A link to its job and personality'],
     ['Everything in one list', 'Others can talk to it, it joins in'], ['Message you first', 'Only for schedules, tasks and watches you set', 'Off'], ['What others can use', 'Web search'], ['Read other channels', 'It can’t look into them', 'Off'], ['Hand work to your other bots', 'It keeps its work to itself', 'Off'],
     ['Discord', 'Its own app, others can talk to it, joins in'], ['Slack', 'Its own app']]);
   assert.deepEqual(inSight(), [], 'it starts with the rows, and nothing over them');
-  for (const [i, text] of [[1, 'See what it remembers'], [2, 'See how much it’s used'], [2, 'Why has it been quiet?']]) assert.ok(holds(parts()[i], text), text);
+  for (const [i, text] of [[1, 'See what it remembers'], [2, 'See earlier points'], [3, 'See how much it’s used'], [3, 'Why has it been quiet?']]) assert.ok(holds(parts()[i], text), text);
 
-  list()[9].onclick();
+  list()[10].onclick();
   assert.deepEqual([inSight(), page.$('sheet-title').textContent], [['Discord'], 'Discord']);
-  const more = () => within(parts()[9]).filter((el) => el.className === 'more');
+  const more = () => within(parts()[10]).filter((el) => el.className === 'more');
   assert.ok(more().every((el) => !el.open), 'explanations are folded at first');
   Object.assign(more()[0], { open: true }).ontoggle();
   bot.guestTools = [];
   bot.slackApp = app({ public: true });
   await refresh(page);
-  assert.deepEqual([5, 7, 10, 11].map((i) => heads()[i][1]), ['Others can talk to it, it joins in', 'Nothing yet', 'Its own app, others can talk to it, joins in', 'Warning: its app is public']);
+  assert.deepEqual([6, 8, 11, 12].map((i) => heads()[i][1]), ['Others can talk to it, it joins in', 'Nothing yet', 'Its own app, others can talk to it, joins in', 'Warning: its app is public']);
   assert.deepEqual(inSight(), ['Discord']);
   assert.deepEqual(more().map((el) => el.open), [true, false, false]);
-  list()[7].onclick();
+  list()[8].onclick();
   assert.deepEqual(inSight(), ['What others can use']);
   bot.checkIns = { on: true, perDay: 2, from: 22, to: 8 };
   delete bot.slackApp;
   bot.discordApp = app({ status: 'broken', permissions: {} });
   await refresh(page);
-  assert.deepEqual(heads()[6], ['Message you first', 'At most twice a day, never between 22:00 and 08:00', 'On']);
-  assert.equal(heads()[8][1], 'Stopped working: needs a new token');
+  assert.deepEqual(heads()[7], ['Message you first', 'At most twice a day, never between 22:00 and 08:00', 'On']);
+  assert.equal(heads()[9][1], 'Stopped working: needs a new token');
   assert.deepEqual(inSight(), [], 'the part that was open is gone, and its window with it');
 
   const settings = () => within(page.$('bot-parts')).find((el) => el.className === 'more' && holds(el, 'App settings'));
@@ -2193,6 +2193,47 @@ test('what a bot does on its own is shown on its page called Plans and cancelled
   await refresh(page);
   await settle();
   for (const text of everywhere()) assert.match(text, /secret\.example/);
+});
+
+test('undo: the points are asked for by the owner, one is compared before it can be gone back to, and the link from the chat opens it', async () => {
+  const asked = [];
+  let fail = null;
+  const points = [{ id: 'p2', at: '2026-01-02T10:00:00Z', kind: 'message', memory: true, files: true }, { id: 'p1', at: '2026-01-01T10:00:00Z', kind: null, memory: false, files: true }];
+  const changes = { back: { paths: [], count: 0 }, older: { paths: ['memory/<b>.md'], count: 1 }, away: { paths: ['workspace/new.md'], count: 3 }, more: false, memory: true, files: true, seen: 's1' };
+  let moved = false;
+  const page = await open({ hash: '#undo=notes', state: () => stateOf('Sam'), other: async (path, body) => {
+    if (!path.startsWith('/api/bots/undo')) return {};
+    asked.push([path.slice('/api/bots/undo'.length), body]);
+    if (fail) return { status: 409, body: { error: fail } };
+    return { body: path.endsWith('/look') || moved ? { changes: { ...changes, memory: !moved, seen: moved ? 's2' : 's1' } } : { points } };
+  } });
+  await settle();
+  const all = (el) => (typeof el === 'string' ? [] : [el, ...el.children.flatMap(all)]);
+  const button = (text) => all(page.$('bot-parts')).find((el) => el.textContent === text || el.ariaLabel?.startsWith(text));
+  const shown = () => textOf(page.$('bot-parts'));
+  assert.equal(page.$('sheet-title').textContent, 'Undo', 'opened by the link');
+  assert.deepEqual(asked, [], 'only when asked: it wakes the machine');
+  await button('See earlier points').onclick();
+  assert.match(shown(), /Before a message, [^]*Before it worked, [^]*Only its work files/);
+  await button('See what would change: Before a message').onclick();
+  assert.match(shown(), /Go back to how they were \(1\)[^]*memory\/<b>\.md[^]*Go away \(3\)[^]*workspace\/new\.md[^]*and 2 more[^]*doesn’t take back messages it sent/);
+  assert.doesNotMatch(shown(), /Come back/);
+  button('Keep it as it is').onclick();
+  assert.match(shown(), /Before it worked/);
+  assert.deepEqual(asked, [['', { id: 'b-notes' }], ['/look', { id: 'b-notes', point: 'p2' }]], 'nothing gone back to yet');
+  await button('See what would change: Before a message').onclick();
+  fail = 'bot_working';
+  await button('Go back to this point').onclick();
+  assert.match(shown(), /working right now\. Nothing was changed/);
+  fail = null;
+  moved = true;
+  await button('Go back to this point').onclick();
+  assert.deepEqual(asked.at(-1), ['/go', { id: 'b-notes', point: 'p2', seen: 's1' }]);
+  assert.match(shown(), /Go away[^]*its work files, not its memory[^]*Nothing was changed: its files are not the same as when you looked[^]{0,60}Go back to this point/);
+  moved = false;
+  await button('Go back to this point').onclick();
+  assert.deepEqual(asked.at(-1), ['/go', { id: 'b-notes', point: 'p2', seen: 's2' }]);
+  assert.match(shown(), /Done\. If this wasn’t right, go back to the newest point/);
 });
 
 test('what a bot remembers is asked for by its owner, forgotten piece by piece or all after a second press, and gone when the tab is hidden', async () => {
