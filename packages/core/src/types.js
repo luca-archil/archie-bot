@@ -9,7 +9,7 @@ export const SURFACES = Object.freeze(['slack', 'discord', 'web']);
 export const SIGN_IN_SURFACES = Object.freeze(['slack', 'discord']);
 
 /** What can wake a bot. */
-export const TRIGGER_KINDS = Object.freeze(['message', 'schedule', 'task', 'watch']);
+export const TRIGGER_KINDS = Object.freeze(['message', 'schedule', 'task', 'watch', 'hook']);
 
 /** Life of one run: wake → work → sleep. */
 export const RUN_STATUSES = Object.freeze(['queued', 'running', 'succeeded', 'failed', 'cancelled']);
@@ -68,7 +68,7 @@ export const USAGE_KINDS = Object.freeze(['model_tokens', 'sandbox_seconds', 'ex
  * @typedef {object} Trigger
  * @property {string} id
  * @property {string} botId
- * @property {'message'|'schedule'|'task'|'watch'} kind
+ * @property {'message'|'schedule'|'task'|'watch'|'hook'} kind
  * @property {object} spec        schedule: { when }, task: { prompt, due }, watch: { source, check, intervalSec }
  * @property {boolean} enabled
  * @property {Date|null} nextRunAt
@@ -81,7 +81,7 @@ export const USAGE_KINDS = Object.freeze(['model_tokens', 'sandbox_seconds', 'ex
  * @property {string} userId     always the bot's owner (enforced by the schema)
  * @property {string} botId
  * @property {string|null} triggerId  must be a trigger of the same bot
- * @property {'message'|'schedule'|'task'|'watch'} triggerKind
+ * @property {'message'|'schedule'|'task'|'watch'|'hook'} triggerKind
  * @property {object} event
  * @property {'queued'|'running'|'succeeded'|'failed'|'cancelled'} status
  * @property {Date|null} startedAt
