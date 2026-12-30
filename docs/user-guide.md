@@ -255,8 +255,8 @@ write it down again.
 **A bot as a file.** To keep a copy of a bot, or to move it to another archie, press the bot, open **About**, then **Save as a file**, and
 press **Save the file**. In it are its name, picture, personality, greeting and job, all of its own notes, and its schedules and
 watches. Not in it: its tools, your conversations, its own Slack or Discord app, who may talk to it, one-time tasks, its
-work files, and a picture you uploaded. The page says so if a note is too big or not text. The notes can be private, so keep the file to yourself.
-To make a bot from it, press **Import from a file** on the page for a new bot. You see everything the file brings before you
+work files, and a picture you uploaded. The page says so if a note is too big or not text, or if all of them together are too much for one file. The notes can be private, so keep the file to yourself.
+To make a bot from it, press **Import from a file** on the page for a new bot. You see everything the file brings, also characters that normally can’t be seen, before you
 press the button that makes the bot. Its schedules and watches start paused, so that the old bot and the new one don't both
 do the work: turn on the ones you want under **Plans**. Only use a file you trust, as the bot goes by what is in it.
 

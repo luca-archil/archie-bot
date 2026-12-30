@@ -6,26 +6,39 @@ import { writing } from '@archie/provision';
 import { TriggerError, wakeDetails } from '@archie/triggers';
 
 export const PLANS_MAX = 100;
-/** The request with a whole file in it: a million bytes of notes, each of which can take more room as JSON, and the rest. */
+/** The most bytes a file gets: what the page reads (public/move.js, FILE_MAX) and a request holds. Some characters take six bytes in one, so a million bytes of notes can be more. */
+export const FILE_BYTES = 3_400_000;
+/** The request with a whole file in it, and what was changed on the form. */
 export const FILE_BODY_MAX = 4 * 1024 * 1024;
 
 const PLAN = { schedule: ['when', 'prompt'], watch: ['url', 'intervalMinutes', 'prompt'] };
+/** As the page writes it: spread out, for somebody who opens it. */
+const size = (value) => Buffer.byteLength(JSON.stringify(value, null, 2));
 const pick = (from, keys) => Object.fromEntries(keys.filter((k) => from[k] !== undefined && from[k] !== null).map((k) => [k, from[k]]));
 
 /** The file. memory: all of it, as provisioner.botMemory(…, { whole: true }) gives it. left: how many of its notes don't fit or are no text. */
 export function botFile(bot, memory, plans) {
   const whole = memory.files.filter((f) => f.text !== null && !f.cut);
-  // As strict as making one from it is, so a note that could not be put back is counted here and doesn't spoil the file.
-  const notes = whole.map(({ path, text }) => ({ file: path, text })).filter((n) => writing([n]));
   const here = plans.filter((p) => Object.hasOwn(PLAN, p.kind));
+  const notes = [];
+  const file = {
+    archie: 'bot', version: 1,
+    ...pick(bot, ['name', 'displayName', 'personality', 'greeting']), job: bot.job,
+    ...(bot.drawing && { picture: bot.drawing }),
+    notes,
+    plans: here.slice(0, PLANS_MAX).map((p) => ({ kind: p.kind, ...pick(p.spec, PLAN[p.kind]) })),
+  };
+  let room = FILE_BYTES - size(file);
+  for (const { path, text } of whole) {
+    const note = { file: path, text };
+    const takes = size(note) + 30; // and how far in it stands
+    // As strict as making a bot from it is, so a note that could not be put back is counted here and doesn't spoil the file.
+    if (takes > room || !writing([note])) continue;
+    room -= takes;
+    notes.push(note);
+  }
   return {
-    file: {
-      archie: 'bot', version: 1,
-      ...pick(bot, ['name', 'displayName', 'personality', 'greeting']), job: bot.job,
-      ...(bot.drawing && { picture: bot.drawing }),
-      notes,
-      plans: here.slice(0, PLANS_MAX).map((p) => ({ kind: p.kind, ...pick(p.spec, PLAN[p.kind]) })),
-    },
+    file,
     left: { notes: memory.files.length - notes.length, more: memory.more, plans: Math.max(0, here.length - PLANS_MAX) },
   };
 }

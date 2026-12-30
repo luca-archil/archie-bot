@@ -16,13 +16,14 @@ import { phoneTurn } from '../src/phone.js';
 import { WebSocket } from 'ws';
 import { STEPS } from '@archie/core';
 import { botNamesLock, connect, isDefaultPicture, createPeople, migrateUp, startPeople } from '@archie/db';
-import { createPgStore, createProvisioner, MachineLimitError } from '@archie/provision';
+import { createPgLocks, createPgStore, createProvisioner, MachineLimitError } from '@archie/provision';
 import { createTriggerStore } from '@archie/triggers';
 import { claudeKeyFrom, createConnectLink, createOAuth, createOnboarding, createOwnerSignIn, createPeopleChange, createWeb, openVault, TEMPLATES } from '../src/index.js';
 import { Refused } from '../src/onboarding.js';
 import { createPageChat } from '../src/page-chat.js';
 import { drawnAvatar, drawnSums } from '../src/drawn.js';
 import { avatars, backgrounds } from '../public/figures.js';
+import { FILE_MAX, readBotFile } from '../public/move.js';
 import { VaultWriteUncertain } from '../src/vault.js';
 import { accountPlace, addAccount, closeSession, closeWithoutLink, dropOffer, findSession, offerAccount, offeredAccount, openSession, redeemLink } from '../src/access.js';
 import { asService, openTestDb } from '../../../packages/db/test/helpers.js';
@@ -2674,5 +2675,85 @@ test('a bot can be saved as a file by its owner and made again from it, with its
   assert.deepEqual(inputs.map((i) => i.forget), [{ write: [] }]);
   const now = await find('half');
   assert.deepEqual([now.ready, now.job, now.displayName, now.greeting, now.personality, await plansOf(half.id)], [true, 'Mine.', null, null, null, []]);
+
+  // Signed out while the notes are written: it isn't made.
+  const gone = await w.signIn();
+  await w.machine(gone);
+  let written = 0;
+  w.archil.run = async (box, argv, opts) => {
+    if (argv[1] !== 'start' || !argv.includes('-e')) return run(box, argv, opts);
+    return { output: (async function* () { yield { stream: 'stdout', data: new TextEncoder().encode(JSON.stringify(answer)) }; })(),
+      wait: async () => { written++; await w.post('/api/logout', {}, gone); return { exitCode: 0 }; } };
+  };
+  assert.equal(await post('/import', { ...file, name: 'late' }, gone), 'signed_out');
+  const [late] = (await db.query("SELECT id, ready_at FROM bots WHERE name = 'late'")).rows;
+  assert.deepEqual([written, late.ready_at, await plansOf(late.id)], [1, null, []]);
   assert.doesNotMatch(logged.join(), /PRIVATE|index\.md/);
+});
+
+test('a file is never bigger than what the page reads and a request holds', async (t) => {
+  const w = await start(t);
+  const [me, kim] = [await w.signIn(), await w.signIn()];
+  for (const who of [me, kim]) await w.machine(who);
+  assert.equal((await w.post('/api/bots', { name: 'owl', job: 'Watch.' }, me)).status, 200);
+  const { id } = (await w.state(me)).bots.find((b) => b.name === 'owl');
+  const { run } = w.archil;
+  let answer;
+  let input;
+  w.archil.run = async (box, argv, opts) => {
+    if (argv[1] !== 'start' || !argv.includes('-e')) return run(box, argv, opts);
+    input = JSON.parse(opts.input);
+    return { output: (async function* () { yield { stream: 'stdout', data: new TextEncoder().encode(JSON.stringify(answer)) }; })(), wait: async () => ({ exitCode: 0 }) };
+  };
+  const odd = '\u0001'.repeat(500_000); // three million bytes as JSON
+  const note = (path, text) => ({ path, text });
+  for (const [files, names] of [[[note('a.md', '\u0001'.repeat(1_000_000))], []], [[note('a.md', odd), note('b.md', odd.slice(1)), note('c.md', 'a\u200bb')], ['a.md', 'c.md']], [Array.from({ length: 200 }, (_, i) => note(`${i}.md`, '"\n'.repeat(2500))), null]]) {
+    answer = { files, lines: [], more: 0 };
+    const { file, left } = await (await w.post('/api/bots/export', { id }, me)).json();
+    assert.deepEqual(file.notes.map((n) => n.file), names ?? files.map((f) => f.path));
+    assert.equal(left.notes, files.length - file.notes.length);
+    const saved = `${JSON.stringify(file, null, 2)}\n`;
+    assert.ok(Buffer.byteLength(saved) <= FILE_MAX);
+    const { greeting, displayName, notes, plans } = readBotFile(saved);
+    const name = `owl-${files.length}`;
+    answer = { files: [], lines: [], more: 0 };
+    input = null;
+    const made = await w.post('/api/bots/import', { greeting, displayName, notes, plans, name, job: 'é'.repeat(4000) }, kim);
+    assert.deepEqual([made.status, await made.json()], [200, { ok: true, shown: null }]);
+    assert.deepEqual(input?.forget.write ?? [], file.notes, 'just as they were');
+  }
+});
+
+test('a bot asked for twice at once, on the page and in chat, is all of one request', async (t) => {
+  const w = await start(t);
+  const store = createTriggerStore(db);
+  const { run } = w.archil;
+  for (const fails of [false, true]) {
+    const who = { surface: 'slack', workspaceId: 'T1', externalUserId: `U${randomBytes(4).toString('hex')}` };
+    await w.machine(await w.signIn(who));
+    const [{ user_id: user }] = (await db.query('SELECT user_id FROM identities WHERE external_user_id = $1', [who.externalUserId])).rows;
+    const imageId = 'x'.repeat(8);
+    // As in the web process and the worker: nothing in common but the database and Archil.
+    const [page, chat] = [0, 1].map(() => createOnboarding({ db, vault: null, provisioner: createProvisioner({ api: w.archil, store: createPgStore(db), locks: createPgLocks(db, { ttlMs: 2000, pollMs: 5, graceMs: 50 }), imageId, approvedImageId: imageId, settle: { waitMs: 40, retryMs: 5, callMs: 20 } }) }));
+    const writes = [];
+    const writing = Promise.withResolvers();
+    const go = Promise.withResolvers();
+    w.archil.run = async (box, argv, opts) => {
+      if (argv[1] !== 'start' || !argv.includes('-e')) return run(box, argv, opts);
+      writes.push(JSON.parse(opts.input).forget.write);
+      const first = writes.length === 1;
+      return { output: (async function* () { yield { stream: 'stdout', data: new TextEncoder().encode('{"files":[],"lines":[],"more":0}') }; })(),
+        wait: async () => { if (first) { writing.resolve(); await go.promise; } return { exitCode: first && fails ? 1 : 0 }; } };
+    };
+    const notes = [{ file: 'a.md', text: 'From the file' }];
+    const one = page.createBot(user, { name: 'owl', job: 'Of the file.', from: { greeting: 'Hoo.', notes, plans: [{ kind: 'schedule', when: 'daily 09:00', prompt: 'News' }] } }).then(() => 'made', (err) => err.code ?? 'failed');
+    await writing.promise;
+    const two = chat.createBot(user, { name: 'owl', job: 'Of the chat.' }).then(() => 'made', (err) => err.code ?? 'failed');
+    await new Promise((r) => { setTimeout(r, 60); });
+    go.resolve();
+    assert.deepEqual([await one, await two], fails ? ['failed', 'made'] : ['made', 'name_taken']);
+    const { rows: [bot] } = await db.query('SELECT id, job, greeting, ready_at IS NOT NULL AS ready FROM bots WHERE user_id = $1', [user]);
+    assert.deepEqual([bot.ready, bot.job, bot.greeting, (await store.list(user, undefined, bot.id)).length], fails ? [true, 'Of the chat.', null, 0] : [true, 'Of the file.', 'Hoo.', 1]);
+    assert.deepEqual(writes, fails ? [notes, []] : [notes]);
+  }
 });

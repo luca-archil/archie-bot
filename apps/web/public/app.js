@@ -5,7 +5,7 @@ import * as figures from '/figures.js';
 import { PERSONALITIES, SAMPLES } from '/personalities.js';
 import { createChat } from '/chat.js';
 import { createPhone } from '/phone.js';
-import { broughtWords, FILE_MAX, leftWords, planWords, readBotFile } from '/move.js';
+import { broughtWords, FILE_MAX, leftWords, planWords, readBotFile, visible } from '/move.js';
 
 const $ = (id) => document.getElementById(id);
 const show = (id, on) => { $(id).hidden = !on; };
@@ -659,6 +659,7 @@ function render() {
   show('tab-chat', !!state.chat);
   for (const id of ['chat', 'plans', 'about']) if (id === tab) $(`tab-${id}`).setAttribute('aria-current', 'page'); else $(`tab-${id}`).removeAttribute('aria-current');
   renderRail(inside, now);
+  if (now !== 'step-bot') fileReads++; // a file still being read was for a form that is gone
   for (const c of document.querySelectorAll('.count')) c.hidden = bots.length > 0;
   const colour = { adding: renderAdding, 'step-machine': renderMachine, 'step-claude': renderClaude, 'step-bot': renderBot, 'step-ready': renderReady, tools: renderTools, account: renderAccount, delete: renderDelete, settings: renderSettings, chat: renderChat, plans: renderPlans, know: () => 'paper', home: renderHome }[now]();
   if (inWindow(now) === 'accounts') renderAccounts();
@@ -848,7 +849,7 @@ function renderBot() {
   $('bot-name').readOnly = again >= 0;
   $('bot-cancel').textContent = bots.length ? 'Cancel' : 'Back to Claude account';
   if (!$('bot-templates').children.length) {
-    startFrom = pickRow($('bot-templates'), [...templates, { id: '', title: 'Describe it myself' }].map((t) => [t.id, t.title]), () => { if (brought) { dropFile(); newPicture = newVoice = null; render(); } fillBot(startFrom.value); });
+    startFrom = pickRow($('bot-templates'), [...templates, { id: '', title: 'Describe it myself' }].map((t) => [t.id, t.title]), () => { fileReads++; if (brought) { dropFile(); newPicture = newVoice = null; render(); } fillBot(startFrom.value); });
     fillBot(templates[0].id);
   }
   drawFile();
@@ -879,9 +880,9 @@ function sample() {
 }
 // A bot from a file, while it is on the form for a new one: what readBotFile gives, and the file's name.
 let brought = null;
-let fileReads = 0;
+let fileReads = 0; // goes up when the form is left or changed: a file still being read then doesn't come back
 function dropFile() {
-  fileReads++; // one still being read doesn't come back
+  fileReads++;
   brought = null;
   $('bot-file').replaceChildren();
   delete $('bot-file').dataset.drawn;
@@ -898,12 +899,12 @@ function drawFile() {
     return;
   }
   const words = broughtWords(brought);
-  const said = make('p', { className: 'job', tabIndex: -1, textContent: `From ${brought.file}. ${words ? `Besides what you see here it brings ${words}.` : 'All of it is in the fields here.'} Read it before you create the bot, above all if the file isn’t your own: it is what the bot will go by.${brought.plans.length ? ' The plans start paused. Turn on the ones you want under Plans.' : ''}` });
+  const said = make('p', { className: 'job', tabIndex: -1, textContent: `From ${brought.file}. ${words ? `Besides what you see here it brings ${words}.` : 'All of it is in the fields here.'} Read it before you create the bot, above all if the file isn’t your own: it is what the bot will go by.${brought.plans.length ? ' The plans start paused. Turn on the ones you want under Plans.' : ''}${brought.cleaned ? ' Its job or personality had characters in it that nobody can see. They are taken out.' : ''}` });
   const parts = [['Its greeting', brought.greeting ? [['', brought.greeting]] : []], ['Its notes', brought.notes.map((n) => [n.file, n.text])], ['Its plans', brought.plans.map((p) => ['', planWords(p)])]].filter(([, rows]) => rows.length);
   box.replaceChildren(said, ...parts.map(([title, rows]) => {
     const fold = make('details', {});
     const ul = make('ul', {});
-    for (const [name, text] of rows) {
+    for (const [name, text] of rows.map((r) => r.map(visible))) {
       const li = make('li', {});
       if (name) li.append(make('p', { className: 'from', textContent: name }));
       li.append(make('p', { className: 'fact', textContent: text, tabIndex: text.length > 400 ? 0 : -1 }));
@@ -2798,12 +2799,13 @@ $('key-form').onsubmit = (e) => {
 $('bot-first').onclick = () => { want = 'bot'; notice(); render(); }; // what was typed before going back is still there
 $('bot-name').oninput = typed;
 $('bot-job').oninput = typed;
-$('bot-cancel').onclick = () => { if (brought) startAfresh(); if (state.bots.length) home(); else toClaude(); };
+$('bot-cancel').onclick = () => { fileReads++; if (brought) startAfresh(); if (state.bots.length) home(); else toClaude(); };
 $('bot-form').onsubmit = (e) => {
   e.preventDefault();
   const bot = { name: $('bot-name').value, template: startFrom?.value ?? '', job: $('bot-job').value, personality: newVoice?.text };
   const picture = newPicture;
   const file = brought;
+  fileReads++;
   act(async () => {
     if (file) {
       const { greeting, displayName, notes, plans } = file;
