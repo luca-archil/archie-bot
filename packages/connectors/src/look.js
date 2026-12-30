@@ -140,6 +140,12 @@ export function createLook({ db, eligible, key, post = defaultPost, clock = Date
       return c.on ? { connection: c.id, access: c.access } : 'turn_on';
     },
 
+    /** Is what the owner allowed for a look still so? Asked before anything that was found with it goes on. */
+    async stands(userId, botId, { what, connection, access }) {
+      const now = await this.ready(userId, botId, what);
+      return now.connection === connection && now.access === access;
+    },
+
     /**
      * @param {{ userId: string, botId: string, spec: { what: 'mail'|'review'|'meeting', connection: string, access: string, from?: string, word?: string, minutes?: number }, since: number|null, every: number, admitted: () => Promise<boolean> }} o
      *   since: the last look that worked. every: ms until the next one. admitted: is it still wanted?

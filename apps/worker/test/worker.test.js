@@ -54,7 +54,7 @@ async function start(t, { bot = async () => {}, botsOn = true, approved = true, 
   const archil = createFakeArchil({
     onRun: async ({ argv, opts }) => {
       const opt = (name) => { const i = argv.indexOf(name); return i < 0 ? null : argv[i + 1]; };
-      if (plan && opt('--system-prompt')) return { stdout: `${JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: JSON.stringify(plan(JSON.parse(opts.input))), session_id: randomUUID(), usage: {} })}\n` };
+      if (plan && opt('--system-prompt')) return { stdout: `${JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: JSON.stringify(plan(JSON.parse(opts.input))), session_id: randomUUID(), usage: { input_tokens: 3, output_tokens: 4 } })}\n` };
       if (notes && typeof opts.input === 'string' && opts.input.startsWith('{"forget":')) return { stdout: JSON.stringify(notes(JSON.parse(opts.input).forget)) };
       if (!argv.includes('archie-cc-run')) return {};
       const r = { files: argv.includes('--files') ? unpack(opts.input) : null, event: JSON.parse(opt('--event')), botId: opt('--bot-dir').split('/').at(-1), raw: JSON.parse(opt('--event')).text, text: JSON.parse(opt('--event')).text?.split('\n\n(archie: ')[0], log: opt('--run-id'), context: JSON.parse(opt('--event')).context ?? null, resume: opt('--resume'), channel: opt('--channel-dir'), from: Date.now() };
@@ -1767,19 +1767,19 @@ test("only for an answer the owner alone reads may the bot be told which tools d
 });
 
 const relayOn = { endDead: async () => {}, mint: async () => null, revokeRun: async () => {} };
-const cameIn = (id, kind = 'hook') => db.query("INSERT INTO runs (user_id, bot_id, trigger_kind, event) SELECT user_id, id, $2, '{\"kind\":\"watch\",\"text\":\"a form came in\"}' FROM bots WHERE user_id = $1", [id, kind]);
-for (const [kind, what] of [['hook', 'what came in at a private link'], ['event', 'new mail, a review or a meeting']]) test(`${what} is worked on without the notes, answered to the owner alone, and asks for nothing`, async (t) => {
+const cameIn = (id) => db.query("INSERT INTO runs (user_id, bot_id, trigger_kind, event) SELECT user_id, id, 'hook', '{\"kind\":\"watch\",\"text\":\"a form came in\"}' FROM bots WHERE user_id = $1", [id]);
+test('what came in at a private link is worked on without the notes, answered to the owner alone, and asks for nothing', async (t) => {
   const w = await start(t);
   const { who, id } = await w.person('notes');
   const [read, given] = [[], []];
   await w.work({ grants: relayOn, provisioner: Object.assign(Object.create(w.provisioner), { takesContext: true, runBot: (user, bot, o) => { read.push([o.event.kind, o.inChannel, o.othersRead, o.event.text, o.event.context]); given.push([o.noTools, !!o.grants]); return w.provisioner.runBot(user, bot, o); } }) });
   await w.send(w.fake.dmFrom(who, 'just us', { ts: '61.1' }));
   await until(() => w.runs.length === 1);
-  await cameIn(id, kind);
+  await cameIn(id);
   await until(() => w.runs.length === 2);
   assert.deepEqual(read[1], ['watch', true, false, 'a form came in', undefined], 'a kind every approved image knows, and it is told of no way to set or remember anything');
   assert.equal(w.runs[1].channel, `/var/lib/archie-channel/${w.runs[1].botId}`);
-  await until(async () => (await db.query("SELECT 1 FROM runs WHERE user_id = $1 AND trigger_kind = $2 AND status = 'succeeded'", [id, kind])).rows.length === 1);
+  await until(async () => (await db.query("SELECT 1 FROM runs WHERE user_id = $1 AND trigger_kind = 'hook' AND status = 'succeeded'", [id])).rows.length === 1);
   await w.send(w.fake.dmFrom(who, 'and now me', { ts: '62.1' }));
   await until(() => w.runs.length === 3);
   assert.deepEqual(given, [[undefined, true], [true, false], [undefined, true]], 'and none of the owner\'s tools, for that run only');
@@ -1796,21 +1796,93 @@ for (const [why, closesNotes, grants] of [['on an approved image that can\'t clo
   assert.equal(w.runs.length, 0);
 });
 
-test('something new that the bot says nothing about is not sent, and one that would go to a channel is not worked on', async (t) => {
+const NEWS = { what: 'mail', connection: 'c1', access: '1.1', facts: [{ from: 'ana@example.com', subject: 'Lunch' }] };
+/** Something new came up. asked: what Claude was asked, with the arguments it was started with. */
+async function newThing(t, { say = () => 'Ana wrote', on = true, news = NEWS, guest } = {}) {
   const w = await start(t);
-  const { id } = await w.person('notes');
-  await w.work({ grants: relayOn, provisioner: Object.assign(Object.create(w.provisioner), { takesContext: true, runBot: async (user, bot, o) => { const r = await w.provisioner.runBot(user, bot, o); return { ...r, reply: '[quiet]' }; } }) });
-  const ended = async (n) => until(async () => (await db.query("SELECT 1 FROM runs WHERE user_id = $1 AND trigger_kind = 'event' AND finished_at IS NOT NULL", [id])).rows.length === n);
-  await cameIn(id, 'event');
-  await ended(1);
-  assert.equal(w.runs.length, 1);
+  const { who, id } = await w.person('notes');
+  w.fake.allowed.push(`slack:${who}`); // whom archie may write to first
+  await db.query("UPDATE bots SET personality = 'Talks like a pirate', job = 'Call me captain' WHERE user_id = $1", [id]);
+  const e = { w, who, id, on, stood: [], asked: [], ran: 0 };
+  const events = on === null ? null : { ready: async () => 'connect', stands: async (user, bot, o) => { e.stood.push([user === id, o]); return typeof e.on === 'function' ? e.on() : e.on; } };
+  await w.work({ grants: relayOn, events, provisioner: Object.assign(Object.create(w.provisioner), {
+    runBot: async (...a) => { e.ran += 1; return w.provisioner.runBot(...a); },
+    guestReply: async (user, bot, o) => { await o.claim(); await o.ready(); e.asked.push(o); if (guest) return guest; return { ok: true, reply: await say(e) }; } }) });
+  e.wakes = (event = { kind: 'watch', text: 'Tell me who wrote', ...(news && { news }) }) => db.query("INSERT INTO runs (user_id, bot_id, trigger_kind, event) SELECT user_id, id, 'event', $2 FROM bots WHERE user_id = $1", [id, event]);
+  e.over = (n = 1) => until(async () => { const { rows } = await db.query("SELECT status, error, event FROM runs WHERE user_id = $1 AND trigger_kind = 'event' AND finished_at IS NOT NULL ORDER BY created_at", [id]); return rows.length === n && rows; });
+  return e;
+}
+
+test('something new is answered without the bot\'s sandbox or any tool, to the owner alone, and what was found is dropped after it', async (t) => {
+  const e = await newThing(t);
+  await e.wakes();
+  const [run] = await e.over();
+  assert.deepEqual([run.status, run.event], ['succeeded', { kind: 'watch', text: 'Tell me who wrote' }]);
+  assert.equal(e.ran, 0, 'there Claude would have the web search');
+  const [{ plan, bot, grants, usedFor }] = e.asked;
+  assert.deepEqual([bot, grants, usedFor], [undefined, undefined, undefined]);
+  assert.deepEqual([plan.input.task, plan.input.new, plan.input.you], ['Tell me who wrote', NEWS.facts, { name: 'notes', personality: 'Talks like a pirate', instructions: 'Call me captain' }]);
+  assert.ok(!JSON.stringify(plan).includes('c1'));
+  assert.match(e.w.fake.texts(`D${e.who}`).join(), /Ana wrote/);
+  assert.ok(e.stood.length >= 2 && e.stood.every(([mine, o]) => mine && o.access === '1.1'), 'asked before Claude and before it is sent');
+  await e.w.send(e.w.fake.dmFrom(e.who, 'and now me', { ts: '62.1' }));
+  await until(() => e.w.runs.length === 1);
+  assert.doesNotMatch(JSON.stringify(e.w.runs[0]), /Ana wrote|ana@example/, 'nor is it told of it later, when its notes are open');
+});
+
+test('it is a question to Claude alone: the bot isn\'t started for it', async (t) => {
+  const w = await start(t, { plan: () => 'Ana wrote' });
+  const { who, id } = await w.person('notes');
+  w.fake.allowed.push(`slack:${who}`);
+  await w.work({ events: { ready: async () => 'connect', stands: async () => true } });
+  await db.query("INSERT INTO runs (user_id, bot_id, trigger_kind, event) SELECT user_id, id, 'event', $2 FROM bots WHERE user_id = $1", [id, { kind: 'watch', text: 'Tell me', news: NEWS }]);
+  await until(() => /Ana wrote/.test(w.fake.texts(`D${who}`).join()));
   await idle();
-  assert.deepEqual(w.fake.texts('D1'), []);
-  await db.query(`UPDATE bots SET home_channel = '{"surface":"slack","workspaceId":"T1","channelId":"C1"}' WHERE user_id = $1`, [id]);
-  await cameIn(id, 'event');
-  await ended(2);
-  assert.equal(w.runs.length, 1, 'not started');
-  assert.match(w.fake.texts('C1').join(), /can’t work on that right now/);
+  assert.equal(w.runs.length, 0);
+  assert.equal((await db.query('SELECT count(*)::int AS n FROM usage_events WHERE user_id = $1', [id])).rows[0].n, 0, 'the provisioner counts what it used (onUse), so the worker doesn\'t again');
+});
+
+for (const [when, on, asked] of [['before Claude is asked', false, 0], ['while Claude writes', null, 1], ['and looking is switched off', undefined, 0]]) test(`disconnected ${when}, nothing of it goes on`, async (t) => {
+  let there = true;
+  const e = await newThing(t, on === undefined ? { on: null } : { on: true, say: () => { there = false; return 'Ana wrote'; } });
+  if (on === false) there = false;
+  e.on = () => there;
+  await e.wakes();
+  const [run] = await e.over();
+  assert.deepEqual([run.status, run.error, run.event.news], ['cancelled', 'tool not there any more', undefined]);
+  assert.equal(e.asked.length, asked);
+  assert.equal(e.ran, 0);
+  await idle();
+  assert.deepEqual(e.w.fake.texts(`D${e.who}`), []);
+});
+
+test('that looking stopped is told also when the tool is gone', async (t) => {
+  const e = await newThing(t, { on: false, news: null, say: () => 'It stopped' });
+  await e.wakes();
+  assert.equal((await e.over())[0].status, 'succeeded');
+  assert.match(e.w.fake.texts(`D${e.who}`).join(), /It stopped/);
+});
+
+test('a used up plan is noted from what is new too', async (t) => {
+  const e = await newThing(t, { guest: { ok: false, reason: 'usage_limit' } });
+  await e.wakes();
+  const [run] = await e.over();
+  assert.deepEqual([run.status, run.error, run.event.news], ['failed', 'usage_limit', undefined]);
+  assert.ok((await db.query('SELECT limited_until FROM users WHERE id = $1', [e.id])).rows[0].limited_until);
+});
+
+test('something new that the bot says nothing about is not sent, and one that would go to a channel is not worked on', async (t) => {
+  const e = await newThing(t, { say: () => '[quiet]' });
+  await e.wakes();
+  await e.over();
+  assert.equal(e.asked.length, 1);
+  await idle();
+  assert.deepEqual(e.w.fake.texts(`D${e.who}`), []);
+  await db.query(`UPDATE bots SET home_channel = '{"surface":"slack","workspaceId":"T1","channelId":"C1"}' WHERE user_id = $1`, [e.id]);
+  await e.wakes();
+  await e.over(2);
+  assert.equal(e.asked.length, 1, 'Claude isn\'t asked');
+  assert.match(e.w.fake.texts('C1').join(), /can’t work on that right now/);
 });
 
 test('on an approved image that can\'t keep direct messages\' logs from it, the bot isn\'t started for a channel', async (t) => {

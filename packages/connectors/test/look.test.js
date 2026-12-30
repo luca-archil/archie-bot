@@ -120,7 +120,12 @@ test('it says what is missing before it is set, and stops once the tool is taken
   w.pinned = { review: await ready() };
   assert.equal(w.pinned.review.connection, w.review);
   assert.deepEqual(await w.look('review'), { found: [], whole: true });
-  const refused = async (reason) => { await assert.rejects(w.look('review'), why(reason)); assert.deepEqual(w.asked, [], 'and nothing is asked'); };
+  const stands = () => w.looks.stands(w.user, w.bot, { what: 'review', ...w.pinned.review });
+  assert.equal(await stands(), true);
+  const refused = async (reason) => {
+    await assert.rejects(w.look('review'), why(reason)); assert.deepEqual(w.asked, [], 'and nothing is asked');
+    if (w.admitted && w.key) assert.equal(await stands(), false, 'nor is what was found before told');
+  };
 
   w.admitted = false; await refused('closed'); w.admitted = true;
   w.eligible = false; await refused('closed'); assert.equal(await ready(), 'connect'); w.eligible = true;
@@ -137,6 +142,7 @@ test('it says what is missing before it is set, and stops once the tool is taken
   w.pinned = { review: await ready() };
   await set("UPDATE connections SET expires_at = now() + interval '1 hour' WHERE id = $1", w.review);
   assert.ok(await w.look('review'), 'a token that is only renewed changes nothing');
+  assert.equal(await stands(), true);
 
   await set('DELETE FROM bot_connections WHERE connection_id = $1', w.review);
   await refused('gone'); assert.equal(await ready(), 'turn_on');

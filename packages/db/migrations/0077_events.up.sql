@@ -3,6 +3,10 @@
 ALTER TABLE triggers DROP CONSTRAINT triggers_kind_check, ADD CONSTRAINT triggers_kind_check CHECK (kind IN ('message', 'schedule', 'task', 'watch', 'hook', 'event'));
 ALTER TABLE runs DROP CONSTRAINT runs_trigger_kind_check, ADD CONSTRAINT runs_trigger_kind_check CHECK (trigger_kind IN ('message', 'schedule', 'task', 'watch', 'hook', 'event'));
 
+-- What was found is there only until its run is over, however that ends. What the owner asked for stays, for the feed.
+CREATE FUNCTION event_news_over() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog AS $f$ BEGIN NEW.event := NEW.event - 'news'; RETURN NEW; END $f$;
+CREATE TRIGGER event_news_over BEFORE UPDATE ON runs FOR EACH ROW WHEN (NEW.trigger_kind = 'event' AND NEW.status NOT IN ('queued', 'running')) EXECUTE FUNCTION event_news_over();
+
 -- Allow counts them again (askedFewLooksSql in packages/db/src/asked-wakes.js).
 CREATE OR REPLACE FUNCTION asked_changes_press(p_user uuid, p_id uuid, p_yes boolean, p_surface text, p_workspace text, p_actor text, p_channel text, p_message text)
 RETURNS TABLE (status text, says text, bot text) LANGUAGE plpgsql SECURITY DEFINER AS $f$
