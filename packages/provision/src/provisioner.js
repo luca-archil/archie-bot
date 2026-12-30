@@ -587,6 +587,55 @@ export function createProvisioner({
     return readCheck({ stdout, exitCode, ownKey });
   }
 
+  /** What addBot does, and what botMemory does, under a lease somebody holds. */
+  const mountBot = (userId, botId, lease, { agents, claim } = {}) => lease.act(async (send) => {
+    await claim?.();
+    const bot = await loadBot(userId, botId);
+    if (bot.deleted) throw new Error(`bot ${botId} is deleted`);
+    const user = await loadUser(userId);
+    const s = await ownedSandbox(user);
+    if (!s) throw new Error(`user ${userId} has no sandbox; call provisionUser first`);
+    await checkDisks(user, await store.listBotDisks(userId));
+    await needRoom(userId);
+    const diskId = bot.diskId
+      ?? await createDisk(names.botDisk(botId), (id) => store.updateBot(botId, { diskId: id }), send);
+    if (agents !== undefined) await send(() => api.putFile(diskId, 'AGENTS.md', agents, { uid: RUN_USER.uid, gid: RUN_USER.gid, mode: 0o600 }));
+    await restart(s, mountsFor(user, await store.listBotDisks(userId)), send);
+    return { diskId, path: names.botPath(botId) };
+  }, { claim });
+  const inMemory = async (userId, botId, lease, forget, { claim, whole = false } = {}) => {
+    await claim?.();
+    const user = await loadUser(userId);
+    refuseDeletion(user);
+    const bot = await loadBot(userId, botId);
+    if (bot.deleted || !bot.diskId) throw new Error(`bot ${botId} has no disk to look at`);
+    await settleEarlier(user, lease, { botId, claim });
+    const s = await wakeOnce(user, lease, claim);
+    const handle = randomUUID();
+    await store.addLaunch({ handle, userId, botId, sandboxId: s.id, runId: 'memory', leaseId: lease.id });
+    let stdout = '';
+    let exitCode = null;
+    let failure = null;
+    try {
+      await whileHeld(lease, async () => {
+        const proc = await api.run(s.id, [groupBin, 'start', handle, ...memoryArgv(names.botPath(botId))], { user: 'root', cwd: '/', timeoutSeconds: MEMORY_MAX_S, input: memoryInput(forget, { whole }) });
+        const dec = new TextDecoder();
+        for await (const { stream, data } of proc.output) if (stream === 'stdout' && stdout.length < 8e6) stdout += dec.decode(data, { stream: true });
+        ({ exitCode } = await proc.wait());
+      }, { claim, signal: AbortSignal.any([lease.signal, AbortSignal.timeout(MEMORY_MAX_S * 1000)]) });
+    } catch (err) {
+      if (err instanceof NotStarted) {
+        await store.removeLaunch(handle);
+        throw err.cause;
+      }
+      failure = err;
+    }
+    // Not confirmed over: it stays on record, and is ended before anything else of this bot starts.
+    if (await confirmEnded(s.id, handle)) await store.removeLaunch(handle).catch(() => {});
+    if (failure) throw failure;
+    return readMemory({ stdout, exitCode });
+  };
+
   return {
     names,
     mountsFor,
@@ -712,21 +761,20 @@ export function createProvisioner({
      * AGENTS.md (its job), written before the disk is mounted. claim: called before each change; throws if the work isn't
      * the caller's any more. Whoever has it then calls this again, which picks up from wherever this one stopped.
      */
-    addBot: (userId, botId, { agents, claim } = {}) => exclusive(userId, (lease) => lease.act(async (send) => {
-      await claim?.();
-      const bot = await loadBot(userId, botId);
-      if (bot.deleted) throw new Error(`bot ${botId} is deleted`);
-      const user = await loadUser(userId);
-      const s = await ownedSandbox(user);
-      if (!s) throw new Error(`user ${userId} has no sandbox; call provisionUser first`);
-      await checkDisks(user, await store.listBotDisks(userId));
-      await needRoom(userId);
-      const diskId = bot.diskId
-        ?? await createDisk(names.botDisk(botId), (id) => store.updateBot(botId, { diskId: id }), send);
-      if (agents !== undefined) await send(() => api.putFile(diskId, 'AGENTS.md', agents, { uid: RUN_USER.uid, gid: RUN_USER.gid, mode: 0o600 }));
-      await restart(s, mountsFor(user, await store.listBotDisks(userId)), send);
-      return { diskId, path: names.botPath(botId) };
-    }, { claim })),
+    addBot: (userId, botId, { agents, claim } = {}) => exclusive(userId, (lease) => mountBot(userId, botId, lease, { agents, claim }), { claim }),
+
+    /**
+     * Make a bot from start to end with nothing else changing for this user meanwhile, in any process: another attempt at
+     * the same bot waits, and finds it made. draft(own) saves it and gives { botId, agents, write }: what addBot takes, and the
+     * notes it starts with (memory-files.js, writing), if they have to be written. publish(own) is called once all of that is done. Each saves
+     * in one transaction and calls own(tx) first in it, which throws if another attempt has taken over by now. claim: as for addBot.
+     */
+    makeBot: (userId, { draft, publish, claim } = {}) => exclusive(userId, async (lease) => {
+      const { botId, agents, write } = await draft(lease.own);
+      await mountBot(userId, botId, lease, { agents, claim });
+      if (write) await inMemory(userId, botId, lease, write, { claim });
+      return publish(lease.own);
+    }, { claim }),
 
     /** The person's disk for shared folders, made with their first one and mounted by a cold start. Once they have it there is nothing to do; one that broke off halfway is finished. */
     addShared: async (userId, { claim } = {}) => {
@@ -981,41 +1029,10 @@ export function createProvisioner({
 
     /**
      * What a bot remembers (see memory-files.js), after forgetting some of it if `forget` says so. Wakes the sandbox. The
-     * bot may be running: this neither waits for it nor stops it. claim: as for addBot.
+     * bot may be running: this neither waits for it nor stops it. claim: as for addBot. whole: every file with all of its text, the index as one of them.
      * @param {ReturnType<typeof import('./memory-files.js').forgetting>} [forget]
      */
-    botMemory: (userId, botId, forget = null, { claim } = {}) => locks.run(userId, async (lease) => {
-      await claim?.();
-      const user = await loadUser(userId);
-      refuseDeletion(user);
-      const bot = await loadBot(userId, botId);
-      if (bot.deleted || !bot.diskId) throw new Error(`bot ${botId} has no disk to look at`);
-      await settleEarlier(user, lease, { botId, claim });
-      const s = await wakeOnce(user, lease, claim);
-      const handle = randomUUID();
-      await store.addLaunch({ handle, userId, botId, sandboxId: s.id, runId: 'memory', leaseId: lease.id });
-      let stdout = '';
-      let exitCode = null;
-      let failure = null;
-      try {
-        await whileHeld(lease, async () => {
-          const proc = await api.run(s.id, [groupBin, 'start', handle, ...memoryArgv(names.botPath(botId))], { user: 'root', cwd: '/', timeoutSeconds: MEMORY_MAX_S, input: memoryInput(forget) });
-          const dec = new TextDecoder();
-          for await (const { stream, data } of proc.output) if (stream === 'stdout' && stdout.length < 8e6) stdout += dec.decode(data, { stream: true });
-          ({ exitCode } = await proc.wait());
-        }, { claim, signal: AbortSignal.any([lease.signal, AbortSignal.timeout(MEMORY_MAX_S * 1000)]) });
-      } catch (err) {
-        if (err instanceof NotStarted) {
-          await store.removeLaunch(handle);
-          throw err.cause;
-        }
-        failure = err;
-      }
-      // Not confirmed over: it stays on record, and is ended before anything else of this bot starts.
-      if (await confirmEnded(s.id, handle)) await store.removeLaunch(handle).catch(() => {});
-      if (failure) throw failure;
-      return readMemory({ stdout, exitCode });
-    }),
+    botMemory: (userId, botId, forget = null, { claim, whole = false } = {}) => locks.run(userId, (lease) => inMemory(userId, botId, lease, forget, { claim, whole })),
 
     /**
      * Open Anthropic's own sign-in (`claude auth login`, nothing else) on a terminal in the user's sandbox. It holds

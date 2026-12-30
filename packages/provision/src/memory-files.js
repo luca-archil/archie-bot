@@ -3,7 +3,9 @@
 // on the disk, because a sleeping sandbox that has the disk mounted can lose writes when something else connects to it.
 import { RUN_USER } from './names.js';
 
-const LIMITS = Object.freeze({ files: 200, text: 4000, index: 64 * 1024, line: 2000, depth: 6, entries: 5000 });
+const LIMITS = Object.freeze({ files: 200, text: 4000, total: 1_000_000, index: 64 * 1024, line: 2000, depth: 6, entries: 5000 });
+/** To take a bot's notes along: each file whole, as long as all of them fit. No index is that small, so index.md comes as a file like the others. */
+const WHOLE = Object.freeze({ ...LIMITS, text: LIMITS.total, index: 0 });
 
 /**
  * The program. Runs in the sandbox by its source text, so it uses nothing from outside itself.
@@ -14,7 +16,8 @@ const LIMITS = Object.freeze({ files: 200, text: 4000, index: 64 * 1024, line: 2
  * accidents and other disks, not the bot itself: it is the same user on the same disk, so it can copy or move its own work
  * files into memory/ (or link them there), and those are then shown to its owner, or deleted for them, like any other note.
  *
- * forget: null (only look), { file }, { line }, { parts: [{ file, line }] } (single lines of notes, the index too) or { all: true }. Always answers with what is there afterwards.
+ * forget: null (only look), { file }, { line }, { parts: [{ file, line }] } (single lines of notes, the index too), { all: true }, or
+ * { write: [{ file, text }] }: these files instead of what is there, for a new bot made from a file. Always answers with what is there afterwards.
  */
 /* c8 ignore start */
 function program(fs, root, forget, max) {
@@ -102,6 +105,7 @@ function program(fs, root, forget, max) {
   const list = (memory) => {
     entries = 0;
     more = 0;
+    let room = max.total;
     const lines = index(memory)?.lines;
     const files = [];
     const paths = [];
@@ -109,7 +113,8 @@ function program(fs, root, forget, max) {
       if (path === 'index.md' && lines) return;
       paths.push(path);
       if (files.length >= max.files) { more++; return; }
-      const f = read(fd, name, max.text);
+      const f = read(fd, name, Math.min(max.text, room));
+      room -= f?.text ? Buffer.byteLength(f.text) : 0;
       files.push({ path, text: f ? f.text : null, cut: !!f?.cut, lines: [] });
     });
     const whose = about(lines ?? [], paths);
@@ -120,8 +125,18 @@ function program(fs, root, forget, max) {
     return { files, lines: left, more };
   };
   const drop = (memory) => {
-    if (forget.all) {
+    if (forget.all || forget.write) {
       walk(memory, '', 1, (fd, name) => unlink(fd, name), (fd, name) => { try { fs.rmdirSync(at(fd, name)); } catch { /* something is still in it: it is listed */ } });
+      for (const { file, text } of forget.write ?? []) {
+        const steps = file.split('/');
+        const last = steps.pop();
+        const down = (fd, [next, ...rest]) => {
+          if (next === undefined) { using(fs.openSync(at(fd, last), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600), (out) => { fs.writeFileSync(out, text); fs.fsyncSync(out); }); return; }
+          try { fs.mkdirSync(at(fd, next), 0o700); } catch (err) { if (err.code !== 'EEXIST') throw err; }
+          folder(fd, next, (sub) => down(sub, rest));
+        };
+        down(memory, steps);
+      }
       return;
     }
     if (forget.parts) {
@@ -166,9 +181,11 @@ function program(fs, root, forget, max) {
 
   return using(fs.openSync(root, O_RDONLY | O_DIRECTORY), (disk) => {
     let memory;
+    if (forget?.write) { try { fs.mkdirSync(at(disk, 'memory'), 0o700); } catch (err) { if (err.code !== 'EEXIST') throw err; } }
     try { memory = fs.openSync(at(disk, 'memory'), O_RDONLY | O_DIRECTORY | O_NOFOLLOW); } catch (err) {
       if (err.code === 'ENOENT') return { files: [], lines: [], more: 0 };
       if (!['ELOOP', 'ENOTDIR'].includes(err.code)) throw err;
+      if (forget?.write) throw err;
       if (!forget?.all) return { files: [], lines: [], more: 1 }; // memory itself is a link or a file
       unlink(disk, 'memory');
       return { files: [], lines: [], more: 0 };
@@ -187,19 +204,37 @@ process.stdout.write(JSON.stringify((${program})(fs, process.argv[1], forget, ma
 
 const isText = (s, most) => typeof s === 'string' && s.length > 0 && s.length <= most;
 
+const isPath = (file) => {
+  if (!isText(file, 4096) || file.includes('\0')) return false;
+  const steps = file.split('/');
+  return steps.length <= LIMITS.depth && steps.every((s) => s && s !== '.' && s !== '..');
+};
+
 /** What the owner asked to forget, checked: { file }, { line } or { all: true }. null when it is none of them. */
 export function forgetting({ file, line, all } = {}) {
   if ([file, line, all].filter((x) => x !== undefined).length !== 1) return null;
   if (all !== undefined) return all === true ? { all } : null;
   if (line !== undefined) return isText(line, LIMITS.line) && !line.includes('\n') ? { line } : null;
-  if (!isText(file, 4096) || file.includes('\0')) return null;
-  const steps = file.split('/');
-  return steps.length <= LIMITS.depth && steps.every((s) => s && s !== '.' && s !== '..') ? { file } : null;
+  return isPath(file) ? { file } : null;
+}
+
+/** The notes for a new bot, checked: { write }, or null when they are no notes: as many and as long as could be taken along, each at a path of its own. */
+export function writing(notes) {
+  if (!Array.isArray(notes) || notes.length > LIMITS.files) return null;
+  const files = new Set();
+  let size = 0;
+  for (const n of notes) {
+    if (!isPath(n?.file) || /\p{C}/u.test(n.file) || n.file.split('/').some((s) => Buffer.byteLength(s) > 200) || typeof n.text !== 'string' || n.text.includes('\0') || files.has(n.file)) return null;
+    size += Buffer.byteLength(n.text);
+    files.add(n.file);
+  }
+  const inFile = (f) => f.split('/').some((_, i, steps) => i > 0 && files.has(steps.slice(0, i).join('/')));
+  return size <= LIMITS.total && ![...files].some(inFile) ? { write: notes.map(({ file, text }) => ({ file, text })) } : null;
 }
 
 /** The command (as RUN_USER) and what goes in on its stdin. What a bot remembers is never in the command itself. */
 export const memoryArgv = (botPath) => [RUN_USER.name, 'env', 'node', '-e', SOURCE, botPath];
-export const memoryInput = (forget = null) => JSON.stringify({ forget, max: LIMITS });
+export const memoryInput = (forget = null, { whole = false } = {}) => JSON.stringify({ forget, max: whole ? WHOLE : LIMITS });
 
 /** The program's answer. It comes out of the sandbox, so only what has the right shape is passed on. */
 export function readMemory({ stdout, exitCode }) {

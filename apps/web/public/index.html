@@ -141,6 +141,7 @@
       <form id="bot-form">
         <p id="templates-title" class="label">Start from</p>
         <div id="bot-templates" class="pick" role="radiogroup" aria-labelledby="templates-title"></div>
+        <div id="bot-file"></div>
         <div id="bot-pictures"></div>
         <label for="bot-name">Name</label>
         <input id="bot-name" maxlength="40" pattern="[a-z0-9][a-z0-9\-]*" autocomplete="off" autocapitalize="none" spellcheck="false" required aria-describedby="name-hint">
@@ -220,7 +221,10 @@
     <div id="chat-quick" role="group" aria-label="Quick answers" hidden></div>
     <form id="chat-form">
       <p id="chat-problem" role="alert"></p>
+      <ul id="chat-files" aria-label="Files to send" hidden></ul>
       <div>
+        <input id="chat-pick" type="file" multiple hidden>
+        <button id="chat-attach" type="button" aria-label="Add pictures or files"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11.5l-8.2 8.2a5 5 0 0 1-7.1-7.1l8.5-8.5a3.4 3.4 0 0 1 4.8 4.8l-8.4 8.4a1.7 1.7 0 0 1-2.4-2.4l7.6-7.6"/></svg></button>
         <textarea id="chat-text" rows="1" aria-label="Your message" enterkeyhint="enter"></textarea>
         <button id="chat-send" aria-label="Send"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg></button>
       </div>
@@ -290,6 +294,7 @@
     <ul class="lines"><li><button id="to-accounts"><span class="words"><span class="name">Where you use archie from</span><span id="accounts-status" class="status"></span></span></button></li></ul>
     <h2>You</h2>
     <ul class="lines">
+      <li id="digest-row" hidden><button id="to-digest"><span class="words"><span class="name">Morning digest</span><span id="digest-status" class="status"></span></span></button></li>
       <li><a href="/how-to"><span class="words"><span class="name">How to use archie</span><span class="status">What to type, and what your bots can do</span></span></a></li>
       <li id="phone-row" hidden><button id="phone"><span class="words"><span class="name">Notifications on this device</span><span id="phone-status" class="status"></span></span></button></li>
       <li><a href="/how-to#phone"><span class="words"><span class="name">Put it on your home screen</span><span class="status">Your page as an app on your phone</span></span></a></li>
@@ -348,15 +353,15 @@
         <form id="tool-form">
           <p id="tool-about">A tool is a service your bots can use for you. It needs the address of its MCP server, which the service’s help pages give if it has one.</p>
           <div id="tool-app" hidden>
-            <p>Google only lets apps it knows read a calendar, so you make a small one that is just yours. It takes a few minutes, once.</p>
+            <p>Google only lets apps it knows read your things there, so you make a small one that is just yours. It takes a few minutes, once. One app does for Google Calendar and Gmail.</p>
             <ol>
-              <li><a id="tool-app-make" target="_blank" rel="noopener noreferrer">Open Google’s setup page</a> with the Google account whose calendar you want, and set up personal mode there. Make a new project if it asks for one.</li>
+              <li><a id="tool-app-make" target="_blank" rel="noopener noreferrer">Open Google’s setup page</a> with the Google account you want your bots to read, and set up personal mode there. Make a new project if it asks for one.</li>
               <li><label for="tool-app-back">Under Authorized redirect URIs, press Add URI and paste this:</label>
                 <input id="tool-app-back" readonly spellcheck="false"></li>
               <li>Leave “Use this client for an AI-powered agent” ticked, agree to Google’s policy and press Continue.</li>
-              <li>Google shows a client ID and a client secret. Copy both into here and press Connect. Then Google asks if it may read your calendar.</li>
+              <li>Google shows a client ID and a client secret. Copy both into here and press Connect. Then Google asks if it may read.</li>
             </ol>
-            <p class="hint">Your bots can only read: see your calendars and events, search them and find a free time. They can’t add, change or delete anything.</p>
+            <p id="tool-app-does" class="hint"></p>
           </div>
           <div id="tool-where">
           <label for="tool-name">Name</label>
@@ -393,6 +398,7 @@
       </div>
       <div id="account-claude" hidden></div>
       <div id="account-folder" class="panels" hidden></div>
+      <div id="account-digest" class="panels" hidden></div>
       <div id="account-chats" hidden>
         <p>You are one person to archie, whichever of these you write from: the same bots, memory and settings.</p>
         <div id="chat-accounts" class="panels"></div>

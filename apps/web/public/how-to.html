@@ -31,6 +31,7 @@
       <li><a href="#teach">Teach and correct it</a></li>
       <li><a href="#later">Reminders and schedules</a></li>
       <li><a href="#check-in">Let it write to you first</a></li>
+      <li><a href="#digest">One message in the morning</a></li>
       <li><a href="#memory">What it remembers</a></li>
       <li><a href="#folders">A folder several bots share</a></li>
       <li><a href="#tools">Tools</a></li>
@@ -74,7 +75,7 @@
   <section id="files">
     <h2>Send pictures and files</h2>
     <p class="state">On from the start</p>
-    <p>Attach them to your message. The bot opens pictures, PDFs, text and tables: up to 8 at a time, 10 MB each and 15 MB together. archie doesn’t keep them, so send a file again to use it later. If a bot with its own Slack app can’t open them, that app may need the permission <code>files:read</code>: add it in Slack and reinstall the app.</p>
+    <p>Attach them to your message. The bot opens pictures, PDFs, text and tables: up to 8 at a time, 10 MB each and 15 MB together. They aren’t kept after the answer, so send a file again to use it later. If a bot with its own Slack app can’t open them, that app may need the permission <code>files:read</code>: add it in Slack and reinstall the app.</p>
     <h3>Type</h3>
     <ul class="type">
       <li><code>shopper what do I need for this recipe?</code> with a photo</li>
@@ -141,6 +142,14 @@
     <p>There is nothing to type: just answer when it writes.</p>
   </section>
 
+  <section id="digest">
+    <h2>One message in the morning</h2>
+    <p class="state off">Off until you turn it on</p>
+    <p>What your bots’ schedules and page watches find from midnight on waits, and comes as one direct message at the time you pick, with a part for each bot. After that, everything comes by itself again. Reminders, approvals and answers to you never wait.</p>
+    <h3>Turn it on</h3>
+    <p>On your page: <b>Settings</b>, <b>Morning digest</b>. Pick the time and tick the bots, then press <b>Turn it on</b>. Set the schedules you want in it for earlier than that time.</p>
+  </section>
+
   <section id="memory">
     <h2>What it remembers</h2>
     <p class="state">On from the start</p>
@@ -154,6 +163,7 @@
     </ul>
     <h3>On your page</h3>
     <p>What all your bots know is on your page under <b>What they all know</b>. For one bot: <b>About</b>, <b>What it remembers</b>, then <b>See what it remembers</b> or <b>See your latest conversations</b>.</p>
+    <p>To keep a copy of a bot with its notes, open <b>About</b>, then <b>Save as a file</b>. <b>Import from a file</b>, on the page for a new bot, makes one from it. Its schedules and watches start paused.</p>
   </section>
 
   <section id="folders">
@@ -184,7 +194,7 @@
       <li><code>shopper do I need an umbrella in Lisbon tomorrow?</code></li>
       <li><code>shopper what’s on my TickTick list for today?</code></li>
     </ul>
-    <p>When you ask a bot something and it wants to use a tool you connected, you get a card in your direct messages that shows what it will send. It goes out only if you press Allow once within 10 minutes. The look-ups don’t ask. With GitHub, Notion and Google Calendar a bot can only read.</p>
+    <p>When you ask a bot something and it wants to use a tool you connected, you get a card in your direct messages that shows what it will send. It goes out only if you press Allow once within 10 minutes. The look-ups don’t ask. With GitHub, Notion, Google Calendar and Gmail a bot can only read, and Gmail works only in your direct messages and on your page.</p>
   </section>
 
   <section id="own-app">
@@ -277,7 +287,8 @@
     <p class="state off">Off until it is switched on, and only for the person who runs this archie</p>
     <p>Talk to your bots here, without Slack or Discord open. Press a bot, on its card or in the list at the side, write, and send it with the arrow. On a phone the list is behind the button at the top left. No need to start with the bot’s name. If a bot’s page has no <b>Chat</b>, the chat isn’t switched on.</p>
     <p>While a bot works, the line under its name says what it is doing. When it has answered, you can press a quick answer, like “Tell me more”, instead of typing.</p>
-    <p>It is the same bot, with the same memory and tools. When it needs your yes for something, the question comes up in the chat with its buttons. You can’t send pictures or files here yet, and no notification tells you about an ordinary answer: it waits here.</p>
+    <p>Send pictures and files with the paperclip, or on a computer paste them or drop them on the chat. They are deleted from archie once the bot has answered; the chat then only shows their names.</p>
+    <p>It is the same bot, with the same memory and tools. When it needs your yes for something, the question comes up in the chat with its buttons. No notification tells you about an ordinary answer: it waits here.</p>
     <p>Whoever holds a device that is signed in to your page can write as you and say yes for you. Use only your own devices and keep them locked. If you lose one, sign in on another and press <b>Sign out everywhere</b>, under Settings in the list at the side.</p>
   </section>
 

@@ -10,6 +10,6 @@ export { CONTROL_HOSTS, bashAllowedHosts, egressTargets, privateTargets, PRIVATE
 export { KEY_PLACEHOLDER, networkWithKey, readCheck } from './claude-login.js';
 export { exampleText, withoutExample } from './examples.js';
 export { FOLDER_NAME } from './shared-folders.js';
-export { forgetting } from './memory-files.js';
+export { forgetting, writing } from './memory-files.js';
 export { shellQuote, fileWriteCommand, START_WITHIN_S, RUN_LIMIT_S } from './shell.js';
 export { DISK_HOSTS, networkWithTools, opensOnly } from './connections.js';
