@@ -285,7 +285,8 @@ interval (e.g. 15 min free, 1 min paid).
   It also asks right before Claude starts, and from the mark on the relay lets nothing more of that run out to a tool, also not what was just allowed. The word "stop" counts for what was
   asked in that same place (in a reply: that conversation); it and the command are saved together with their delivery, so one sent again never stops the next run.
   A waiting run that is marked is taken at once, whatever it waited for, only to be ended. An answer that is there already is still sent. What the owner had asked is kept in
-  `talk` with that it was stopped, as the bot's session goes on from before that message. As for any run without a result, its tokens aren't known, so they aren't in the usage.
+  `talk` with that it was stopped. The conversation's session stays, as after an interrupted run, with what Claude Code had written down of the stopped message: so "no, do it like this" goes on in a long
+  conversation, and the bot is told not to go on with the rest. As for any run without a result, its tokens aren't known, so they aren't in the usage.
 - **Notifications on phones** (migration 0060, `packages/core/src/web-push.js`). A browser that a person switched them on in gives the page an address at its maker's push
   service. It is kept with that browser's sign-in (`push_devices`) and goes with it: signing out, 30 days without a visit, or being taken off the list. Every
   3 seconds the worker (`apps/worker/src/steps/push.js`) looks for approval cards that have waited 15 seconds and check-ins that went out, at most 10 minutes old, and sends each once

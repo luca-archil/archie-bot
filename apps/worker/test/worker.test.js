@@ -546,7 +546,7 @@ test('"stop" where they asked: what the bot does is ended first, then it says so
   await until(() => w.fake.texts(`D${who}`, '12.4').includes('did: stop'), 'with nothing to stop it is a message like any other');
 });
 
-test('in a conversation that goes on, the bot hears that the message before was stopped: its session is from before that', async (t) => {
+test('in a conversation that goes on, the bot hears that the message before was stopped: its session may hold a part of it', async (t) => {
   const w = await start(t, { bot: ({ text }) => (text === 'long' ? new Promise(() => {}) : {}), worker: { stopMs: 20 } });
   const { who } = await w.person('notes');
   await w.work();
@@ -642,6 +642,7 @@ test('a stopped run that may still be going is not called stopped until it is ce
   await until(() => w.fake.texts(`D${who}`, '16.2').includes('did: next'));
   assert.deepEqual([told(w, who, '16.1'), w.fake.texts(`D${who}`, '16.1').filter((x) => x === STOPPED).length], [0, 1]);
   assert.equal((await ends(id))[0].error, 'stopped');
+  assert.match(w.runs[1].event.context, /"text":"long"[^]*Stopped\. I may/, 'the bot knows, also when another worker was the one to end it');
 });
 
 test('a worker that comes back after its run was closed as interrupted does not start the bot', async (t) => {
