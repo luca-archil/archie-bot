@@ -3153,13 +3153,15 @@ test('the line under the name says what the bot is doing, in fixed words only', 
   const chat = chatty();
   const page = await open(chat.answers);
   await chatWith(page);
-  const says = async (waiting, doing) => { chat.said = { messages: [], whole: false, since: 's2', waiting, doing }; page.clock(); await settle(); return page.$('chat-waiting').textContent; };
+  const says = async (waiting, doing, paused = false) => { chat.said = { messages: [], whole: false, since: 's2', waiting, doing, paused }; page.clock(); await settle(); return page.$('chat-waiting').textContent; };
   const seen = [];
   for (const step of [...STEPS, 'asks']) seen.push(await says(true, step));
   assert.equal(new Set(seen).size, STEPS.length + 1, 'each has its own words');
   assert.ok(!seen.includes('On it…'));
   for (const other of [null, undefined, 'later', 'constructor']) assert.equal(await says(true, other), 'On it…');
   assert.equal(await says(false, 'reads'), 'Here when you need me');
+  assert.equal(await says(false, null, true), 'Paused');
+  assert.equal(await says(true, null, true), 'On it…', 'what was going when they were paused still finishes');
 });
 
 test('quick answers fit what was said last, send at once, and stay away while something is open, typed or being answered', async () => {

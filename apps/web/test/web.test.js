@@ -2051,6 +2051,17 @@ test('written on the page while all bots are paused: refused there and then, so 
   const turn = async (on) => assert.equal((await post('/api/bots/pause', { on }, owner.me)).status, 200);
   await turn(true);
   assert.equal((await owner.say('book the table')).error, 'paused');
+  // A run that was queued before is not being worked on; one that was going still is.
+  const { rows: [run] } = await db.query(`INSERT INTO runs (user_id, bot_id, trigger_kind, event, reply_to) VALUES ($1, $2, 'message', '{}', '{"surface":"web"}') RETURNING id`, [owner.id, owner.bot]);
+  const says = async () => { const { waiting, paused } = await owner.open(); return [waiting, paused]; };
+  assert.deepEqual(await says(), [false, true]);
+  await db.query("UPDATE runs SET status = 'running' WHERE id = $1", [run.id]);
+  assert.deepEqual(await says(), [true, true]);
+  await db.query("UPDATE runs SET status = 'queued' WHERE id = $1", [run.id]);
+  await turn(false);
+  assert.deepEqual(await says(), [true, false]);
+  await db.query('DELETE FROM runs WHERE id = $1', [run.id]);
+  await turn(true);
   assert.equal((await owner.say('/archie list')).status, 200);
   await turn(false);
   assert.deepEqual((await inbox()).map((i) => i.text), ['/archie list'], 'nothing is left to be taken in after they are back on');
