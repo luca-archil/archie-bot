@@ -310,6 +310,14 @@ bot too, since what is waited for may be so already. After three looks in a row 
   chat while the run is running, or `asks` while a card of that run waits for the owner. A sandbox image from before this says no steps: the page then shows "On it…".
   The quick answers are fixed words of the page (`QUICK` in `apps/web/public/chat.js`), sent like anything the owner types.
   An empty chat still offers its starters, but under a bot's message none are offered while there is no saved conversation (`goesOn`), as after an answer from channels: the bot couldn't tell what they are about.
+- **Stop** (`packages/db/src/stop-run.js`, migration 0066): Stop on the page, `/archie stop <name>`, or just "stop" where the owner asked marks the run (`runs.stop_asked_at`).
+  The worker that has it looks every 1.5 seconds, keeps its claim, ends the process group in the sandbox and confirms that it is over, and only then says "Stopped." and
+  closes the run as `cancelled`, `stopped`. If that can't be confirmed, the run stays with the bot like an interrupted one, so nothing else of that bot starts, until it can.
+  It also asks right before Claude starts, and from the mark on the relay lets nothing more of that run out to a tool, also not what was just allowed. The word "stop" counts for what was
+  asked in that same place (in a reply: that conversation); it and the command are saved together with their delivery, so one sent again never stops the next run.
+  A waiting run that is marked is taken at once, whatever it waited for, only to be ended. An answer that is there already is still sent. What the owner had asked is kept in
+  `talk` with that it was stopped. The conversation's session stays, as after an interrupted run, with what Claude Code had written down of the stopped message: so "no, do it like this" goes on in a long
+  conversation, and the bot is told not to go on with the rest. As for any run without a result, its tokens aren't known, so they aren't in the usage.
 - **Notifications on phones** (migration 0060, `packages/core/src/web-push.js`). A browser that a person switched them on in gives the page an address at its maker's push
   service. It is kept with that browser's sign-in (`push_devices`) and goes with it: signing out, 30 days without a visit, or being taken off the list. Every
   3 seconds the worker (`apps/worker/src/steps/push.js`) looks for approval cards that have waited 15 seconds and check-ins that went out, at most 10 minutes old, and sends each once

@@ -42,10 +42,15 @@ class Resaved extends Error {}
 class NotReady extends Error { constructor(step) { super('not ready'); this.step = step; } }
 const READY_TRIES = 3;
 
+/** Its owner asked for the run to be stopped. */
+class Stopped extends Error { constructor() { super('stopped'); } }
+
 const MAX_TRIES = 10;
 const WORKING = 'On it…';
 const SAY = {
   interrupted: 'I was interrupted and may have done only part of this. Send it again if you still need it.',
+  stopped: 'Stopped. I may have done part of it already.',
+  not_begun: 'Stopped before I started.',
   stuck: "I couldn't start: something from before may still be running on your machine. Try again in a few minutes.",
   failed: 'Something went wrong on my side and I could not finish this. Try again in a few minutes.',
   heard: 'Got it.',
@@ -84,7 +89,7 @@ const NEW_BOT = {
  * @param {boolean} [o.cleanTools]  take what direct tools left behind out of every sandbox (clean-tools.js)
  * @param {(event: string, fields?: Record<string, string>) => void} [o.log]
  */
-export function createWorker({ db, provisioner, onboarding, surfaces, origin, vault, revokers, discordApps = null, slackApps = null, discordVault = null, ownApps = false, profileWrites = false, push = null, grants = null, tools = null, cleanTools = false, allowed = () => false, watchAllowed = allowed, steps: makers = STEPS, log = () => {}, slots = 10, pollMs = 1000, leaseMs = 60_000, editMs = 1500, retryMs = 30_000, roomMs = 15_000 }) {
+export function createWorker({ db, provisioner, onboarding, surfaces, origin, vault, revokers, discordApps = null, slackApps = null, discordVault = null, ownApps = false, profileWrites = false, push = null, grants = null, tools = null, cleanTools = false, allowed = () => false, watchAllowed = allowed, steps: makers = STEPS, log = () => {}, slots = 10, pollMs = 1000, leaseMs = 60_000, editMs = 1500, retryMs = 30_000, roomMs = 15_000, stopMs = 1500 }) {
   const rows = async (sql, params) => (await db.query(sql, params)).rows;
   /** Where an answer goes out: the shared surface, or a bot's own Discord app (`to.via`). */
   // With own apps off nothing goes out through one, but the vault stays: deleting an account still deletes its saved tokens.
@@ -195,7 +200,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
 
   /** What is needed of a run. `to`: where its answer goes. A run nobody asked for has no reply_to, so to the bot's home, or to the channel its wake was asked for in (wake.to): whereTo.
    * wake.say: its words are only to be said, without Claude. */
-  const RUN = `id, user_id, bot_id, trigger_kind, trigger_id, event, reply_to, attempts, waits, claim_id, wake_unstarted,
+  const RUN = `id, user_id, bot_id, trigger_kind, trigger_id, event, reply_to, attempts, waits, claim_id, wake_unstarted, stop_asked_at IS NOT NULL AS stopping,
     coalesce(reply_to, (SELECT home_channel FROM bots WHERE bots.id = runs.bot_id)) AS "to",
     (SELECT jsonb_build_object('to', t.spec->'to', 'say', t.spec->'say') FROM triggers t WHERE t.id = runs.trigger_id) AS wake,
     (SELECT jsonb_build_object('name', name, 'displayName', display_name, 'icon', icon, 'avatarId', avatar_id) FROM bots WHERE bots.id = runs.bot_id) AS bot`;
@@ -218,14 +223,15 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     // The oldest message of each bot first, also when that one has to wait: an answer may build on the one before. A run
     // nobody is waiting for doesn't hold up others while it has to. The database allows one running run per bot.
     // A verified credential change invalidates only quota-related holds.
+    // One its owner stopped has nothing to wait for, not even for their bots to be turned back on: it is taken only to end it and say so.
     // The lock on the account: once pausing has answered, nothing that was still queued starts (pauseBots). Held by something else just now: next time.
-    const due = (r) => `(${r}.not_before IS NULL OR ${r}.not_before <= now() OR ${r}.quota_hold_epoch <> u.quota_epoch)`;
+    const due = (r) => `(${r}.stop_asked_at IS NOT NULL OR (u.paused_at IS NULL AND (${r}.not_before IS NULL OR ${r}.not_before <= now() OR ${r}.quota_hold_epoch <> u.quota_epoch)))`;
     const taken = await rows(
       `UPDATE runs SET status = 'running', started_at = now(), claim_id = $1, lease_until = ${LEASE}, attempts = attempts + 1, quota_hold_epoch = NULL
        WHERE id = (SELECT r.id FROM runs r JOIN bots b ON b.id = r.bot_id AND b.deleted_at IS NULL
-         JOIN users u ON u.id = r.user_id AND u.deleting_at IS NULL AND u.paused_at IS NULL
+         JOIN users u ON u.id = r.user_id AND u.deleting_at IS NULL
          WHERE r.status = 'queued' AND (r.reply_to IS NOT NULL OR b.home_channel IS NOT NULL) AND ${due('r')}
-           AND NOT EXISTS (SELECT 1 FROM runs o WHERE o.bot_id = r.bot_id AND (o.status = 'running' OR (o.status = 'queued' AND (o.created_at, o.id) < (r.created_at, r.id)
+           AND NOT EXISTS (SELECT 1 FROM runs o WHERE o.bot_id = r.bot_id AND (o.status = 'running' OR (o.status = 'queued' AND (u.paused_at IS NULL OR o.stop_asked_at IS NOT NULL) AND (o.created_at, o.id) < (r.created_at, r.id)
              AND (o.reply_to IS NOT NULL OR (b.home_channel IS NOT NULL AND ${due('o')})))))
          ORDER BY r.created_at, r.id LIMIT 1 FOR UPDATE OF r SKIP LOCKED FOR SHARE OF u SKIP LOCKED)
        RETURNING ${RUN}`, [randomUUID()]).catch((err) => { if (err.code === '23505') return []; throw err; });
@@ -289,10 +295,16 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
   /** The bot's "working" sign (Slack's "is thinking…", Discord's typing) goes away however the run ends. */
   async function doRun(run, claim) {
     const working = { stop: null };
-    try { return await runOnce(run, claim, working); } finally { await working.stop?.(); }
+    const stop = new AbortController();
+    const asked = () => { if (!stop.signal.aborted) stop.abort(new Stopped()); };
+    if (run.stopping) asked();
+    const marked = async () => { if (!stop.signal.aborted && (await rows('SELECT 1 FROM runs WHERE id = $1 AND claim_id = $2 AND stop_asked_at IS NOT NULL', [run.id, claim.id])).length) asked(); };
+    const look = setInterval(() => { marked().catch(() => {}); }, stopMs); // asked again soon
+    try { return await runOnce(run, claim, working, stop.signal, marked); } finally { clearInterval(look); await working.stop?.(); }
   }
 
-  async function runOnce(run, claim, working) {
+  /** stop: aborts once its owner asked for the run to be stopped. The claim stays ours then: what is running is ended first, and they are told. marked: looks now whether they did. */
+  async function runOnce(run, claim, working, stop, marked) {
     // Everything posted for a bot's run, its notices too, shows "archie · <bot name>" and the bot's icon where the
     // surface can (Slack, once the install has chat:write.customize); the prefix keeps it plainly archie's.
     const home = run.to;
@@ -310,7 +322,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     }
     await claim.check();
     const reminder = !asked && run.wake?.say === true && typeof run.event?.text === 'string';
-    const decision = reminder ? null : await each('beforeRun', run); // those are about starting Claude, and a reminder doesn't
+    const decision = reminder || stop.aborted ? null : await each('beforeRun', run); // those are about starting Claude, and a reminder doesn't
     if (decision?.notBefore) {
       // Not a try. Never at once again, so that a date that has passed can't keep the worker busy.
       const at = new Date(Math.max(new Date(decision.notBefore).getTime() || 0, Date.now() + pollMs));
@@ -445,8 +457,18 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       const delivery = await tell(text);
       await end(run, claim, { status: delivery ? 'failed' : 'succeeded', reason: delivery });
     };
-    if (typeof decision?.reply === 'string') { await onlySay(decision.reply); return; }
     const place = placeOf(to);
+    let started = false; // Claude, or it may be
+    /** Nothing of it is running any more. */
+    const stopped = async () => {
+      log('run stopped', { run: run.id });
+      const text = started ? SAY.stopped : SAY.not_begun;
+      await tell(text);
+      if (!await closeCut(run, claim, place, text)) throw new ClaimLost();
+      await each('afterRun', run, { status: 'cancelled', reason: 'stopped' });
+    };
+    if (stop.aborted) { await stopped(); return; }
+    if (typeof decision?.reply === 'string') { await onlySay(decision.reply); return; }
     /** From here on a wake that is cancelled isn't stopped, and one that breaks off isn't started again. */
     const dispatch = async () => {
       await claim.check();
@@ -497,7 +519,12 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       if (files.some((f) => f.bytes) && await dropGone({ surface, to, files: attached, got: files, claim, over: (err) => err instanceof ClaimLost })) throw refuse();
       // One that may not read there any more: Claude gets nothing of what it read.
       if (readThere && still) await still().catch((err) => { throw err instanceof ClaimLost ? err : refuse(); });
+      await marked(); // not only what the last look found
+      stop.throwIfAborted();
+      started = true;
     };
+    /** For whatever works in the sandbox: over also when its owner stopped it. */
+    const going = { signal: AbortSignal.any([claim.signal, stop]), check: async () => { stop.throwIfAborted(); await claim.check(); } };
     // The message that started the run can be reacted to, where the surface can.
     const reactable = !!(asked && to.react && surface.react && run.event?.kind === 'message' && typeof run.event.text === 'string');
     // Where the bot was mentioned in a channel or thread, what was said there before (surfaces with recent(): Slack). Read
@@ -550,7 +577,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     const launch = () => {
       refused = null;
       doing?.(null);
-      return provisioner.runBot(run.user_id, run.bot_id, { event, ...(typeof run.event?.text === 'string' && { last: `${voiceNote()}${run.trigger_kind === 'watch' ? quietNote() : ''}` }), ...(files.length ? { files } : {}), runId: run.id, approvedOnly: true, inChannel, othersRead: practice || place !== PRIVATE, ...((practice || cameIn) && { noTools: true }), waited, onText: show, ...(doing && { onStep: doing }), claim: claim.check, ready, signal: claim.signal, ...(own ? { grants: own } : {}), ...(session ? { resumeSessionId: session } : {}), ...again });
+      return provisioner.runBot(run.user_id, run.bot_id, { event, ...(typeof run.event?.text === 'string' && { last: `${voiceNote()}${run.trigger_kind === 'watch' ? quietNote() : ''}` }), ...(files.length ? { files } : {}), runId: run.id, approvedOnly: true, inChannel, othersRead: practice || place !== PRIVATE, ...((practice || cameIn) && { noTools: true }), waited, onText: show, ...(doing && { onStep: doing }), claim: going.check, ready, signal: going.signal, ...(own ? { grants: own } : {}), ...(session ? { resumeSessionId: session } : {}), ...again });
     };
     // For tools at the relay (grants: it is on): good for this run, this bot and one tool, only while we hold this claim.
     // None for what came in at a link: even looking up which tools there are asks the service, and the everyday ones never ask the owner.
@@ -562,8 +589,10 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     try {
       for (let [i, round] = [1, 1]; !out; i++) {
         try {
+          stop.throwIfAborted();
           await writeSaved(run, claim);
           out = await launch();
+          if (!out.result) stop.throwIfAborted();
           const wants = reader && round < ROUNDS && out.result?.status === 'succeeded' ? reader.take(out.result.reply) : null;
           if (!wants?.list && !wants?.read.length) break;
           // It asked for channels instead of answering: look, and start it again in the same session.
@@ -619,6 +648,8 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
         }
       }
     } catch (err) {
+      // Whatever it broke off with. Not when it may still be running: then lostRun is sure of that first, and says so.
+      if (stop.aborted && !(err instanceof ClaimLost) && !(err instanceof UnresolvedRunError && err.started)) { await claim.check(); await stopped(); return; }
       if (err instanceof MachineLimitError) {
         await claim.check();
         // Not a try: it waits for as long as it takes. Put back before the person is told, which can take a while.
@@ -731,6 +762,20 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     await each('afterRun', run, result ?? { status: 'failed', reason: 'no result' });
   }
 
+  /**
+   * Close a run that has no result: stopped, if that was asked by now, or else interrupted. → which, or undefined once it is someone else's.
+   * Of a stopped one, what they had asked is kept with `text`, unless the bot was to forget everything since. The conversation's session stays, with what the bot
+   * had done of it as far as Claude Code wrote it down: this tells the bot that it isn't to go on with that.
+   */
+  const closeCut = async (run, claim, place, text) => (await rows(`WITH mine AS (
+      UPDATE runs SET status = CASE WHEN stop_asked_at IS NULL THEN 'failed' ELSE 'cancelled' END, error = CASE WHEN stop_asked_at IS NULL THEN 'interrupted' ELSE 'stopped' END,
+        finished_at = now(), lease_until = NULL
+      WHERE id = $1 AND claim_id = $2 AND status = 'running' AND lease_until > now() RETURNING user_id, bot_id, started_at, error),
+    since AS (${botSince('(SELECT bot_id FROM mine)', '(SELECT CASE WHEN forgot_at < (SELECT started_at FROM mine) THEN forgot_at END FROM bots WHERE id = (SELECT bot_id FROM mine))')}),
+    k AS (INSERT INTO talk (user_id, bot_id, place, said, answer, tools) SELECT user_id, bot_id, $3, $4, $5, since.tooled
+        FROM mine JOIN since ON since.id = mine.bot_id WHERE mine.error = 'stopped' AND $3::text IS NOT NULL AND $4::text IS NOT NULL)
+    SELECT error FROM mine`, [run.id, claim.id, place, run.reply_to && run.event?.kind === 'message' ? forTalk(saidWith(run.event)) : null, text]))[0]?.error;
+
   /** Give a run up to lostRun, in ms from now. */
   const release = (id, claimId, ms) => rows("UPDATE runs SET claim_id = NULL, lease_until = now() + $3 * interval '1 millisecond' WHERE id = $1 AND claim_id = $2 AND status = 'running'", [id, claimId, ms]);
 
@@ -749,11 +794,11 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       await release(run.id, claim.id, retryMs);
       return;
     }
-    const closed = await rows("UPDATE runs SET status = 'failed', error = 'interrupted', finished_at = now(), lease_until = NULL WHERE id = $1 AND claim_id = $2 AND status = 'running' AND lease_until > now() RETURNING 1", [run.id, claim.id]);
-    if (!closed.length) return;
     run.to = await whereTo(run);
-    if (await surfaceOf(run.to ?? {})) await sayTo(run, (o) => post(run.to, SAY.interrupted, o)).catch((err) => log('could not tell', { run: run.id, ...dbError(err) }));
-    await each('afterRun', run, { status: 'failed', reason: 'interrupted' });
+    const reason = await closeCut(run, claim, run.to ? placeOf(run.to) : null, SAY.stopped);
+    if (!reason) return;
+    if (await surfaceOf(run.to ?? {})) await sayTo(run, (o) => post(run.to, SAY[reason], o)).catch((err) => log('could not tell', { run: run.id, ...dbError(err) }));
+    await each('afterRun', run, { status: reason === 'stopped' ? 'cancelled' : 'failed', reason });
   }
 
   /** Other work nobody is doing any more: a sign-in whose process died, or a bot that answered but didn't stop. */

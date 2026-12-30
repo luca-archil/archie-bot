@@ -144,19 +144,19 @@ const soon = () => db.query('UPDATE digests SET lease_until = NULL');
 
 test('refused, it is tried again later from where it was; without a clear answer it isn\'t sent twice', async () => {
   const p = await person({ names: ['scout', 'minutes'] });
-  await p.keep('scout', 'a'.repeat(80)); await p.keep('minutes', 'b'.repeat(80));
+  await p.keep('scout', 'a'.repeat(80)); await p.keep('minutes', 'z'.repeat(80)); // no id in a log has a z
   const first = await look({ most: 130, dm: async (_text, n) => { if (n === 1) no(); } });
   assert.deepEqual([first.sent.length, (await p.left()).length, (await p.digest()).later], [1, 1, true]);
   assert.equal((await look()).sent.length, 0, 'not at once');
   await soon();
   const again = await look();
   assert.equal(again.sent.length, 1);
-  assert.ok(again.sent[0].text.includes('bbb') && !again.sent[0].text.includes('aaa'), 'only the rest');
+  assert.ok(again.sent[0].text.includes('zzz') && !again.sent[0].text.includes('aaa'), 'only the rest');
   await p.keep('scout', 'maybe there');
   const unclear = await look({ dm: async () => { throw new Error('timeout'); } });
   assert.deepEqual(await p.left(), []);
   assert.match(unclear.logged.join(), /may not have arrived/);
-  assert.ok(!JSON.stringify([first.logged, unclear.logged]).includes('bbb') && !unclear.logged.join().includes('maybe there'), 'and no log says what was in it');
+  assert.ok(!JSON.stringify([first.logged, unclear.logged]).includes('zzz') && !unclear.logged.join().includes('maybe there'), 'and no log says what was in it');
 });
 
 const LONG = Array.from({ length: 40 }, (_, i) => `line${String(i).padStart(2, '0')};`).join(''); // three parts of 100
