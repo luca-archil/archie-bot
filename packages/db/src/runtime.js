@@ -20,7 +20,7 @@ const GRANTS = {
     gateway_copy_ack: 'IUD', identities: 'IU', oauth_states: 'IUD', users: 'IU', web_sessions: 'IUD',
     triggers: 'IUD', background_run_days: 'IU', runs: 'IU', chores: 'IU', wake_command_results: 'IU', profiles: 'IU', profile_facts: 'IUD',
     owner_dms: 'ID', relay_grants: 'IUD', tool_approvals: 'IU', machine_slots: 'IUD', run_launches: 'IUD', user_locks: 'IU', guest_reminders: 'D', bot_check_ins: 'IU',
-    page_messages: 'ID', page_inbox: 'I', page_files: 'I', push_devices: 'ID', hooks: 'IU', digests: 'IU', digest_bots: 'ID',
+    page_messages: 'ID', page_inbox: 'I', page_files: 'I', push_devices: 'ID', hooks: 'IU', digests: 'IU', digest_bots: 'ID', shared_folders: 'IUD', shared_folder_bots: 'ID',
   },
   worker: {
     usage_events: 'I', bots: 'IU', runs: 'IU', threads: 'U', surface_events: 'D', connect_links: 'ID',
@@ -71,7 +71,7 @@ const COLUMN_UPDATES = {
   gateway: { users: ['created_at'], page_messages: PAGE_EDITS },
   web: {},
   worker: {
-    users: ['home_disk_id', 'profile_disk_id', 'sandbox_id', 'sandbox_image_id', 'claude_signed_in', 'login_expired_at', 'login_noticed_at', 'login_notice_retry_at',
+    users: ['home_disk_id', 'profile_disk_id', 'shared_disk_id', 'sandbox_id', 'sandbox_image_id', 'claude_signed_in', 'login_expired_at', 'login_noticed_at', 'login_notice_retry_at',
       'limited_until', 'limit_noticed_at', 'limit_notice_pending', 'limit_reset_known', 'background_resume_after', 'tools_revocation_attempted_at'],
     chores: ['status', 'attempts', 'waits', 'not_before', 'claim_id', 'lease_until'],
     bot_check_ins: ['status', 'claim_id', 'lease_until', 'next_at', 'looked_on', 'looks', 'wrote_on', 'writes', 'said_at', 'unanswered'], // never what the owner chose
@@ -622,6 +622,15 @@ CREATE FUNCTION discord_bot_unlink(p_user uuid, p_bot uuid) RETURNS void LANGUAG
   SELECT discord_apps_drop(p_user, p_bot) WHERE p_bot IS NOT NULL;
 $f$;
 `;
+}
+
+/** Migration 0065's account_deletion_finish: as before, and the disk of the shared folders counts too. `before`: the one it replaces. */
+export function sharedDeletionSql({ before = false } = {}) {
+  const sql = accountDeletionSql();
+  const at = sql.indexOf('CREATE FUNCTION account_deletion_finish(');
+  const old = sql.slice(at, sql.indexOf('$f$;\n', at) + 5).replace('CREATE FUNCTION', 'CREATE OR REPLACE FUNCTION');
+  const routine = before ? old : old.replace('u.home_disk_id IS NOT NULL)', 'u.home_disk_id IS NOT NULL OR u.shared_disk_id IS NOT NULL)');
+  return `${routine}${routineGrantsSql(['account_deletion_finish(uuid, uuid, uuid)'])}`;
 }
 
 /**

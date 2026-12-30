@@ -276,12 +276,14 @@ test("an id of something that isn't ours, in any id column: refused before any c
   const otherBot = await w.bot(other);
   await w.prov.provisionUser(other);
   await w.prov.addBot(other, otherBot);
+  await w.prov.addShared(other);
   const theirs = await w.row(other);
   const { rows: [{ disk_id: theirBotDisk }] } = await db.query('SELECT disk_id FROM bots WHERE id = $1', [otherBot]);
   const disk = (await w.api.createDisk({ name: 'spindle-agent-1', rootAttrs: {} })).id;
   const machine = (await w.api.createSandbox({ name: 'spindle-worker-1', imageId: theirs.sandbox_image_id, labels: { app: 'spindle' }, mounts: [{ diskId: disk, path: '/data' }] })).id;
   // Ours by name but without our labels, and the reverse: one match isn't enough.
   const columns = [['users', 'home_disk_id', [disk, theirs.home_disk_id]], ['users', 'profile_disk_id', [disk, theirs.profile_disk_id]], ['users', 'sandbox_id', [machine, theirs.sandbox_id]],
+    ['users', 'shared_disk_id', [disk, theirs.shared_disk_id]],
     ['bots', 'disk_id', [disk, theirBotDisk]], ['run_launches', 'sandbox_id', [machine, theirs.sandbox_id]]];
   // Another person's id can't be on record twice, so theirs is taken off first.
   const { rows: known } = await db.query(`SELECT table_name || '.' || column_name AS c FROM information_schema.columns
@@ -292,6 +294,7 @@ test("an id of something that isn't ours, in any id column: refused before any c
   const run = { event: { text: 'hi' } };
   const calls = {
     provisionUser: (u) => w.prov.provisionUser(u), addBot: (u, b, b2) => w.prov.addBot(u, b2), makeBot: (u, b, b2) => w.prov.makeBot(u, { draft: async () => ({ botId: b2, write: { write: [] } }), publish: async () => {} }), removeBot: (u, b) => w.prov.removeBot(u, b), seedProfile: (u) => w.prov.seedProfile(u, 'index.md', 'x'), writeProfile: (u) => w.prov.writeProfile(u, async () => 'x'), writeAgents: (u, b) => w.prov.writeAgents(u, b, async () => 'x'),
+    addShared: (u) => w.prov.addShared(u), eraseShared: (u) => w.prov.eraseShared(u, randomUUID()),
     runBot: (u, b) => w.prov.runBot(u, b, run), botMemory: (u, b) => w.prov.botMemory(u, b, { all: true }), botUndo: (u, b) => w.prov.botUndo(u, b, { list: true }), guestReply: (u, b) => w.keyed.guestReply(u, b, { id: 'g', bot: { name: 'x' }, message: { text: 'hi' } }), settle: (u) => w.prov.settle(u), openLogin: async (u) => (await w.prov.openLogin(u, { cols: 80, rows: 24, onOutput() {} })).done,
     checkClaude: (u) => w.prov.checkClaude(u), tryClaudeKey: (u) => w.prov.tryClaudeKey(u, 'key', async () => true), applyClaudeKey: (u) => w.prov.applyClaudeKey(u), applyTools: (u) => w.prov.applyTools(u), clearTools: (u) => w.cleaning.clearTools(u),
     pauseUser: (u) => w.prov.pauseUser(u), resumeUser: (u) => w.prov.resumeUser(u), deleteUser: (u) => w.prov.deleteUser(u),
@@ -299,7 +302,7 @@ test("an id of something that isn't ours, in any id column: refused before any c
   assert.deepEqual(Object.keys(calls).toSorted(), Object.entries(w.prov).filter(([k, v]) => typeof v === 'function' && !['mountsFor', 'abandoned', 'listMachines'].includes(k)).map(([k]) => k).toSorted(),
     'a new operation belongs in this test');
   // These never use that id for anything, so they go on with what is theirs.
-  const unused = { 'users.home_disk_id': ['seedProfile', 'writeProfile', 'writeAgents', 'settle', 'pauseUser'], 'users.profile_disk_id': ['writeAgents', 'settle', 'pauseUser'], 'users.sandbox_id': ['seedProfile', 'writeProfile', 'writeAgents', 'settle'], 'bots.disk_id': ['seedProfile', 'writeProfile', 'settle', 'pauseUser'], 'run_launches.sandbox_id': ['writeProfile', 'writeAgents', 'applyTools'] };
+  const unused = { 'users.shared_disk_id': ['seedProfile', 'writeProfile', 'writeAgents', 'settle', 'pauseUser'], 'users.home_disk_id': ['seedProfile', 'writeProfile', 'writeAgents', 'settle', 'pauseUser'], 'users.profile_disk_id': ['writeAgents', 'settle', 'pauseUser'], 'users.sandbox_id': ['seedProfile', 'writeProfile', 'writeAgents', 'settle'], 'bots.disk_id': ['seedProfile', 'writeProfile', 'settle', 'pauseUser'], 'run_launches.sandbox_id': ['writeProfile', 'writeAgents', 'applyTools', 'addShared'] };
   for (const [table, column, ids] of columns) {
     for (const id of ids) {
       for (const state of ['running', 'paused', 'stopped']) {
@@ -309,6 +312,7 @@ test("an id of something that isn't ours, in any id column: refused before any c
             const [b, b2] = [await w.bot(u), await w.bot(u)];
             await w.prov.provisionUser(u);
             await w.prov.addBot(u, b);
+            await w.prov.addShared(u);
             w.api.forceStatus((await w.row(u)).sandbox_id, state);
             if (table === 'users') { await db.query(`UPDATE users SET ${column} = NULL WHERE id = $1`, [other]); await db.query(`UPDATE users SET ${column} = $2 WHERE id = $1`, [u, id]); }
             else if (table === 'bots') { await db.query('UPDATE bots SET disk_id = NULL WHERE id = $1', [otherBot]); await db.query('UPDATE bots SET disk_id = $2 WHERE id = $1', [b, id]); }
@@ -322,7 +326,7 @@ test("an id of something that isn't ours, in any id column: refused before any c
             } finally {
               await db.query('DELETE FROM run_launches WHERE user_id = $1', [u]);
               await db.query('DELETE FROM users WHERE id = $1', [u]);
-              for (const col of ['home_disk_id', 'profile_disk_id', 'sandbox_id']) await db.query(`UPDATE users SET ${col} = $2 WHERE id = $1`, [other, theirs[col]]);
+              for (const col of ['home_disk_id', 'profile_disk_id', 'sandbox_id', 'shared_disk_id']) await db.query(`UPDATE users SET ${col} = $2 WHERE id = $1`, [other, theirs[col]]);
               await db.query('UPDATE bots SET disk_id = $2 WHERE id = $1', [otherBot, theirBotDisk]);
             }
           });
