@@ -29,6 +29,11 @@ test('the page keeps the browsers, the worker only learns where to send, and onl
   await assert.rejects(web.query("UPDATE push_devices SET endpoint = ''"), denied, 'a browser is replaced, never changed');
   await assert.rejects(web.query("INSERT INTO push_notices (about, user_id) VALUES ('x', $1)", [user]), denied);
 
+  await assert.rejects(web.query('SELECT 1 FROM push_notices'), denied);
+  await db.query("UPDATE push_devices SET user_id = $1 WHERE session_hash = 'one'", [other]);
+  assert.deepEqual([await targets(), await targets(other)], [['three', 'two'], ['theirs']], 'never one person\'s notifications to another\'s sign-in');
+  await db.query("UPDATE push_devices SET user_id = $1 WHERE session_hash = 'one'", [user]);
+
   await db.query("UPDATE web_sessions SET expires_at = now() - interval '1 second' WHERE id_hash = 'one'");
   assert.deepEqual(await targets(), ['three', 'two'], 'not where the sign-in ran out');
   await web.query("DELETE FROM web_sessions WHERE id_hash = 'two'");

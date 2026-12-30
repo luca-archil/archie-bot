@@ -28,13 +28,15 @@ export default function createPushStep({ db, surfaceOf, origin, log, allowed, pu
 
   /**
    * Once more when the service said it was too busy, and then no more: the message itself is there. After any other failure, such as no answer in
-   * time, it may have been taken. Each time only if this person still has it switched on there: they may have signed out since.
+   * time, it may have been taken. Each time only if this person still has it switched on there: they may have signed out since,
+   * or they, or the chat account they signed in with there, may have been taken off the list (as live() in apps/web/src/server.js looks at it).
    */
   async function send(user, id, notice, o) {
     for (const last of [false, true]) {
       try {
         const [device] = await isInvited(db, user, allowed) ? await rows('SELECT * FROM push_targets($1) WHERE id = $2', [user, id]) : [];
-        if (!device) return;
+        const [surface, externalUserId] = device?.opened_by?.split(':') ?? [];
+        if (!device || (surface && !await allowed({ surface, externalUserId }, db))) return;
         const how = await push(device, { ...notice, to: id }, o);
         if (how === 'gone') await rows('SELECT push_gone($1)', [id]);
         if (how === 'refused') log('notification refused', { service: new URL(device.endpoint).hostname });

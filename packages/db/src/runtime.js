@@ -58,7 +58,7 @@ const READS = {
 };
 // The other two read everything but these: tables whose rows they have no business seeing. (Secrets tables only hold vault names, never tokens.)
 const NO_READ = {
-  web: ['guest_messages', 'join_looks', 'talk', 'people', 'people_changes', 'people_policy', 'people_proposals'],
+  web: ['push_notices', 'guest_messages', 'join_looks', 'talk', 'people', 'people_changes', 'people_policy', 'people_proposals'],
   worker: ['web_sessions', 'push_devices', 'oauth_states', 'page_inbox', 'people', 'people_changes', 'people_policy', 'people_proposals'],
 };
 // UPDATE on named columns only. The gateway locks the owner row (FOR NO KEY UPDATE, FOR SHARE) to serialise admissions and keep the

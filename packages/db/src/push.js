@@ -29,14 +29,15 @@ DO $rights$
 DECLARE s text := current_schema();
 BEGIN
   EXECUTE format('GRANT SELECT, INSERT, DELETE ON %I.push_devices TO archie_web', s);
-  EXECUTE format('GRANT SELECT ON %I.push_notices TO archie_web', s);
   EXECUTE format('GRANT SELECT, INSERT, DELETE ON %I.push_notices TO archie_worker', s);
 END
 $rights$;
 
--- Where to send one person's notifications: only to browsers where they are signed in now.
-CREATE FUNCTION push_targets(p_user uuid) RETURNS TABLE (id uuid, endpoint text, p256dh text, auth text) LANGUAGE sql STABLE SECURITY DEFINER AS $f$
-  SELECT d.id, d.endpoint, d.p256dh, d.auth FROM push_devices d WHERE d.user_id = p_user AND web_session_lives(d.session_hash) ORDER BY d.created_at DESC LIMIT 20
+-- Where to send one person's notifications: only to browsers where they are signed in now. opened_by: with which chat account,
+-- which has to be on the list too.
+CREATE FUNCTION push_targets(p_user uuid) RETURNS TABLE (id uuid, endpoint text, p256dh text, auth text, opened_by text) LANGUAGE sql STABLE SECURITY DEFINER AS $f$
+  SELECT d.id, d.endpoint, d.p256dh, d.auth, s.opened_by FROM push_devices d JOIN web_sessions s ON s.id_hash = d.session_hash AND s.user_id = d.user_id
+    WHERE d.user_id = p_user AND web_session_lives(d.session_hash) ORDER BY d.created_at DESC LIMIT 20
 $f$;
 
 -- The push service says that browser is gone. By id: it may have been switched on again since.

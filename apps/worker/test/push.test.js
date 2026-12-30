@@ -139,6 +139,15 @@ test('signed out or switched on again while it waited to try once more: nothing 
   assert.equal((await db.query('SELECT 1 FROM push_devices WHERE user_id = $1', [p.user])).rows.length, 1);
 });
 
+test('a sign-in with a chat account that may not use archie any more gets none, the person\'s other one does', async () => {
+  const p = await person({ phones: 2 });
+  await p.change();
+  const [{ external_user_id: mine }] = (await db.query('SELECT external_user_id FROM identities WHERE user_id = $1', [p.user])).rows;
+  await db.query("INSERT INTO identities (user_id, surface, workspace_id, external_user_id) VALUES ($1, 'discord', '', '77')", [p.user]);
+  await db.query("UPDATE web_sessions SET opened_by = CASE WHEN 'https://push.example/' || id_hash = $2 THEN 'discord:77' ELSE $3 END WHERE user_id = $1", [p.user, p.at[0], `slack:${mine}`]);
+  assert.deepEqual((await look({ allowed: ({ surface }) => surface === 'slack' })).sent.map((s) => s.to), [p.at[1]]);
+});
+
 test('no answer in time may mean that it was taken: it is not sent again', async () => {
   const p = await person();
   await p.change();
