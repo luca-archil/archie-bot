@@ -1589,7 +1589,7 @@ test('Gmail: a bot is told of three calls that read, and anything else is refuse
   w.server.tools = [...reads, ...others].map((n) => ({ name: n, description: n, inputSchema: { type: 'object' } }));
   assert.deepEqual((await w.say(w.gmail, rpc('tools/list', {}))).json.result.tools.map((x) => x.name), reads);
   const wrong = [...others.map((n) => [n, {}]),
-    ...['in:trash', 'IN:Trash x', 'in:"spam"', 'in:(inbox OR trash)', '{in:anywhere from:a@b.c}', 'label:trash', 'l:spam', 'is:spam', 'in : anywhere', 'label:^k', '\uff49\uff4e:\uff54rash'].map((query) => ['search_threads', { query }]),
+    ...['in:trash', 'IN:Trash x', 'in:"spam"', 'in:(inbox OR trash)', '{in:anywhere from:a@b.c}', 'label:trash', 'l:spam', 'is:spam', 'in : anywhere', 'label:^k', '\uff49\uff4e:\uff54rash', 'in:"my spam', 'in:( inbox OR (a) trash)', 'in:""trash', 'in:inbox OR in:spam', 'subject:"x" -in:trash'].map((query) => ['search_threads', { query }]),
     ['search_threads', { includeTrash: true }], ['search_threads', { view: 'THREAD_VIEW_IDS_ONLY' }], ['search_threads', { view: 'THREAD_VIEW_METADATA_ONLY' }], ['search_threads', { pageSize: 51 }],
     ['search_threads', { query: ['in:trash'] }], ['search_threads', { query: 'x', include_trash: true }],
     ['get_thread', {}], ['get_thread', { threadId: 'a', messageFormat: 'FULL_CONTENT' }], ['get_thread', { threadId: 'a', messageFormat: 'RAW' }], ['get_thread', { threadId: '../a' }], ['list_labels', { x: 1 }]];
@@ -1600,6 +1600,9 @@ test('Gmail: a bot is told of three calls that read, and anything else is refuse
   }
   assert.deepEqual([sent(w).length, await w.asks()], [0, 0]);
   assert.equal((await w.allowed('search_threads', { query: 'from:a@b.c subject:(dinner) newer_than:7d', pageSize: 10, view: 'THREAD_VIEW_SUMMARY' })).result.isError, undefined);
+  for (const query of ['in:inbox subject:"spam report"', 'is:unread trash collection', 'label:home "bin day" from:anywhere@b.c', 'spam']) {
+    assert.equal((await w.allowed('search_threads', { query })).result.isError, undefined, query);
+  }
   assert.equal((await w.allowed('list_labels', {})).result.content[0].text, 'ok');
 });
 

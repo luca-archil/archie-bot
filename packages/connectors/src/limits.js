@@ -11,8 +11,10 @@ const isObject = (x) => x !== null && typeof x === 'object' && !Array.isArray(x)
 const isDay = (x) => typeof x === 'string' && /^\d{4}-\d\d-\d\d$/.test(x) && !Number.isNaN(Date.parse(x)) && new Date(x).toISOString().startsWith(x);
 /** A text of somebody else's for a card: one line, nothing in it that hides or reorders, and not long. */
 const line = (x, n) => (typeof x === 'string' ? [...x.replace(/[\p{C}\p{Zl}\p{Zp}\s]+/gu, ' ').trim()].slice(0, n).join('') : '');
-/** A search in Gmail that would also look where thrown away mail is: any of those words with an operator for a place, or one of Gmail's own hidden labels (^). */
-const inTrash = (q) => { const s = q.normalize('NFKC'); return s.includes('^') || (/\b(?:in|is|l|label)\s*:/i.test(s) && /trash|spam|anywhere|\bbin\b/i.test(s)); };
+/** A search in Gmail that would also look where thrown away mail is: one of those words as the place an operator names (all that follows, once a bracket opens),
+ * or one of Gmail's own hidden labels (^). The same words in a subject or as text are an ordinary search. */
+const inTrash = (q) => { const s = q.normalize('NFKC'); return s.includes('^')
+  || [...s.matchAll(/\b(?:in|is|l|label)\s*:\s*((?:"[^"]*"?|[({].*|[^\s"({])+)/gis)].some(([, place]) => /trash|spam|anywhere|\bbin\b/i.test(place)); };
 const isThread = (x) => typeof x === 'string' && /^[\w-]{1,64}$/.test(x);
 /** What a tool found, from either form of its answer, or null. */
 const foundIn = (result) => {

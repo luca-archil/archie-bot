@@ -329,7 +329,7 @@ Allow, and the card for a conversation says who wrote it and its subject, as the
 don't use it for six months, you sign in again.
 
 Know before you allow it: what a bot opens goes to the AI model that runs it, sign-in codes and password links in it included. And anybody can write you a mail, so its text can try to talk a bot into something. A bot can't answer a
-mail or change anything in Gmail, and your other tools ask as they always do, but read what a card says before you press Allow. Web searches are the exception: a bot makes them without asking, so a mail could get it to put something it read into one. Then ask, for example, "Did the landlord write this week?"
+mail or change anything in Gmail, and your other tools ask as they always do, but read what a card says before you press Allow. Web searches and the everyday look-ups below are the exception: a bot makes them without asking, so a mail could get it to put something it read into one, and that goes to the service it looks in. Then ask, for example, "Did the landlord write this week?"
 
 **Everyday look-ups.** The Tools page also lists things archie can look up itself, with no account and no key: books, TV shows and exchange rates, and also
 weather, Wikipedia and films if your operator has given a contact for them. They are there once your operator has turned approvals on. Press **Add**, then
