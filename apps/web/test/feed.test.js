@@ -111,12 +111,16 @@ test('what others said meanwhile is never taken for a plan’s own: it can’t b
   ]);
 });
 
-test('a reminder that said its words in a channel is one thing, and talk in another channel meanwhile is another', async () => {
+test('a reminder in a channel is one thing, and what others talked about in that same channel meanwhile is another', async () => {
   const user = await newUser();
   const bot = await newBot(user, 'owl');
   const to = { surface: 'slack', workspaceId: 'T1', channelId: 'C9' };
   const trigger = await one("INSERT INTO triggers (bot_id, kind, spec) VALUES ($1, 'task', $2) RETURNING id::text", [bot, JSON.stringify({ prompt: 'call Ann', say: true, to })]);
-  await ran(user, bot, 10, { kind: 'task', trigger, text: 'call Ann', kept: { place: HERE, said: null, answer: 'You asked me to remind you: call Ann' }, before: '2 s' });
-  await keep(user, bot, 9.5, 'slack:T1:C8', 'g1', 'THEIRS', 'TO THEM');
-  assert.deepEqual(brief(await look(user)), [{ kind: 'plan', status: 'succeeded', plan: 'call Ann', channel: 'slack' }, { kind: 'others', status: 'succeeded', channel: 'slack' }]);
+  await ran(user, bot, 10, { kind: 'task', trigger, text: 'call Ann', kept: { place: HERE, said: null, answer: 'You asked me to remind you: call Ann' } });
+  await keep(user, bot, 9.5, HERE, 'g1', 'THEIRS', 'TO THEM');
+  await ran(user, bot, 20, { kind: 'task', trigger, text: 'call Ann' }); // nothing kept of this one
+  await keep(user, bot, 19.5, HERE, null, null, 'JOINED IN');
+  const plan = { kind: 'plan', status: 'succeeded', plan: 'call Ann' };
+  const others = { kind: 'others', status: 'succeeded', channel: 'slack' };
+  assert.deepEqual(brief(await look(user)), [{ ...plan, channel: 'slack' }, others, plan, others]);
 });

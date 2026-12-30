@@ -7,8 +7,8 @@ export const FEED_DAYS = 7;
 export const FEED_SHOWN = 300;
 const TEXT_MAX = 300;
 
-// A message's answer is remembered by the statement that ends its run, so both have the same time. A reminder's is remembered just before that,
-// so it is only taken for its own by what it says, or, in a channel, where its words aren't given out, by the channel of a reminder that is still there.
+// What a run said is remembered by the statement that ends it, so both have the same time. A reminder's was remembered just before that until
+// December 2026: such a one is only taken for its own by what it says.
 // Runs are looked at for two days more than what is shown, so that what was remembered of an older one isn't taken for something else.
 const DID = `WITH live AS (SELECT id FROM bots WHERE user_id = $1 AND deleted_at IS NULL),
   kept AS MATERIALIZED (SELECT live.id AS bot_id, row_number() OVER () AS n, t.* FROM live, LATERAL bot_talk_list($1, live.id) t),
@@ -19,8 +19,7 @@ const DID = `WITH live AS (SELECT id FROM bots WHERE user_id = $1 AND deleted_at
     FROM runs r JOIN live ON live.id = r.bot_id LEFT JOIN triggers t ON t.id = r.trigger_id
     LEFT JOIN LATERAL (SELECT * FROM kept WHERE kept.bot_id = r.bot_id AND (kept.at = r.finished_at
         OR (r.trigger_kind <> 'message' AND kept.said IS NULL AND kept.at BETWEEN r.started_at AND r.finished_at
-          AND (left(kept.answer, 200) = left('You asked me to remind you: ' || (r.event->>'text'), 200)
-            OR (t.spec->>'say' = 'true' AND kept.id IS NULL AND kept.place = concat(t.spec->'to'->>'surface', ':', t.spec->'to'->>'workspaceId', ':', t.spec->'to'->>'channelId')))))
+          AND left(kept.answer, 200) = left('You asked me to remind you: ' || (r.event->>'text'), 200)))
       ORDER BY kept.at DESC LIMIT 1) k ON true
     WHERE r.user_id = $1 AND r.created_at > now() - make_interval(days => $2 + 2) AND r.status IN ('running', 'succeeded', 'failed') AND r.started_at IS NOT NULL),
   did AS (
