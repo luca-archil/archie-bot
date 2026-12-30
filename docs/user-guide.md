@@ -348,8 +348,9 @@ What the card covers, exactly:
 - The 10 minutes start when archie records the request, not when the card arrives, so a late card can leave you less time.
 - **Edit** lets you fix the text first, so you don't have to decline and ask again. It opens a form with the words of the request, such as its
   title and text; who and what it is about, and everything else, stay. Saving sends nothing: that card is over, and a new one with your text comes, to allow
-  or decline. The time to answer doesn't start again. The bot is told that you changed it. Only requests that write something and that archie
-  can tell the words of have **Edit**: not a search, for example.
+  or decline. The time to answer doesn't start again. The bot is told that you changed it. Only the everyday writing requests of Linear,
+  monday.com, Intercom, Sentry and Mem have **Edit**, such as an issue, a comment or a note. Other tools, also ones you add by address, don't:
+  archie can't be sure there which part is only words.
 - **Decline** sends nothing. If you do nothing for 10 minutes, nothing is sent.
 - Turning a tool on for a bot is your OK for archie's own requests to it: archie contacts it with your key or sign-in,
   without a card, to start up, list what it offers, and finish. The card guards the calls a bot makes with it.

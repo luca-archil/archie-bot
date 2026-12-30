@@ -359,10 +359,10 @@ test('the text of a request is changed only by its owner, where its card is, whi
     await db.query("INSERT INTO identities (user_id, surface, workspace_id, external_user_id) VALUES ($1, 'slack', 'T1', 'U1')", [user]);
     const dm = await one("INSERT INTO owner_dms (user_id, surface, workspace_id, external_user_id, channel_id, app) VALUES ($1, 'slack', 'T1', 'U1', 'D1', 'A1') RETURNING verif", [user]);
     const run = await one("INSERT INTO runs (user_id, bot_id, trigger_kind, event) VALUES ($1, $2, 'message', '{}') RETURNING id", [user, bot]);
-    const conn = await one("INSERT INTO connections (user_id, provider, secret_ref, url, name, host, auth) VALUES ($1, 'mcp:x', 'r', 'https://x.example', 'x', 'x.example', 'none') RETURNING id", [user]);
-    const args = { title: 'Old', n: 1, text: 5, to: [{ name: 'Sam' }], cc: 'Sam' };
+    const conn = await one("INSERT INTO connections (user_id, provider, secret_ref, url, name, host, auth) VALUES ($1, 'mcp:x', 'r', 'https://mcp.linear.app/mcp', 'x', 'mcp.linear.app', 'none') RETURNING id", [user]);
+    const args = { title: 'Old', n: 1, description: 5, to: [{ name: 'Sam' }], cc: 'Sam' };
     const asked = await one(`INSERT INTO tool_approvals (user_id, bot_id, run_id, connection_id, tool, args_json, digest, expires_at, card_surface, card_workspace, card_actor, card_dm, card_ref, shown)
-      VALUES ($1, $2, $3, $4, 'send', $6, 'd', now() + interval '1 hour', 'slack', 'T1', 'U1', $5, '{"channelId":"D1","messageId":"M1"}', '{"name":"x","host":"x.example"}') RETURNING id`, [user, bot, run.id, conn.id, dm.verif, JSON.stringify(args)]);
+      VALUES ($1, $2, $3, $4, 'save_issue', $6, 'd', now() + interval '1 hour', 'slack', 'T1', 'U1', $5, '{"channelId":"D1","messageId":"M1"}', '{"name":"x","host":"mcp.linear.app"}') RETURNING id`, [user, bot, run.id, conn.id, dm.verif, JSON.stringify(args)]);
     const who = { userId: user, id: asked.id, surface: 'slack', workspaceId: 'T1', actor: 'U1' };
     const message = { channelId: 'D1', messageId: 'M1' };
     const others = [{ userId: crypto.randomUUID() }, { id: crypto.randomUUID() }, { actor: 'U2' }, { workspaceId: 'T2' }, { surface: 'discord' }];
@@ -375,7 +375,7 @@ test('the text of a request is changed only by its owner, where its card is, whi
     for (const [what, bad] of Object.entries({
       'more than it says': to(['title'], 'New', { ...args, title: 'New', n: 2 }),
       'nothing': to(['title'], 'Old', args),
-      'no text there': to(['text'], '2', { ...args, text: '2' }),
+      'no text there': to(['description'], '2', { ...args, description: '2' }),
       'a new name': to(['body'], 'Kim', { ...args, body: 'Kim' }),
       'whom it is for': to(['cc'], 'Kim', { ...args, cc: 'Kim' }),
       'further in': to(['to', '0', 'name'], 'Kim', { ...args, to: [{ name: 'Kim' }] }),
@@ -383,6 +383,9 @@ test('the text of a request is changed only by its owner, where its card is, whi
       'no text put there': to(['title'], { a: 1 }, { ...args, title: { a: 1 } }),
       'the whole request': to([], 'Kim', 'Kim'),
     })) assert.equal(await changeCall(gateway, who, bad), false, what);
+    await db.query("UPDATE connections SET host = 'x.example' WHERE id = $1", [conn.id]);
+    assert.equal(await changeCall(gateway, who, good), false, 'a tool archie does not know: the database goes by where the call would go');
+    await db.query("UPDATE connections SET host = 'mcp.linear.app' WHERE id = $1", [conn.id]);
     await db.query('UPDATE owner_dms SET verif = gen_random_uuid()');
     assert.deepEqual([await openCall(gateway, who), await changeCall(gateway, who, good)], [null, false], 'the direct message is not the one the card went to any more');
     await db.query('UPDATE owner_dms SET verif = $1', [dm.verif]);
@@ -399,7 +402,7 @@ test('the text of a request is changed only by its owner, where its card is, whi
     assert.deepEqual([old.status, old.args_json], ['cancelled', '']);
     const next = await row(old.changed_to);
     assert.equal(next.args_json, JSON.stringify(good.args));
-    assert.equal(next.digest, createHash('sha256').update(`send\n${next.args_json}`).digest('hex'), 'as the relay counts it');
+    assert.equal(next.digest, createHash('sha256').update(`save_issue\n${next.args_json}`).digest('hex'), 'as the relay counts it');
     assert.deepEqual([next.status, next.card_ref, next.card_surface, next.decided_at, next.changed_to], ['pending', null, null, null, null], 'it needs a card and a yes of its own');
     for (const k of ['user_id', 'bot_id', 'run_id', 'guest_id', 'connection_id', 'grant_id', 'tool', 'expires_at', 'shown']) assert.deepEqual(next[k], before[k], k);
     assert.equal(await createApprovals({ db: gateway }).decide({ ...who, yes: true, message }), 'over', 'the old card allows nothing');

@@ -114,8 +114,10 @@ export function cardLook({ tool, args, bot, connection, where = null, leftMs }) 
 /** A link to where somebody else asked, as the chat service gives it: nothing else gets on the card. */
 const LINK = /^https:\/\/[a-z0-9.-]+\/[\w./?=&-]*$/i;
 export const LONGEST = `https://${'x'.repeat(192)}`; // the most room it may take, known before the link is
+/** Is there a card for this call, whatever the bot is called (a name has 40 characters at most) and wherever somebody else asked? */
+export const fitsCard = ({ tool, args, connection, guest }) => cardText({ tool, args, bot: 'x'.repeat(40), connection, where: guest ? LONGEST : null }) !== null;
 /** Allow comes first: by it the page knows which request a card is for (askedBy in packages/db). call: with it there is an Edit button, if something in them can be changed. */
-export const cardButtons = (id, call) => [{ action: `tool:ok:${id}`, label: 'Allow once', style: 'primary' }, ...(call && editable(call.tool, call.args).length ? [{ action: `tool:edit:${id}`, label: 'Edit' }] : []), { action: `tool:no:${id}`, label: 'Decline' }];
+export const cardButtons = (id, call) => [{ action: `tool:ok:${id}`, label: 'Allow once', style: 'primary' }, ...(call && editable(call.connection.host, call.tool, call.args).length ? [{ action: `tool:edit:${id}`, label: 'Edit' }] : []), { action: `tool:no:${id}`, label: 'Decline' }];
 export const hashOf = (tool, argsJson) => createHash('sha256').update(`${tool}\n${argsJson}`).digest('hex');
 
 /** @param {{ db: { query: Function }, sleep?: (ms: number) => Promise<void>, pollMs?: number, waitMs?: number }} o */
@@ -134,7 +136,7 @@ export function createApprovals({ db, eligible = async () => true, lists = [], s
       try { const u = new URL(connection?.url); url = u.username || u.password || u.search || u.hash || !/^https:$/.test(u.protocol) ? null : `${u.origin}${u.pathname}`; } catch { url = null; }
       if (!url) return { refused: 'That tool\'s address can\'t be shown in full, so the call was not asked. Nothing was sent.' };
       connection = { ...connection, url };
-      if (cardText({ tool, args: JSON.parse(argsJson), bot: 'Your bot', connection, where: guestId ? LONGEST : null }) === null) return { refused: "That call is too long, too complicated or too sensitive to show the person in full, so it was not asked. Nothing was sent." };
+      if (!fitsCard({ tool, args: JSON.parse(argsJson), connection, guest: Boolean(guestId) })) return { refused: "That call is too long, too complicated or too sensitive to show the person in full, so it was not asked. Nothing was sent." };
       // Never to a conversation that was not the person's own: only to a direct message they started with archie (owner_dms).
       if (!(await rows(`SELECT 1 FROM owner_dms d, (SELECT $2::uuid AS run_id) a WHERE d.user_id = $1 AND ${dmFits('a')} LIMIT 1`, [userId, runId])).length) return { refused: 'There is nowhere safe to ask the person yet. Ask them to send archie a direct message once (any message), then try again. Nothing was sent.' };
       const [row] = await rows('SELECT ask_tool_approval($1, $2, $3, $4, $5, $6, $7, $9, $8, $10, $11, $12) AS id',

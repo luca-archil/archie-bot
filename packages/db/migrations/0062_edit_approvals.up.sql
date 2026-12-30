@@ -20,7 +20,7 @@ $f$;
 -- wait any more, or p_args is not the old request with only those texts changed, and then nothing is.
 CREATE FUNCTION tool_approval_change(p_user uuid, p_approval uuid, p_surface text, p_workspace text, p_actor text, p_args text, p_changes jsonb)
 RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER AS $f$
-DECLARE old tool_approvals; v_args jsonb; c jsonb; v_path text[]; v_new uuid := gen_random_uuid();
+DECLARE old tool_approvals; v_args jsonb; c jsonb; v_path text[]; v_host text; v_new uuid := gen_random_uuid();
 BEGIN
   PERFORM pg_advisory_xact_lock(hashtextextended('tool_approvals:' || p_user::text, 0)); -- as ask_tool_approval
   SELECT a.* INTO old FROM tool_approvals a
@@ -32,10 +32,27 @@ BEGIN
     FOR UPDATE;
   IF NOT FOUND THEN RETURN false; END IF;
   v_args := old.args_json::jsonb;
+  SELECT c2.host INTO v_host FROM connections c2 WHERE c2.id = old.connection_id AND c2.user_id = old.user_id;
   FOR c IN SELECT * FROM jsonb_array_elements(p_changes) LOOP
     v_path := ARRAY(SELECT p.name FROM jsonb_array_elements_text(c->'path') WITH ORDINALITY p (name, nr) ORDER BY p.nr);
-    IF cardinality(v_path) <> 1 OR NOT ((old.tool ~ '^(create|send|post|draft|add|save|write|update|edit|append|reply)([-_A-Z]|$)' AND v_path[1] IN ('body', 'content', 'description', 'summary', 'text'))
-      OR (old.tool ~ '^((create|send|post|draft)([-_A-Z]|$)|save_issue$)' AND v_path[1] IN ('message', 'subject', 'title'))) THEN RETURN false; END IF;
+    IF cardinality(v_path) <> 1 OR NOT ((v_host = 'mcp.linear.app' AND old.tool = 'save_issue' AND v_path[1] IN ('title', 'description'))
+      OR (v_host = 'mcp.linear.app' AND old.tool = 'create_issue' AND v_path[1] IN ('title', 'description'))
+      OR (v_host = 'mcp.linear.app' AND old.tool = 'update_issue' AND v_path[1] IN ('title', 'description'))
+      OR (v_host = 'mcp.linear.app' AND old.tool = 'save_comment' AND v_path[1] IN ('body'))
+      OR (v_host = 'mcp.linear.app' AND old.tool = 'create_comment' AND v_path[1] IN ('body'))
+      OR (v_host = 'mcp.linear.app' AND old.tool = 'save_status_update' AND v_path[1] IN ('body'))
+      OR (v_host = 'mcp.monday.com' AND old.tool = 'create_update' AND v_path[1] IN ('body'))
+      OR (v_host = 'mcp.monday.com' AND old.tool = 'create_item' AND v_path[1] IN ('name'))
+      OR (v_host = 'mcp.monday.com' AND old.tool = 'create_doc' AND v_path[1] IN ('doc_name', 'markdown'))
+      OR (v_host = 'mcp.monday.com' AND old.tool = 'add_content_to_doc' AND v_path[1] IN ('markdown'))
+      OR (v_host = 'mcp.monday.com' AND old.tool = 'create_notification' AND v_path[1] IN ('text'))
+      OR (v_host = 'mcp.intercom.com' AND old.tool = 'create_article' AND v_path[1] IN ('title', 'description', 'body'))
+      OR (v_host = 'mcp.intercom.com' AND old.tool = 'update_article' AND v_path[1] IN ('title', 'description', 'body'))
+      OR (v_host = 'mcp.intercom.com' AND old.tool = 'add_internal_note' AND v_path[1] IN ('body'))
+      OR (v_host = 'mcp.sentry.dev' AND old.tool = 'add_issue_note' AND v_path[1] IN ('text'))
+      OR (v_host = 'mcp.sentry.dev' AND old.tool = 'update_issue' AND v_path[1] IN ('reason'))
+      OR (v_host = 'mcp.mem.ai' AND old.tool = 'create_note' AND v_path[1] IN ('content'))
+      OR (v_host = 'mcp.mem.ai' AND old.tool = 'update_note' AND v_path[1] IN ('content'))) THEN RETURN false; END IF;
     IF jsonb_typeof(v_args #> v_path) IS DISTINCT FROM 'string' OR jsonb_typeof(c->'value') IS DISTINCT FROM 'string' THEN RETURN false; END IF;
     v_args := jsonb_set(v_args, v_path, c->'value', false);
   END LOOP;

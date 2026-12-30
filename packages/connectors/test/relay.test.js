@@ -310,7 +310,7 @@ test('a write waits for the owner, shows the exact arguments, goes once, and onl
   const card = await w.deliver();
   assert.match(card.text, /"title": "Fix it"/);
   assert.match(card.text, /create_note/);
-  assert.deepEqual(card.buttons.map((b) => b.action), ['ok', 'edit', 'no'].map((x) => `tool:${x}:${row.id}`));
+  assert.deepEqual(card.buttons.map((b) => b.action), ['ok', 'no'].map((x) => `tool:${x}:${row.id}`), 'no Edit: archie doesn\'t know this tool');
   assert.equal(await w.approvals.decide({ userId: w.kim.id, id: row.id, yes: true, message: msg, surface: 'slack', workspaceId: 'T1', actor: 'USAM' }), null, 'not Kim\'s');
   assert.equal(await w.approvals.decide({ userId: w.sam.id, id: row.id, yes: true, message: { channelId: 'D1', messageId: 'other' }, surface: 'slack', workspaceId: 'T1', actor: 'USAM' }), null, 'not that card');
   assert.equal((await w.pending()).length, 1);
@@ -327,6 +327,13 @@ test('a write waits for the owner, shows the exact arguments, goes once, and onl
   assert.equal((await w.db.query('SELECT outcome FROM tool_approvals WHERE id = $1', [row.id])).rows[0].outcome, 'sent');
 });
 
+/** Their tool is this one, so that its calls are among those that can be changed. */
+async function toolAt(w, host, path = '/mcp') {
+  await w.db.query("UPDATE connections SET url = 'https://' || $2 || $3, host = $2 WHERE id = $1", [w.conn, host, path]);
+  w.token = await w.mint();
+}
+const LINEAR = 'mcp.linear.app';
+
 /** What a form in chat does: opens the call on its card, and saves what was typed. */
 async function editing(w, id, values, db = w.db) {
   const who = { userId: w.sam.id, id, surface: 'slack', workspaceId: 'T1', actor: 'USAM' };
@@ -337,10 +344,11 @@ async function editing(w, id, values, db = w.db) {
 
 test('a write whose owner changes its text goes out once with that text, after a yes on a card that shows it; the bot is told', async (t) => {
   const w = await asked(t);
+  await toolAt(w, LINEAR);
   await answersIn(w, DM);
-  const done = callOf(w, { title: 'Fix it', n: 1e21, to: ['Kim'], text: 'For Sam' });
+  const done = callOf(w, { title: 'Fix it', n: 1e21, to: ['Kim'], description: 'For Sam' }, 'save_issue');
   const row = await w.waitFor();
-  await w.deliver();
+  assert.deepEqual((await w.deliver()).buttons.map((b) => b.action), ['ok', 'edit', 'no'].map((x) => `tool:${x}:${row.id}`));
   await w.db.query("UPDATE tool_approvals SET expires_at = now() + interval '90 seconds'");
   assert.equal(await editing(w, row.id, { a: 'Fix it now', b: 'For Ann' }), true);
   const [next] = await w.pending();
@@ -357,8 +365,8 @@ test('a write whose owner changes its text goes out once with that text, after a
   const last = await w.deliver();
   assert.equal(await w.approvals.decide({ userId: w.sam.id, id: last.id, yes: true, message: msg, surface: 'slack', workspaceId: 'T1', actor: 'USAM' }), 'approved');
   const { json: { result } } = await done;
-  const args = { title: 'Fix it now', n: 1e21, to: ['Kim'], text: 'For Bo' };
-  assert.deepEqual(sent(w).map((c) => c.m.params), [{ name: 'create_note', arguments: args }]);
+  const args = { title: 'Fix it now', n: 1e21, to: ['Kim'], description: 'For Bo' };
+  assert.deepEqual(sent(w).map((c) => c.m.params), [{ name: 'save_issue', arguments: args }]);
   assert.ok(result.content[0].text.startsWith('Your user changed the text of this request before allowing it, and only that was sent: {') && result.content[0].text.includes('"Fix it now"'));
   assert.ok(result.content.length > 1, 'what the tool said comes after it');
   assert.deepEqual((await w.db.query('SELECT status, outcome FROM tool_approvals ORDER BY created_at, status')).rows.filter((r) => r.outcome), [{ status: 'consumed', outcome: 'sent' }]);
@@ -370,7 +378,8 @@ test('a changed write that is declined, or whose run ends, is not sent', async (
     [(w) => w.db.query("UPDATE runs SET status = 'cancelled' WHERE id = $1", [w.runId]), 'cancelled'],
   ]) {
     const w = await asked(t);
-    const done = callOf(w);
+    await toolAt(w, LINEAR);
+    const done = callOf(w, undefined, 'save_issue');
     const row = await w.waitFor();
     await w.deliver();
     assert.equal(await editing(w, row.id, { a: 'Other' }), true);
@@ -384,23 +393,46 @@ test('a changed write that is declined, or whose run ends, is not sent', async (
 
 test('an edit can only change words: the database itself refuses who and what a call is about, and calls it doesn\'t know', async (t) => {
   const w = await asked(t);
-  const args = { title: 'A', to: 'Kim', more: { text: 'B' } };
+  const args = { title: 'A', to: 'Kim', body: 'B', more: { description: 'C' } };
   const who = { userId: w.sam.id, surface: 'slack', workspaceId: 'T1', actor: 'USAM' };
   const to = (path, value, of = args) => { const next = structuredClone(of); path.slice(0, -1).reduce((x, p) => x[p], next)[path.at(-1)] = value; return { args: next, changes: [{ path, value }] }; };
-  for (const [name, path] of [['create_note', ['to']], ['create_note', ['more', 'text']], ['update_note', ['title']], ['get_note', ['title']], ['run\ncreate_note', ['title']]]) {
+  for (const [name, path, host = LINEAR] of [['save_issue', ['to']], ['save_issue', ['body']], ['save_issue', ['more', 'description']], ['save_comment', ['title']], ['get_issue', ['title']], ['Save_issue', ['title']], ['run\nsave_issue', ['title']],
+    ['save_issue', ['title'], 'keyed.docs.dev'], ['save_issue', ['title'], 'mcp.linear.app.evil.dev'], ['save_issue', ['title'], 'mcp.sentry.dev']]) {
+    await toolAt(w, host);
     const done = callOf(w, args, name);
     const row = await w.waitFor();
     await w.deliver();
-    for (const role of ['gateway', 'web']) assert.equal(await changeCall(asService(w.db, role), { ...who, id: row.id }, to(path, 'Ann')), false, `${name} ${path}`);
+    for (const role of ['gateway', 'web']) assert.equal(await changeCall(asService(w.db, role), { ...who, id: row.id }, to(path, 'Ann')), false, `${host} ${name} ${path}`);
     assert.deepEqual((await w.pending()).map((r) => [r.id, r.args_json]), [[row.id, row.args_json]]);
     await w.approvals.cancel(row.id);
     await done;
   }
 });
 
-test('an edit that had to wait until the time was up changes nothing', async (t) => {
+test('an edit that fits no card under a bot\'s long name is refused, and the old request still waits; one that is accepted always has a card', async (t) => {
   const w = await asked(t);
-  const done = callOf(w);
+  await w.db.query("UPDATE bots SET name = $2 WHERE id = $1", [w.sam.bots.scout, 'b'.repeat(40)]);
+  await toolAt(w, 'mcp.intercom.com', `/${'p'.repeat(500)}`);
+  const done = callOf(w, { title: 'x'.repeat(400), description: 'x'.repeat(600), body: 'Short' }, 'create_article');
+  const row = await w.waitFor();
+  await w.deliver();
+  const call = await openCall(w.db, { userId: w.sam.id, id: row.id, surface: 'slack', workspaceId: 'T1', actor: 'USAM', message: msg });
+  let last = 600;
+  while (last && changesOf(call, { c: 'y'.repeat(last) }).errors) last -= 1;
+  assert.ok(last > 5 && last < 600, `the longest that is accepted: ${last}`);
+  assert.match((await editing(w, row.id, { c: 'y'.repeat(last + 1) })).c, /can't show/);
+  assert.deepEqual((await w.pending()).map((r) => r.id), [row.id]);
+  assert.equal(await editing(w, row.id, { c: 'y'.repeat(last) }), true);
+  const card = await w.deliver();
+  assert.ok(card.text.includes('b'.repeat(40)) && card.text.includes('y'.repeat(last)));
+  await w.approvals.cancel(card.id);
+  await done;
+});
+
+test('an edit that had to wait until the time was up changes nothing', { skip: !process.env.TEST_DATABASE_URL && 'needs two connections', timeout: 20_000 }, async (t) => {
+  const w = await asked(t);
+  await toolAt(w, LINEAR);
+  const done = callOf(w, undefined, 'save_issue');
   const row = await w.waitFor();
   await w.deliver();
   const who = { userId: w.sam.id, id: row.id, surface: 'slack', workspaceId: 'T1', actor: 'USAM' };
@@ -417,21 +449,23 @@ test('an edit that had to wait until the time was up changes nothing', async (t)
   assert.equal((await w.db.query('SELECT 1 FROM tool_approvals')).rows.length, 1);
 });
 
-test('what can be changed in a call: the words of a call that writes something, never who or what it is about', () => {
-  const of = (args, tool = 'create_note') => textsIn(tool, args).map((f) => [f.label, f.value]);
-  assert.deepEqual(of({ id: '0f8fad5b-d9cb-469f-a165-70867728950e', key: 'abcdefghij1234567890', n: 1, yes: true, none: null, empty: ' ', title: 'Hi', hidden: 'a\u200bb', bell: 'a\u0007', half: '\ud800x', text: 'one\r\ntwo' }), [['title', 'Hi'], ['text', 'one\ntwo']]);
-  assert.deepEqual(of({ body: '1', title: '22', text: '333', subject: '4444', content: '55555', summary: '666666' }).map(([l]) => l), ['title', 'text', 'subject', 'content', 'summary'], 'five at most: the longest');
-  assert.deepEqual(of({ to: 'Sam', cc: ['Kim'], id: 'ABC-1', team: 'Core', url: 'https://x.dev', query: 'a', name: 'b', filter: { title: 'c' }, blocks: [{ text: 'd' }] }), []);
-  const both = { title: 'A', text: 'B' };
-  for (const tool of ['createNote', 'send', 'post-message', 'save_issue']) assert.equal(of(both, tool).length, 2, tool);
-  for (const tool of ['update_note', 'save_note', 'write_note', 'edit-page', 'appendText']) assert.deepEqual(of(both, tool), [['text', 'B']], `${tool}: the title may be how it is found`);
-  for (const tool of ['get_note', 'search', 'delete_post', 'run_create', 'sender', 'Create', 'execute_sql', 'notion-fetch']) assert.deepEqual(of(both, tool), [], tool);
+test('what can be changed in a call: words, in the calls of the tools we have looked up, by their exact names', () => {
+  const of = (args, tool = 'save_issue', host = LINEAR) => textsIn(host, tool, args).map((f) => [f.label, f.value]);
+  assert.deepEqual(of({ id: 'ABC-1', team: 'Core', body: 'a', text: 'b', summary: 'c', filter: { title: 'd' }, title: 'Hi', description: 'one\r\ntwo' }), [['title', 'Hi'], ['description', 'one\ntwo']]);
+  for (const title of ['', ' ', null, 1, ['x'], { text: 'x' }, 'a\u200bb', 'a\u0007', '\ud800x']) assert.deepEqual(of({ title, description: 'B' }), [['description', 'B']], JSON.stringify(title));
+  const all = { title: 'A', description: 'B', body: 'C', content: 'D', text: 'E', message: 'F', name: 'G' };
+  assert.deepEqual(of(all, 'save_comment'), [['body', 'C']]);
+  assert.deepEqual(of(all, 'update_note', 'mcp.mem.ai'), [['content', 'D']]);
+  for (const [tool, host] of [['get_issue', LINEAR], ['delete_issue', LINEAR], ['SAVE_ISSUE', LINEAR], ['save_issue2', LINEAR], ['toString', LINEAR], ['constructor', LINEAR], ['create_note', LINEAR],
+    ['save_issue', 'keyed.docs.dev'], ['save_issue', 'x.mcp.linear.app'], ['save_issue', 'constructor'], ['save_issue', null], ['save_issue', 'mcp.sentry.dev']]) assert.deepEqual(of(all, tool, host), [], `${host} ${tool}`);
   assert.deepEqual(of({}), []);
 });
 
 test('what was typed: tidied, refused when the card could not show it, and the rest of the call stays to the letter', () => {
-  const args = { title: ' Old ', text: 'a\r\nb', n: 2 };
-  const call = { tool: 'send', args, connection: { name: 'x', host: 'x.example' }, guest: false, fields: textsIn('send', args) };
+  const args = { title: ' Old ', body: 'a\r\nb', n: 2 };
+  const connection = { name: 'x', host: 'mcp.intercom.com' };
+  const textsOf = (of) => textsIn(connection.host, 'create_article', of);
+  const call = { tool: 'create_article', args, connection, guest: false, fields: textsOf(args) };
   assert.deepEqual(changesOf(call, { a: 'Old', b: 'a\r\nb ', c: 'no such field' }), { changes: [], args }, 'untouched: also the space and the line end a text box takes away');
   assert.deepEqual(changesOf(call, { a: 'N\0ew \ud800' }).args, { ...args, title: 'New \ufffd' });
   assert.deepEqual(args.title, ' Old ', 'the call itself is left alone');
@@ -439,8 +473,8 @@ test('what was typed: tidied, refused when the card could not show it, and the r
   assert.deepEqual(changesOf(call, null), { changes: [], args });
   assert.match(changesOf(call, { a: '  ' }).errors.a, /empty/);
   assert.match(changesOf(call, { a: 'x'.repeat(601) }).errors.a, /600/);
-  const big = { title: 'x'.repeat(500), body: 'x'.repeat(500), text: 'short' };
-  assert.match(changesOf({ ...call, args: big, fields: textsIn('send', big) }, { c: 'y'.repeat(400) }).errors.c, /can't show/, 'too much for one card');
+  const big = { title: 'x'.repeat(500), description: 'x'.repeat(500), body: 'short' };
+  assert.match(changesOf({ ...call, args: big, fields: textsOf(big) }, { c: 'y'.repeat(400) }).errors.c, /can't show/, 'too much for one card');
   const turned = changesOf(call, { b: 'a\u202eb' }).args;
   assert.match(cardText({ ...call, args: turned }), /a\\u202eb/, 'what a card can only show as an escape is shown as one');
 });

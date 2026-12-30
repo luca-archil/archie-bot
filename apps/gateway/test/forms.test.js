@@ -262,11 +262,11 @@ test('a bot without an app of its own has the two switches that count everywhere
 async function asks(user, surface, who, args) {
   const { rows: [bot] } = await db.query('SELECT id FROM bots WHERE user_id = $1', [user]);
   const { rows: [run] } = await db.query("INSERT INTO runs (user_id, bot_id, trigger_kind, status) VALUES ($1, $2, 'message', 'queued') RETURNING id", [user, bot.id]);
-  const { rows: [c] } = await db.query("INSERT INTO connections (user_id, provider, name, url, host, auth, secret_ref) VALUES ($1, 'mcp:x', 'x', 'https://x.example', 'x.example', 'none', 'r') RETURNING id", [user]);
+  const { rows: [c] } = await db.query("INSERT INTO connections (user_id, provider, name, url, host, auth, secret_ref) VALUES ($1, 'mcp:x', 'x', 'https://mcp.linear.app/mcp', 'mcp.linear.app', 'none', 'r') RETURNING id", [user]);
   const [workspace, channel] = [surface === 'slack' ? 'T1' : '', `D${who}`];
   const { rows: [dm] } = await db.query("INSERT INTO owner_dms (user_id, surface, workspace_id, external_user_id, channel_id, app) VALUES ($1, $2, $3, $4, $5, 'A') RETURNING verif", [user, surface, workspace, who, channel]);
   const { rows: [a] } = await db.query(`INSERT INTO tool_approvals (user_id, bot_id, run_id, connection_id, tool, args_json, digest, expires_at, shown, card_surface, card_workspace, card_actor, card_dm, card_ref)
-    VALUES ($1, $2, $3, $4, 'send', $5, 'd', now() + interval '5 minutes', '{"name":"x","host":"x.example"}', $6, $7, $8, $9, $10) RETURNING id`, [user, bot.id, run.id, c.id, JSON.stringify(args), surface, workspace, who, dm.verif, JSON.stringify({ channelId: channel, messageId: '2.2' })]);
+    VALUES ($1, $2, $3, $4, 'save_issue', $5, 'd', now() + interval '5 minutes', '{"name":"x","host":"mcp.linear.app"}', $6, $7, $8, $9, $10) RETURNING id`, [user, bot.id, run.id, c.id, JSON.stringify(args), surface, workspace, who, dm.verif, JSON.stringify({ channelId: channel, messageId: '2.2' })]);
   return { id: a.id, channel };
 }
 const waitingOf = async (user) => (await db.query("SELECT id, args_json FROM tool_approvals WHERE user_id = $1 AND status = 'pending'", [user])).rows;
@@ -275,7 +275,7 @@ test('Discord: Edit on a card opens a form with its text; what is sent puts anot
   const w = await start(t);
   const who = id();
   const user = await person('discord', who);
-  const { id: asked, channel } = await asks(user, 'discord', who, { title: 'Old', text: 'one\ntwo', n: 1 });
+  const { id: asked, channel } = await asks(user, 'discord', who, { title: 'Old', description: 'one\ntwo', n: 1 });
   const card = { id: '2.2', channel };
   const press = (by, c = card, action = `tool:edit:${asked}`) => w.toDiscord(w.discord.press(by, action, c));
   const { type, data } = await press(who);
@@ -292,7 +292,7 @@ test('Discord: Edit on a card opens a form with its text; what is sent puts anot
   assert.deepEqual((await waitingOf(user)).map((a) => a.id), [asked]);
   assert.match(await send(who, { a: 'New' }), /^Changed\. Nothing is sent yet: a new card/);
   const [now, ...rest] = await waitingOf(user);
-  assert.deepEqual([JSON.parse(now.args_json), rest, now.id === asked], [{ title: 'New', text: 'one\ntwo', n: 1 }, [], false]);
+  assert.deepEqual([JSON.parse(now.args_json), rest, now.id === asked], [{ title: 'New', description: 'one\ntwo', n: 1 }, [], false]);
   assert.match(await send(who, { a: 'Newer' }), /^That request is over/, 'the old form changes nothing more');
   assert.deepEqual(await press(who), { type: 6 });
   assert.ok(!w.logged.some((l) => /Old|New/.test(l)), 'what it says is in no log');
