@@ -231,6 +231,21 @@ off until you turn it on: on the web page, press the bot, open **Message you fir
 - It uses your Claude plan: each day up to the number of full answers you chose, also when it finds nothing worth sending, and up to 8 short looks to decide. It
   counts toward the 20 things a bot may start by itself in a day.
 
+### Let bots hand work to each other
+
+One bot can give a job to another of your bots: Scout finds the open changelog task, and Minutes files it. This is off until you turn it on for the bot that hands
+over: on the web page, press the bot, open **Hand work to your other bots** and press **Let it hand work over**. Then ask it in a direct message, for example "find the
+open changelog task and let Minutes file it". It may also do it by itself when a job clearly fits another bot better.
+
+- Under its answer archie says what went to which bot. That bot does the job with its own notes and tools, and answers you in its own direct message. The first bot
+  doesn't get the result back.
+- It only works in your direct messages, and only between your own bots. The other bot sees the job, and nothing else of your conversation.
+- A job never goes back to a bot that already had a part in it. One answer hands over at most 2 jobs, a job is handed on at most 3 times in a row, and at most 5 come
+  from one message or wake. When something isn't handed over, the answer says why.
+- Each job uses your Claude plan like any other answer, and counts toward the 20 things the other bot may start by itself in a day.
+- The other bot asks you before it uses a tool you connected, as always. A job from another bot can't change its settings, its schedules or what it remembers about you.
+- If you turn it off, jobs that were handed over and not started yet are dropped.
+
 ## 6. What archie remembers about you
 
 Just ask the bot in a direct message: "what do you remember about me?", or "forget that I have a cat". It shows what all your

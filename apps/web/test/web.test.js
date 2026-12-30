@@ -230,7 +230,7 @@ test('a person connects, signs in to Claude and makes a bot; nothing they typed,
 
   assert.equal((await w.post('/api/bots', { name: 'notes', template: 'notes' }, me)).status, 200);
   s = await w.state(me);
-  assert.deepEqual(s.bots, [{ id: s.bots[0].id, name: 'notes', job: TEMPLATES.notes.job, displayName: null, icon: null, personality: null, greeting: null, avatar: true, avatarId: s.bots[0].avatarId, drawing: { figure: 'page', background: 'lilac' }, instructions: TEMPLATES.notes.job, guestTools: [], readChannels: false, guestReminders: false, ready: true }]);
+  assert.deepEqual(s.bots, [{ id: s.bots[0].id, name: 'notes', job: TEMPLATES.notes.job, displayName: null, icon: null, personality: null, greeting: null, avatar: true, avatarId: s.bots[0].avatarId, drawing: { figure: 'page', background: 'lilac' }, instructions: TEMPLATES.notes.job, guestTools: [], readChannels: false, handsOff: false, guestReminders: false, ready: true }]);
   assert.deepEqual(s.chats, [{ surface: 'slack', workspaceId: 'T1', id: 'U1', name: 'Sam' }]);
   // Two chat accounts from the same moment: the page opens the one a new bot's messages go to.
   const { rows: [twin] } = await db.query(`INSERT INTO identities (id, user_id, surface, external_user_id, created_at)
@@ -1126,7 +1126,7 @@ test('bots: at most three, names are checked, and one that broke off is finished
   w.archil.putFile = async () => { throw new Error('storage is down'); };
   assert.equal(await make({ name: 'a', job: 'first' }), 'failed');
   const [half, ...none] = (await w.state(me)).bots;
-  assert.deepEqual([half, ...none], [{ id: half.id, name: 'a', job: 'first', displayName: null, icon: null, personality: null, greeting: null, avatar: true, avatarId: half.avatarId, drawing: { figure: 'page', background: 'lilac' }, instructions: 'first', guestTools: [], readChannels: false, guestReminders: false, ready: false }]);
+  assert.deepEqual([half, ...none], [{ id: half.id, name: 'a', job: 'first', displayName: null, icon: null, personality: null, greeting: null, avatar: true, avatarId: half.avatarId, drawing: { figure: 'page', background: 'lilac' }, instructions: 'first', guestTools: [], readChannels: false, handsOff: false, guestReminders: false, ready: false }]);
   w.archil.putFile = putFile;
   assert.equal(await make({ name: 'a', job: 'second' }), 'ok');
   assert.equal(await make({ name: 'a', job: 'third' }), 'name_taken');
@@ -1158,6 +1158,32 @@ test('bots: a new one can start with a personality, checked as in its settings, 
   assert.equal(texts().filter((text) => text.includes('> Dry.\n> Few words.')).length, 1, 'and it reads it');
   assert.equal(await make({ name: 'b', job: 'x', personality: ' ' }), 'ok');
   assert.equal(await saved('b'), null);
+});
+
+test('bots: handing work over is off until its owner turns it on, for that bot only; turned off, what nobody began is dropped', async (t) => {
+  const w = await start(t);
+  const me = await w.signIn();
+  await w.machine(me);
+  for (const name of ['a', 'b']) assert.equal((await w.post('/api/bots', { name, job: 'Keep lists.' }, me)).status, 200);
+  const now = async () => (await w.state(me)).bots.map((b) => b.handsOff);
+  const set = async (body, who = me) => (await w.post('/api/bots/hand-offs', body, who)).status;
+  const [{ id }, { id: other }] = (await w.state(me)).bots;
+  const stranger = await w.signIn();
+  for (const [body, who] of [[{ id, on: true }, stranger], [{ id: 'a', on: true }], [{ id: [id], on: true }], [{ on: true }]]) {
+    const status = await set(body, who);
+    assert.ok(status >= 400 && status < 500, `${JSON.stringify(body)}: ${status}`);
+  }
+  assert.deepEqual(await now(), [false, false]);
+  assert.equal(await set({ id, on: true }), 200);
+  assert.deepEqual(await now(), [true, false]);
+  const { rows: [{ user_id: user }] } = await db.query('SELECT user_id FROM bots WHERE id = $1', [id]);
+  const run = async (bot, status, from = null) => (await db.query("INSERT INTO runs (user_id, bot_id, trigger_kind, event, status, handed_from) VALUES ($1, $2, 'task', '{}', $3, $4) RETURNING id", [user, bot, status, from])).rows[0].id;
+  const from = await run(id, 'succeeded');
+  const [handed, begun, own] = [await run(other, 'queued', from), await run(other, 'succeeded', from), await run(other, 'queued')];
+  assert.equal(await set({ id, on: 'yes' }), 200);
+  assert.deepEqual(await now(), [false, false], 'only a true turns it on');
+  const state = async (r) => (await db.query('SELECT status FROM runs WHERE id = $1', [r])).rows[0].status;
+  assert.deepEqual([await state(handed), await state(begun), await state(own)], ['cancelled', 'succeeded', 'queued']);
 });
 
 test('bots: reading other channels is off until its owner turns it on, for that bot only', async (t) => {
@@ -1459,7 +1485,7 @@ test('bots: the page changes a persona, checks every field, and rewrites AGENTS.
   assert.equal(await edit({ displayName: 'Fox', personality: 'Dry.', greeting: 'Hi!', instructions: 'Keep my lists.' }), 'ok');
   assert.match(agents(), /^# Fox\n\n## Personality\n\n.*\n\n> Dry\.\n\n## Greeting\n\n.*\n\n> Hi!\n\n## Instructions\n\nKeep my lists\.\n$/);
   const saved = (await w.state(me)).bots.find((x) => x.name === 'a');
-  assert.deepEqual(saved, { id: saved.id, name: 'a', job: 'Keep my lists.', instructions: 'Keep my lists.', displayName: 'Fox', icon: null, personality: 'Dry.', greeting: 'Hi!', avatar: true, avatarId: saved.avatarId, drawing: { figure: 'page', background: 'lilac' }, guestTools: [], readChannels: false, guestReminders: false, ready: true });
+  assert.deepEqual(saved, { id: saved.id, name: 'a', job: 'Keep my lists.', instructions: 'Keep my lists.', displayName: 'Fox', icon: null, personality: 'Dry.', greeting: 'Hi!', avatar: true, avatarId: saved.avatarId, drawing: { figure: 'page', background: 'lilac' }, guestTools: [], readChannels: false, handsOff: false, guestReminders: false, ready: true });
   // A write that fails leaves what was saved, and saying it again ends the same.
   const { putFile } = w.archil;
   w.archil.putFile = async () => { throw new Error('storage is down'); };

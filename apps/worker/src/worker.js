@@ -12,6 +12,7 @@ import { ImageNotApprovedError, MachineLimitError, UnresolvedRunError } from '@a
 import { Refused } from '@archie/web';
 import { createConnectLink, isInvited, isTheirs } from '@archie/web/access';
 import { createAskedMemory, memoryNote, previewWithoutMemory, takeMemory } from './asked-memory.js';
+import { createHandOffs, previewWithoutHandOffs, takeHandOffs } from './hand-offs.js';
 import { createAskedWakes, previewWithoutWakes, takeWakes, wakesNote } from './asked-wakes.js';
 import { voiceNote } from './voice.js';
 import { channelReader, linkedSources, ROUND_MS, ROUNDS } from './channels.js';
@@ -127,6 +128,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
   const checkIns = createCheckIns({ ...others, talk, reaches });
   const askedWakes = createAskedWakes({ rows, provisioner, log });
   const askedMemory = createAskedMemory({ rows, provisioner, talk, log });
+  const openHandOffs = createHandOffs({ rows, log });
   const busy = new Set();
   let running = false;
   let timer = null;
@@ -184,7 +186,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
 
   /** What is needed of a run. `to`: where its answer goes. A run nobody asked for has no reply_to, so to the bot's home, or to the channel its wake was asked for in (wake.to): whereTo.
    * wake.say: its words are only to be said, without Claude. */
-  const RUN = `id, user_id, bot_id, trigger_kind, trigger_id, event, reply_to, attempts, waits, claim_id, wake_unstarted,
+  const RUN = `id, user_id, bot_id, trigger_kind, trigger_id, event, reply_to, attempts, waits, claim_id, wake_unstarted, handed_path,
     coalesce(reply_to, (SELECT home_channel FROM bots WHERE bots.id = runs.bot_id)) AS "to",
     (SELECT jsonb_build_object('to', t.spec->'to', 'say', t.spec->'say') FROM triggers t WHERE t.id = runs.trigger_id) AS wake,
     (SELECT jsonb_build_object('name', name, 'displayName', display_name, 'icon', icon, 'avatarId', avatar_id) FROM bots WHERE bots.id = runs.bot_id) AS bot`;
@@ -304,11 +306,12 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     let wanted = null;
     let editing = null;
     let nextAt = 0;
+    let hands = null; // for a bot that may hand work to its owner's other bots (hand-offs.js)
     let reader = null; // for a bot that may read other channels for its owner (channels.js)
     let maybe = null; // the last edit Slack gave no clear answer to: { text, err }
     const show = (text) => {
       if (reader?.looked) return; // made from other channels: only the answer is shown, and asked about right before
-      const preview = previewText(previewWithoutMemory(previewWithoutWakes(reader ? previewWithoutRequests(text) : text))); // a reaction line, [wakes] or [memory] isn't shown, nor half of one, nor what it asks archie
+      const preview = previewText((hands ? previewWithoutHandOffs : String)(previewWithoutMemory(previewWithoutWakes(reader ? previewWithoutRequests(text) : text)))); // a reaction line, [wakes] or [memory] isn't shown, nor half of one, nor what it asks archie
       if (!preview) return;
       wanted = surface.parts(preview)[0];
       editing ??= (async () => {
@@ -479,7 +482,9 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
         log: (err) => log('channels not read', { run: run.id, ...dbError(err) }) }));
     }
     let still = surface.current && (() => surface.current(to)); // may Claude be given the context?
-    const notes = `${reactable ? reactionNote() : ''}${mayAsk ? `${wakesNote()}${memoryNote()}` : ''}`; // with every start: only the last reply counts for them
+    // Only where nobody else reads the answer.
+    if (place === PRIVATE && typeof run.event?.text === 'string') hands = await openHandOffs(run);
+    const notes = `${reactable ? reactionNote() : ''}${mayAsk ? `${wakesNote()}${memoryNote()}` : ''}${hands?.note ?? ''}`; // with every start: only the last reply counts for them
     const bare = { ...run.event, ...(written && { text: wrote }), files: undefined };
     let said = notes || reader ? { ...bare, text: `${bare.text}${notes}${reader?.note ?? ''}` } : bare; // without what was read
     // And what was said with the bot there lately: every message starts from that, a new conversation too. In one that goes on, only what its session doesn't have.
@@ -621,7 +626,8 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     // [react: name] lines at the start of the reply: reacted to if the run worked, and never part of what is posted.
     const wakes = takeWakes(reader && result?.reply ? reader.take(result.reply).text : result?.reply);
     const memory = takeMemory(wakes.text);
-    const taken = short ? { names: [], text: '' } : takeReactions(memory.text);
+    const jobs = hands ? takeHandOffs(memory.text) : { jobs: [], text: memory.text };
+    const taken = short ? { names: [], text: '' } : takeReactions(jobs.text);
     // Made from other channels: before each request, a second try and an edit too, whoever asked must still be able to read them. The claim is asked last.
     const guarded = reader?.looked ? { ...claim, last: async () => {
       await reader.still().catch((err) => { throw err instanceof ClaimLost ? err : new ChannelsOver(); });
@@ -633,7 +639,13 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     const changed = mayAsk && wakes.asked && result?.status === 'succeeded' ? await askedWakes.handle(run, claim, async () => surface.fence?.(), { learn: wakes.learn, stays: staysThere }) : '';
     // What is remembered and what was forgotten too. That is only ever in this answer: neither is kept as something that was said.
     const recalled = mayAsk && memory.asked && result?.status === 'succeeded' ? await askedMemory.handle(run, claim, async () => surface.fence?.()) : null;
-    const spoken = [taken.text, changed].filter(Boolean).join('\n\n') || (mayAsk && wakes.learn && ok ? SAY.heard : '');
+    // Like the answer: not if it was made from channels that may not be read any more.
+    let handed = '';
+    if (jobs.jobs.length && ok) {
+      const mayStill = !reader?.looked || await guarded.last().then(() => true, (err) => { if (err instanceof ChannelsOver) return false; throw err; });
+      if (mayStill) handed = await hands.give(claim, jobs.jobs);
+    }
+    const spoken = [taken.text, handed, changed].filter(Boolean).join('\n\n') || (mayAsk && wakes.learn && ok ? SAY.heard : '');
     const words = [spoken, recalled?.says].filter(Boolean).join('\n\n') || (reactable && result?.status === 'succeeded' && taken.names.length ? taken.names.map((n) => REACTIONS[n]).join(' ') : '');
     let undelivered;
     let gone = false;

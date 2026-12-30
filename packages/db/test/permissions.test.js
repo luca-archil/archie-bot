@@ -10,9 +10,9 @@ let db;
 before(async () => { db = await openTestDb(); await migrateUp(db); });
 after(() => db.close());
 
-/** The switches, by where they are kept. A new one goes here, and into the test below or the ones in guest-reminders.test.js and apps/worker/test/guests.test.js that shows it does nothing while it is off. */
+/** The switches, by where they are kept. A new one goes here, and into the test below or the ones in hand-offs.test.js, guest-reminders.test.js and apps/worker/test/guests.test.js that shows it does nothing while it is off. */
 const SWITCHES = {
-  bots: ['guest_reminders', 'guest_tools', 'read_channels'],
+  bots: ['guest_reminders', 'guest_tools', 'hands_off', 'read_channels'],
   bot_discord_apps: ['guests', 'joins'],
   bot_slack_apps: ['channels', 'guests', 'joins'],
 };
@@ -62,7 +62,7 @@ for (const [service, what] of APP_SWITCHES) {
   test(`${service} ${what}: off, it can't be used with everything else on; on, it can`, async () => {
     const w = await world();
     assert.equal(await w.uses[what](service), false, 'a new bot');
-    await db.query('UPDATE bots SET read_channels = true, guest_tools = $2 WHERE id = $1', [w.botId, GUEST_TOOLS]);
+    await db.query('UPDATE bots SET read_channels = true, hands_off = true, guest_tools = $2 WHERE id = $1', [w.botId, GUEST_TOOLS]);
     assert.equal(await w.flip('slack', 'channels', true), 1);
     for (const [s, other] of APP_SWITCHES) if (s !== service || other !== what) assert.equal(await w.flip(s, other, true), 1, `${s} ${other}`);
     assert.equal(await w.uses[what](service), false, 'everything else is on');
