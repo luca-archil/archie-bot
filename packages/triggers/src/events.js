@@ -75,7 +75,7 @@ ${QUIET}`),
 export const eventStopped = (trigger, why) => {
   const tool = toolName[trigger.spec.what];
   return toldOf(trigger, `, but archie ${why === 'gone' ? `doesn't look for it any more: ${tool} was disconnected, connected again or turned off for you, and what your owner allowed doesn't go on with a new sign-in, as that can be another account. Tell your owner that this has stopped, and that they can ask you for it again once ${tool} is on for you`
-    : why === 'sign_in' ? `can't look for it right now: ${tool} doesn't let archie in any more. Tell your owner to connect or sign in to ${tool} again under Tools on archie's web page, and then to ask you for this again, as it doesn't go on by itself after a new sign-in`
+    : why === 'sign_in' ? `doesn't look for it any more: ${tool} doesn't let archie in. Tell your owner that this has stopped, to connect or sign in to ${tool} again under Tools on archie's web page, and then to ask you for this again`
       : `couldn't look for it the last few times: ${tool} didn't answer as it should. Tell your owner that, and that archie goes on trying`}. Always write this one, never ${QUIET}. Nothing is known of what may have come up meanwhile.`);
 };
 

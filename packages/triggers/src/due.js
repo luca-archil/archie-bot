@@ -149,10 +149,12 @@ export function createDuePicker({ db, allowed = () => false, watchAllowed = allo
     const { date, reset } = localDay(trigger.timezone, clock());
     const news = found && sortOut(trigger.spec.what, before, found, now);
     const failed = found ? 0 : taken.failed_looks + 1;
+    // A new sign-in can be another account, so it wouldn't go on after that either: over as soon as they are told, and told once.
+    const over = why === 'gone' || (why === 'sign_in' && failed >= FAILED_LOOKS);
     const event = news ? (news.facts.length ? toldOf(trigger, news.facts, news.more) : null)
-      : why === 'gone' || failed === FAILED_LOOKS ? eventStopped(trigger, why) : null; // said once, until a look works again
+      : over || failed === FAILED_LOOKS ? eventStopped(trigger, why) : null; // said once, until a look works again
     await db.query(finishEvent, [trigger.id, claim, date, event && JSON.stringify(event), next, new Date(Math.max(+next, reset)), null, new Date(clock()), PER_DAY,
-      news?.kept ?? null, found ? new Date(clock()) : null, failed, why === 'gone']);
+      news?.kept ?? null, found ? new Date(clock()) : null, failed, over]);
   }
   async function processDue(trigger) {
     if (!await invited(trigger.user_id)) return;

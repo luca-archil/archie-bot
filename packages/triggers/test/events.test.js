@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { migrateDown, migrateUp } from '@archie/db';
 import { asService, openTestDb } from '../../db/test/helpers.js';
-import { createDuePicker, createTriggerStore, EVENT_NOTE, eventAllows, eventWords } from '../src/index.js';
+import { cardLine, createDuePicker, createTriggerStore, EVENT_NOTE, eventAllows, eventWords } from '../src/index.js';
 import { eventSpec, sortOut } from '../src/events.js';
 
 const MINUTE = 60_000;
@@ -75,32 +75,40 @@ test('it looks every 5 minutes, and not at all when switched off, paused or not 
   await assert.rejects(f.store.create(f.user, f.bot, 'event', { what: 'mail', ...IDS }), 'only a card in the chat makes one');
 });
 
-test('a tool that was taken away stops it and is said once; one to sign in to again is said once and goes on', async (t) => {
+test('a tool that was taken away stops it and is said once; so does one to sign in to again, once that is sure', async (t) => {
   const f = await fixture(t);
   await f.tick(0);
   f.answer = no('sign_in');
-  for (let i = 0; i < 5; i += 1) { await f.tick(); await f.done(); }
-  let runs = await f.runs();
-  assert.equal(runs.length, 1);
-  assert.match(runs[0].event.text, /doesn't let archie in any more/);
-  assert.equal(runs[0].event.news, undefined);
-  assert.ok((await f.trigger()).failed_looks >= 3);
+  await f.tick(); await f.tick();
+  assert.deepEqual([(await f.runs()).length, (await f.trigger()).failed_looks, (await f.trigger()).enabled], [0, 2, true], 'it may let archie in again');
   f.answer = mail('b');
   await f.tick(); await f.done();
   assert.equal((await f.trigger()).failed_looks, 0);
-  assert.equal((await f.runs()).length, 2, 'what came meanwhile is told');
+  assert.equal((await f.runs()).length, 1, 'what came meanwhile is told');
   f.answer = no('closed');
   await f.tick();
   assert.equal((await f.trigger()).failed_looks, 0, 'nobody\'s fault');
   f.answer = no('gone');
   await f.tick(); await f.done();
-  runs = await f.runs();
-  assert.equal(runs.length, 3);
-  assert.match(runs[2].event.text, /doesn't look for it any more/);
+  let runs = await f.runs();
+  assert.equal(runs.length, 2);
+  assert.match(runs[1].event.text, /was disconnected/);
   assert.equal((await f.trigger()).enabled, false);
   const n = f.looks.length;
   await f.tick(60);
   assert.equal(f.looks.length, n);
+
+  const g = await fixture(t);
+  await g.tick(0);
+  g.answer = no('sign_in');
+  for (let i = 0; i < 5; i += 1) { await g.tick(); await g.done(); }
+  g.answer = no('gone'); // signed in to again
+  await g.tick(); await g.done();
+  runs = await g.runs();
+  assert.equal(runs.length, 1, 'told once, and not again after the new sign-in');
+  assert.match(runs[0].event.text, /doesn't let archie in\. Tell your owner that this has stopped.*ask you for this again/);
+  assert.equal(runs[0].event.news, undefined);
+  assert.equal((await g.trigger()).enabled, false);
 });
 
 test('while the last one still waits or the day is used up, what is new stays new', async (t) => {
@@ -187,4 +195,11 @@ test('undone, 0077 cancels what waits and takes only these', async (t) => {
   await migrateDown(f.db, { steps: rows[0].n });
   assert.deepEqual((await f.runs()).map((r) => [r.trigger_kind, r.status, r.event.news]), [['watch', 'cancelled', undefined]]);
   assert.deepEqual((await f.db.query('SELECT kind FROM triggers')).rows, [{ kind: 'hook' }]);
+});
+
+test('the card shows a mail address as it is, and any other @ so that it calls nobody', () => {
+  const shown = (words) => cardLine('Set', words).slice(5);
+  for (const plain of ['ana@example.com', 'from a.b+c1@mail.example.co.uk, daily', '“ana@example.com”.']) assert.equal(shown(plain), plain);
+  for (const [words, says] of [['@here', '\\u{40}here'], ['<@U1>', '\\u{3c}\\u{40}U1\\u{3e}'], ['x@everyone.com', 'x\\u{40}everyone.com'], ['a@here.com', 'a\\u{40}here.com'], ['a @example.com', 'a \\u{40}example.com'],
+    ['ana@example', 'ana\\u{40}example'], ['a@b.com@here', 'a\\u{40}b.com\\u{40}here'], ['а@example.com', 'а\\u{40}example.com'], ['a@example.com\u202e', 'a@example.com\\u{202e}']]) assert.equal(shown(words), says);
 });

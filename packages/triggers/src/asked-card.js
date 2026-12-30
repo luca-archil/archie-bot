@@ -3,8 +3,11 @@
 export const CARD_MAX = 1800; // the whole card, with the buttons on the same message: within both Slack's and Discord's limit
 
 const ACTION = /^wake:(ok|no|try):([0-9a-f-]{36})$/;
+/** The @ of a plain mail address, which mentions nobody: that is what the owner has to be able to check. Not where a name that calls everybody comes after it. */
+const IN_ADDRESS = '(?<=[A-Za-z0-9])@(?!everyone|here|channel)(?=[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)*\\.[A-Za-z]{2,}(?![\\w@-]))';
+const UNCLEAR = new RegExp(`(?!${IN_ADDRESS})[\`<>@\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}\\p{Co}\\p{Cn}]`, 'gu');
 /** Characters that could mention, format, hide or reorder are written as a \u escape, so that what is shown is what is saved. */
-const clear = (s) => String(s).replace(/[`<>@\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Co}\p{Cn}]/gu, (c) => `\\u{${c.codePointAt(0).toString(16)}}`).replaceAll('](', ']\\u{28}');
+const clear = (s) => String(s).replace(UNCLEAR, (c) => `\\u{${c.codePointAt(0).toString(16)}}`).replaceAll('](', ']\\u{28}');
 /** One change as a line of the card, whole. */
 export const cardLine = (what, words) => `${what}: ${clear(words)}`;
 /** A text of several lines, whole: each has its own mark, so none can pass for a line of the card. */

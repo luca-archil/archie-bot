@@ -8,7 +8,7 @@
 import { dbError } from '@archie/db';
 import { textsOf, settingChanges, settingsList, settingsNow, settingLines, SETTINGS_HELP } from './asked-settings.js';
 import { LOOK_TOOLS } from '@archie/connectors';
-import { askedCard, cardLine, clockAt, EVENTS_PER_BOT, eventAllows, eventWords, momentOf, TriggerError, wakeDetails, zoneOf } from '@archie/triggers';
+import { askedCard, cardLine, clockAt, EVENTS_PER_BOT, eventAllows, eventWords, momentOf, RUNS_PER_DAY, TriggerError, wakeDetails, zoneOf } from '@archie/triggers';
 
 export const CHANGES_MAX = 5; // for one message
 const EARLIER = 5; // messages the owner wrote there in the last hour, for "make that 10" and "9 o'clock"
@@ -262,6 +262,7 @@ export function createAskedWakes({ rows, provisioner, log, events = null, clock 
       const says = [
         ...(moved ? [cardLine('Time zone', `${zone}, for all your bots`)] : []),
         ...news.map((w) => cardLine('Set', `${inWords(w, zone, Infinity)}${w.kind === 'schedule' ? ` (first on ${dayAndTime(w.next, zone)})` : ''}${!['watch', 'event'].includes(w.kind) && zone ? ` (${zone})` : ''}.${w.kind === 'event' ? ` ${eventAllows(w.spec)}.` : ''} It arrives ${arrives(w)}.`)),
+        ...(news.some((w) => w.kind === 'event') ? [cardLine('Note', `each time something new comes up, that is one of the ${RUNS_PER_DAY} times a day I start by myself. After that the rest waits for the next day, reminders too.`)] : []),
         ...gone.map((w) => cardLine('Cancel', `${inWords(w, zone, Infinity)}${w.spec.to ? `, ${whereOf(w.spec)} (${idOf(w.spec.to)})` : ''}`)),
         ...settingLines(switched, settings, owner.bot),
       ].join('\n');

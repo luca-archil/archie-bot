@@ -1065,7 +1065,7 @@ test('"tell me when mail from Ana comes in": the card says what is looked for an
   }
   ready = IDS;
   assert.match(w.given.at(-1)[2].plan.system, /"add": "event", "what": "mail"/);
-  const line = 'Set: when new mail from ana\\u{40}example.com arrives in your Gmail, looked for every 5 minutes: “Tell the user about it.”. archie looks for that itself every 5 minutes, without asking each time. I am told only who each mail is from and its subject, not what is in it. It arrives in your direct messages.';
+  const line = 'Set: when new mail from ana@example.com arrives in your Gmail, looked for every 5 minutes: “Tell the user about it.”. archie looks for that itself every 5 minutes, without asking each time. I am told only who each mail is from and its subject, not what is in it. It arrives in your direct messages.\nNote: each time something new comes up, that is one of the 20 times a day I start by myself. After that the rest waits for the next day, reminders too.';
   assert.equal(await w.allow('tell me when mail from ana@example.com comes in', { ...none, do: [mail] }), `Done, scout has saved it:\n\`\`\`\n${line}\n\`\`\``);
   assert.deepEqual(asked.at(-1), [w.userId, w.botId, 'mail']);
   const [one] = await w.set();
