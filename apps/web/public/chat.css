@@ -133,3 +133,11 @@ main:has(> #bot-tabs:not([hidden])) { position: relative; }
 .sure > p { flex: 1 1 100%; font-weight: 700; }
 #plans-list > .after { margin-top: 16px; font-size: 16px; }
 @media (max-width: 900px) { #plans-body { padding: 22px 16px 40px; } }
+#plans-links { margin-top: 40px; }
+#plans-links > p, #plans-links .job { max-width: 34em; }
+#plans-links form { margin-top: 18px; max-width: 34em; }
+#plans-links label { display: block; font-weight: 700; }
+#plans-links textarea { margin: 6px 0 14px; overflow: auto; }
+.new-link { margin-top: 18px; max-width: 34em; border: 2.5px solid var(--ink); border-radius: 20px; padding: 18px; background: var(--paper); }
+.new-link .name { font-weight: 700; margin: 0 0 8px; }
+.new-link .job { margin: 12px 0; }

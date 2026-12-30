@@ -2,6 +2,7 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { migrateUp } from '@archie/db';
+import { createHooks, createHookStore } from '@archie/triggers';
 import { feed, FEED_SHOWN } from '../src/api/feed.js';
 import { asService, openTestDb } from '../../../packages/db/test/helpers.js';
 
@@ -50,6 +51,18 @@ test('answers, plans, reminders, what it wrote by itself and talks with others, 
     { kind: 'others', status: 'succeeded', channel: 'slack' },
     { kind: 'others', status: 'succeeded', channel: 'slack' },
   ]);
+});
+
+test('what arrived at a private link: the owner\'s words for it, never what was sent', async () => {
+  const user = await newUser();
+  const bot = await newBot(user, 'owl');
+  await db.query(`UPDATE bots SET ready_at = now(), home_channel = '{"surface":"slack"}' WHERE id = $1`, [bot]);
+  await db.query("INSERT INTO identities (user_id, surface, workspace_id, external_user_id) VALUES ($1, 'slack', 'T1', $2)", [user, `U${user}`]);
+  const web = await asService(db, 'web');
+  const { secret } = await createHookStore().create(web, user, bot, 'Say who wrote');
+  assert.equal(await createHooks({ db: web, allowed: () => true }).take(secret, 'SENT'), 'taken');
+  await db.query("UPDATE runs SET status = 'succeeded', started_at = now(), finished_at = now() WHERE bot_id = $1", [bot]);
+  assert.deepEqual(brief(await look(user)), [{ kind: 'plan', status: 'succeeded', plan: 'Say who wrote' }]);
 });
 
 test('what the owner had it forget is gone here too, also the words of a plan that isn’t there any more', async () => {
