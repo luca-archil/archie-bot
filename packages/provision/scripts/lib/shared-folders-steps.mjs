@@ -56,14 +56,14 @@ export function faults(steps, results, secrets = []) {
   return why;
 }
 
-/** The answers a sandbox gives when all is well, for dry runs and tests. change(name, results) may spoil them. */
-export function pretendGuest({ change = (name, results) => results } = {}) {
+/** The answers a sandbox gives when all is well, for dry runs and tests. change(name, results) may spoil them; timed: what the Undo timing gives. */
+export function pretendGuest({ change = (name, results) => results, timed = { stdout: '12\n' } } = {}) {
   let last = null;
   return (argv) => {
     const text = argv.join('\n');
     const b64 = /printf %s '?([A-Za-z0-9+/=]+)'? \| base64 -d > \S*steps\.json/.exec(text)?.[1];
     if (b64) { last = JSON.parse(Buffer.from(b64, 'base64').toString()); return {}; }
-    if (argv.includes('timed')) return { stdout: '12\n' };
+    if (argv.includes('timed')) return timed;
     if (argv[0] === 'cat') {
       const results = last.wants.map((want, i) => ({ tool_use_id: `toolu_mock_${i}`, is_error: want.refused === true,
         text: want.refused ? 'cat: x: No such file or directory' : want.has ?? want.is ?? 'ok' }));

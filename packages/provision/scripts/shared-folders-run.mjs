@@ -146,10 +146,13 @@ try {
 
   // How long an answer waits for its Undo point: from inside the sandbox, without the way there. As src/provisioner.js starts every run.
   const point = async (label, files, id) => {
-    const r = await outside('sh', '-c', 'a=$(date +%s%N); "$@"; b=$(date +%s%N); echo $(((b - a) / 1000000))', 'timed', ...keepingFirst(names.botPath(c), id, ['true']));
+    const r = await outside('sh', '-c', 'a=$(date +%s%N); "$@" || exit; b=$(date +%s%N); echo $(((b - a) / 1000000))', 'timed', ...keepingFirst(names.botPath(c), id, ['true']));
+    if (r.exitCode !== 0 || !/^\d+\s*$/.test(r.stdout)) throw new Error(`${label}: not timed, exited ${r.exitCode}`);
     const { points } = await prov.botUndo(userId, c, { list: true });
     const p = points.find((x) => x.run === id);
-    report.undo[label] = { files, ms: Number(r.stdout.trim()), kept: values.fake || p?.files === true };
+    const kept = values.fake || p?.files === true;
+    // Without the files in it, this is how long it tried, not how long a point takes.
+    report.undo[label] = { files, kept, [kept ? 'ms' : 'msWithoutPoint']: Number(r.stdout) };
   };
   const fill = (many) => sh('making small files', 'cd "$1" && mkdir -p workspace && cd workspace && for i in $(seq "$2"); do mkdir -p "d$((i % 10))"; head -c 1500 /dev/urandom | base64 > "d$((i % 10))/$i.txt"; done', names.botPath(c), String(many));
   const change = () => sh('changing one file', 'echo more >> "$1"', own(c, 'workspace/d1/1.txt'));

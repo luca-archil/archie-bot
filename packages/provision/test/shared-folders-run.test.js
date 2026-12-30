@@ -32,19 +32,25 @@ test('its plan: six disks, each in the one sandbox at its own place, and no prof
   assert.throws(() => planNames({ ...plan, repro: [user, ...bots] }), /no other run/);
 });
 
-async function practise(t, change) {
+/** killed: the script is ended, as after its half hour, while a bot answers. */
+async function practise(t, { change, timed, killed = false } = {}) {
   const root = await mkdtemp(path.join(tmpdir(), 'archie-shared-run-'));
-  const pretend = pretendGuest({ change });
-  const up = await startFakeArchil({ pageSize: 50, onExec: ({ command }) => pretend(uncheckedArgv([...command.matchAll(/'((?:[^']|'\\'')*)'/g)].map((m) => m[1].replaceAll("'\\''", "'")))) });
+  const pretend = pretendGuest({ change, timed });
+  const up = await startFakeArchil({ pageSize: 50, onExec: async ({ command }) => {
+    if (killed && command.includes('archie-cc-run')) process.kill(Number(await readFile(path.join(root, 'pid'), 'utf8')));
+    return pretend(uncheckedArgv([...command.matchAll(/'((?:[^']|'\\'')*)'/g)].map((m) => m[1].replaceAll("'\\''", "'"))));
+  } });
   t.after(async () => { await up.close(); await rm(root, { recursive: true, force: true }); });
   await up.fake.createDisk({ name: 'tenant' });
+  // The same script, with its process id noted.
+  if (killed) await writeFile(path.join(root, 'shared-folders-run.mjs'), `import { writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(path.join(root, 'pid'))}, String(process.pid));\nawait import(${JSON.stringify(path.join(REPO_ROOT, 'packages/provision/scripts/shared-folders-run.mjs'))});\n`);
   const plan = newPlan();
   await writeFile(path.join(root, 'plan.json'), JSON.stringify(plan));
   const dir = claimRun(path.join(root, 'plan.json'), plan);
   const code = await runPlan({ plan, names: planNames(plan), binding: { planSha256: 'p', commit: 'c', region: plan.region, runId: plan.runId }, dir,
-    tree: REPO_ROOT, target: up.url, apiKey: 'real-key', say: () => {}, stdio: 'ignore' });
+    tree: REPO_ROOT, target: up.url, apiKey: 'real-key', say: () => {}, stdio: 'ignore', ...(killed && { scripts: root }) });
   const read = async (f) => JSON.parse(await readFile(path.join(dir, f), 'utf8'));
-  return { code, up, summary: await read('summary.json'), report: await read('shared.json') };
+  return { code, up, summary: await read('summary.json'), report: killed ? null : await read('shared.json') };
 }
 
 test('it passes through the guard, makes what the plan says, deletes nothing and stops its sandbox', async (t) => {
@@ -58,10 +64,24 @@ test('it passes through the guard, makes what the plan says, deletes nothing and
 });
 
 test('it fails when a bot could read what it may not, and still stops its sandbox', async (t) => {
-  const { code, summary, report } = await practise(t, (name, results) => (name === 'C-has-none' ? results.map((r) => (r.is_error ? { ...r, is_error: false, text: 'in reach' } : r)) : results));
+  const { code, summary, report } = await practise(t, { change: (name, results) => (name === 'C-has-none' ? results.map((r) => (r.is_error ? { ...r, is_error: false, text: 'in reach' } : r)) : results) });
   assert.equal(code, 1);
   assert.match(report.error, /a folder on the disk, Read: should be refused/);
   assert.deepEqual(summary.leftOpen, []);
+});
+
+test('killed halfway, its sandbox is stopped all the same, and it never passes', async (t) => {
+  const { code, summary } = await practise(t, { killed: true });
+  assert.equal(code, 1);
+  assert.deepEqual([summary.shared, summary.stopErrors, summary.leftOpen, summary.blocked], [null, [], [], []]);
+  assert.deepEqual(summary.oursLeft.filter((x) => x.kind === 'sandbox').map((x) => x.status), ['stopped']);
+});
+
+test('a timing whose command failed is no timing', async (t) => {
+  const { code, report } = await practise(t, { timed: { stdout: '12\n', exitCode: 1 } });
+  assert.equal(code, 1);
+  assert.match(report.error, /300 files, all copied: not timed, exited 1/);
+  assert.deepEqual(report.undo, {});
 });
 
 test('what counts as refused, and as worked', () => {

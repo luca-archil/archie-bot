@@ -309,6 +309,28 @@ export function run3MapFaults(map, { journal, names }) {
   return why;
 }
 
+/**
+ * The practice run stops its sandbox itself, unless it was killed (it took too long) or its stop failed. So here again, while the guard is
+ * open: only what this run recorded as made, by its id and name. What still isn't shown to be stopped is in leftOpen, for a cleanup of its own.
+ * @returns {Promise<string[]>} why a stop didn't work
+ */
+async function stopMade(api, journal, say, { tries = 3, wait = 5000 } = {}) {
+  const pause = () => new Promise((r) => { setTimeout(r, wait); });
+  // Killed while it asked for the sandbox: the guard may still be waiting for the answer, which has the id.
+  for (let i = 0; i < 12 && journal.pending().some(({ kind }) => kind === 'sandbox'); i++) await pause();
+  const errors = [];
+  for (const { id, name } of journal.open().filter(({ kind }) => kind === 'sandbox')) {
+    for (let i = 1; ; i++) {
+      try { await stopRehearsalSandbox(api, id, name); say(`sandbox ${id}: stopped`); break; } catch (err) {
+        if (i < tries) { await pause(); continue; }
+        errors.push(`${id}: ${err.message}`);
+        break;
+      }
+    }
+  }
+  return errors;
+}
+
 const count = (i) => `${i.disks.length} disks, ${i.sandboxes.length} sandboxes (${i.sandboxes.filter((s) => s.status === 'running').length} running)`;
 const clashes = (inv, names) => [...inv.disks, ...inv.sandboxes].filter((x) => names.disks.includes(x.name) || names.sandboxes.includes(x.name));
 
@@ -349,6 +371,7 @@ export async function runPlan({ plan, names, binding, dir, tree, target, apiKey,
       summary.run3 = await child('security-run3.mjs', plan.run3, imageId, 'run3.txt', 30, ['--map', file('run3-map.json')]);
     } else if (names.shared) {
       summary.shared = await child('shared-folders-run.mjs', plan.shared, imageId, 'shared.json', 30);
+      summary.stopErrors = await stopMade(api, journal, say);
     } else {
       summary.gate = await child('sandbox-gate.mjs', plan.gate, imageId, 'gate.txt', 30);
       const gateSandboxes = journal.open().filter(({ kind }) => kind === 'sandbox');
