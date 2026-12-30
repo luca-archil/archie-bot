@@ -105,7 +105,8 @@ test('runBot: wakes the sandbox, execs archie-cc-run as the run user with quoted
   assert.deepEqual(seen[1].argv, [bin, 'end', handle], 'the run is ended and confirmed, also after a normal exit');
   assert.equal(out.unresolved, false);
   const botDir = `${GUEST.bots}/${botIds[0]}`;
-  assert.deepEqual(argv, ['archie-cc-run', '--bot-dir', botDir, '--user-dir', GUEST.user, '--home-dir', GUEST.home,
+  assert.deepEqual([...argv.slice(0, 2), argv[3], ...argv.slice(5, 7)], ['sh', '-c', 'keep', botDir, '{"keep":"r1"}'], 'a copy of its files comes first');
+  assert.deepEqual(argv.slice(7), ['archie-cc-run', '--bot-dir', botDir, '--user-dir', GUEST.user, '--home-dir', GUEST.home,
     '--event', JSON.stringify(event), '--max-ms', '600000', '--run-id', 'r1', '--files-dir', `/var/lib/archie-channel/${botIds[0]}`, '--max-turns', '5']);
   assert.ok(!('input' in opts));
   assert.equal(opts.user, 'root');

@@ -5,7 +5,7 @@ import { botNamesLock, CHECK_INS, dbError, defaultPictureId, GUEST_TOOL_HOSTS, G
 // Hard gate (plan step 4): a real Claude login or key may be used only in a sandbox made from the image that passed the
 // gate. Otherwise signIn, check and setKey are refused. The provisioner checks the user's own sandbox again.
 
-import { MachineLimitError, forgetting } from '@archie/provision';
+import { MachineLimitError, forgetting, undoing } from '@archie/provision';
 import { createTriggerStore, skipSchedules, zoneOf } from '@archie/triggers';
 import { botFile, broughtBy } from './moving.js';
 import { VaultWriteUncertain } from './vault.js';
@@ -505,6 +505,27 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, relay
       if (asked?.all === true) await rows('DELETE FROM page_messages WHERE user_id = $1 AND bot_id = $2', [userId, bot.id]); // and their chat on this page
       await claim?.(); // that can take a minute: nothing is shown to a session that ended meanwhile. What it had begun to forget stays forgotten.
       return now;
+    }),
+
+    /**
+     * The earlier points a bot's memory and work files can go back to, newest first; what going back to one changes ({ look: id }); or
+     * going back ({ undo: id, seen }), which answers with the points there are then, or like a look when that is no longer what it would change. Never what is in a file, only its name, to its owner.
+     * Throws Refused: no_such_bot, bad_field, bot_working (any of theirs: they share a machine), point_gone.
+     * @returns {Promise<{ points: { id: string, at: Date, kind: string|null, memory: boolean, files: boolean }[] } | { changes: object }>}
+     */
+    botUndo: (userId, botId, asked = {}, { claim } = {}) => only(userId, 'undo', async () => {
+      const ask = undoing(asked);
+      if (!ask) throw new Refused('bad_field');
+      await claim?.();
+      const bot = typeof botId === 'string' && await one('SELECT id FROM bots WHERE user_id = $1 AND id::text = $2 AND deleted_at IS NULL AND ready_at IS NOT NULL', [userId, botId]);
+      if (!bot) throw new Refused('no_such_bot');
+      await needMachine(userId);
+      if (ask.undo && await one("SELECT 1 FROM runs WHERE user_id = $1 AND status = 'running' LIMIT 1", [userId])) throw new Refused('bot_working'); // it would wait for that, which can take long
+      const now = await provisioner.botUndo(userId, bot.id, ask, { claim });
+      if (now.gone) throw new Refused('point_gone');
+      const kinds = now.points?.length ? new Map((await rows('SELECT id::text AS id, trigger_kind AS kind FROM runs WHERE user_id = $1 AND bot_id = $2 AND id::text = ANY($3)', [userId, bot.id, now.points.map((p) => p.run).filter(Boolean)])).map((r) => [r.id, r.kind])) : null;
+      await claim?.();
+      return kinds ? { points: now.points.map(({ run, ...p }) => ({ ...p, kind: run === null ? 'undo' : kinds.get(run) ?? null })) } : now;
     }),
 
     /**
