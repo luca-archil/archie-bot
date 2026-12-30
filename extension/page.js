@@ -21,24 +21,34 @@ export function read(most) {
   const nothing = { title: '', url: document.location.href, text: '' };
   if (document.designMode === 'on') return nothing; // all of it is an editor
   const editors = ['input', 'textarea', '[contenteditable]:not([contenteditable="false" i])', '[role="textbox" i]', '.CodeMirror', '.cm-editor', '.monaco-editor', '.ace_editor'];
-  const unseen = new CSSStyleSheet();
-  const rule = (styles) => unseen.replaceSync(`${editors.flatMap((e) => [e, `${e} *`]).join(', ')} { ${styles}transition: none !important; animation: none !important; }`);
-  const states = () => [...document.querySelectorAll(editors.join(', '))].map((el) => window.getComputedStyle(el).visibility);
-  rule('visibility: hidden !important; ');
-  const field = document.activeElement?.matches?.('input, textarea');
-  const sheets = [...document.adoptedStyleSheets]; // a copy: the list itself is a live one
+  const inEditor = editors.flatMap((e) => [e, `${e} *`]).join(', ');
+  const rule = (which, styles) => { const sheet = new CSSStyleSheet(); sheet.replaceSync(`${which} { ${styles}transition: none !important; animation: none !important; }`); return sheet; };
+  const hidden = 'visibility: hidden !important; ';
+  // A page's own components have a tree each (a shadow root) that neither a style nor a search from outside gets into. Of one inside an editor, all is that editor's.
+  const inside = (el) => ('innerText' in el ? globalThis.chrome?.dom?.openOrClosedShadowRoot?.(el) ?? el.shadowRoot : null); // only an HTML element has one
+  const trees = [];
+  const add = (root, which) => {
+    trees.push({ root, which, sheets: [...root.adoptedStyleSheets] }); // a copy: the list itself is a live one
+    for (const el of root.querySelectorAll('*')) { const own = inside(el); if (own) add(own, which === '*' || el.matches(inEditor) ? '*' : inEditor); }
+  };
+  add(document, inEditor);
+  const wear = (styles) => { for (const { root, which, sheets } of trees) root.adoptedStyleSheets = [...sheets, rule(which, styles)]; };
+  const states = () => trees.flatMap(({ root, which }) => [...root.querySelectorAll(which)].map((el) => window.getComputedStyle(el).visibility));
+  let active = document.activeElement;
+  for (let own; (own = active && inside(active)?.activeElement);) active = own;
+  const field = active?.matches?.('input, textarea');
   let picked;
   let text;
   try {
-    document.adoptedStyleSheets = [...sheets, unseen];
+    wear(hidden);
     // A page can insist on its own way with an editor. Then nothing is taken from it.
     if (states().some((state) => state !== 'hidden')) return nothing;
     picked = field ? '' : clean(window.getSelection());
     text = picked || whole();
   } finally {
-    rule(''); // back in sight at once, also where the page fades it in: an editor that is out of sight when the page is painted loses the cursor
+    wear(''); // back in sight at once, also where the page fades it in: an editor that is out of sight when the page is painted loses the cursor
     states();
-    document.adoptedStyleSheets = sheets;
+    for (const { root, sheets } of trees) root.adoptedStyleSheets = sheets;
   }
   const url = new URL(document.location.href);
   url.username = url.password = '';

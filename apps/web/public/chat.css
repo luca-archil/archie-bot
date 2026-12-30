@@ -74,7 +74,7 @@ body:has(> main > #chat:not([hidden])) > footer { display: none; }
 #chat-form > div { display: flex; align-items: flex-end; gap: 6px; padding: 6px; border-radius: 32px; background: var(--paper); box-shadow: 0 6px 22px #1d143030; }
 #chat-page { position: relative; margin-bottom: 8px; padding: 11px 60px 11px 18px; border-radius: 22px; background: var(--paper); font-size: 16px; }
 #chat-page strong { display: block; overflow-wrap: anywhere; }
-#chat-page summary { width: fit-content; min-height: 32px; padding: 4px 0; cursor: pointer; font-weight: 600; }
+#chat-page summary { overflow-wrap: anywhere; width: fit-content; min-height: 32px; padding: 4px 0; cursor: pointer; font-weight: 600; }
 #chat-page pre { max-height: min(26vh, 100vh - 520px); min-height: 72px; margin-top: 6px; padding-top: 6px; border-top: 2px solid color-mix(in srgb, var(--ink) 20%, transparent); overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
 #chat-page button { position: absolute; top: 6px; right: 6px; width: 48px; min-height: 48px; margin: 0; padding: 0; border: 0; border-radius: 50%; background: none; color: inherit; font-size: 26px; }
 #chat:has(#chat-page details[open]) :is(#chat-quick, #chat-empty) { display: none; } /* the room goes to what is read */
