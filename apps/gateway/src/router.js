@@ -2,6 +2,7 @@
 // It knows nothing about a particular chat service. Everything that must not be lost is in the database before the
 // service gets its answer; posting comes after that, in `later`.
 import { SIGN_IN_SURFACES } from '@archie/core';
+import { askStop } from '@archie/db';
 import { createConnectLink } from '@archie/web/access';
 import { COMMANDS } from './commands/index.js';
 import { peopleAsked, proposePeople } from './commands/people.js';
@@ -137,6 +138,14 @@ export function createRouter({ db, surfaces, origin, botsOn, allowed = () => fal
     const text = named ? rest : m.text;
     const files = m.files?.length ? m.files : null;
     if (!text && !files) return say(`What should ${bot.name} do? Write it after the name.`);
+    // Only that word, while it works on something they asked right there. Otherwise it is a message like any other.
+    if (!files && /^\s*stop\s*[.!]*\s*$/i.test(text) && await db.transaction(async (tx) => {
+      // With the event, so that one sent again never stops what comes next.
+      if (!(await tx.query('INSERT INTO surface_events (dedupe_key, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING RETURNING 1', [m.dedupeKey, user.id])).rows.length) return true;
+      if (await askStop(tx, { userId: user.id, botId: bot.id, surface: m.surface, channelId: m.channelId })) return true;
+      await tx.query('DELETE FROM surface_events WHERE dedupe_key = $1', [m.dedupeKey]);
+      return false;
+    })) return {}; // the worker says so once it has stopped
 
     // Wait for any earlier admission by this user. The next statement takes a fresh snapshot
     // under READ COMMITTED, and event, run and thread are still written atomically.

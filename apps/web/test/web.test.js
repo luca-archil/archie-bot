@@ -2015,7 +2015,7 @@ async function chatting(t, o = {}) {
     const { rows: [{ id }] } = await db.query('SELECT user_id AS id FROM identities WHERE external_user_id = $1', [w.u[name]]);
     const { rows: [{ id: bot }] } = await db.query("INSERT INTO bots (user_id, name, job, ready_at) VALUES ($1, 'notes', 'be notes', now()) RETURNING id", [id]);
     const ask = async (path, body) => { const res = await w.post(path, body, me); return { status: res.status, ...await res.json() }; };
-    return { me, id, bot, open: (since) => ask('/api/chat', { bot, since }), say: (text, to = bot) => ask('/api/chat/send', { bot: to, text }), press: (message, action) => ask('/api/chat/press', { message, action }) };
+    return { me, id, bot, open: (since) => ask('/api/chat', { bot, since }), say: (text, to = bot) => ask('/api/chat/send', { bot: to, text }), press: (message, action) => ask('/api/chat/press', { message, action }), stop: (run, of = bot) => ask('/api/chat/stop', { bot: of, run }) };
   };
   return { ...w, owner: await enter('UOWN'), ann: await enter('UANN') };
 }
@@ -2069,6 +2069,29 @@ test('the owner chats with a bot on the page; what they write waits for the gate
   assert.deepEqual([fifth.whole, fifth.messages.length, fifth.messages.at(-1).text], [true, 100, 'n100']);
 });
 
+test('stop on the page: only the run it was pressed for, and only one the owner asked for there', async (t) => {
+  const { owner, ann } = await chatting(t);
+  await owner.open();
+  const run = async (of, status, surface, minutes) => (await db.query(`INSERT INTO runs (user_id, bot_id, trigger_kind, event, reply_to, status, created_at) VALUES ($1, $2, 'message', '{"kind":"message","text":"x"}', $3::jsonb, $4, now() - $5 * interval '1 minute') RETURNING id`,
+    [of.id, of.bot, JSON.stringify({ surface, workspaceId: '', channelId: of.id, threadId: of.bot, externalUserId: of.id, private: true }), status, minutes])).rows[0].id;
+  const marked = async () => (await db.query('SELECT id FROM runs WHERE stop_asked_at IS NOT NULL AND user_id = ANY ($1)', [[owner.id, ann.id]])).rows.map((r) => r.id);
+  assert.deepEqual([(await owner.open()).run, (await owner.open()).stopping], [null, false]);
+  const [going, next, theirs] = [await run(owner, 'running', 'web', 2), await run(owner, 'queued', 'web', 3), await run(ann, 'running', 'web', 2)];
+  assert.deepEqual([(await owner.open()).run, (await owner.open()).stopping], [going, false], 'what is going on, before what waits');
+  for (const id of [theirs, 'x', '']) assert.equal((await owner.stop(id)).status, 200);
+  assert.equal((await owner.stop(7)).error, 'bad_field');
+  assert.equal((await owner.stop(going, ann.bot)).error, 'no_such_bot');
+  assert.deepEqual(await marked(), []);
+  assert.equal((await owner.stop(going)).status, 200);
+  assert.deepEqual([await marked(), (await owner.open()).stopping], [[going], true]);
+  await db.query("UPDATE runs SET status = 'cancelled', finished_at = now() WHERE id = $1", [going]);
+  assert.equal((await owner.stop(going)).status, 200);
+  assert.deepEqual([await marked(), (await owner.open()).run, (await owner.open()).stopping], [[going], next, false], 'a press that comes late leaves the next one alone');
+  await db.query("UPDATE runs SET reply_to = jsonb_set(reply_to, '{surface}', '\"slack\"') WHERE id = $1", [next]);
+  await owner.stop(next);
+  assert.deepEqual([await marked(), (await owner.open()).run], [[going], null]);
+});
+
 test('a press on an old card that is just being deleted is refused, not taken along unseen', { skip: !process.env.TEST_DATABASE_URL && 'needs two connections (TEST_DATABASE_URL)' }, async (t) => {
   const { owner } = await chatting(t);
   await owner.open();
@@ -2117,7 +2140,7 @@ test('the chat on the page ends with the sign-in: when they sign out, and when t
   const phone = { cookie: session };
   assert.equal((await post('/api/chat', { bot: owner.bot }, phone)).status, 200);
   const { messageId } = await createPageChat({ db: asService(db, 'worker') }).card({ channelId: owner.id }, 'Do it?', [{ action: 'x', label: 'Yes' }]);
-  const all = (who) => Promise.all([['', { bot: owner.bot }], ['/send', { bot: owner.bot, text: 'hi' }], ['/press', { message: messageId, action: 'x' }]].map(async ([path, body]) => (await post(`/api/chat${path}`, body, who)).status));
+  const all = (who) => Promise.all([['', { bot: owner.bot }], ['/send', { bot: owner.bot, text: 'hi' }], ['/press', { message: messageId, action: 'x' }], ['/stop', { bot: owner.bot, run: 'x' }]].map(async ([path, body]) => (await post(`/api/chat${path}`, body, who)).status));
   assert.equal((await post('/api/accounts/disconnect', { surface: 'discord', workspaceId: '', id: discord }, owner.me)).status, 200);
   assert.deepEqual(await all(phone), [401, 401, 401]);
   assert.equal((await owner.open()).status, 200, 'the other browser goes on');

@@ -118,6 +118,7 @@ export function createChat({ $, call, wait, over, touch, storage, document, setT
   let toEnd = true; // the newest message is to be in sight, wherever the person has scrolled
   let trouble = ''; // with what they did last
   let lost = false; // the last look failed
+  let works = null; // what the bot works on: { id, stopping }. stopping: that was asked, here or elsewhere
   let line = null; // the one above what came since the chat was last open here: { el, over }
 
   const seen = () => { try { return JSON.parse(storage().getItem(READ)) ?? {}; } catch { return {}; } };
@@ -131,12 +132,12 @@ export function createChat({ $, call, wait, over, touch, storage, document, setT
     if ($('chat-waiting').textContent !== words) $('chat-waiting').textContent = words; // read out once
     $('chat-top').classList.toggle('works', on && doing !== 'asks');
   };
-  /** The quick answers that fit what was said last: none while the page may be behind, something is to be answered, a question with buttons is the last thing there, the bot no longer has what it said, or something is typed. */
+  /** The quick answers that fit what was said last: none while the page may be behind, something is to be answered, a question with buttons is the last thing there, it was stopped, the bot no longer has what it said, or something is typed. */
   function quick() {
     const row = $('chat-quick');
     const last = shown.size ? shown.get([...shown.keys()].reduce((a, b) => (later(a, b) ? a : b))).m : null;
     const fits = !bot || since === undefined || lost || waits || sending || field.value.trim() ? null
-      : !last ? 'first' : last.mine || !last.bot || last.buttons.length || forgot ? null : /[?？؟][\s*_"”’)\p{Extended_Pictographic}\uFE0F]*$/u.test(last.text) ? 'question' : 'said';
+      : !last ? 'first' : last.mine || !last.bot || last.buttons.length || forgot || last.text.startsWith('Stopped') ? null : /[?？؟][\s*_"”’)\p{Extended_Pictographic}\uFE0F]*$/u.test(last.text) ? 'question' : 'said';
     if ((row.dataset.fits || null) === fits) return;
     const low = atEnd();
     const had = row.contains(document.activeElement);
@@ -146,6 +147,40 @@ export function createChat({ $, call, wait, over, touch, storage, document, setT
     if (had) log.focus({ preventScroll: true });
     if (low) log.scrollTop = log.scrollHeight; // the row takes some of the room
   }
+
+  /** Stop, while there is something to stop. It stays where it is until the bot has stopped, so that a second press isn't one on something else. */
+  function stoppable(run, stopping = false) {
+    works = run ? { id: run, stopping: stopping || (works?.id === run && works.stopping) } : null;
+    const row = $('chat-stopping');
+    const b = $('chat-stop');
+    const low = atEnd();
+    const had = document.activeElement === b;
+    const words = works?.stopping ? 'Stopping…' : 'Stop';
+    if (b.textContent !== words) b.textContent = words;
+    b.ariaDisabled = String(!!works?.stopping);
+    if (row.hidden === !works) return;
+    row.hidden = !works;
+    if (had && !works) log.focus({ preventScroll: true });
+    if (low) log.scrollTop = log.scrollHeight;
+  }
+  async function stop() {
+    if (!works || works.stopping || !bot) return;
+    const who = person;
+    const [from, { id: run }] = [bot.id, works];
+    stoppable(run, true);
+    trouble = '';
+    status();
+    let code = null;
+    try { await call('/api/chat/stop', { bot: from, run }, AbortSignal.timeout(ANSWER_MS)); } catch (err) { code = err.code ?? 'failed'; }
+    if (who !== person || bot?.id !== from) return;
+    if (code) {
+      if (works?.id === run) { works.stopping = false; stoppable(run); }
+      trouble = WORDS[code] ?? 'We couldn’t tell if that arrived. If it goes on, press Stop again.';
+      status();
+    }
+    look();
+  }
+  $('chat-stop').onclick = stop;
 
   const status = () => { $('chat-problem').textContent = trouble || (lost ? 'Can’t reach archie just now. Trying again…' : ''); };
   const grow = () => { field.style.height = 'auto'; if (field.scrollHeight) field.style.height = `${field.scrollHeight}px`; };
@@ -165,6 +200,7 @@ export function createChat({ $, call, wait, over, touch, storage, document, setT
     line = null;
     waits = false;
     quick();
+    stoppable(null);
     $('chat-waiting').textContent = '';
     $('chat-top').classList.toggle('works', false);
     $('chat-empty').hidden = true;
@@ -218,7 +254,7 @@ export function createChat({ $, call, wait, over, touch, storage, document, setT
     timer = setTimeout(look, next);
   }
 
-  function draw({ messages, whole, waiting, doing, goesOn }) {
+  function draw({ messages, whole, waiting, doing, goesOn, run, stopping }) {
     const low = toEnd || atEnd();
     log.ariaLive = shown.size ? 'polite' : 'off'; // a chat that opens isn't read out from the start
     if (whole) {
@@ -252,6 +288,7 @@ export function createChat({ $, call, wait, over, touch, storage, document, setT
     }
     for (const [id, { buttons, at }] of pressed) if (!waiting && Date.now() - at > PRESSED_MS) { wait(buttons, false); pressed.delete(id); }
     busy(waiting, doing);
+    stoppable(run, stopping);
     waits = waiting;
     forgot = goesOn === false;
     $('chat-empty').hidden = shown.size > 0;

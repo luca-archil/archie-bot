@@ -279,6 +279,11 @@ interval (e.g. 15 min free, 1 min paid).
   chat while the run is running, or `asks` while a card of that run waits for the owner. A sandbox image from before this says no steps: the page then shows "On it…".
   The quick answers are fixed words of the page (`QUICK` in `apps/web/public/chat.js`), sent like anything the owner types.
   An empty chat still offers its starters, but under a bot's message none are offered while there is no saved conversation (`goesOn`), as after an answer from channels: the bot couldn't tell what they are about.
+- **Stop** (`packages/db/src/stop-run.js`, migration 0064): Stop on the page, `/archie stop <name>`, or just "stop" where the owner asked marks the run (`runs.stop_asked_at`).
+  The worker that has it looks every 1.5 seconds, keeps its claim, ends the process group in the sandbox and confirms that it is over, and only then says "Stopped." and
+  closes the run as `cancelled`, `stopped`. If that can't be confirmed, the run stays with the bot like an interrupted one, so nothing else of that bot starts, until it can.
+  A waiting run that is marked is taken at once, whatever it waited for, only to be ended. An answer that is there already is still sent. What the owner had asked is kept in
+  `talk` with that it was stopped, as the bot's session goes on from before that message. As for any run without a result, its tokens aren't known, so they aren't in the usage.
 - **Notifications on phones** (migration 0060, `packages/core/src/web-push.js`). A browser that a person switched them on in gives the page an address at its maker's push
   service. It is kept with that browser's sign-in (`push_devices`) and goes with it: signing out, 30 days without a visit, or being taken off the list. Every
   3 seconds the worker (`apps/worker/src/steps/push.js`) looks for approval cards that have waited 15 seconds and check-ins that went out, at most 10 minutes old, and sends each once

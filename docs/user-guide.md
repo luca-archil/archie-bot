@@ -94,12 +94,17 @@ Other bot commands:
 | Command | What it does |
 | --- | --- |
 | `/archie list` | Lists your bots and says if one isn't ready yet. |
+| `/archie stop <name>` | Stops what the bot is doing now, also a task or schedule. If nothing is going on, it drops your oldest message that still waits. |
 | `/archie delete <name>` | Asks first. Add `yes` to go ahead. It deletes the bot, everything it remembers and all its files. |
 | `/archie sign-in` | Sends a link to sign in to Claude again. |
 | `/archie delete-account` | Sends a private link to a page where you review and confirm the deletion. Nothing is deleted when you type it. |
 
 Each bot runs one message at a time, oldest first. Up to 20 messages can wait per person. If a bot is interrupted,
 archie tells you it may have done only part of the work and does not repeat it. Send it again if you still need it.
+
+To stop a bot while it works, write just `stop` to it where you asked, or use `/archie stop <name>` anywhere. It says **Stopped** once nothing is running
+any more, usually within a few seconds. What it had already done, like a file it wrote or a message it sent, stays done. Your next message is
+answered as usual, and the bot knows what you stopped.
 
 ### Chat on archie's own page
 
@@ -111,7 +116,7 @@ switch it on (`ARCHIE_PAGE_CHAT`), and nobody else can chat there, also not peop
 
 It is the same bot as in Slack and Discord, with the same memory and tools. You don't start with its name here, and commands like `/archie list` work too.
 While a bot works, the line under its name says what it is doing: looking through its files, searching the web, using a connected tool, or waiting for
-your OK. When it has answered, there are a few quick answers above the box, like **Tell me more**. A press sends one as your message.
+your OK. **Stop**, above the box, ends what it is doing. When it has answered, there are a few quick answers above the box, like **Tell me more**. A press sends one as your message.
 They stay away after an answer from your channels (section 10): the bot starts afresh then.
 
 Each bot has one conversation here that goes on, and the page keeps its newest 300 messages.
