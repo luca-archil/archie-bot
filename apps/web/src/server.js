@@ -57,6 +57,7 @@ const FILES = new Map(Object.entries({
   '/phone.js': [own('phone.js'), JS],
   '/push.js': [own('push.js'), JS],
   '/links.js': [own('links.js'), JS],
+  '/drop.js': [own('drop.js'), JS],
   '/style.css': [own('style.css'), CSS],
   '/chat.css': [own('chat.css'), CSS],
   '/manifest.webmanifest': [own('manifest.webmanifest'), 'application/manifest+json'],
