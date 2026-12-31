@@ -1539,7 +1539,7 @@ for (const on of ['slack', 'discord']) {
   const begin = async (t, o) => { const w = await start(t, { on, ...o }); return { w, talk: TALK[on](w) }; };
 
   test(`${on}: a bot reacts to the message it answers, with allowed emoji only, at most two, and the lines are not posted`, async (t) => {
-    const { w, talk } = await begin(t, { bot: async () => ({ reply: '[react: thumbsup]\n[react: tada]\n[react: skull]\nGot it' }) });
+    const { w, talk } = await begin(t, { bot: async () => ({ reply: '[react: thumbsup]\n[react: tada]\n[react: skully]\nGot it' }) });
     const { who } = await w.person('notes');
     await w.work();
     const at = await talk.dm(who, 'good news');
@@ -1550,10 +1550,10 @@ for (const on of ['slack', 'discord']) {
     assert.match(w.runs[0].raw, /^good news\n\n\(archie: you may react to the message above/, 'the bot is told how');
   });
 
-  test(`${on}: a bot that reached for an emoji not on the list: it reacts with the one it meant and posts no note about it`, async (t) => {
+  test(`${on}: a bot that reached for an emoji that does not exist: it reacts with the one it meant and posts no note about it`, async (t) => {
     const { w, talk } = await begin(t, { bot: async ({ say }) => {
-      say('[react: wave]\nNot in list. Use smile');
-      return { reply: '[react: wave]\nNot in list. Use smile\n[react: smile]\nHey!' };
+      say('[react: wavy_hand]\nNot in list. Use smile');
+      return { reply: '[react: wavy_hand]\nNot in list. Use smile\n[react: smile]\nHey!' };
     } });
     const { who } = await w.person('notes');
     await w.work();

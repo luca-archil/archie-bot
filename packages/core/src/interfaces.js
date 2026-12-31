@@ -83,8 +83,8 @@ export class NotFromSurface extends Error {}
  * @property {(target: object, text: string, buttons: Button[], o?: { check?: () => Promise<void>, look?: CardLook }) => Promise<object>} card   a
  *   message with buttons, to a channel, a thread or (externalUserId) a person; returns what edit() takes, and edit()
  *   takes the buttons away. look: the same card in parts, for a surface that draws cards itself (archie's own page), which keeps it no longer than the buttons; the others show the text
- * @property {(at: { channelId: string, messageId: string }, name: string, o?: { check?: () => Promise<void> }) => Promise<void>} [react]   put one of
- *   REACTIONS (reactions.js) on the message that started a run, as a person would. Only that message, and only a name in REACTIONS. Slack needs the reactions:write scope
+ * @property {(at: { channelId: string, messageId: string }, name: string, o?: { check?: () => Promise<void> }) => Promise<void>} [react]   put a
+ *   standard emoji (its short name, emoji.js) on the message that started a run, as a person would. Only that message. Slack needs the reactions:write scope
  * @property {(userRef: object, text: string, o?: { check?: () => Promise<void> }) => Promise<object>} dm   check: also before the message itself, if something is sent first
  * @property {(to: object, file: SentFile, o?: { check?: () => Promise<void> }) => Promise<Buffer>} [file]   what is in a file that came with the message being answered (to.react), or with
  *   one that recent() gave from the same place. At most FILE_LIMITS.bytes. Asked for one run and never stored. What it throws may carry `tell`, a few words on why not. Slack needs files:read

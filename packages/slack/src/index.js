@@ -1,6 +1,6 @@
 // Slack behind the Surface interface (packages/core): check and normalize what Slack sends, and post replies.
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
-import { NotFromSurface, ACTION_MAX, bytesOf, FILE_LIMITS, fileMarks, GONE, ICON, noFile, REACTIONS, repeating, senderName, sentFiles, split as cut, TOO_LARGE } from '@archie/core';
+import { NotFromSurface, ACTION_MAX, bytesOf, emojiOf, FILE_LIMITS, fileMarks, GONE, ICON, noFile, repeating, senderName, sentFiles, split as cut, TOO_LARGE } from '@archie/core';
 import { hopeless, openSocket } from './live.js';
 import { slackParts, slackText } from './format.js';
 import { DEAD, socketAddress } from './own.js';
@@ -750,7 +750,7 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
     /** Post in a thread. Returns what edit() needs. */
     /** Put an emoji on a message (the scope reactions:write; without it Slack refuses and the caller carries on). name: a Slack short name. */
     async react({ channelId, messageId }, name, o) {
-      if (!Object.hasOwn(REACTIONS, name)) throw Object.assign(new TypeError('not an allowed reaction'), { refused: true });
+      if (!emojiOf(name)) throw Object.assign(new TypeError('not a standard emoji'), { refused: true });
       await call('reactions.add', { channel: channelId, timestamp: messageId, name }, o);
     },
 
