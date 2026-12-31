@@ -70,7 +70,7 @@ BEGIN
         AND d.external_user_id = a.card_actor AND d.channel_id = a.card_ref->>'channelId' AND d.verif = a.card_dm)
       AND (a.guest_id IS NULL
       AND a.tool <> 'act_for_good'
-      AND NOT EXISTS (SELECT 1 FROM connections e WHERE e.id = a.connection_id AND e.host IN ('gmailmcp.googleapis.com', 'pages.archie-look-up'))
+      AND NOT EXISTS (SELECT 1 FROM connections e WHERE e.id = a.connection_id AND e.host IN ('gmailmcp.googleapis.com', 'pages.archie-look-up', 'discord.archie-look-up', 'slack.archie-look-up'))
       AND EXISTS (SELECT 1 FROM runs r WHERE r.id = a.run_id AND r.user_id = a.user_id
       AND r.trigger_kind IN ('message', 'schedule', 'task', 'watch') AND to_jsonb(r)->>'handed_from' IS NULL
       AND (r.reply_to->'private' = 'true'::jsonb OR (coalesce(r.reply_to->>'externalUserId', '') <> '' AND coalesce(r.reply_to->>'channelId', '') = ''))))
@@ -131,7 +131,7 @@ BEGIN
       AND (s.covers = 'reading' OR standing_shape(v_args, s.free) = s.args)
       AND (g.guest_id IS NULL
       AND p_tool <> 'act_for_good'
-      AND NOT EXISTS (SELECT 1 FROM connections e WHERE e.id = g.connection_id AND e.host IN ('gmailmcp.googleapis.com', 'pages.archie-look-up'))
+      AND NOT EXISTS (SELECT 1 FROM connections e WHERE e.id = g.connection_id AND e.host IN ('gmailmcp.googleapis.com', 'pages.archie-look-up', 'discord.archie-look-up', 'slack.archie-look-up'))
       AND EXISTS (SELECT 1 FROM runs r WHERE r.id = g.run_id AND r.user_id = g.user_id
       AND r.trigger_kind IN ('message', 'schedule', 'task', 'watch') AND to_jsonb(r)->>'handed_from' IS NULL
       AND (r.reply_to->'private' = 'true'::jsonb OR (coalesce(r.reply_to->>'externalUserId', '') <> '' AND coalesce(r.reply_to->>'channelId', '') = ''))))

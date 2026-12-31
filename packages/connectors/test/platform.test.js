@@ -49,7 +49,7 @@ test('a role is given: the card says who, what and where by names archie looked 
   for (const name of ['Helper', 'Kim', 'Garden']) assert.match(`${does.says} ${does.notes.join(' ')}`, new RegExp(name));
   assert.deepEqual(w.changes().map((s) => s.what), [`PUT /guilds/${G}/members/${U}/roles/${R}`]);
   assert.equal(w.changes()[0].headers.authorization, `Bot ${TOKEN}`);
-  assert.deepEqual(w.order.slice(-6), ['token', 'fence', 'live', 'go', 'sent', 'live'], 'the last looks come right before it goes, and the yes is used last');
+  assert.deepEqual(w.order.slice(-6), ['token', 'live', 'go', 'fence', 'sent', 'live'], 'the last looks come right before it goes, and the app is looked at last');
   assert.deepEqual(w.asked, ['discord', { userId: 'u', botId: 'b' }]);
 });
 
@@ -123,6 +123,17 @@ test('an app that was changed, a run that ended or a yes that ran out stops it b
     assert.match((await w.act(...PIN)).text, text);
     assert.deepEqual([w.changes(), w.done], [[], ['not_sent']]);
   }
+  // Unlinked while the yes was being used, or while the run was looked at: for a change, for a look, and for the names on a card.
+  const during = start();
+  during.use = (c) => { Object.defineProperty(during, 'go', { get: () => { during.fence = fenced(); return true; } }); return c; };
+  assert.match((await during.act(...PIN)).text, /changed or removed meanwhile\. Nothing was sent/);
+  assert.deepEqual([during.changes(), during.done], [[], ['not_sent']]);
+  for (const [name, action, fields] of [['look', 'get_channel', { channel_id: C }], ['act', ...PIN]]) {
+    const w = start();
+    Object.defineProperty(w, 'alone', { get: () => { w.fence = fenced(); return true; } });
+    assert.match((await w.do(name, { action, fields })).text, /changed or removed meanwhile\. Nothing was sent/);
+    assert.deepEqual([w.sent, w.cards], [[], []]);
+  }
   const w = start();
   w.use = (c) => { w.ended = true; return c; };
   await assert.rejects(w.act(...PIN), (err) => err.ended);
@@ -179,6 +190,23 @@ test('the sign-in is in nothing that comes back', async () => {
   assert.ok(!text.includes(TOKEN) && text.length < 17_000);
   const refused = start({ answer: (what) => (/^PUT/.test(what) ? { status: 400, data: { code: 1, message: `no ${TOKEN}` } } : undefined) });
   assert.ok(!(await refused.act(...PIN)).text.includes(TOKEN));
+});
+
+test('nor is it, or anybody else\'s, in the names on a card or in what is missing', async () => {
+  const slackToken = ['xoxb', '123456789012', 'abcdefghijkl'].join('-');
+  const botToken = ['M'.repeat(24), 'abcdef', 'x'.repeat(38)].join('.');
+  const hook = `https://discord.com/api/webhooks/${G}/hook-part`;
+  for (const secret of [TOKEN, slackToken, botToken, hook]) {
+    const w = start({ answer: (what) => (what.endsWith(`/messages/${M}`) ? { data: { author: { username: secret }, content: `see ${secret} now` } } : what === `GET /channels/${C}` ? { data: { name: secret, guild_id: G } } : undefined) });
+    await w.act(...PIN);
+    assert.equal(w.cards.length, 1);
+    assert.match(w.cards[0].does.says, /left out/);
+    assert.ok(!/hook-part|xoxb|MMMM/.test(JSON.stringify(w.cards)) && !JSON.stringify(w.cards).includes(secret), secret.slice(0, 5));
+  }
+  const slack = start({ service: 'slack', answer: (what) => (/pins\.add/.test(what) ? { data: { ok: false, error: 'missing_scope', needed: `pins:write ${slackToken}`, provided: slackToken } } : undefined) });
+  const { text } = await slack.act('pins.add', { channel: 'C0000001', timestamp: '1700000000.000100' });
+  assert.match(text, /pins:write/);
+  assert.ok(!text.includes('xoxb'), text);
 });
 
 test('Slack: names, the body, and what its answers mean', async () => {

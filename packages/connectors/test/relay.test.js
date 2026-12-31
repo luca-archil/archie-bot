@@ -2171,7 +2171,7 @@ test('Discord with the bot\'s own app: three calls, a change waits for the owner
   assert.match(card.text, /^scout wants to do this in Discord, with its own app there\.\nPin the message .*general/);
   assert.match(card.text, /Exactly this will be sent:\n```[^]*"message_id": "100000000000000003"/);
   assert.match(cardLook({ tool: row.tool, args: PIN, bot: 'scout', connection: row.shown }).before, /^Pin the message/);
-  assert.ok(card.buttons.some((b) => b.action.startsWith('tool:always:')));
+  assert.ok(!card.buttons.some((b) => b.action.startsWith('tool:always:')), 'it asks each time');
   said = w.use('act', PIN);
   await w.press(true);
   assert.equal((await said).isError, undefined);
@@ -2180,40 +2180,29 @@ test('Discord with the bot\'s own app: three calls, a change waits for the owner
   assert.deepEqual([rows[0].outcome, rows[0].args_json, rows[0].shown.does], ['sent', '', undefined], 'its words go once it is over');
 });
 
-test('Discord: what can\'t be undone says so and asks each time, whatever rule is there', async (t) => {
+test('Discord: what can\'t be undone says so, and nothing there goes by a rule: one would outlive the app it was made for', async (t) => {
   const w = await withDiscord(t);
-  const said = w.use('act', DELETE);
-  const row = await w.waitFor();
-  const card = await w.deliver();
-  assert.equal(row.tool, 'act_for_good');
-  assert.match(card.text, /This can't be undone\./);
-  assert.ok(!card.buttons.some((b) => b.action.startsWith('tool:always:')));
-  assert.equal((await standing(w, row.id)).made, null);
+  for (const [args, tool] of [[PIN, 'act'], [DELETE, 'act_for_good']]) {
+    const said = w.use('act', args);
+    const row = await w.waitFor();
+    const card = await w.deliver();
+    assert.equal(row.tool, tool);
+    assert.equal(/This can't be undone\./.test(card.text), args === DELETE);
+    assert.ok(!card.buttons.some((b) => b.action.startsWith('tool:always:')));
+    assert.equal((await standing(w, row.id)).made, null);
+    await w.approvals.cancel(row.id);
+    await said;
+  }
   assert.deepEqual(await ruleRows(w), []);
-  await w.approvals.cancel(row.id);
-  await said;
-  // one that got there some other way
+  // some that got there some other way
   await w.db.query(`INSERT INTO standing_approvals (user_id, bot_id, connection_id, access_gen, conn_gen, url, tool, covers, args, expires_at)
-    SELECT g.user_id, g.bot_id, g.connection_id, g.access_gen, g.conn_gen, g.url, x, 'same', $1, now() + interval '1 day' FROM relay_grants g, unnest(ARRAY['act', 'act_for_good']) x WHERE g.url LIKE '%discord%'`, [JSON.stringify(DELETE)]);
-  const again = w.use('act', DELETE);
-  await w.press(false);
-  assert.match((await again).content[0].text, /declined/);
+    SELECT g.user_id, g.bot_id, g.connection_id, g.access_gen, g.conn_gen, g.url, x, 'same', a::jsonb, now() + interval '1 day' FROM relay_grants g, unnest(ARRAY['act', 'act_for_good']) x, unnest($1::text[]) a WHERE g.url LIKE '%discord%'`, [[PIN, DELETE].map((a) => JSON.stringify(a))]);
+  for (const args of [PIN, DELETE]) {
+    const again = w.use('act', args);
+    await w.press(false);
+    assert.match((await again).content[0].text, /declined/);
+  }
   assert.deepEqual(w.changed(), []);
-});
-
-test('Discord: "don\'t ask again" covers the very same thing only', async (t) => {
-  const w = await withDiscord(t);
-  const said = w.use('act', PIN);
-  const row = await w.waitFor();
-  await w.deliver();
-  assert.deepEqual([(await standing(w, row.id)).covers, (await ruleRows(w)).length], ['same', 1]);
-  await said;
-  assert.equal((await w.use('act', PIN)).isError, undefined);
-  assert.equal(w.changed().length, 2);
-  const other = w.use('act', { ...PIN, fields: { ...PIN.fields, message_id: '100000000000000004' } });
-  await w.press(false);
-  await other;
-  assert.equal(w.changed().length, 2);
 });
 
 test('Discord: only a run that began with the owner\'s own words or schedule may do anything there', async (t) => {

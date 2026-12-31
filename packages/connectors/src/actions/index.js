@@ -266,12 +266,14 @@ export function find(service, words) {
 export const names = (service) => Object.keys(SERVICES[service].all);
 
 const SECRET_KEY = /token|secret|password/i;
-const HOOK = /https?:\/\/[^\s"'<>]*\/(?:api\/(?:v\d+\/)?webhooks\/\d+\/|services\/T)[^\s"'<>]*/gi;
+const HOOK = /https?:\/\/[^\s"'<>]*\/(?:api\/(?:v\d+\/)?webhooks\/\d+\/|(?:services|workflows|triggers)\/[TE])[^\s"'<>]*/gi;
+// What Slack's and Discord's own tokens look like, whoever's they are: somebody may have pasted one into a message.
+const TOKEN = /\bx(?:ox[a-z]|app)(?:\.xox[a-z])?-[\w-]{8,}|\b[\w-]{23,30}\.[\w-]{6,7}\.[\w-]{27,}/g;
 /** A service's answer without what must not reach a bot: the app's own secrets, any token, and the addresses that anybody can post with. */
 export function clean(answer, secrets = []) {
   const known = secrets.filter((s) => typeof s === 'string' && s.length >= 8);
   const walk = (v) => {
-    if (typeof v === 'string') return known.reduce((s, k) => s.replaceAll(k, '(left out)'), v).replace(HOOK, '(a secret address, left out)');
+    if (typeof v === 'string') return known.reduce((s, k) => s.replaceAll(k, '(left out)'), v).replace(HOOK, '(a secret address, left out)').replace(TOKEN, '(left out)');
     if (Array.isArray(v)) return v.map(walk);
     if (v === null || typeof v !== 'object') return v;
     // An audit log names what changed: { key: 'token', new_value: … }.

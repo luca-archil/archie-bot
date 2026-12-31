@@ -27,7 +27,9 @@ export function covered({ host, url, tool, args }) {
 }
 
 /** Tools that ask each time, whatever their owner would rather have: they were promised that when they connected Gmail, and a page opened by a bot that read mail could be told what is in it. */
-export const ASKS_EACH_TIME = Object.freeze(['gmailmcp.googleapis.com', 'pages.archie-look-up']);
+const ASKS_74 = ['gmailmcp.googleapis.com', 'pages.archie-look-up'];
+/** Discord and Slack too: a rule knows the tool's sign-in, not which app of the bot's acts there, so it would go on for the next app somebody links. */
+export const ASKS_EACH_TIME = Object.freeze([...ASKS_74, 'discord.archie-look-up', 'slack.archie-look-up']);
 /** What a call in Discord or Slack that can't be undone is asked as (packages/connectors/src/relay/platform.js): that asks each time too, wherever it is. */
 export const FOR_GOOD = 'act_for_good';
 
@@ -37,7 +39,7 @@ export const FOR_GOOD = 'act_for_good';
  */
 export const mayStand = (a, tool = `${a}.tool`) => `(${a}.guest_id IS NULL${tool ? `
       AND ${tool} <> '${FOR_GOOD}'` : ''}
-      AND NOT EXISTS (SELECT 1 FROM connections e WHERE e.id = ${a}.connection_id AND e.host IN (${ASKS_EACH_TIME.map((h) => `'${h}'`).join(', ')}))
+      AND NOT EXISTS (SELECT 1 FROM connections e WHERE e.id = ${a}.connection_id AND e.host IN (${(tool ? ASKS_EACH_TIME : ASKS_74).map((h) => `'${h}'`).join(', ')}))
       AND EXISTS (SELECT 1 FROM runs r WHERE r.id = ${a}.run_id AND r.user_id = ${a}.user_id
       AND r.trigger_kind IN ('message', 'schedule', 'task', 'watch') AND to_jsonb(r)->>'handed_from' IS NULL
       AND (r.reply_to->'private' = 'true'::jsonb OR (coalesce(r.reply_to->>'externalUserId', '') <> '' AND coalesce(r.reply_to->>'channelId', '') = ''))))`;
