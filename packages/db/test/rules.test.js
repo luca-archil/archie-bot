@@ -83,17 +83,31 @@ test('beyond the limits nothing is sent, the last one says so, and the page can 
   assert.equal(await day.fire('b', { rule: await day.rule() }), 'held', 'the day is for all of them');
 });
 
-test('what somebody wrote goes when the run is over, and one that could not be sent is put on record', async () => {
+test('what somebody wrote goes when the run is over, also when it could not be sent', async () => {
   const w = await world();
   await w.fire('a');
   const worker = asService(db, 'worker');
   await worker.query("UPDATE runs SET status = 'succeeded' WHERE user_id = $1", [w.userId]);
   assert.equal((await w.runs())[0].event.news, undefined);
-  assert.equal(await w.missed(), null);
   await w.fire('b');
   await worker.query("UPDATE runs SET status = 'failed' WHERE user_id = $1 AND status = 'queued'", [w.userId]);
   assert.equal((await w.runs())[1].event.news, undefined);
-  assert.ok(await w.missed());
+});
+
+test('pausing a rule while one of its messages fails to be sent: neither waits for the other', { skip: !process.env.TEST_DATABASE_URL && 'needs two connections (TEST_DATABASE_URL)' }, async () => {
+  const w = await world();
+  await w.fire('a');
+  await db.query("UPDATE runs SET status = 'running', wake_state = 'dispatched' WHERE user_id = $1", [w.userId]);
+  await db.transaction(async (tx) => {
+    await tx.query('SELECT 1 FROM triggers WHERE id = $1 FOR UPDATE', [w.id]); // as pausing begins
+    await asService(db, 'worker').transaction(async (other) => {
+      await other.query("SET LOCAL lock_timeout = '2s'");
+      await other.query("UPDATE runs SET status = 'failed', finished_at = now() WHERE user_id = $1", [w.userId]);
+    });
+    await tx.query("SELECT change_wake_trigger($1, NULL, 'pause', 'rule', $2, NULL, NULL, NULL, NULL)", [w.userId, w.id]);
+  });
+  assert.equal((await w.runs())[0].status, 'failed');
+  assert.equal((await db.query('SELECT enabled FROM triggers WHERE id = $1', [w.id])).rows[0].enabled, false);
 });
 
 test('only the gateway may set one off, and it can read a rule but not when one was missed', async () => {

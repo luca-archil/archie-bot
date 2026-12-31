@@ -136,6 +136,7 @@ main:has(> #bot-tabs:not([hidden])) { position: relative; }
 #plans-list button { margin: 0; }
 .plan { flex: 1 1 260px; min-width: 0; overflow-wrap: anywhere; }
 .plan .name { font-weight: 700; white-space: pre-wrap; max-height: 14em; overflow-y: auto; }
+.plan.rule .name { max-height: none; } /* never long */
 .sure { flex: 1 1 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .sure > p { flex: 1 1 100%; font-weight: 700; }
 #plans-list > .after { margin-top: 16px; font-size: 16px; }

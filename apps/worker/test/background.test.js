@@ -11,7 +11,7 @@ import { createRouter } from '@archie/gateway/router';
 import { connect, migrateUp } from '@archie/db';
 import { createWorker } from '@archie/worker';
 import { UnresolvedRunError } from '@archie/provision';
-import { createDuePicker, createWakeStep } from '@archie/triggers';
+import { createDuePicker, createTriggerStore, createWakeStep } from '@archie/triggers';
 import { STEPS } from '../src/steps/index.js';
 import { withoutRealFetch } from './no-real-fetch.js';
 import { MachineLimitError } from '@archie/provision';
@@ -306,7 +306,7 @@ const RULE = { on: 'mention', who: 'anyone', words: ['refund'], do: 'message' };
 async function ruled(w, { last = false, to = {} } = {}) {
   const id = (await one("INSERT INTO triggers (bot_id, kind, spec) VALUES ($1, 'rule', $2) RETURNING id", [w.bot, RULE])).id;
   const event = { kind: 'rule', spec: RULE, last, news: { to: { surface: 'discord', workspaceId: '1', channelId: 'c9', react: { channelId: 'c9', messageId: '5' }, ...to }, text: 'a refund, @everyone', own: false } };
-  return { id, run: await inserted("INSERT INTO runs (user_id, bot_id, trigger_id, trigger_kind, event) VALUES ($1, $2, $3, 'rule', $4) RETURNING id", [w.user, w.bot, id, event]), missed: async () => (await one('SELECT missed_at FROM triggers WHERE id = $1', [id])).missed_at };
+  return { id, run: await inserted("INSERT INTO runs (user_id, bot_id, trigger_id, trigger_kind, event) VALUES ($1, $2, $3, 'rule', $4) RETURNING id", [w.user, w.bot, id, event]), missed: async () => (await createTriggerStore(asService(db, 'web')).list(w.user, 'rule', undefined, { looks: true })).find((r) => r.id === id).missedAt };
 }
 
 test('a rule sends its owner what was written, without Claude, and the bot\'s conversation keeps none of it', async (t) => {

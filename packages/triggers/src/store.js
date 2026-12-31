@@ -51,6 +51,9 @@ export function wakeDetails(kind, input, timezone, now) {
 
 const fields = 't.id, t.bot_id AS "botId", t.kind, t.spec, t.enabled, t.next_run_at AS "nextRunAt"';
 
+/** When a rule last had something for its owner that couldn't be sent, however that run ended. */
+const UNSENT = "(SELECT max(coalesce(r.finished_at, r.created_at)) FROM runs r WHERE r.user_id = b.user_id AND r.trigger_kind = 'rule' AND r.trigger_id = t.id AND r.status = 'failed')";
+
 function validate(kind, id, kinds = KINDS) {
   if (!kinds.includes(kind) || (id !== undefined && !UUID.test(id))) throw new TriggerError('Trigger not found.');
 }
@@ -95,7 +98,7 @@ export function createTriggerStore(db, { clock = Date.now } = {}) {
       const kinds = kind === undefined ? LISTED : [kind];
       for (const type of kinds) validate(type, botId, LISTED);
       const { rows } = await db.query(
-        `SELECT ${fields}, b.name AS "botName"${looks ? ', t.looked_at AS "lookedAt", t.failed_looks AS "failedLooks", t.missed_at AS "missedAt"' : ''} FROM triggers t JOIN bots b ON b.id = t.bot_id
+        `SELECT ${fields}, b.name AS "botName"${looks ? ', t.looked_at AS "lookedAt", t.failed_looks AS "failedLooks", GREATEST(t.missed_at, ' + UNSENT + ') AS "missedAt"' : ''} FROM triggers t JOIN bots b ON b.id = t.bot_id
          WHERE b.user_id = $1 AND t.kind = ANY($2::text[]) AND b.deleted_at IS NULL AND ($3::uuid IS NULL OR b.id = $3)
          ORDER BY t.created_at, t.id`, [userId, kinds, botId ?? null]);
       return rows;

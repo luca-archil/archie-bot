@@ -2,6 +2,8 @@
 // it is carried out: the rule and the bot's app as they are at that moment, each message once for each rule, and the limits.
 // Its migration is built from this text, and a test keeps them equal.
 
+import { askedFewLooksSql, askedFewRulesSql } from './asked-wakes.js';
+
 /** How often rules may write to their owner. Beyond that nothing is sent, and the page says when that was (triggers.missed_at). */
 export const RULE_LIMITS = Object.freeze({ perRuleHour: 20, perOwnerDay: 100, text: 2000 });
 
@@ -12,23 +14,14 @@ export function rulesSql(L = RULE_LIMITS) {
   return `-- A rule never comes due by the clock: next_run_at stays null. Its spec is all of it, and nothing changes one: a new one takes its place.
 ALTER TABLE triggers DROP CONSTRAINT triggers_kind_check, ADD CONSTRAINT triggers_kind_check CHECK (kind IN ('message', 'schedule', 'task', 'watch', 'hook', 'event', 'rule'));
 ALTER TABLE runs DROP CONSTRAINT runs_trigger_kind_check, ADD CONSTRAINT runs_trigger_kind_check CHECK (trigger_kind IN ('message', 'schedule', 'task', 'watch', 'hook', 'event', 'rule'));
--- When something last came up for it that its owner wasn't sent.
+-- When something last came up for it that was held back. One that couldn't be sent is a run that failed, and is read from there (packages/triggers/src/store.js):
+-- writing it here as that run ends would take the run before the rule, and pausing takes the rule before its runs.
 ALTER TABLE triggers ADD COLUMN missed_at timestamptz;
 CREATE INDEX runs_rules_idx ON runs (user_id, created_at) WHERE trigger_kind = 'rule';
 
 -- What somebody wrote is there only until its run is over, as what was found in a tool.
 DROP TRIGGER event_news_over ON runs;
 CREATE TRIGGER event_news_over BEFORE UPDATE ON runs FOR EACH ROW WHEN (NEW.trigger_kind IN ('event', 'rule') AND NEW.status NOT IN ('queued', 'running')) EXECUTE FUNCTION event_news_over();
-
--- One that couldn't be sent, however its run ended: the page says when. Whoever ends a run may write to triggers.
-CREATE FUNCTION rule_failed() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $f$
-BEGIN
-  EXECUTE format('UPDATE %I.triggers SET missed_at = now() WHERE id = $1', TG_TABLE_SCHEMA) USING NEW.trigger_id;
-  RETURN NULL;
-END
-$f$;
-REVOKE ALL ON FUNCTION rule_failed() FROM PUBLIC;
-CREATE TRIGGER rule_failed AFTER UPDATE ON runs FOR EACH ROW WHEN (NEW.trigger_kind = 'rule' AND NEW.status = 'failed' AND OLD.status <> 'failed' AND NEW.trigger_id IS NOT NULL) EXECUTE FUNCTION rule_failed();
 
 -- A message fits a rule. p_gen: the installation it was heard by, which p_to, where it was written, has to name as well, with the rule's own bot. p_key: which message, the same however often it comes in. 'sent', or why not.
 -- The owner's row is locked, so what comes up at the same moment is counted one by one, and then the rule: pausing it takes back what is waiting.
@@ -56,15 +49,15 @@ BEGIN
   RETURN 'sent';
 END
 $f$;
-`;
+
+-- Allow counts them again: another card may have been allowed since this one was made.
+${askedFewRulesSql()}`;
 }
 
 /** Undoing it: they all stop, and what isn't done ends here, also what a worker has right now, so that no older worker takes it for something else. */
 export function rulesUndoSql() {
   return `UPDATE runs SET status = 'cancelled', finished_at = now(), claim_id = NULL, lease_until = NULL WHERE trigger_kind = 'rule' AND status IN ('queued', 'running');
 DROP FUNCTION rule_fire(uuid, text, integer, text, jsonb, text, boolean);
-DROP TRIGGER rule_failed ON runs;
-DROP FUNCTION rule_failed();
 DROP TRIGGER event_news_over ON runs;
 DROP INDEX runs_rules_idx;
 UPDATE runs SET trigger_kind = 'watch' WHERE trigger_kind = 'rule';
@@ -73,5 +66,7 @@ DELETE FROM triggers WHERE kind = 'rule';
 ALTER TABLE triggers DROP COLUMN missed_at;
 ALTER TABLE runs DROP CONSTRAINT runs_trigger_kind_check, ADD CONSTRAINT runs_trigger_kind_check CHECK (trigger_kind IN ('message', 'schedule', 'task', 'watch', 'hook', 'event'));
 ALTER TABLE triggers DROP CONSTRAINT triggers_kind_check, ADD CONSTRAINT triggers_kind_check CHECK (kind IN ('message', 'schedule', 'task', 'watch', 'hook', 'event'));
-`;
+
+-- Allow as 0077 made it.
+${askedFewLooksSql()}`;
 }

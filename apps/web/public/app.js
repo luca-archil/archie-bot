@@ -2494,6 +2494,7 @@ function renderPlans() {
   draw('plans-figure', character(b, index));
   const at = (time) => new Date(time).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
   const on = (t) => t.enabled && t.nextRunAt && !looksFor(t);
+  const hears = b.discordApp?.status === 'ok' || (b.slackApp?.status === 'ok' && !!b.slackApp.permissions?.channels); // where a rule can be set off
   const list = comingShown && wakes?.filter((t) => t.botId === b.id && (t.kind !== 'task' || t.enabled || t.nextRunAt)) // a task that has run is over
     .sort((x, y) => (on(x) && on(y) ? new Date(x.nextRunAt) - new Date(y.nextRunAt) : on(y) - on(x))) // what comes first, then watches and what is paused
     .map(({ id, kind, spec, enabled, nextRunAt, lookedAt, failedLooks, missedAt }) => ({ id, kind, prompt: spec.prompt, paused: !enabled,
@@ -2504,7 +2505,7 @@ function renderPlans() {
       looks: !looksFor({ kind }) || !enabled || (kind === 'event' && !state.events) ? '' : kind === 'event' ? (failedLooks ? `Can’t look right now. ${lookedAt ? `Last looked ${at(lookedAt)}` : 'It hasn’t worked yet'}` : lookedAt ? `Last looked ${at(lookedAt)}, looks every 5 minutes` : 'Looks every 5 minutes') : failedLooks ? `Can’t read the page right now. ${lookedAt ? `Last read ${at(lookedAt)}` : 'It hasn’t been read yet'}` : lookedAt ? `Last looked ${at(lookedAt)}` : '',
       where: spec.to ? `Arrives in the ${spec.to.surface === 'slack' ? 'Slack' : 'Discord'} channel where you asked for it` : 'Arrives in your direct messages' }));
   if (comingShown) links.render(b.id, !!state.links); else links.hide();
-  const now = JSON.stringify([b.id, name, comingShown, list, plan, !!state.chat, !!state.links, !!state.events, !!state.paused]);
+  const now = JSON.stringify([b.id, name, comingShown, list, plan, !!state.chat, !!state.links, !!state.events, !!state.paused, hears]);
   const box = $('plans-list');
   if (box.dataset.drawn === now) return colour; // keeps the place of someone who is tabbing
   const held = box.contains(document.activeElement) ? document.activeElement.dataset.key : null;
@@ -2522,9 +2523,9 @@ function renderPlans() {
     const rows = add(box, 'ul', 'lines', '');
     for (const t of list) {
       const li = add(rows, 'li', '', '');
-      const words = add(li, 'div', 'plan', '');
+      const words = add(li, 'div', t.kind === 'rule' ? 'plan rule' : 'plan', '');
       add(words, 'p', 'name', t.prompt || t.what);
-      const facts = [t.prompt && t.what, (t.kind === 'hook' && !state.links) || (t.kind === 'event' && !state.events) ? 'Switched off here for now' : t.paused ? 'Paused' : state.paused ? 'Paused with all your bots' : t.next, t.looks, t.missed, t.where].filter(Boolean);
+      const facts = [t.prompt && t.what, (t.kind === 'hook' && !state.links) || (t.kind === 'event' && !state.events) ? 'Switched off here for now' : t.paused ? 'Paused' : t.kind === 'rule' && !hears ? 'Can’t hear channels right now: it needs its own Discord app, or its own Slack app with channels on' : state.paused ? 'Paused with all your bots' : t.next, t.looks, t.missed, t.where].filter(Boolean);
       for (const text of facts) add(words, 'p', 'status', text);
       const button = (to, className, textContent, key, onclick) => {
         const made = add(to, 'button', className, textContent, { onclick });
