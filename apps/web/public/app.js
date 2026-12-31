@@ -657,6 +657,8 @@ function shut() {
   if (working || closing) return; // it is on its way already: a second press would lead further back
   if (leave()) return;
   placed = null; // the page takes the window's place
+  const from = shown === 'tools' && opened === 'new' && goal?.page && botFor(goal); // back to the page it was asked on
+  if (from) { opened = null; openSettings(from); return focusOn('add-tool'); }
   if (shown !== 'settings') {
     opened = null;
     render();
@@ -714,6 +716,7 @@ function render() {
     want = bots.length ? 'account' : null;
   }
   const now = screen();
+  if (goal?.page && !working && !(now === 'tools' && opened === 'new')) goal = null; // that form was left: what is connected later isn't for that bot
   const inside = bots.length > 0 && !['adding', 'step-ready'].includes(now);
   // Before there are bots, what is under Leaving in Settings is around the page
   show('logout', !inside);
@@ -2772,6 +2775,7 @@ function renderSettings() {
 
   row(add(box('Who it is'), 'ul', 'lines'), 'look', 'Look and personality', 'Name, picture and how it talks', (to) => editBot(to, b));
 
+  const itsTools = box('Its tools');
   const people = box('Other people');
   for (const service of ['slack', 'discord']) {
     const a = b[`${service}App`];
@@ -2819,31 +2823,62 @@ function renderSettings() {
   row(rest, 'file', 'Save as a file', 'To keep, or to make another bot from', (to) => fileBox(to, b), advanced);
   row(rest, 'share', 'Share as a template', 'A link to its job and personality', (to) => shareBox(to, b), advanced);
 
+  /** Its tools, each with a way to take it away, and one list to add from. Drawn anew when what is known of them changes. */
+  const [toolsHead] = itsTools.children;
+  const tellIts = () => {
+    const at = itsTools.contains(document.activeElement) ? document.activeElement.dataset.key : null;
+    drawn.splice(0, Infinity, ...drawn.filter((p) => !p.tool));
+    itsTools.replaceChildren(toolsHead);
+    const { open = false, failed = false, list = [] } = tools ?? {};
+    itsTools.hidden = !!tools && !failed && !open && !list.length;
+    const button = (key, title, label, onclick) => put(Object.assign(document.createElement('button'), { type: 'button', className: 'quiet small', textContent: label, ariaLabel: `${label}: ${title}`, onclick }), { key, title, tool: true });
+    if (!tools) set(itsTools, 'Looking up its tools…');
+    if (failed) set(itsTools, 'We couldn’t look up its tools just now.', '', button('tools-again', 'its tools', 'Try again', () => act(loadTools)));
+    const its = list.filter((t) => t.state !== 'removing' && t.bots.includes(b.name));
+    for (const t of its) {
+      const wrong = SHORT[shownState(t)] ?? (open ? '' : 'Can’t be used now');
+      const remove = button(`tool ${t.name}`, nameOf(t), 'Remove', () => takeTool(b.id, t.name));
+      remove.dataset.tool = 'remove';
+      const words = set(itsTools, nameOf(t), wrong || (t.everyday ? tools.everyday.find((e) => e.url === t.url)?.about : ABOUT[t.name]) || t.url, remove);
+      if (open && ['sign_in_again', 'failed', 'address'].includes(t.state)) add(words, 'button', 'quiet small', 'Fix it', { type: 'button', ariaLabel: `Fix it: ${nameOf(t)}`, onclick: () => { toPage('tools')(); openWindow(`tool:${t.name}`); } });
+    }
+    if (open) {
+      const more = dropdown('Add a tool', toolChoices(b), '');
+      more.dataset.tool = 'add';
+      more.onchange = () => { const pick = more.value; more.value = ''; return giveTool(b.id, pick); };
+      set(itsTools, its.length ? 'Add another' : 'Add a tool', its.length ? 'It asks you before it uses a tool you connected, unless you told it not to. Look-ups mostly don’t ask.' : 'One you connected, an everyday look-up, or a new one', put(more, { key: 'add-tool', title: 'Add a tool', tool: true }));
+    }
+    if (at) focusOn(drawn.some((p) => p.key === at) ? at : 'add-tool');
+  };
+
   /** What it does now, in a sentence. An underlined part leads to where it is changed. */
   const tellSum = () => {
-    const link = (text, onclick) => Object.assign(document.createElement('button'), { type: 'button', textContent: text, ariaLabel: `${text}. Change it`, onclick });
+    // Not a <button>: a browser never breaks one over two lines like the words around it.
+    const link = (text, then) => {
+      const onclick = () => { if (!working) then(); };
+      return Object.assign(document.createElement('span'), { role: 'button', tabIndex: 0, textContent: text, ariaLabel: `${text}. Change it`, onclick, onkeydown: (e) => { if (!e.repeat && ['Enter', ' '].includes(e.key)) { e.preventDefault(); onclick(); } } });
+    };
     const to = (key, text) => link(text, () => { focusOn(key); drawn.find((p) => p.key === key).button.click(); });
     const apps = ['slack', 'discord'].filter((service) => b[`${service}App`]);
     const works = (service) => b[`${service}App`].status === 'ok';
     const open = apps.filter((service) => works(service) && choices.some((c) => c.key === `talk-${service}` && !['dm', 'channels'].includes(c.now)));
     const its = tools?.list?.filter((t) => t.state !== 'removing' && t.bots.includes(b.name)) ?? [];
-    const [use, not] = [true, false].map((yes) => its.filter((t) => toolWorks(t) === yes).map((t) => t.name));
+    const [use, not] = [true, false].map((yes) => its.filter((t) => toolWorks(t) === yes).map(nameOf));
     const own = b.checkIns;
     sum.replaceChildren(`${b.displayName || b.name} answers `, to(`talk-${open[0] ?? apps[0] ?? 'slack'}`, open.length ? `you, and others on ${all(open.map((service) => SERVICE[service]))}` : 'only you'), '. ',
       ...apps.filter((service) => !works(service)).flatMap((service) => [link(`Its ${SERVICE[service]} app has stopped working`, () => drawn.find((p) => p.key === service).open()), '. ']), 'It searches the web',
-      ...tools?.list ? [' and uses ', link(use.length ? all(use) : not.length ? 'no tools right now' : 'no tools yet', toPage('tools')), ...use.length && not.length ? [`, but not ${all(not)} right now`] : []] : [],
+      ...tools?.list ? [' and uses ', link(use.length ? all(use) : not.length ? 'no tools right now' : 'no tools yet', () => { if (drawn.some((p) => p.key === 'add-tool')) focusOn('add-tool'); else toPage('tools')(); }), ...use.length && not.length ? [`, but not ${all(not)} right now`] : []] : [],
       '. It ', to('first', own?.on ? `may message you ${['', 'once', 'twice', 'three times'][own.perDay]} a day` : 'never messages you first'), '.');
-    for (const el of sum.children) if (typeof el !== 'string') el.disabled = working;
   };
   const tellList = tellTools;
-  let told = null;
-  tellTools = () => { tellList(); const now = JSON.stringify([tools?.open, tools?.list?.map((t) => [t.name, t.state, t.off, t.bots])]); if (now !== told) { told = now; tellSum(); } }; // keeps the place of someone who is tabbing
-  tellTools();
+  let told;
+  tellTools = () => { tellList(); const now = JSON.stringify(tools); if (now !== told) { told = now; tellIts(); tellSum(); } }; // keeps the place of someone who is tabbing
   focusOn = (key) => {
     const its = drawn.find((p) => p.key === key) ?? drawn[0];
     if (its.folded) its.folded.open = true; // what is folded away can't have the keyboard
     its.button.focus();
   };
+  tellTools();
   choosePart = (moved = false) => {
     if (!drawn.some(({ key }) => key === part)) { part = 'look'; delete $('settings-body').dataset.open; }
     const now = drawn.find(({ key }) => key === part);
@@ -3015,19 +3050,23 @@ function drawTools() {
 const nameOf = (t) => bare([...tools?.presets ?? [], ...tools?.everyday ?? []].find((p) => p.name === t.name && p.url === t.url)?.label ?? t.name);
 const bare = (label) => label.replace(/ \(.*/, ''); // without what it is for
 const ABOUT = { linear: 'Issues and projects', notion: 'Pages and databases', sentry: 'Errors in your apps', monday: 'Boards and tasks', cloudflare: 'Your sites and Workers', supabase: 'Your databases', honeycomb: 'How your services are doing', exa: 'Search the web', github: 'Issues, pull requests and code', stripe: 'Payments and customers', intercom: 'Conversations with customers', posthog: 'How people use your product' };
-/** Well-known tools not connected yet. A press only fills in the form: connecting stays a press of Connect, after the warnings. */
-function drawPresets() {
+/** What a well-known tool is for, in a few words. */
+const aboutOf = (p) => ABOUT[p.name] ?? /\((.*)\)/.exec(p.label)?.[1].replace(/^./, (c) => c.toUpperCase());
+function unconnected() {
   const { list = [], presets = [] } = tools ?? {};
   const host = (u) => { try { return new URL(u).hostname; } catch { return null; } };
   const have = new Set(list.flatMap((t) => [t.name, host(t.url)]));
-  const left = presets.filter((p) => !have.has(p.name) && !have.has(host(p.url)));
+  return presets.filter((p) => !have.has(p.name) && !have.has(host(p.url)));
+}
+/** Well-known tools not connected yet. A press only fills in the form: connecting stays a press of Connect, after the warnings. */
+function drawPresets() {
+  const left = unconnected();
   const now = JSON.stringify(left.map((p) => p.name));
   if ($('tool-more').dataset.drawn === now) return;
   $('tool-more').dataset.drawn = now;
   $('tool-more').replaceChildren(...left.map((p) => {
-    const what = ABOUT[p.name] ?? /\((.*)\)/.exec(p.label)?.[1].replace(/^./, (c) => c.toUpperCase());
     const how = { key: 'Needs a key', open: 'No account and no key', app: 'Takes a few minutes to set up' }[p.how] ?? 'You sign in on its own page';
-    return offered(`new:${p.name}`, bare(p.label), [what, how].filter(Boolean).join('. '), ['Connect', () => { notice(); pickPreset(p); openWindow('new', `new:${p.name}`); }]);
+    return offered(`new:${p.name}`, bare(p.label), [aboutOf(p), how].filter(Boolean).join('. '), ['Connect', () => { notice(); pickPreset(p); openWindow('new', `new:${p.name}`); }]);
   }));
 }
 /** archie's own look-ups that aren't added yet, each with its button: there is nothing to type in and nothing to sign in to. */
@@ -3103,6 +3142,9 @@ function renderTools() {
   drawPresets();
   findTools();
   show('tool-about', !connecting);
+  const b = goal?.page && botFor(goal);
+  $('tool-for').textContent = b ? `Once it’s connected, ${b.displayName || b.name} may use it. Your other bots can’t until you add it to them.` : '';
+  show('tool-for', !!b);
   if (opened) $('sheet-title').textContent = opened !== 'new' ? (t ? nameOf(t) : opened.slice(5)) : connecting ? `Connect ${connecting}` : 'Connect your own';
   return 'sun';
 }
@@ -3134,6 +3176,67 @@ function allow(name, bot, on) {
   t.bots = on ? [...t.bots, bot] : t.bots.filter((b) => b !== bot); // shown at once
   changeTool(on ? 'enable' : 'disable', { name, bot });
 }
+/** What a bot can be given on its own page: what is connected, archie's own look-ups, and what has to be connected first. */
+function toolChoices(b) {
+  const { list = [], everyday = [] } = tools;
+  return [
+    ...list.filter((t) => !['removing', 'address'].includes(t.state) && !t.bots.includes(b.name)).map((t) => [`have:${t.name}`, nameOf(t), t.everyday ? 'Look-up, no account' : 'Connected already']),
+    ...everyday.filter((e) => !list.some((t) => t.name === e.name || t.url === e.url)).map((e) => [`look:${e.name}`, e.label, 'Look-up, no account']),
+    ...unconnected().map((p) => [`new:${p.name}`, bare(p.label), [aboutOf(p), 'Connect it first'].filter(Boolean).join('. ')]),
+    ['own', 'Another one, by its address', 'For a tool that isn’t listed'],
+  ];
+}
+/** Lets a bot use a tool, from its own page: asked first, with what that means. One that isn't connected goes to its form, and to the bot in the same step. */
+async function giveTool(id, pick) {
+  const find = () => {
+    const b = state?.bots.find((one) => one.id === id);
+    const name = pick.slice(5);
+    const t = pick.startsWith('have:') ? tools?.list?.find((one) => one.name === name && !['removing', 'address'].includes(one.state)) : tools?.everyday?.find((one) => one.name === name);
+    return b && t && { b, t, rests: JSON.stringify([b.name, t.mark, t.name, t.url, t.auth, t.state, t.asks, t.everyday ?? t.sends]) };
+  };
+  saved();
+  if (pick === 'own' || pick.startsWith('new:')) {
+    const p = tools?.presets?.find((one) => pick === `new:${one.name}`);
+    want = 'tools'; // straight to the form, over Tools: closing it, or Back, leads here again
+    opened = failure = finishing = null;
+    notice();
+    pickPreset(p);
+    goal = { bot: id, page: true }; // whatever this form connects, also under another name or address than it was filled in with
+    return openWindow('new', p ? pick : 'new');
+  }
+  const has = find();
+  if (!has) return focusOn('add-tool');
+  const { b, t } = has;
+  const who = b.displayName || b.name;
+  const title = nameOf(t);
+  const sends = t.everyday ?? t.sends;
+  const texts = sends ? [`archie looks this up itself, ${t.name === 'pages' ? 'mostly without asking you' : 'without asking you each time'}.`, sends]
+    : [`It could then look things up in ${title} and work with it for you, and may send it what you saved.`, t.asks && CONTACT(t), appFor(t.url)?.does].filter(Boolean);
+  if (!await sure({ title: `Let ${who} use ${title}?`, texts, yes: 'Let it' })) { if (state && shown === 'settings') focusOn('add-tool'); return; }
+  const still = samePersonStill();
+  await loadTools(); // it may have been changed elsewhere
+  if (!still() || !onPageOf(id)) return;
+  if (find()?.rests !== has.rests) { focusOn('add-tool'); return saved('Nothing was saved: your tools changed in the meantime. This is how they are now.'); }
+  if (pick.startsWith('have:')) await changeTool('enable', { name: t.name, bot: b.name, id, mark: t.mark }); // the server checks it is still that very one
+  else await act(async () => { try { await askTools('/api/connections', { name: t.name, url: t.url, bot: id, onlyNew: true }); } finally { await loadTools(); } });
+  const now = tools?.list?.find((one) => one.name === t.name && one.url === t.url);
+  if (!onPageOf(id)) return;
+  focusOn('add-tool');
+  if (now?.bots.includes(b.name) && $('notice').hidden) saved(usable(now) ? `${who} can use ${title} from its next message.` : `${who} may use ${title}, but it can’t be used right now.`);
+}
+/** Takes it away from this one bot. It stays connected. */
+async function takeTool(id, name) {
+  const b = state?.bots.find((one) => one.id === id);
+  const t = tools?.list?.find((one) => one.name === name);
+  saved();
+  if (!b || !t) return;
+  await changeTool('disable', { name, bot: b.name });
+  if (!onPageOf(id)) return;
+  focusOn('add-tool');
+  if ($('notice').hidden && tools?.list && !tools.list.some((one) => one.name === name && one.bots.includes(b.name))) saved(`${b.displayName || b.name} can’t use ${nameOf(t)} any more.`);
+}
+const onPageOf = (id) => shown === 'settings' && !!state && state.bots.find((b) => b.id === id)?.name === setting;
+const usable = (t) => t.state === 'ready' && !t.off;
 function newKey(tool) {
   notice();
   askKey(tool);
@@ -3154,7 +3257,7 @@ const connectedText = (name, key) => (tools?.list?.some((t) => t.name === name &
   : `${name} is connected. Choose which bots may use it.${key ? ' We haven’t tried your key.' : ''}`);
 const AT_TOOL = 'at-tool'; // which tool this tab went to sign in at: its name, with ' known' after it if that was a well-known one at its own address
 const FOR_CHAT = 'for-chat'; // what a link from the chat asked for, while this tab is away to sign in: { tool, was, bot, surface }, and the state of a sign-in to archie
-let goal = null; // the same, while it is being done here. tool, was, url: that very one, or whichever is connected next. bot: an id, so it is one person's
+let goal = null; // the same, while it is being done here. tool, was, url: that very one, or whichever is connected next. bot: an id, so it is one person's. page: asked on that bot's page, and only while the form is open
 const botFor = (asked) => state?.bots.find((b) => b.id === asked?.bot);
 /** It is connected. If the chat asked for that, the server has let the bot use it in the same step: the list says so, and the way back is shown. */
 async function connected(name, key, asked) {
@@ -3163,6 +3266,13 @@ async function connected(name, key, asked) {
   if (!still()) return;
   const t = tools?.list?.find((x) => x.name === name);
   const b = botFor(asked);
+  if (t && b && asked.page) {
+    opened = goal = null;
+    openSettings(b);
+    const on = t.bots.includes(b.name);
+    saved(`${nameOf(t)} is connected${on && usable(t) ? `, and ${b.displayName || b.name} can use it from its next message` : on ? ', but it can’t be used here yet' : '. Add it under Its tools'}.${key ? ' We haven’t tried your key.' : ''}`);
+    return;
+  }
   $('tool-find').value = ''; // its row has moved to Connected, where those words may not find it
   if (t && want === 'tools') { // on with who may use it. Its window takes the place of the form
     if (opened) placed = null;
@@ -3202,7 +3312,7 @@ async function connectTool(tool) {
   const still = samePersonStill();
   await act(async () => {
     const asked = goal && (!goal.tool || (goal.tool === tool.name && goal.url === tool.url)) ? goal : null;
-    const r = await askTools('/api/connections', asked ? { ...tool, bot: asked.bot, ...(asked.tool && { was: asked.was }) } : tool).catch((err) => { key = /_(needs_app|bad_app_id|needs_key|bad_key|no_issuer|no_sign_in|not_accepted)$/.test(err.code); code = err.code; throw err; });
+    const r = await askTools('/api/connections', asked ? { ...tool, bot: asked.bot, ...(asked.tool && { was: asked.was }), ...(asked.page && { onlyNew: true }) } : tool).catch((err) => { key = /_(needs_app|bad_app_id|needs_key|bad_key|no_issuer|no_sign_in|not_accepted)$/.test(err.code); code = err.code; throw err; });
     if (!still()) return; // someone else is signed in here by now
     if (r.signIn) {
       const to = URL.canParse(r.signIn) ? new URL(r.signIn) : null;
@@ -3626,8 +3736,8 @@ if (token && bot && !await here()) {
   const still = samePersonStill();
   if (came) {
     if (state && atTool) { // they may try again, or give a key instead
-      if (kept) goal = kept;
       const { open, list = [], presets = [] } = await loadTools();
+      if (kept && still()) goal = kept;
       const had = list.find((t) => t.name === atTool);
       if (still() && open && had && toolCode(came) === 'tool_app_refused' && appFor(had.url)) askKey(had); // signing in again would only send the same ones
       else if (still() && had) openWindow(`tool:${atTool}`);

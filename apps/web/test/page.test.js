@@ -1326,7 +1326,7 @@ test('a bot’s page says how each thing stands, in boxes, and stays where it wa
   const picks = () => within(page.$('part-list')).filter((el) => el.choices).map((el) => [el.dataset.key, el.choices.find(([one]) => one === el.value)[1]]);
   const inSight = () => (page.$('sheet').open ? parts().map((el, i) => (el.hidden ? null : heads()[i][0])).filter(Boolean) : []);
   const holds = (el, text) => within(el).some((x) => x.textContent === text);
-  assert.deepEqual(boxes().map((el) => within(el).find((x) => ['Who it is', 'Other people', 'By itself', 'Advanced'].includes(x.textContent)).textContent), ['Who it is', 'Other people', 'By itself', 'Advanced']);
+  assert.deepEqual(boxes().map((el) => within(el).find((x) => ['Who it is', 'Its tools', 'Other people', 'By itself', 'Advanced'].includes(x.textContent)).textContent), ['Who it is', 'Its tools', 'Other people', 'By itself', 'Advanced']);
   assert.deepEqual(heads(), [['Look and personality', 'Name, picture and how it talks'], ['What others can use', 'Web search'],
     ['What it remembers', 'Its notes and latest conversations'], ['Undo', 'Put its memory and files back'], ['Without asking', 'Calls you told it not to ask about'], ['Everything in one list', 'Others can talk to it, it joins in'],
     ['Its own Slack app', 'Its own app'], ['Its own Discord app', 'Its own app, others can talk to it, joins in'], ['Activity', 'How much it’s used, and why it was quiet'], ['Save as a file', 'To keep, or to make another bot from'], ['Share as a template', 'A link to its job and personality']]);
@@ -1343,7 +1343,7 @@ test('a bot’s page says how each thing stands, in boxes, and stays where it wa
   bot.slackApp = app({ public: true });
   await refresh(page);
   assert.deepEqual([1, 5, 6, 7].map((i) => heads()[i][1]), ['Nothing yet, only answers', 'Others can talk to it, it joins in', 'Warning: its app is public', 'Its own app, others can talk to it, joins in']);
-  assert.match(textOf(boxes()[1]), /Warning: its app is public\./);
+  assert.match(textOf(boxes()[2]), /Warning: its app is public\./);
   assert.deepEqual(inSight(), ['Its own Discord app']);
   assert.deepEqual(folds().map((el) => !!el.open), [false, false, true], 'what was unfolded stays so');
   list()[1].onclick();
@@ -1353,12 +1353,12 @@ test('a bot’s page says how each thing stands, in boxes, and stays where it wa
   bot.discordApp = app({ status: 'broken', permissions: {} });
   await refresh(page);
   assert.deepEqual(picks(), [['talk-discord', 'Only you'], ['joins-discord', 'Never'], ['channels', 'No'], ['first', 'At most twice a day'], ['from', '22:00'], ['until', '08:00'], ['hands', 'No']]);
-  assert.match(textOf(boxes()[1]), /Stopped working: needs a new token\./);
+  assert.match(textOf(boxes()[2]), /Stopped working: needs a new token\./);
   assert.deepEqual(inSight(), [], 'the part that was open is gone, and its window with it');
-  within(boxes()[1]).find((el) => el.ariaLabel === 'Fix its Discord app').onclick();
+  within(boxes()[2]).find((el) => el.ariaLabel === 'Fix its Discord app').onclick();
   assert.deepEqual(inSight(), ['Its own Discord app']);
   page.$('sheet-close').onclick();
-  within(boxes()[1]).find((el) => el.ariaLabel === 'Set up its own Slack app').onclick();
+  within(boxes()[2]).find((el) => el.ariaLabel === 'Set up its own Slack app').onclick();
   assert.deepEqual(inSight(), ['Its own Slack app']);
   page.$('sheet-close').onclick();
 
@@ -4742,4 +4742,169 @@ test('a private link of a bot is made, shown once, replaced, paused and put away
   assert.ok(link().value);
   page.$('logout').onclick();
   assert.equal(box.children.length, 0, 'and none of it outlives the session');
+});
+
+/** A bot's page with these tools. `calls` is what the page sent about them. */
+async function withTools({ tools = [], bots = [{ id: 'b1', name: 'owl', displayName: 'Owl', job: 'x', ready: true }], everyday = [WEATHER], refuse = null, ...more } = {}) {
+  const calls = [];
+  const now = { open: true, tools: structuredClone(tools), presets: PICKS, everyday };
+  const on = (name, bot) => { const t = now.tools.find((one) => one.name === name); if (!t.bots.includes(bot)) t.bots.push(bot); };
+  const answers = {
+    state: () => { const s = stateOf('Sam'); s.body.bots = structuredClone(bots); return s; },
+    tools: () => (now.fails ? { status: 500, body: { error: 'failed' } } : { body: structuredClone(now) }),
+    change: (path, body) => {
+      const what = path.split('/').pop();
+      calls.push([what, body]);
+      if (refuse) return refuse;
+      if (what === 'enable') on(body.name, body.bot);
+      if (what === 'disable') { const t = now.tools.find((one) => one.name === body.name); t.bots = t.bots.filter((one) => one !== body.bot); }
+      if (what === 'connections') {
+        now.tools.push({ name: body.name, url: body.url, auth: body.key ? 'key' : 'none', state: 'ready', bots: [], ...(body.url === WEATHER.url && { everyday: WEATHER.sends }) });
+        if (body.bot) on(body.name, bots.find((b) => b.id === body.bot).name);
+      }
+      return { body: {} };
+    },
+    ...more,
+  };
+  const page = await open(answers);
+  await settle();
+  openSettings(page);
+  await settle();
+  const its = () => page.$('part-list').children.find((el) => textOf(el).includes('Its tools'));
+  const pick = async (value, yes = null) => { await choose(page, 'add-tool', value, yes); await settle(); };
+  const offered = () => choiceOf(page, 'add-tool').choices.map(([value]) => value);
+  return { page, now, calls, answers, its, pick, offered };
+}
+const WEATHER = { name: 'weather', label: 'Weather', url: 'https://weather.test/mcp', about: 'Forecasts for a place.', sends: 'The place goes to a weather service.' };
+const DOCS = { name: 'docs', url: 'https://docs.example/mcp', auth: 'key', state: 'ready', asks: true, bots: [], mark: 'c1.1' };
+
+test('a connected tool is added on a bot’s own page after a question that says what it means, and removed there without one', async () => {
+  const { page, calls, its, pick, offered } = await withTools({ tools: [DOCS] });
+  assert.ok(offered().includes('have:docs') && offered().includes('look:weather') && offered().includes(`new:${PICKS[0].name}`) && offered().includes('own'));
+  await pick('have:docs', false);
+  assert.deepEqual(calls, [], 'no is no');
+  await pick('have:docs', true);
+  assert.match(textOf(page.$('ask-text')), /with your key without asking you each time/);
+  assert.deepEqual(calls, [['enable', { name: 'docs', bot: 'owl', id: 'b1', mark: 'c1.1' }]]);
+  assert.match(textOf(page.$('saved')), /Owl can use docs from its next message/);
+  assert.ok(!offered().includes('have:docs'), 'it has that one now');
+  calls.length = 0;
+  await choiceOf(page, 'tool docs').onclick();
+  await settle();
+  assert.deepEqual(calls, [['disable', { name: 'docs', bot: 'owl' }]]);
+  assert.match(textOf(page.$('saved')), /Owl can’t use docs any more/);
+  assert.equal(undoOf(page), undefined, 'adding it again asks');
+  assert.ok(offered().includes('have:docs') && !choiceOf(page, 'tool docs'));
+  assert.match(textOf(its()), /Add a tool/);
+});
+
+test('an everyday look-up is added to that one bot in one step, after saying where the words go', async () => {
+  const { page, calls, pick } = await withTools();
+  await pick('look:weather', false);
+  assert.deepEqual(calls, []);
+  await pick('look:weather', true);
+  assert.deepEqual(calls, [['connections', { name: 'weather', url: WEATHER.url, bot: 'b1', onlyNew: true }]]);
+  assert.match(textOf(page.$('saved')), /Owl can use Weather/);
+});
+
+test('a yes for a tool that changed while the question was open adds nothing', async () => {
+  const { page, now, calls } = await withTools({ tools: [DOCS] });
+  const el = choiceOf(page, 'add-tool');
+  el.value = 'have:docs';
+  const done = el.onchange();
+  assert.equal(page.$('ask').open, true);
+  now.tools[0].url = 'https://elsewhere.example/mcp';
+  await refresh(page);
+  await settle();
+  if (page.$('ask').open) page.$('ask-yes').onclick();
+  await done;
+  assert.deepEqual(calls, []);
+});
+
+test('a tool that was changed in another tab, unseen here, is not added by a yes for the old one', async () => {
+  const { page, now, calls, pick } = await withTools({ tools: [DOCS] });
+  now.tools[0].mark = 'c1.2'; // signed in again: it looks the same
+  await pick('have:docs', true);
+  assert.deepEqual(calls, []);
+  assert.match(textOf(page.$('saved')), /Nothing was saved: your tools changed/);
+});
+
+test('a refused change is not called saved', async () => {
+  const { page, pick } = await withTools({ tools: [DOCS], refuse: { status: 500, body: { error: 'failed' } } });
+  await pick('have:docs', true);
+  assert.equal(page.$('notice').hidden, false);
+  assert.doesNotMatch(textOf(page.$('saved')), /can use/);
+});
+
+test('a tool connected from a bot’s page is for that bot only, and only while that form is open', async () => {
+  const p = PICKS.find((one) => one.how !== 'app') ?? PICKS[0];
+  const { page, calls, pick } = await withTools();
+  const submit = async (values) => { for (const [id, value] of Object.entries(values)) page.$(id).value = value; await page.$('tool-form').onsubmit({ preventDefault() {} }); await settle(); };
+  await pick(`new:${p.name}`);
+  assert.deepEqual([page.$('sheet').open, page.$('tool-for').hidden], [true, false]);
+  assert.match(page.$('tool-for').textContent, /Owl may use it\. Your other bots can’t/);
+  page.$('sheet-close').onclick();
+  await settle();
+  assert.equal(page.$('settings').hidden, false, 'closing it leads back to the bot');
+
+  page.$('to-tools').onclick();
+  page.$('tool-own').onclick();
+  assert.equal(page.$('tool-for').hidden, true);
+  await submit({ 'tool-name': 'mine', 'tool-url': 'https://mine.example/mcp', 'tool-key': 'k' });
+  assert.equal(calls.at(-1)[1].bot, undefined, 'the form that was left gives nobody anything');
+
+  openSettings(page);
+  await settle();
+  await pick(`new:${p.name}`);
+  await submit({ 'tool-name': 'renamed', 'tool-key': 'k' });
+  assert.deepEqual([calls.at(-1)[1].name, calls.at(-1)[1].bot], ['renamed', 'b1'], 'a changed name is still for the bot the form names');
+  assert.match(textOf(page.$('saved')), /renamed is connected, and Owl can use it/);
+  await pick('own');
+  await submit({ 'tool-name': 'ours', 'tool-url': 'https://ours.example/mcp', 'tool-key': 'k' });
+  assert.deepEqual([calls.at(-1)[1].bot, calls.at(-1)[1].onlyNew], ['b1', true]);
+  assert.equal(page.$('settings').hidden, false, 'and it comes back to the bot');
+  assert.match(textOf(page.$('saved')), /ours is connected, and Owl can use it from its next message/);
+});
+
+test('the box of tools says when they are looked up, can’t be, or aren’t open', async () => {
+  const { page, now, its } = await withTools({ tools: [{ ...DOCS, state: 'sign_in_again', bots: ['owl'] }] });
+  assert.match(textOf(its()), /Needs you to sign in again[\s\S]*Fix it/);
+  now.fails = true;
+  await refresh(page);
+  await settle();
+  assert.match(textOf(its()), /couldn’t look up its tools just now/);
+  now.fails = false;
+  await choiceOf(page, 'tools-again').onclick();
+  await settle();
+  assert.doesNotMatch(textOf(its()), /couldn’t/);
+  now.open = false;
+  await refresh(page);
+  await settle();
+  assert.ok(choiceOf(page, 'tool docs') && !choiceOf(page, 'add-tool'), 'it can still be taken away');
+  now.tools = [];
+  await refresh(page);
+  await settle();
+  assert.equal(its().hidden, true);
+});
+
+test('a tool’s own sign-in, asked for on a bot’s page, leads back there; one that was refused opens its form for that bot again', async () => {
+  const p = PICKS[0];
+  const first = await withTools({ change: (path, body) => { first.calls.push([path, body]); return { body: { signIn: LINEAR } }; } });
+  await first.pick(`new:${p.name}`);
+  await first.page.$('tool-form').onsubmit({ preventDefault() {} });
+  await settle();
+  assert.deepEqual([first.calls.at(-1)[1].bot, first.page.went], ['b1', [LINEAR]]);
+  const kept = Object.fromEntries(first.page.kept);
+  assert.ok(kept['at-tool'] && kept['for-chat']);
+
+  const bots = [{ id: 'b1', name: 'owl', displayName: 'Owl', job: 'x', ready: true }];
+  const back = (tools, more) => open({ hash: '#tools', kept, state: () => { const s = stateOf('Sam'); s.body.bots = structuredClone(bots); return s; }, tools: () => ({ body: { open: true, tools: structuredClone(tools), presets: PICKS, everyday: [] } }), ...more });
+  const page = await back([{ name: p.name, url: p.url, auth: 'sign_in', state: 'ready', bots: ['owl'] }]);
+  await settle();
+  assert.deepEqual([page.$('settings').hidden, page.$('sheet').open], [false, false]);
+  assert.match(textOf(page.$('saved')), /Linear is connected, and Owl can use it from its next message/);
+
+  const refused = await back([], { search: '?problem=tool_denied' });
+  await settle();
+  assert.deepEqual([refused.$('sheet').open, refused.$('tool-for').hidden, refused.$('notice').hidden], [true, false, false]);
 });

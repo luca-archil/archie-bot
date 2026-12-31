@@ -165,8 +165,8 @@ form .row, #key-form button { margin-top: 24px; }
 /* The page of one bot: what it does in a sentence, then its choices in boxes. */
 #part-list { max-width: 820px; }
 .sum { margin: 26px 0 6px; font-size: 22px; line-height: 1.55; font-weight: 600; }
-main .sum button { display: inline; min-height: 0; padding: 0; border: 0; border-radius: 0; background: none; color: inherit; font: inherit; font-weight: 800; text-align: left; box-shadow: 0 3px color-mix(in srgb, var(--ink) 45%, transparent); }
-main .sum button:hover { box-shadow: 0 3px var(--ink); }
+.sum [role=button] { cursor: pointer; display: inline; min-height: 0; padding: 0; border: 0; border-radius: 0; background: none; color: inherit; font: inherit; font-weight: 800; text-align: left; box-shadow: 0 3px color-mix(in srgb, var(--ink) 45%, transparent); }
+.sum [role=button]:hover { box-shadow: 0 3px var(--ink); }
 .box { margin-top: 20px; border: 2.5px solid var(--ink); border-radius: 20px; background: var(--paper); overflow: hidden; }
 .box h2 { margin: 0; font-size: 22px; padding: 16px 22px 12px; }
 .box .lines { border: 0; border-top: 1.5px solid color-mix(in srgb, var(--ink) 25%, transparent); border-radius: 0; }

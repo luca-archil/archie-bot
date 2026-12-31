@@ -221,12 +221,12 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
     /** archie's own look-ups, for the page. */
     everyday: () => (relay?.url ? everyday : []).map(({ name, label, url, about, sends }) => ({ name, label, url, about, sends })),
 
-    /** For the page and for /archie: no key, no vault entry. off: connected, but no bot can use any tool now (as in forSandbox). asks: each call waits for the owner. everyday: archie looks it up itself and no call waits; what it says is what is sent where. */
+    /** For the page and for /archie: no key, no vault entry. mark: this very connection, for allow(). off: connected, but no bot can use any tool now (as in forSandbox). asks: each call waits for the owner. everyday: archie looks it up itself and no call waits; what it says is what is sent where. */
     async list(userId) {
-      const { rows } = await db.query(`SELECT c.name, c.url, c.host, c.auth, c.status,
+      const { rows } = await db.query(`SELECT c.name, c.url, c.host, c.auth, c.status, ${MARK('c')} AS mark,
           coalesce((SELECT json_agg(b.name ORDER BY b.name) FROM bot_connections bc JOIN bots b ON b.id = bc.bot_id AND b.deleted_at IS NULL WHERE bc.connection_id = c.id AND ${YES}), '[]') AS bots
         FROM connections c WHERE c.user_id = $1 AND c.provider LIKE 'mcp:%' ORDER BY c.name`, [userId, !!relay?.url]);
-      return rows.map((r) => ({ name: r.name, url: r.url, auth: r.auth, bots: r.bots,
+      return rows.map((r) => ({ name: r.name, url: r.url, auth: r.auth, bots: r.bots, mark: r.mark,
         state: r.status !== 'revoked' && offHere(r.host) ? 'off' : r.status !== 'revoked' && unshown(r.url) ? 'address' : { active: 'ready', error: r.auth === 'sign_in' ? 'sign_in_again' : 'failed', revoked: 'removing' }[r.status],
         ...(relay && !relay.url && { off: true }), ...(lookUpOf(r) ? { everyday: lookUpOf(r).sends } : relay?.url && { asks: true }) }));
     },
@@ -235,9 +235,10 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
      * Connect a tool. With a key it's done at once; without one the tool is asked what it wants. clientId, clientSecret: of an app of theirs (own-app.js), only at an address that takes one. claim: throws once they may not any more;
      * asked again after each wait for the tool, and with a transaction when the tool is switched on in it. bot: the id of one of their bots, which may use it
      * as soon as it is connected. was: what was picked in the chat (picked); it is connected only while that is still so, also after the sign-in.
+     * onlyNew: it never takes the place of one they have, whose other bots would then use this key or sign-in as well.
      * @returns {Promise<{ name: string, auth: string } | { signIn: string, state: string }>}  signIn: where to send the person
      */
-    async add(userId, { name: n, url: u, key, clientId, clientSecret, bot = null, was = null }, { redirectUri, claim }) {
+    async add(userId, { name: n, url: u, key, clientId, clientSecret, bot = null, was = null, onlyNew = false }, { redirectUri, claim }) {
       await onlyIfOpen(userId);
       const pick = bot === null && was === null ? null : await picked(userId, { name: was === null ? '' : n, was, bot });
       needVault();
@@ -253,16 +254,18 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
       if (app ? url.href !== app.url : clientId || clientSecret) throw new ToolError('bad_address', "That address can't be used for that.");
       if (app && key) throw new ToolError('needs_app', 'That tool takes a client ID and secret, not a key.');
       const place = await check(userId, name, url);
-      if (own) return save(userId, { name, url, auth: 'none', bot, was }, claim); // no server to ask, and it takes no key
+      if (onlyNew && place.id) throw new ToolError('name_taken', `You already have a tool called ${name}. Disconnect it first or pick another name.`);
+      const instead = onlyNew ? place : null; // of nothing: one that is connected meanwhile stays as it is
+      if (own) return save(userId, { name, url, auth: 'none', bot, was, place: instead }, claim); // no server to ask, and it takes no key
       if (key) {
         const access = toolKey(key);
         notInAddress(access, { name, url });
-        return save(userId, { name, url, auth: 'key', secret: { access }, bot, was }, claim);
+        return save(userId, { name, url, auth: 'key', secret: { access }, bot, was, place: instead }, claim);
       }
       const theirs = app && await ownApp(userId, app, { name, url, clientId, clientSecret });
       const seen = app ? { signIn: app } : await signIn.look(url.href);
       await claim?.();
-      if (seen.open) return save(userId, { name, url, auth: 'none', bot, was }, claim);
+      if (seen.open) return save(userId, { name, url, auth: 'none', bot, was, place: instead }, claim);
       if (!seen.signIn) throw new ToolError('needs_key', 'That tool needs a key or token. Make one in its settings and connect it with that.');
       const s = await signIn.start(seen.signIn, { redirectUri, app: theirs });
       await claim?.();
@@ -292,15 +295,19 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
     /** @param {{ refresh?: boolean }} [o] refresh: false never signs in again with a refresh token: what is in hand and still good, or nothing */
     async key(row, { refresh = true } = {}) { return row.auth === 'none' ? null : access(row, refresh); },
 
-    /** Let one of their bots use it, or stop that. */
-    async allow(userId, name, botName, on) {
+    /** Let one of their bots use it, or stop that. mark, botId: what they said yes to (list): nothing is turned on if it is another connection or bot by now. */
+    async allow(userId, name, botName, on, { mark = null, botId = null } = {}) {
       const t = await tool(userId, name);
       const { rows: [bot] } = await db.query('SELECT id FROM bots WHERE user_id = $1 AND name = $2 AND deleted_at IS NULL', [userId, botName]);
       if (!bot) throw new ToolError('no_such_bot', "You don't have a bot with that name.");
       if (on) {
         await onlyIfOpen(userId);
         if (unshown(t.url)) throw new ToolError(...EXTRA);
-        await turnOn(db, userId, bot.id, t.id);
+        await db.transaction(async (tx) => {
+          const { rows } = await tx.query(`SELECT 1 FROM connections c WHERE c.id = $1 AND c.user_id = $2 AND ($3::text IS NULL OR ${MARK('c')} = $3) FOR SHARE`, [t.id, userId, mark]);
+          if (!rows.length || (botId !== null && botId !== bot.id)) throw new ToolError('changed', 'Something changed in the meantime. Try again.');
+          await turnOn(tx, userId, bot.id, t.id);
+        });
         return;
       }
       await db.query(`WITH off AS (DELETE FROM bot_connections WHERE user_id = $1 AND bot_id = $2 AND connection_id = $3)
