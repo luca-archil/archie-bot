@@ -63,7 +63,8 @@ export function createPgStore(db) {
       return rows;
     },
     async addLaunch({ handle, userId, botId, sandboxId, runId, leaseId = null }) {
-      await db.query('INSERT INTO run_launches (handle, user_id, bot_id, sandbox_id, run_id, lease_id) VALUES ($1, $2, $3, $4, $5, $6)',
+      // heeds_no_web: this code goes by the owner's choice about searching the web (runBot, guests.js). Without it the database refuses (0078).
+      await db.query('INSERT INTO run_launches (handle, user_id, bot_id, sandbox_id, run_id, lease_id, heeds_no_web) VALUES ($1, $2, $3, $4, $5, $6, true)',
         [handle, userId, botId, sandboxId, runId, leaseId]);
     },
     async removeLaunch(handle) {

@@ -32,6 +32,17 @@ test('pg store: records disk and sandbox ids on users and bots, lists bot disks 
     assert.deepEqual(await store.getBot(b1), { id: b1, userId: u, diskId: 'dsk-b1', deleted: false });
     await db.query('UPDATE bots SET no_web = true WHERE id = $1', [b1]);
     assert.deepEqual([(await store.getBot(b1)).noWeb, (await store.getBot(b2)).noWeb], [true, undefined]);
+    // A release from before that choice (0078) doesn't know it: its start is refused for that bot, and for no other. Nor can the choice be lost by undoing 0078.
+    const olderStart = (bot) => db.query("INSERT INTO run_launches (handle, user_id, bot_id, sandbox_id, run_id, lease_id) VALUES ($1, $2, $3, 'sbx-1', 'old', NULL)", [randomUUID(), u, bot]);
+    await assert.rejects(olderStart(b1), /can't keep a bot from the web/);
+    await olderStart(b2);
+    await olderStart(null);
+    assert.equal((await store.listLaunches(u)).length, 2, 'only the one was refused');
+    await db.query('DELETE FROM run_launches');
+    const since78 = (await appliedVersions(db)).filter((v) => Number(v) >= 78).length;
+    await assert.rejects(migrateDown(db, { steps: since78 }), /some bots are kept from the web/);
+    assert.equal((await store.getBot(b1)).noWeb, true);
+    await migrateUp(db);
     const launch = { handle: randomUUID(), userId: u, botId: b1, sandboxId: 'sbx-1', runId: 'r1', leaseId: randomUUID() };
     await store.addLaunch(launch);
     assert.deepEqual(await store.listLaunches(u), [launch]);
@@ -40,6 +51,7 @@ test('pg store: records disk and sandbox ids on users and bots, lists bot disks 
     await assert.rejects(store.addLaunch({ ...launch, handle: randomUUID(), botId: randomUUID() }), /foreign key/i);
     await store.removeLaunch(launch.handle);
     await store.removeLaunch(launch.handle);
+    await db.query('UPDATE bots SET no_web = false'); // migration 0078 isn't undone while there is one
     const signIn = { handle: randomUUID(), userId: u, botId: null, sandboxId: 'sbx-1', runId: 'sign-in', leaseId: null };
     await store.addLaunch(signIn);
     assert.deepEqual(await store.listLaunches(u), [signIn]);
