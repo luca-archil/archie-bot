@@ -475,6 +475,27 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, relay
       });
     },
 
+    /**
+     * Deletes a bot, as /archie delete does: gone from here at once, so its place and its name are free, and the worker takes its files and memory
+     * away and says so in the person's chat. One that isn't finished can go too. Throws Refused: no_such_bot, busy (a bot is being made or changed).
+     */
+    async deleteBot(userId, botId, { claim, allowed } = {}) {
+      if (typeof botId !== 'string') throw new Refused('no_such_bot');
+      if (busy.has(userId)) throw new Refused('busy');
+      await db.transaction(async (tx) => {
+        const { rows: [bot] } = await tx.query(`UPDATE bots SET deleted_at = now() WHERE id::text = $1 AND user_id = $2 AND deleted_at IS NULL
+          AND EXISTS (SELECT 1 FROM users WHERE id = $2 AND deleting_at IS NULL) RETURNING id, name`, [botId, userId]);
+        if (!bot) throw new Refused('no_such_bot');
+        // The worker drops a job whose asker may not use archie, so it is asked for in the name of an account that may.
+        const { rows } = await tx.query(`SELECT surface, workspace_id AS "workspaceId", external_user_id AS "externalUserId" FROM identities WHERE user_id = $1 AND surface <> 'web' ORDER BY created_at, id`, [userId]);
+        let tell = null;
+        for (const to of rows) if (!tell && (!allowed || await allowed(to, tx))) tell = to;
+        if (!tell) throw new Refused('not_invited');
+        await tx.query("INSERT INTO chores (user_id, kind, args, tell) VALUES ($1, 'delete_bot', $2::jsonb, $3::jsonb)", [userId, JSON.stringify({ botId: bot.id, name: bot.name }), JSON.stringify(tell)]);
+        await claim?.(tx);
+      });
+    },
+
     /** May others have a bot remind them of something, while they may talk to it? By its id, like guestTool. Off drops what is waiting (packages/db/src/guest-reminders.js), so only a plain false does that. Throws Refused: no_such_bot, bad_field. */
     async guestReminders(userId, botId, on, { claim } = {}) {
       if (typeof botId !== 'string') throw new Refused('no_such_bot');

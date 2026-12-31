@@ -941,6 +941,8 @@ function renderBot() {
   $('bot-title').textContent = again >= 0 ? `Finish ${finishing}` : bots.length ? 'Make another bot' : 'Make your first bot';
   $('bot-unfinished').textContent = again >= 0 ? `${finishing} isn’t finished yet. Check its job and create it again.${brought ? '' : ' If you were making it from a file, import that again first: nothing else in it was kept.'}` : '';
   show('bot-unfinished', again >= 0);
+  show('bot-delete', again >= 0);
+  $('bot-delete').onclick = () => { const b = state.bots.find((one) => one.name === finishing); if (b) deleteBot(b); };
   show('bot-shared', !!shared);
   $('bot-name').readOnly = again >= 0;
   $('bot-cancel').textContent = bots.length ? 'Cancel' : 'Back to Claude account';
@@ -2781,6 +2783,24 @@ function renderAccount() {
 }
 
 /** A bot as a file for its owner. Its notes are only on its machine, so making one wakes that. */
+function deleteBox(to, b) {
+  const box = panel(to, 'What goes', undefined, 'Its job and personality, everything it remembers, all its files, its schedules and watches, and what you said with it here. Messages in your chats stay there.');
+  box.append(Object.assign(document.createElement('button'), { type: 'button', className: 'small', textContent: `Delete ${b.displayName || b.name}…`, onclick: () => deleteBot(b) }));
+}
+/** Deletes a bot, once they said yes. The page goes back to the others, and there is room for a new one. */
+async function deleteBot(b) {
+  const name = b.displayName || b.name;
+  const still = samePersonStill();
+  if (!await sure({ title: `Delete ${name}?`, yes: 'Delete it', texts: [`This deletes ${name} with everything it remembers and all its files. That can’t be undone.`] }) || !still()) return;
+  let gone = false;
+  saved();
+  await act(async () => {
+    await call('/api/bots/delete', { id: b.id });
+    gone = true;
+    want = setting = opened = placed = finishing = null;
+  }, `Deleting ${name}…`);
+  if (gone && still() && $('notice').hidden) saved(`${name} is deleted. Its files are being removed, and archie messages you when that’s done.`);
+}
 function fileBox(to, b) {
   const box = panel(to, 'What goes into the file', undefined, 'How it looks and talks, its job, all of its own notes, and its schedules and watches. To make a bot from it, here or on another archie, press Import from a file on the page for a new bot.');
   const make = (tag, more) => Object.assign(document.createElement(tag), more);
@@ -2914,6 +2934,7 @@ function renderSettings() {
   row(rest, 'activity', 'Activity', 'How much it’s used, and why it was quiet', (to) => { useBox(panel(to, 'How much it’s used', undefined, 'How often it answered you and others lately. Only numbers, never what anybody wrote.'), b); quietBox(panel(to, 'When it’s quiet', undefined, 'What holds it back right now, and what it did in the last day.'), b); }, advanced);
   row(rest, 'file', 'Save as a file', 'To keep, or to make another bot from', (to) => fileBox(to, b), advanced);
   row(rest, 'share', 'Share as a template', 'A link to its job and personality', (to) => shareBox(to, b), advanced);
+  row(rest, 'delete', 'Delete this bot', 'With its memory and files', (to) => deleteBox(to, b), advanced);
 
   /** Its tools, each with a way to take it away, and one list to add from. Drawn anew when what is known of them changes. */
   const fixed = [...itsTools.children];

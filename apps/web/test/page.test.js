@@ -1257,6 +1257,51 @@ test('others may talk to a bot only after its owner said yes to what they get an
   assert.deepEqual([/Saved/.test(textOf(page.$('saved'))), undoOf(page)], [true, undefined], 'letting them in again would ask first, so there is no Undo');
 });
 
+test('a bot is deleted from its page: it asks first, then the page is back at the others with room for a new one; what goes wrong leaves it there', async () => {
+  const asked = [];
+  const bots = [{ id: 'b1', name: 'owl', displayName: 'Night Owl', job: 'x', ready: true }, { id: 'b2', name: 'fox', job: 'x', ready: true }, { id: 'b3', name: 'elk', job: 'x', ready: false }];
+  let wrong = true;
+  const page = await open({ state: () => { const s = stateOf('Sam'); s.body.bots = [...bots]; return s; }, other: (path, body) => {
+    if (path !== '/api/bots/delete') return {};
+    asked.push(body);
+    if (wrong) return { status: 409, body: { error: 'busy' } };
+    bots.splice(bots.findIndex((b) => b.id === body.id), 1);
+    return { body: { ok: true } };
+  } });
+  page.document.querySelectorAll = (q) => (q === 'main > section' ? ['home', 'settings', 'step-bot'].map((id) => Object.assign(page.$(id), { id })) : []);
+  await settle();
+  openSettings(page);
+  const press = async (answer) => {
+    const done = within(page.$('bot-parts')).find((el) => el.onclick && el.textContent === 'Delete Night Owl…').onclick();
+    assert.equal(page.$('ask').open, true, 'it asks first');
+    assert.match(textOf(page.$('ask-text')), /everything it remembers and all its files\. That can’t be undone/);
+    page.$(answer).onclick();
+    await done;
+    await settle();
+  };
+  await press('ask-no');
+  assert.deepEqual(asked, [], 'a no deletes nothing');
+  await press('ask-yes');
+  assert.deepEqual([page.$('home').hidden, page.$('notice').hidden, bots.length], [true, false, 3], 'it is still there, and the page says what went wrong');
+  wrong = false;
+  await press('ask-yes');
+  assert.deepEqual(asked, [{ id: 'b1' }, { id: 'b1' }]);
+  assert.equal(page.$('home').hidden, false, 'back at the others');
+  assert.match(textOf(page.$('saved')), /Night Owl is deleted/);
+  assert.equal(undoOf(page), undefined);
+  assert.equal(page.$('to-make').hidden, false, 'there is room again');
+
+  // One that was never finished takes a place too.
+  within(page.$('bots')).find((el) => el.ariaLabel === 'Finish elk').onclick();
+  assert.equal(page.$('bot-delete').hidden, false);
+  page.$('bot-delete').onclick();
+  page.$('ask-yes').onclick();
+  await settle();
+  assert.deepEqual([asked.at(-1), page.$('home').hidden], [{ id: 'b3' }, false]);
+  page.$('to-make').onclick();
+  assert.equal(page.$('bot-delete').hidden, true, 'a new one has nothing to delete');
+});
+
 test('a question about opening a bot up is answered by its button only, and a page that is left or a session that ends is a no', async () => {
   const asked = [];
   let answer = () => { const s = stateOf('Sam'); s.body.bots = [{ id: 'b1', name: 'owl', job: 'x', ready: true }]; return s; };
@@ -1417,7 +1462,7 @@ test('a bot’s page says how each thing stands, in boxes, and stays where it wa
   assert.deepEqual(boxes().map((el) => within(el).find((x) => ['Who it is', 'Its tools', 'Other people', 'By itself', 'Advanced'].includes(x.textContent)).textContent), ['Who it is', 'Its tools', 'Other people', 'By itself', 'Advanced']);
   assert.deepEqual(heads(), [['Look and personality', 'Name, picture and how it talks'], ['What others can use', 'Web search'],
     ['What it remembers', 'Its notes and latest conversations'], ['Undo', 'Put its memory and files back'], ['Without asking', 'Calls you told it not to ask about'], ['Everything in one list', 'Others can talk to it, it joins in'],
-    ['Its own Slack app', 'Its own app'], ['Its own Discord app', 'Its own app, others can talk to it, joins in'], ['Activity', 'How much it’s used, and why it was quiet'], ['Save as a file', 'To keep, or to make another bot from'], ['Share as a template', 'A link to its job and personality']]);
+    ['Its own Slack app', 'Its own app'], ['Its own Discord app', 'Its own app, others can talk to it, joins in'], ['Activity', 'How much it’s used, and why it was quiet'], ['Save as a file', 'To keep, or to make another bot from'], ['Share as a template', 'A link to its job and personality'], ['Delete this bot', 'With its memory and files']]);
   assert.deepEqual(picks(), [['talk-slack', 'Only you'], ['talk-discord', `Others too, up to ${GUEST_LEVELS.normal.perOwnerDay} replies a day`], ['joins-discord', 'When it can help'], ['channels', 'No'], ['first', 'Never'], ['hands', 'No']]);
   assert.deepEqual(inSight(), [], 'it starts with the page, and nothing over it');
   for (const [i, text] of [[2, 'See what it remembers'], [3, 'See earlier points'], [8, 'See how much it’s used'], [8, 'Why has it been quiet?']]) assert.ok(holds(parts()[i], text), text);

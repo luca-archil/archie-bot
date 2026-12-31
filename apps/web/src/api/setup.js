@@ -29,6 +29,10 @@ export const setup = {
     await onboarding.pauseBots(user.id, on, { claim });
     return { ok: true };
   },
+  'POST /api/bots/delete': async (user, { id }, { onboarding, claim, allowed }) => {
+    await onboarding.deleteBot(user.id, id, { claim, allowed });
+    return { ok: true };
+  },
   'POST /api/bots/guest-tool': async (user, { id, tool, on }, { onboarding, claim }) => {
     await onboarding.guestTool(user.id, id, tool, on === true, { claim });
     return { ok: true };
