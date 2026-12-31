@@ -1,3 +1,4 @@
+import { personaValue } from '@archie/core';
 import { Refused } from '../onboarding.js';
 
 /** The person's machine and bots. @type {Record<string, import('@archie/core').ApiHandler>} */
@@ -13,8 +14,15 @@ export const setup = {
     return { ok: true, ...made };
   },
   // The bot is its name. Fields left out stay as they are; "" clears personality and greeting.
-  'POST /api/bots/persona': async (user, { bot, ...changes }, { onboarding, claim }) => {
-    await onboarding.editBot(user.id, bot, changes, { claim });
+  // Undo gives the bot's id instead, and was: what these fields said when that was saved. Nothing is put back if one says something else by now.
+  'POST /api/bots/persona': async (user, { bot, id, was, ...changes }, { onboarding, claim }) => {
+    if (was === undefined) {
+      if (id !== undefined) throw new Refused('bad_field');
+      await onboarding.editBot(user.id, bot, changes, { claim });
+    } else {
+      if (!was || typeof was !== 'object' || Array.isArray(was) || Object.keys(changes).some((field) => typeof was[field] !== 'string')) throw new Refused('bad_value');
+      await onboarding.editBot(user.id, id, changes, { claim, undo: true, was: Object.fromEntries(Object.keys(changes).map((field) => [field, personaValue(was[field])])) });
+    }
     return { ok: true };
   },
   'POST /api/bots/pause': async (user, { on }, { onboarding, claim }) => {

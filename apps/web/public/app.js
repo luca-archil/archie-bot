@@ -448,6 +448,7 @@ function hideMemory() {
 /** What was typed, made or asked may be an earlier person's: it doesn't stay for the next one. */
 function dropTyped() {
   changes++;
+  saved();
   if (state) { dropShared(); dropSent(); }
   hideNotes();
   chat.drop();
@@ -502,6 +503,7 @@ function hear(news) {
 
 /** Nothing of the person stays on the page, and nothing still on its way can bring it back. */
 function forget() {
+  saved();
   if (state) { dropShared(); dropSent(); }
   session++;
   asked++;
@@ -606,8 +608,8 @@ function go(id, colour, inside = false) {
   document.body.className = inside ? `${colour} inside framed` : colour;
   seat(id);
   if (id !== shown || (id === 'tools' && !opened)) asking?.(false); // what was asked about is out of sight
-  if (id !== 'settings') saved();
   if (shown === id) return;
+  if (id !== 'settings') saved();
   if (shown === 'account') forgetUse(); // a schedule in it may be deleted by the time they are back
   const first = shown === null;
   shown = id;
@@ -631,6 +633,8 @@ function seat(id) {
     if ($('notice').parentElement !== room) room.prepend($('notice'));
     if ($('doing').parentElement !== room) room.append($('doing'));
   } else if ($('doing').nextElementSibling !== $(id)) $(id).before($('notice'), $('doing'));
+  if (key && $('saved').parentElement !== sheet) sheet.append($('saved')); // Undo too
+  if (!key && $('saved').parentElement === sheet) sheet.before($('saved'));
   if (!key) return;
   const inside = id === 'settings' ? 'bot-parts' : { accounts: 'account-chats', claude: 'account-claude', digest: 'account-digest', new: 'tool-new' }[key] ?? (key.startsWith('folder:') ? 'account-folder' : 'tool-parts');
   for (const one of ['bot-parts', 'tool-parts', 'tool-new', 'account-claude', 'account-chats', 'account-folder', 'account-digest']) show(one, one === inside);
@@ -642,6 +646,7 @@ function seat(id) {
   const moved = seated !== `${id} ${key}`;
   seated = `${id} ${key}`;
   if (sheet.open && !moved) return;
+  if (moved) saved(); // that was about something else
   if (!sheet.open) sheet.showModal();
   $(inside).scrollTop = 0;
   $('sheet-title').focus({ preventScroll: true });
@@ -940,15 +945,17 @@ function renderBot() {
   $('bot-name').readOnly = again >= 0;
   $('bot-cancel').textContent = bots.length ? 'Cancel' : 'Back to Claude account';
   if (!$('bot-templates').children.length) {
-    startFrom = dropdown('What it’s for', [...(shared ? [[SHARED, 'Shared with you', 'As the person who shared it wrote it']] : []), ...templates.map((t) => [t.id, t.title, t.about]), ['', 'Something else', 'You write its job yourself']]);
+    startFrom = dropdown('What it’s for', [...(brought ? [[FROM_FILE, 'From your file', brought.file]] : []), ...(shared ? [[SHARED, 'Shared with you', 'As the person who shared it wrote it']] : []), ...templates.map((t) => [t.id, t.title, t.about]), ['', 'Something else', 'You write its job yourself']]);
     startFrom.onchange = () => {
+      const to = startFrom.value;
+      if (to === FROM_FILE) return;
       fileReads++;
-      if (brought) { dropFile(); newPicture = newVoice = null; }
-      fillBot(startFrom.value);
+      if (brought) { dropFile(); newPicture = newVoice = null; render(); startFrom.focus(); } // the choices anew, without the file
+      fillBot(to);
       render();
     };
     $('bot-templates').append(Object.assign(document.createElement('p'), { className: 'label', textContent: 'What it’s for' }), startFrom);
-    fillBot(shared ? SHARED : templates[0].id);
+    if (brought) startFrom.value = FROM_FILE; else fillBot(shared ? SHARED : templates[0].id);
   }
   drawFile();
   if (!newPicture) {
@@ -991,6 +998,7 @@ let brought = null;
 let fileReads = 0; // goes up when the form is left or changed: a file still being read then doesn't come back
 function dropFile() {
   fileReads++;
+  if (brought) $('bot-templates').replaceChildren(); // it was one of the choices there
   brought = null;
   $('bot-file').replaceChildren();
   delete $('bot-file').dataset.drawn;
@@ -1043,13 +1051,13 @@ async function pickFile(file) {
   const name = $('bot-name');
   brought = { ...found, file: file.name, taken: !name.readOnly && state.bots.some((b) => b.name === found.name) };
   newPicture = newVoice = null;
-  startFrom.value = 'file'; // none of them
+  $('bot-templates').replaceChildren();
   if (!name.readOnly) name.value = brought.taken ? '' : found.name;
   $('bot-job').value = found.job;
   $('bot-work').open = true;
+  render();
   followKind();
   kindSaid();
-  render();
   typed();
   $('bot-file').children[0].focus();
 }
@@ -1058,6 +1066,7 @@ async function pickFile(file) {
 let shared = null;
 let sharedOpen = false;
 const SHARED = 'shared-bot';
+const FROM_FILE = 'from-file';
 function dropShared() {
   if (shared) { // none of it stays on the form
     for (const id of ['bot-templates', 'bot-voice']) $(id).replaceChildren();
@@ -1128,7 +1137,8 @@ function picturePicker(to, { figure = null, colour = 'lilac', onpick, onbehind }
   box.append(make('legend', { textContent: 'Picture' }), grid, behind);
   to.append(box);
   const changed = () => !!picked() && (picked() !== figure || background() !== colour);
-  const set = (to) => { if (to) { for (const i of inputs) i.checked = i.value === to.figure; for (const i of colours) i.checked = i.value === to.background; paint(); } };
+  /** Without one, the picture it began with. */
+  const set = (to) => { for (const i of inputs) i.checked = i.value === (to?.figure ?? figure); for (const i of colours) i.checked = i.value === (to?.background ?? colour); paint(); };
   return { picked, changed, set, touched: () => touched, clear: () => { for (const i of inputs) i.checked = false; paint(); }, choice: () => ({ figure: picked(), background: background() }) };
 }
 /** Start the form from a template, with a name that is still free. The person's own name for it stays. */
@@ -1256,8 +1266,9 @@ function panel(to, title, on, brief) {
   return box;
 }
 /** One thing the owner can switch: what it does in a line, its button, and everything there is to know about it folded away. pick: draws a choice above the button. */
-function switchPanel(to, b, key, { title, on, brief, label, texts, pick }) {
-  const box = panel(to, title, on, brief);
+/** works: what it says next to the title, when that isn't whether it is chosen. */
+function switchPanel(to, b, key, { title, on, works = on, brief, label, texts, pick }) {
+  const box = panel(to, title, works, brief);
   const add = (into, tag, className, textContent) => into.appendChild(Object.assign(document.createElement(tag), { className, textContent }));
   if (pick) pick(box);
   const flip = add(box, 'button', on ? 'quiet small' : 'small', label);
@@ -1332,7 +1343,7 @@ function discordApp(card, b) {
     const settings = appSettings(box, b, 'Discord');
     // On for a newly connected app; the owner can stop it. It changes the app's name and picture in Discord, for everyone who sees it.
     const sync = add(settings, 'button', 'quiet small', a.sync ? 'Stop setting its name and picture' : `Set the app’s name to “${b.displayName || b.name}”${b.avatar ? ' and its picture' : ''} in Discord`);
-    sync.onclick = async () => { sync.disabled = true; try { await call('/api/bots/discord-app/sync', { bot: b.name, on: !a.sync }); stale(); await refresh(); } catch (err) { sync.disabled = false; problem(err.code); } };
+    sync.onclick = async () => { afresh(); sync.disabled = true; try { await call('/api/bots/discord-app/sync', { bot: b.name, on: !a.sync }); stale(); await refresh(); savedHere(b.id, 'Saved.'); } catch (err) { sync.disabled = false; problem(err.code); } };
     if (a.status === 'ok') add(settings, 'button', 'quiet small', 'New token').onclick = askToken;
     add(settings, 'button', 'quiet small', 'Back to the shared archie').onclick = async (e) => {
       e.target.disabled = true;
@@ -1417,8 +1428,11 @@ function guestToolsBox(card, b) {
     const on = !!b.guestTools?.includes(t.name);
     if (t.connected && !on && !b.guestToolsConnected?.includes(t.name)) continue;
     const off = t.name === 'web_search' && b.noWeb; // for everybody: this one then waits
-    const flip = switchPanel(card, b, `tool ${t.name}`, { title: t.title, on, brief: off ? `Searching the web is off for this bot. ${on ? 'You allowed it for others, for when it is on again.' : ''}`.trim() : t.brief[+on], label: on ? t.stop : t.start, texts: [on ? t.on : t.off, t.note] });
-    flip.onclick = async () => { flip.disabled = true; try { await call('/api/bots/guest-tool', { id: b.id, tool: t.name, on: !on }); stale(); await refresh(); } catch (err) { flip.disabled = false; problem(err.code); } };
+    const flip = switchPanel(card, b, `tool ${t.name}`, { title: t.title, on, works: on && !off, brief: off ? `Searching the web is off for this bot. ${on ? 'You allowed it for others, for when it is on again.' : ''}`.trim() : t.brief[+on], label: on ? t.stop : t.start, texts: [on ? t.on : t.off, t.note] });
+    const allow = (to) => call('/api/bots/guest-tool', { id: b.id, tool: t.name, on: to });
+    /** Only a yes can be taken back at once: letting others use it again is read first. */
+    const back = () => savedBy(async () => { await allow(false); stale(); }, 'Put back.');
+    flip.onclick = async () => { afresh(); flip.disabled = true; try { await allow(!on); stale(); await refresh(); savedHere(b.id, 'Saved.', !on && back); } catch (err) { flip.disabled = false; problem(err.code); } };
   }
 }
 /** May others have it remind them of something? And, while they may, what is waiting, for its owner to see and cancel. They wrote those words, so they are only ever set as text. */
@@ -1435,11 +1449,13 @@ function remindersBox(card, b) {
   /** pressed: the button, first, and those that wait with it. */
   const turn = async (...pressed) => {
     const from = document.activeElement;
+    afresh();
     wait(pressed, true);
     try {
       await call('/api/bots/guest-reminders', { id: b.id, on: !on });
       stale();
       await refresh();
+      savedHere(b.id, 'Saved.');
     } catch (err) {
       wait(pressed, false);
       if (pressed.includes(from) && document.activeElement === document.body) from.focus({ preventScroll: true }); // it lost the focus while it waited
@@ -1612,6 +1628,19 @@ function saved(text, undo) {
   const go = () => { if ($('saved').contains(document.activeElement)) savedTimer = setTimeout(go, 12_000); else saved(); };
   savedTimer = setTimeout(go, 12_000);
 }
+/** Does what the person asked and says so at the bottom of the page. What goes wrong is said by itself. text may be a function, for what is only known afterwards. */
+async function savedBy(fn, text, undo, doing = '') {
+  const still = samePersonStill();
+  const from = shown;
+  let done = false;
+  saved();
+  await act(async () => { await fn(); done = true; }, doing);
+  if (done && still() && shown === from && $('notice').hidden) saved(typeof text === 'function' ? text() : text, undo);
+}
+/** Takes away what was said about the change before this one. */
+const afresh = () => { saved(); notice(); };
+/** The same for a button on a bot's page that did it already: only while that page is still in sight. */
+const savedHere = (id, text, undo) => { if (onPageOf(id) && $('notice').hidden) saved(text, undo); };
 /** Saves one of those choices. What opens the bot up asks first, and Undo is only offered where going back needs no question. back: this is that Undo, with what it rested on when it was offered. */
 async function changeTo(id, key, to, back = '') {
   const find = () => { const b = state?.bots.find((one) => one.id === id); return b && choicesOf(b).find((row) => row.key === key); };
@@ -2118,12 +2147,14 @@ function readyMade(wrap, input, { choices, none, title, onset }) {
   wrap.append(pick);
 }
 /** The persona of a bot as a form: what people see (name, avatar) and how it talks (personality, greeting, instructions). */
+const personaOf = (b) => ({ displayName: b.displayName ?? '', personality: b.personality ?? '', greeting: b.greeting ?? '', instructions: b.instructions ?? b.job });
 function editBot(card, b) {
+  const before = personaOf(b);
   const fields = [
-    ['displayName', 'Name shown on its messages', b.displayName ?? '', 40, false, b.name],
-    ['personality', 'Personality', b.personality ?? '', 4000, true, 'Warm, short and a little funny.'],
-    ['greeting', 'Greeting', b.greeting ?? '', 500, false, 'Hi! What shall we do?'],
-    ['instructions', 'Its job', b.instructions ?? b.job, 4000, true, ''],
+    ['displayName', 'Name shown on its messages', before.displayName, 40, false, b.name],
+    ['personality', 'Personality', before.personality, 4000, true, 'Warm, short and a little funny.'],
+    ['greeting', 'Greeting', before.greeting, 500, false, 'Hi! What shall we do?'],
+    ['instructions', 'Its job', before.instructions, 4000, true, ''],
   ];
   const form = Object.assign(document.createElement('form'), { className: 'persona panels' });
   const looks = panel(form, 'Name and picture');
@@ -2156,6 +2187,7 @@ function editBot(card, b) {
     const changes = Object.fromEntries(inputs.filter(([, input, was]) => input.value.trim() !== was.trim()).map(([field, input]) => [field, input.value]));
     const file = picture.files[0];
     if (!Object.keys(changes).length && !file && !drawnPicture.changed()) { cancel.click(); return; }
+    afresh();
     save.disabled = true;
     try {
       if (Object.keys(changes).length) await call('/api/bots/persona', { bot: b.name, ...changes });
@@ -2166,9 +2198,19 @@ function editBot(card, b) {
         for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
         await call('/api/bots/avatar', { bot: b.name, image: btoa(text) });
       } else if (drawnPicture.changed()) await call('/api/bots/avatar', { bot: b.name, ...drawnPicture.choice() });
-      notice(`Saved. ${('displayName' in changes ? changes.displayName.trim() : b.displayName) || b.name} uses it from its next message.`, true);
       stale();
       await refresh();
+      /** Its words as they were. The server compares them with what was sent here and puts nothing back over a later change. A picture isn't kept, so that one has no way back. */
+      const fits = new TextEncoder().encode(JSON.stringify([changes, before])).length < 30_000; // both go in one request, which holds 32 KB
+      const back = async () => {
+        let late = false;
+        await savedBy(async () => {
+          const old = Object.fromEntries(Object.keys(changes).map((field) => [field, before[field]]));
+          try { await call('/api/bots/persona', { id: b.id, ...old, was: changes }); } catch (err) { if (err.code !== 'changed_since') throw err; late = true; }
+          stale();
+        }, () => (late ? 'Nothing was put back: it changed in the meantime.' : 'Put back.'));
+      };
+      savedHere(b.id, `Saved. ${('displayName' in changes ? changes.displayName.trim() : b.displayName) || b.name} uses it from its next message.`, !file && !drawnPicture.changed() && fits && back);
     } catch (err) {
       save.disabled = false;
       problem(err.code);
@@ -2596,7 +2638,7 @@ function folderBots(to, ready, onset) {
   const pick = into(set, 'div', 'pick', '');
   return ready.map((b) => {
     const label = into(pick, 'label', '', '');
-    const tick = into(label, 'input', '', '', { type: 'checkbox', value: b.id, onchange: (e) => onset?.(b, e.target.checked) });
+    const tick = into(label, 'input', '', '', { type: 'checkbox', value: b.id, onchange: (e) => onset?.(b, e.target.checked, tick) });
     label.append(smallFace(b, state.bots.indexOf(b)), b.displayName || b.name);
     return tick;
   });
@@ -2608,7 +2650,18 @@ const FOLDER_RULES = [
 ];
 function folderPage(to, f, ready) {
   const box = panel(to, 'Who works in it', undefined, `Your bots find it as shared/${f.name} among their own files. A bot that’s working now gets a change the next time it starts.`);
-  folderBots(box, ready, (b, on) => act(() => call('/api/folders/bot', { id: f.id, bot: b.id, on })));
+  folderBots(box, ready, async (b, on, tick) => {
+    const who = b.displayName || b.name;
+    if (on) {
+      const still = samePersonStill();
+      const yes = await sure({ title: `Let ${who} use ${f.name}?`, texts: FOLDER_RULES, yes: 'Let it' });
+      if (!still()) return;
+      if (!yes || opened !== `folder:${f.id}` || !folderOpen() || folderOpen().deleting) { tick.checked = false; if (tick.isConnected) tick.focus({ preventScroll: true }); return; }
+    }
+    let done = false;
+    await act(async () => { await call('/api/folders/bot', { id: f.id, bot: b.id, on }); done = true; });
+    if (done && opened === `folder:${f.id}` && $('notice').hidden) notice(`Saved. ${who} ${on ? 'can use' : 'can’t use'} this folder${on ? '' : ' any more'}.`, true);
+  });
   const more = fold(box, `folder ${f.id}`, 'What to know');
   for (const text of FOLDER_RULES) into(more, 'p', 'job', text);
   const end = panel(to, 'Delete it', undefined, 'The folder and every file in it, for all your bots.');
@@ -2639,10 +2692,11 @@ function folderForm(to, ready) {
   into(into(form, 'div', 'row', ''), 'button', '', 'Make the folder');
   form.onsubmit = (e) => {
     e.preventDefault();
-    return act(async () => {
-      await call('/api/folders', { name: name.value.trim(), bots: ticks.filter((t) => t.checked).map((t) => t.value) });
+    const called = name.value.trim();
+    return savedBy(async () => {
+      await call('/api/folders', { name: called, bots: ticks.filter((t) => t.checked).map((t) => t.value) });
       opened = placed = null;
-    }, state.folders?.length ? 'Making it.' : 'Making it. The first one takes about a minute, because your bots’ machine starts again. If a bot is working, this waits for it.');
+    }, `${called} is made.`, null, state.folders?.length ? 'Making it.' : 'Making it. The first one takes about a minute, because your bots’ machine starts again. If a bot is working, this waits for it.');
   };
 }
 const timeOf = (minute) => `${String(Math.floor(minute / 60)).padStart(2, '0')}:${String(minute % 60).padStart(2, '0')}`;
@@ -2682,7 +2736,7 @@ function renderDigest() {
     label.append(smallFace(b, bots.indexOf(b)), b.displayName || b.name);
     return tick;
   });
-  const save = (body) => act(async () => { await call('/api/digest', { ...body, zone: zoneHere() }); opened = placed = null; });
+  const save = (body) => savedBy(async () => { await call('/api/digest', { ...body, zone: zoneHere() }); opened = placed = null; }, body.on ? 'Saved.' : 'The morning digest is off.');
   const row = add(form, 'div', 'row');
   add(row, 'button', '', d?.on ? 'Save' : 'Turn it on');
   if (d?.on) add(row, 'button', 'quiet', 'Turn it off', { type: 'button', onclick: () => save({ on: false, minute: d.minute, weekdays: d.weekdays, surface: where, bots: d.bots }) });
@@ -2956,10 +3010,10 @@ function renderMemory(memory) {
     const li = document.createElement('li');
     const buttons = make('div', '', { className: 'row' });
     buttons.append(...actions.map(([label, action, className]) => {
-      const b = make('button', label, { className, onclick: () => act(async () => {
+      const b = make('button', label, { className, onclick: () => savedBy(async () => {
         const r = await call(`/api/memory/${action}`, { id: f.id });
         if (r.status === 'full') throw Object.assign(new Error(), { code: 'memory_full' });
-      }) });
+      }, { save: 'Saved.', forget: 'Forgotten.', discard: 'Discarded.' }[action]) });
       b.ariaLabel = `${label}: ${f.text}`; // read out by itself, "Save" doesn't say what
       return b;
     }));
@@ -3496,6 +3550,7 @@ $('bot-job').oninvalid = () => { $('bot-work').open = true; }; // the browser ca
 $('bot-cancel').onclick = () => { fileReads++; newWeb = null; if (brought) startAfresh(); dropShared(); if (state.bots.length) home(); else toClaude(); };
 $('bot-form').onsubmit = async (e) => {
   e.preventDefault();
+  if ($('bot-job').value && !$('bot-job').value.trim()) { $('bot-job').value = ''; return $('bot-job').reportValidity(); } // only spaces: no job, and not a yes to ours
   const bot = { name: $('bot-name').value, template: startFrom?.value ?? '', job: $('bot-job').value, personality: newVoice?.text, ...(newWeb?.pick && { searches: newWeb.pick.value === 'yes', yesFor: newWeb.yesFor }) };
   const picture = newPicture;
   const file = brought;

@@ -98,10 +98,10 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, relay
   const one = async (sql, params) => (await db.query(sql, params)).rows[0];
   const rows = async (sql, params) => (await db.query(sql, params)).rows;
   /** One of the person's own, ready bots by its name (or id). Anyone else's, or one that isn't there, is the same refusal. */
-  async function ownBot(userId, which) {
+  async function ownBot(userId, which, idOnly = false) {
     if (typeof which !== 'string' || !which) throw new Refused('no_such_bot');
     const bot = await one(`SELECT id FROM bots WHERE user_id = $1 AND deleted_at IS NULL AND ready_at IS NOT NULL
-      AND (name = $2 OR id::text = $2)`, [userId, which]);
+      AND (id::text = $2 OR NOT $3::boolean AND name = $2)`, [userId, which, idOnly]);
     if (!bot) throw new Refused('no_such_bot');
     return bot;
   }
@@ -355,18 +355,19 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, relay
      * saved if one is wrong. Saved in the database, then AGENTS.md on the bot's disk is rewritten from what is saved, so
      * saying it again after a failure ends the same. bot: its name (or id). Someone else's bot is a bot that isn't there.
      * was: what each of these fields said (as in the row) when the change was asked for. If one says something else by now, other than what is being saved, nothing is.
+     * undo: puts back what was there, so an empty display name takes it away, and botName is its id: a bot can be named like another one's id.
      * Throws Refused: no_such_bot, bad_field, bad_value, bad_name, too_long, changed_since.
      */
-    editBot: (userId, botName, changes, { claim, was } = {}) => only(userId, 'edit', async () => {
+    editBot: (userId, botName, changes, { claim, was, undo = false } = {}) => only(userId, 'edit', async () => {
       await claim?.();
       const entries = Object.entries(changes && typeof changes === 'object' && !Array.isArray(changes) ? changes : {});
       if (!entries.length) throw new Refused('bad_field');
-      const bot = await ownBot(userId, botName);
+      const bot = await ownBot(userId, botName, undo);
       await db.transaction(async (tx) => {
         if (entries.some(([field]) => field === 'displayName')) await tx.query(`SELECT ${botNamesLock('$1')}`, [userId]); // the owner's Allow on a card may be changing one too
         const others = (await tx.query('SELECT name, display_name FROM bots WHERE user_id = $1 AND id <> $2 AND deleted_at IS NULL', [userId, bot.id])).rows.flatMap((b) => [b.name, b.display_name].filter(Boolean));
         for (const [field, value] of entries) {
-          const problem = personaProblem(field, value, others);
+          const problem = undo && field === 'displayName' && value === '' ? null : personaProblem(field, value, others);
           if (problem) throw new Refused(problem);
         }
         if (was) {
