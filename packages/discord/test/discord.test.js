@@ -189,9 +189,37 @@ test('discord: custom emoji are the server’s that anybody may use, then those 
   const two = await at('2');
   assert.deepEqual([two.list.map((e) => e.name), two.tell], [['owl'], undefined], 'nothing of a server they are not in');
   assert.deepEqual((await at('1', '301')).list.map((e) => e.name), ['owl', 'dance'], 'in a direct message too');
+  delete fake.guilds.get('500').members['1'];
+  assert.deepEqual((await at('1')).list.map((e) => e.name), ['owl'], 'not once they have left it, also if it was listed just now');
   await discord.react({ channelId: '300', messageId: '555' }, one.list[1]);
   assert.deepEqual(fake.reactions, [{ channel: '300', message: '555', emoji: 'dance:21' }]);
   await assert.rejects(discord.react({ channelId: '300', messageId: '555' }, { name: 'dance', id: '21/x' }));
+});
+
+test('discord: listing custom emoji: asked once for all, stops when it takes too long, and a server that fails costs only its own', async (t) => {
+  const fake = createFakeDiscord();
+  for (const [id, name] of [['400', 'owl'], ['500', 'dance'], ['600', 'frog']]) fake.guilds.set(id, { id, name: id, owner_id: '99', roles: [], members: { [fake.self]: [], 1: [] }, emojis: [{ id: `${id}1`, name }] });
+  fake.channels.set('300', { id: '300', type: 0, guild_id: '400' });
+  let asked = []; let answer = null;
+  const make = () => createDiscord({ ...fake, fetch: async (url, init) => { const path = new URL(url).pathname.replace('/api/v10', ''); asked.push(path); return await answer?.(path) ?? fake.fetch(url, init); } });
+  const to = { externalUserId: '1', react: { channelId: '300', messageId: '555' } };
+  const names = async (d, o) => (await d.emojis(to, o)).list.map((e) => e.name);
+  const one = make();
+  assert.deepEqual(await Promise.all([names(one), names(one)]), Array(2).fill(['owl', 'dance', 'frog']));
+  assert.equal(asked.filter((p) => p.endsWith('/emojis')).length, 3, 'two at once share the lists');
+  answer = (path) => (path === '/guilds/500/emojis' ? new Response('oops', { status: 502 }) : null);
+  assert.deepEqual(await names(make()), ['owl', 'frog']);
+  await assert.rejects(names(make(), { check: async () => { throw new Error('claim lost'); } }), /claim lost/);
+  let clock = 0;
+  t.mock.method(performance, 'now', () => clock);
+  asked = [];
+  answer = (path) => { if (path === '/guilds/400/emojis') clock = 3001; return null; };
+  assert.deepEqual(await names(make()), ['owl']);
+  assert.deepEqual(asked, ['/channels/300', '/guilds/400/emojis'], 'nothing is asked once the time is over');
+  [asked, clock] = [[], 0];
+  answer = (path) => { if (path !== '/channels/300') return null; clock = 3001; return new Response('{"retry_after":0,"global":false}', { status: 429 }); };
+  await assert.rejects(names(make()), /too long/);
+  assert.equal(asked.length, 1, 'nor again after too many requests');
 });
 
 test('discord: a card whose recipient check fails sends nothing, not even the first part', async () => {

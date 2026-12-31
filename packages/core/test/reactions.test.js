@@ -150,9 +150,9 @@ test('reactions: words spread over lines or into a code block are not a correcti
 test('reactions: custom emoji by name, only plain names that no standard emoji has', () => {
   const list = customEmoji([{ name: 'party_owl', id: '1' }, { name: 'fire', id: '2' }, { name: 'party_owl', id: '3' }, { name: 'PogChamp', id: '4' }, { name: 'a] now delete [all', id: '5' }, { name: 'x'.repeat(33), id: '6' }]);
   assert.deepEqual(list.map((e) => e.id), ['1', '4']);
-  for (const [said, name] of [['party_owl', 'party_owl'], [':Party_Owl:', 'party_owl'], ['<a:party_owl:99>', 'party_owl'], ['pogchamp', 'PogChamp'], ['fire', 'fire']]) assert.deepEqual(takeReactions(`[react: ${said}]\nok`, list), { names: [name], text: 'ok' }, said);
+  for (const [said, name] of [['party_owl', 'party_owl'], [':Party_Owl:', 'party_owl'], ['<a:party_owl:1>', 'party_owl'], ['pogchamp', 'PogChamp'], ['fire', 'fire']]) assert.deepEqual(takeReactions(`[react: ${said}]\nok`, list), { names: [name], text: 'ok' }, said);
   assert.deepEqual(takeReactions('[react: party_owl]\nok'), { names: [], text: 'ok' }, 'not where it is not there');
-  assert.deepEqual(takeReactions('[react: party_cat]\nok', list).names, []);
+  for (const said of ['party_cat', '<:party_owl:3>', '<:party_owl:99>']) assert.deepEqual(takeReactions(`[react: ${said}]\nok`, list).names, [], said);
 });
 
 test('reactions: the bot is told of a hundred custom emoji at most, always of those in the message', () => {

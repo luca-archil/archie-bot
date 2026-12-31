@@ -20,9 +20,11 @@ export function customEmoji(list) {
   for (const e of list) if (NAME.test(e.name) && !emojiName(e.name) && !byName.has(e.name)) byName.set(e.name, e);
   return [...byName.values()];
 }
-/** The name of the custom emoji somebody wrote: party_owl, :party_owl: or <:party_owl:123>. */
+/** The name of the custom emoji somebody wrote: party_owl, :party_owl:, or <:party_owl:123> for exactly that one. */
 const customName = (written, custom) => {
-  const said = written.trim().replace(/^<a?(:[^:]+:)\d+>$/, '$1').replace(/^:|:$/g, '');
+  const exact = /^<a?:[^:]+:(\d+)>$/.exec(written.trim());
+  if (exact) return custom.find((e) => e.id === exact[1])?.name;
+  const said = written.trim().replace(/^:|:$/g, '');
   return (custom.find((e) => e.name === said) ?? custom.find((e) => e.name.toLowerCase() === said.toLowerCase()))?.name;
 };
 /** Those the message has in it, then a different mix of the others each time. */

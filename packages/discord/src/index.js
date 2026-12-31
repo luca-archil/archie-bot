@@ -43,7 +43,7 @@ const safeName = (s) => String(s ?? '').replace(/[[\]<>,:\s]+/g, ' ').trim().sli
 const nameOf = (u) => safeName(u?.global_name || u?.username);
 /** For a channel the bot was asked to read: how many messages, and in how many servers it looks for channels. */
 const [READ_MAX, SERVERS_MAX] = [50, 50];
-const [EMOJI_MS, EMOJI_SERVERS] = [10 * 60_000, 10]; // how long a list of custom emoji is good for, and from how many other servers they may be
+const [EMOJI_MS, EMOJI_WAIT_MS, EMOJI_SERVERS] = [10 * 60_000, 3000, 10]; // custom emoji: how long a list is good for, how long to go on asking, and from how many other servers
 const TEXT_CHANNELS = [0, 5]; // text and announcements
 const [ADMINISTRATOR, SEES] = [1n << 3n, (1n << 10n) | (1n << 16n)]; // SEES: View Channel and Read Message History
 
@@ -177,7 +177,7 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
   }
   const dm = async ({ externalUserId }, text, o) => send(await open(externalUserId, o), body(plain(text)), o);
 
-  const emojis = new Map(); // server and person -> the custom emoji to use there
+  const emojis = new Map(); // path -> { at, answer }: what was asked for emojis()
   const channels = new Map(); // id -> the channel it is a thread of, or null
   const direct = new Map(); // id -> is it a one-to-one direct message (not a group of people)?
   async function oneToOne(channelId) {
@@ -600,26 +600,35 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
       await call('PUT', `/channels/${id(channelId)}/messages/${id(messageId)}/reactions/${encodeURIComponent(emoji)}/@me`, null, o);
     },
     /**
-     * The custom emoji a bot can use on the message it answers: that server's, then those of other servers both it and the person who wrote are in
-     * (Discord wants the permission Use External Emojis for these). Asked for again after EMOJI_MS.
+     * The custom emoji a bot can use on the message it answers: that server's, then those of other servers the person who wrote is in now
+     * (Discord wants the permission Use External Emojis for these). Nothing more is asked of Discord once EMOJI_WAIT_MS are over.
      */
     async emojis({ react, externalUserId }, o) {
-      const { guild_id: here } = await call('GET', `/channels/${id(react.channelId)}`, undefined, o);
-      const key = `${here} ${externalUserId}`;
-      const kept = emojis.get(key);
-      if (kept && now() - kept.at < EMOJI_MS) return kept.found;
-      const usable = async (server) => (await call('GET', `/guilds/${id(server)}/emojis`, undefined, o))
+      const until = performance.now() + EMOJI_WAIT_MS;
+      const inTime = (more) => ({ ...more, last: async (x) => { await more?.last?.(x); if (performance.now() > until) throw new Error('Discord: listing emoji took too long'); } });
+      const get = (path, more = inTime(o)) => call('GET', path, undefined, more);
+      /** The same for everybody, so one answer serves all who ask within EMOJI_MS, also while it is on its way. */
+      const shared = (path) => {
+        const kept = emojis.get(path);
+        if (kept && now() - kept.at < EMOJI_MS) return kept.answer;
+        if (emojis.size >= 1000) emojis.clear();
+        const asked = { at: now(), answer: get(path, inTime()) };
+        emojis.set(path, asked);
+        asked.answer.catch(() => { if (emojis.get(path) === asked) emojis.delete(path); });
+        return asked.answer;
+      };
+      const usable = async (server) => (await shared(`/guilds/${id(server)}/emojis`))
         .filter((e) => e.available !== false && !e.managed && !e.roles?.length) // the others are for some members only
         .map((e) => ({ name: e.name, id: e.id, shown: `<${e.animated ? 'a' : ''}:${e.name}:${e.id}>` }));
+      const { guild_id: here } = await get(`/channels/${id(react.channelId)}`);
       const own = here ? await usable(here) : [];
-      const others = [];
-      for (const { id: server } of (await call('GET', '/users/@me/guilds?limit=200', undefined, o)).filter((s) => s.id !== here).slice(0, EMOJI_SERVERS)) {
-        if (await serverOf(server, externalUserId, o)) others.push(...await usable(server));
-      }
-      const found = { list: [...own, ...others], ...(here && others.length && { tell: 'Some of these are from other servers. If they say one doesn’t show up, the bot needs the permission Use External Emojis here.' }) };
-      if (emojis.size >= 1000) emojis.clear();
-      emojis.set(key, { at: now(), found });
-      return found;
+      const without = async () => { await o?.check?.(); return []; }; // the others are extra, but whoever may not go on doesn't
+      const servers = (await shared('/users/@me/guilds?limit=200').catch(without)).filter((s) => s.id !== here).slice(0, EMOJI_SERVERS);
+      const others = (await Promise.all(servers.map(async ({ id: server }) => {
+        const person = await get(`/guilds/${id(server)}/members/${id(externalUserId)}`);
+        return person?.user?.id === externalUserId ? usable(server) : [];
+      }).map((x) => x.catch(without)))).flat();
+      return { list: [...own, ...others], ...(here && others.length && { tell: 'Some of these are from other servers. If they say one doesn’t show up, the bot needs the permission Use External Emojis here.' }) };
     },
 
     async card({ channelId, threadId, externalUserId, react }, text, buttons, o) {

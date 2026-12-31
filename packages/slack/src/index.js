@@ -753,7 +753,7 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
     /** The workspace's own emoji (the scope emoji:read; without it there are none, and tell says what is missing). Asked for again after EMOJI_MS. */
     async emojis(to, o) {
       if (emojis && now() - emojis.at < EMOJI_MS) return emojis.found;
-      const found = await call('emoji.list', {}, o).then(({ emoji }) => ({ list: Object.keys(emoji ?? {}).map((name) => ({ name, shown: `:${name}:` })) }), (err) => {
+      const found = await call('emoji.list', {}, { ...o, once: 3000 }).then(({ emoji }) => ({ list: Object.keys(emoji ?? {}).map((name) => ({ name, shown: `:${name}:` })) }), (err) => {
         if (!err.needed) throw err;
         log?.('slack install', { emoji: 'no', needed: err.needed }); // the scope's name, nothing else
         return { list: [], tell: 'You can’t use this workspace’s own emoji yet: the Slack app needs the permission emoji:read, and to be installed again after that. Say so only if they ask about those.' };
