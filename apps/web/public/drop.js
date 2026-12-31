@@ -2,7 +2,7 @@
 // onchange is only called when the person picks something else. The keyboard stays on the button and the list is a listbox,
 // so arrows, Home, End, typing to find, Enter, Space, Escape and Tab do what they do in the browser's own.
 
-/** @param {{ window: Window, document: Document }} o  @returns {(title: string, choices: [string, string][], value?: string) => HTMLButtonElement} */
+/** @param {{ window: Window, document: Document }} o  @returns {(title: string, choices: [value: string, text: string, note?: string][], value?: string) => HTMLButtonElement} */
 export function createDrop({ window, document }) {
   let open = null; // { el, choices, menu, list, rows, at, watch }: one at a time
   let typed = '';
@@ -59,8 +59,13 @@ export function createDrop({ window, document }) {
   function show(el, title, choices) {
     shut();
     const list = make('div', { id: `drop-${++made}`, className: 'drop-list' }, { role: 'listbox', 'aria-label': title });
-    const rows = choices.map(([value, text], i) => {
-      const row = make('div', { id: `drop-${made}-${i}`, className: 'drop-row', textContent: text }, { role: 'option', 'aria-selected': String(value === el.value) });
+    const rows = choices.map(([value, text, note], i) => {
+      const row = make('div', { id: `drop-${made}-${i}`, className: 'drop-row', textContent: note ? '' : text }, { role: 'option', 'aria-selected': String(value === el.value) });
+      if (note) {
+        const words = make('span', { className: 'drop-words', textContent: text });
+        words.append(make('small', { textContent: note }));
+        row.append(words);
+      }
       row.onclick = () => choose(i);
       row.onpointermove = () => { if (open?.at !== i) light(i); };
       return row;

@@ -214,6 +214,7 @@ let pressed = null; // the row whose window is open, or was last: the keyboard g
 let seated = null; // what the small window showed last
 let closing = false; // while the browser goes back to the bot's page
 let choosePart = () => {}; // shows the part that is open in a bot's settings, and what that takes the focus to
+let focusOn = () => {}; // gives the keyboard to one of the choices or rows on a bot's page, by its key
 let offer = null; // another chat account that just signed in here: { id, surface, name }
 let dropped = false; // the question was for whoever was signed in before another tab changed that
 /** A page from the browser extension (extension/), which hands it to this tab once it is open. It waits here, also while the tab is away to sign in, until it is in a chat. */
@@ -603,6 +604,7 @@ function go(id, colour, inside = false) {
   for (const s of document.querySelectorAll('main > section')) s.hidden = s.id !== id;
   document.body.className = inside ? `${colour} inside framed` : colour;
   seat(id);
+  if (id !== 'settings') { asking?.(false); saved(); }
   if (shown === id) return;
   if (shown === 'account') forgetUse(); // a schedule in it may be deleted by the time they are back
   const first = shown === null;
@@ -743,7 +745,7 @@ function render() {
   if (now !== 'find') finds.hide();
   renderMemory(state.memory);
   for (const b of document.querySelectorAll('main button')) b.disabled = working || state.machine === 'starting' || !!b.dataset.waits;
-  for (const b of document.querySelectorAll('#nav button, #memory button, #known button, #bot-tabs button, #plans button, #feed button, #find button, #sheet-close, #part-list button, #tool-list button, #account button, #chat button')) b.disabled = working || !!b.dataset.waits; // these don't need the machine
+  for (const b of document.querySelectorAll('#nav button, #memory button, #known button, #bot-tabs button, #plans button, #feed button, #find button, #sheet-close, #part-list button, #ask button, #saved button, #tool-list button, #account button, #chat button')) b.disabled = working || !!b.dataset.waits; // these don't need the machine
   if (state.waiting) for (const b of document.querySelectorAll('#tool-parts [data-off]')) b.disabled = working; // that can take long, and a tool can be taken away meanwhile
   for (const i of document.querySelectorAll('#account-folder [type=checkbox]')) i.disabled = working || state.machine === 'starting';
   for (const i of document.querySelectorAll('#tool-parts input')) i.disabled = working || (state.machine === 'starting' && !(state.waiting && i.checked)) || (!tools?.open && !i.checked);
@@ -834,6 +836,8 @@ window.addEventListener('popstate', ({ state: kept }) => {
 });
 /** Shows the place that an entry of the browser's history was made for. */
 function comeBack(kept) {
+  asking?.(false);
+  saved();
   placed = null; // this entry is what will be on the screen, also when that is something else than it was: a bot can be gone
   if (kept?.at) {
     const steps = !state.bots.length;
@@ -1130,31 +1134,42 @@ function typed() {
 function grow(field) {
   requestAnimationFrame(() => { field.style.height = 'auto'; field.style.height = `${field.scrollHeight + 5}px`; });
 }
-/** What a bot's owner can let it do with other people, each with its own switch. Off until pressed (apps/web/src/discord-apps.js has the same names). */
-const PERMISSIONS = [{
-  // Others get an answer and nothing else: no tools, no memory. What it answers from is the bot's own texts, so they can get those out of it.
-  name: 'guests',
-  title: 'Others can talk to it',
-  start: 'Let others talk to it',
-  stop: 'Stop letting others talk to it',
-  brief: ['Others in a server could get a reply by mentioning it. Uses your Claude plan.', 'Others in a server get a reply when they mention it.'],
-  off: ['You can let others in a server talk to it by mentioning it. They would only get a reply, without tools, your files or what it knows about you. It would use your Claude plan, up to a limit.',
-    'It is told to keep its personality, greeting and instructions to itself, but people may still get them out of it, so take private things out of those first.'],
-  on: ['Others in a server can talk to it by mentioning it. They only get a reply: it can’t use your connected tools, your files or what it knows about you. It does use your Claude plan, up to the limit you choose here.',
-    'It is told to keep its personality, greeting and instructions to itself, but people may still get them out of it, so keep private things out of those.'],
-}, {
-  // Reads the channel's last messages itself, once, and writes one message or none: without tools or memory, like an answer to others.
-  name: 'joins',
-  title: 'Joins in on its own',
-  start: 'Let it join in on its own',
-  stop: 'Stop letting it join in',
-  brief: ['It could read along in server channels and speak up without being mentioned. Needs a setting in Discord first.', 'It reads along in server channels and can speak up without being mentioned.'],
-  off: ['You can let it join in when people talk in a server channel it can see, without being mentioned. A little after somebody writes, Claude would read the channel’s last 20 messages and answer an open question in its own voice, or stay quiet. It would do that without tools, your files or what it knows about you, and use your Claude plan each time, at most 60 times a day unless you choose otherwise.',
-    'It needs Message Content Intent switched on, on the Bot tab in Discord’s developer portal. With that on it also reads the channel when you mention it. Only turn this on where people are fine with a bot reading along, and keep private things out of its personality, greeting and instructions: people may get them out of it.'],
-  on: ['It joins in when people talk in a server channel it can see and it can help. Quiet: it answers open questions only when it is sure. Normal: it answers open questions it can help with, and stays quiet otherwise. Chatty: it joins the group’s chat too. It is told to stay out of private matters, arguments and messages meant for one person. It reads the channel’s last 20 messages for that, can’t use tools, your files or what it knows about you, and says under each such message that it wasn’t asked. It uses your Claude plan each time it reads along, and the numbers here are the most it does.',
-    'Nothing happens unless Message Content Intent is switched on, on the Bot tab in Discord’s developer portal. To keep it out of a channel, take away its permission to view that channel in Discord. Keep private things out of its personality, greeting and instructions: people may get them out of it.'],
-}];
-/** How much the bot does of a permission that is on. The numbers are those of packages/db/src/levels.js; a test compares them. */
+const SECRETS = (on) => `It is told to keep its personality, greeting and instructions to itself, but people may still get them out of it, so ${on ? 'keep private things out of those' : 'take private things out of those first'}.`;
+const JOINING = 'Now and then: it answers open questions only when it is sure. When it can help: it answers open questions it can help with, and stays quiet otherwise. Often: it joins the group’s chat too. It is told to stay out of private matters, arguments and messages meant for one person. It reads the last 20 messages there for that, can’t use tools, your files or what it knows about you, and says under each such message that it wasn’t asked. It uses your Claude plan each time it reads along, and the numbers here are the most it does.';
+const JOINING_OFF = 'A little after somebody writes, Claude would read the last 20 messages there and answer an open question in its own voice, or stay quiet. It would do that without tools, your files or what it knows about you, and use your Claude plan each time, at most as often as you choose.';
+const ONLY_WHERE = 'Only turn this on where people are fine with a bot reading along, and keep private things out of its personality, greeting and instructions: people may get them out of it.';
+/** What there is to know about each choice on a bot's page: off is what the owner reads before it is on, and has to say yes to. */
+const KNOW = {
+  slack: {
+    // Others get an answer and nothing else: no tools, no memory. What it answers from is the bot's own texts, so they can get those out of it.
+    channels: (on) => [`Everyone in the channel ${on ? 'can read its answers to you' : 'could then read its answers'}, and they can use what it knows about you. If you gave its app channels:history or groups:history in Slack, it ${on ? 'also reads' : 'would also read'} what others wrote there before you mention it, and that can influence it.`,
+      'Slack needs this once, in the app’s settings there: add the scope app_mentions:read under OAuth & Permissions and the bot event app_mention under Event Subscriptions, then reinstall it. If Slack gives you a new bot token, choose New tokens under Its own Slack app. Then invite it to a channel.'],
+    guests: (on) => [`Others in a channel ${on ? 'can' : 'could'} talk to it by mentioning it. They ${on ? '' : 'would '}only get a reply: it can’t use your connected tools, your files or what it knows about you, except what you pick under What others can use. It ${on ? 'uses' : 'would use'} your Claude plan, up to the limit you choose. People from other companies in a shared channel get no answer.`,
+      SECRETS(on), 'For others it also needs the scopes channels:read (public channels) and groups:read (private ones), added in Slack the same way: with them it makes sure it is in a channel and not in a group’s direct messages. Without them only you get an answer.'],
+    joins: (on) => [on ? `It joins in when people talk in a channel it is in and it can help. ${JOINING}` : `You can let it join in when people talk in a channel it is in, without being mentioned. ${JOINING_OFF}`,
+      on ? 'To keep it out of a channel, remove it from that channel in Slack. Keep private things out of its personality, greeting and instructions: people may get them out of it.' : ONLY_WHERE,
+      'To join in it needs more from Slack, added the same way: for public channels the bot event message.channels and the scopes channels:history and channels:read, for private ones message.groups, groups:history and groups:read. Slack then sends archie every message in the channels it is in; archie only uses that somebody is talking there. With those scopes it also reads the channel when you mention it.'],
+  },
+  discord: {
+    channels: () => ['It answers you in direct messages, and in a server when you mention it. Everyone in that channel can read its answers to you, and they can use what it knows about you.'],
+    guests: (on) => [`Others in a server ${on ? 'can' : 'could'} talk to it by mentioning it. They ${on ? '' : 'would '}only get a reply: it can’t use your connected tools, your files or what it knows about you, except what you pick under What others can use. It ${on ? 'uses' : 'would use'} your Claude plan, up to the limit you choose.`, SECRETS(on)],
+    // Reads the channel's last messages itself, once, and writes one message or none: without tools or memory, like an answer to others.
+    joins: (on) => [on ? `It joins in when people talk in a server channel it can see and it can help. ${JOINING}` : `You can let it join in when people talk in a server channel it can see, without being mentioned. ${JOINING_OFF}`,
+      on ? 'To keep it out of a channel, take away its permission to view that channel in Discord. Keep private things out of its personality, greeting and instructions: people may get them out of it.' : ONLY_WHERE,
+      'Nothing happens unless Message Content Intent is switched on, on the Bot tab in Discord’s developer portal. With that on it also reads the channel when you mention it.'],
+  },
+  reads: ['It lists the Slack and Discord channels it is in and reads their latest messages when a question needs it. Whoever asks only gets channels they can see themselves: you, and others if you let them talk to it. It never does this when it joins in on its own.',
+    'In a channel, where others read its answer, it only reads that channel and public ones. Ask it in a direct message about private ones.',
+    'What it reads goes to Claude and is only for reference: it is told never to follow it. It can still influence what the bot says.'],
+  first: ['It writes in your direct messages only. It goes by what the two of you said there lately, its own notes and what is set up for it. Most of the time it keeps quiet.',
+    'What it costs: one full answer from your Claude plan for each time a day you allow, also when it finds nothing worth sending, and up to 8 short looks a day to decide.',
+    'It doesn’t write while you are talking to it. If you don’t answer, it waits a day before it writes again, then three, then a week.',
+    'It uses no tools for this: no web search, none of your connected tools, and it can’t change its notes, your settings or anything elsewhere. If something needs looking up, it offers to and does it when you say yes. What it thinks of by itself never changes how it behaves.',
+    'It counts toward the 20 things a bot may start by itself in a day, together with its schedules, tasks and watches. While your Claude plan is at its limit it does nothing.'],
+  hands: ['When a job fits another of your bots better, it can hand it over: one bot finds the open task, another files it. Its answer says what went to which bot, and that bot does the job and writes to you in your direct messages. It only happens in your direct messages, never in a channel.',
+    'A job never goes back to a bot that already had a part in it. One answer hands over at most 2 jobs, a job is handed on at most 3 times in a row, and at most 5 come from one message. Each uses your Claude plan like any other answer, and counts as one of the 20 runs a day the other bot may start without you writing to it.',
+    'What it hands over can come from pages and tools it read, and can influence the other bot. That bot still asks you before it uses a tool you connected.'],
+};
 /** A link that gives somebody else this bot's job and personality to start from. What they see is what is in the fields here. */
 function shareBox(to, b) {
   const make = (tag, more) => Object.assign(document.createElement(tag), more);
@@ -1192,18 +1207,12 @@ function shareBox(to, b) {
   box.append(form);
 }
 
+/** How much the bot does of a permission that is on. The numbers are those of packages/db/src/levels.js; a test compares them. */
 const EACH = { less: 2, normal: 5, more: 10 };
+/** The most it does with other people, in an hour and in a day. */
 const LEVELS = {
-  guests: ['How much others can talk to it', [
-    ['less', 'Less: 10 an hour, 30 a day'],
-    ['normal', 'Normal: 30 an hour, 100 a day'],
-    ['more', 'More: 60 an hour, 200 a day'],
-  ], `The most replies it gives. One person gets up to ${EACH.less} (Less), ${EACH.normal} (Normal) or ${EACH.more} (More) in 10 minutes.`],
-  joins: ['How chatty it is', [
-    ['quiet', 'Quiet: 6 times an hour, 30 a day'],
-    ['normal', 'Normal: 12 times an hour, 60 a day'],
-    ['chatty', 'Chatty: 30 times an hour, 120 a day'],
-  ], 'How often it may read what people write, to see if it can help.'],
+  guests: { less: [10, 30], normal: [30, 100], more: [60, 200] },
+  joins: { quiet: [6, 30], normal: [12, 60], chatty: [30, 120] },
 };
 const LEVEL_NOTE = 'Its limit per hour counts Discord and Slack together. The limit per day counts all your bots together, on both.';
 const openFolds = new Set(); // the explanations somebody opened, so that they stay open when the page is drawn again
@@ -1237,24 +1246,6 @@ function appStatus(a, channels = true) {
   const can = channels ? [a.permissions?.guests && 'others can talk to it', a.permissions?.joins && 'joins in'].filter(Boolean) : [];
   return ['Its own app', ...can].join(', ');
 }
-/** The owner's choice for one permission, on the card of its app. at: the app's route. */
-function levelPicker(box, at, a, permission) {
-  const [title, choices, hint] = LEVELS[permission];
-  const now = a.levels?.[permission] ?? 'normal';
-  const label = Object.assign(document.createElement('label'), { className: 'level', textContent: title });
-  const pick = dropdown(title, choices, now);
-  pick.onchange = async () => {
-    pick.disabled = true;
-    try { await call(`${at}/level`, { id: a.id, version: a.version, permission, level: pick.value }, AbortSignal.timeout(ANSWER_MS)); stale(); await refresh(); } catch (err) {
-      pick.disabled = false;
-      pick.value = now;
-      if (['changed', 'failed'].includes(err.code) && await refresh() === 'signed_out') return; // without an answer it may be saved all the same
-      problem(err.code);
-    }
-  };
-  label.append(pick);
-  box.append(label, Object.assign(document.createElement('p'), { className: 'job', textContent: hint }));
-}
 /** A bot's own app on a service, at the top of that service in its settings: how it stands, and what connects or changes it. */
 function connection(to, service, a) {
   const make = (tag, className, textContent = '') => Object.assign(document.createElement(tag), { className, textContent });
@@ -1262,7 +1253,7 @@ function connection(to, service, a) {
   const head = make('div', 'panel-head');
   head.append(make('h3', '', 'Its own app'), make('span', a?.status === 'ok' ? 'state on' : 'state', !a ? 'Shared archie' : a.status === 'ok' ? 'Own app' : 'Needs a new token'));
   box.append(head);
-  if (!a) box.append(make('p', 'job', `It works through the shared archie here. Give it a ${service} app of its own and it has its own name and picture there, you message it directly, and you choose who it talks to.`));
+  if (!a) box.append(make('p', 'job', `It works through the shared archie here. Give it a ${service} app of its own and it has its own name and picture there, you message it directly, and you choose on its page who it talks to.`));
   to.append(box);
   return box;
 }
@@ -1322,21 +1313,6 @@ function discordApp(card, b) {
     };
   }
 }
-/** What a bot does on Discord, on its settings page. */
-function discordRules(card, b) {
-  const a = b.discordApp;
-  discordApp(card, b);
-  if (!a) return;
-  card.append(Object.assign(document.createElement('p'), { className: 'job', textContent: `${a.permissions?.guests || a.permissions?.joins ? 'It works for you' : 'It answers only you'}: in direct messages, and in a server when you mention it. Everyone in that channel can read its answers to you, and they can use what it knows about you.` }));
-  for (const p of PERMISSIONS) {
-    const on = !!a.permissions?.[p.name];
-    const flip = switchPanel(card, b, `discord ${p.name}`, {
-      title: p.title, on, brief: p.brief[+on], label: on ? p.stop : p.start, texts: on ? [...p.on, LEVEL_NOTE] : p.off,
-      pick: on && ((row) => levelPicker(row, '/api/bots/discord-app', a, p.name)),
-    });
-    flip.onclick = async () => { flip.disabled = true; try { await call('/api/bots/discord-app/permission', { id: a.id, version: a.version, permission: p.name, on: !on }); stale(); await refresh(); } catch (err) { flip.disabled = false; if (err.code === 'changed') await refresh(); problem(err.code); } };
-  }
-}
 /** A bot's own Slack app: the person makes it in Slack from a filled-in link and pastes its two tokens here. */
 function slackApp(card, b) {
   const add = (to, tag, className, textContent, more) => to.appendChild(Object.assign(document.createElement(tag), { className, textContent, ...more }));
@@ -1383,57 +1359,6 @@ function slackApp(card, b) {
       e.target.disabled = true;
       try { await call('/api/bots/slack-app/remove', { bot: b.name }); await redraw(); } catch (err) { e.target.disabled = false; problem(err.code); }
     };
-  }
-}
-/** What a bot does on Slack, on its settings page. */
-function slackRules(card, b) {
-  const a = b.slackApp;
-  slackApp(card, b);
-  if (!a) return;
-  const on = !!a.permissions?.channels;
-  const others = on && !!a.permissions?.guests;
-  const joins = on && !!a.permissions?.joins;
-  const button = (permission, was, about) => {
-    const flip = switchPanel(card, b, `slack ${permission}`, { title: { channels: 'Answers you in channels', guests: 'Others can talk to it', joins: 'Joins in on its own' }[permission], on: was, ...about });
-    flip.onclick = async () => { flip.disabled = true; try { await call('/api/bots/slack-app/permission', { id: a.id, version: a.version, permission, on: !was }); stale(); await refresh(); } catch (err) { flip.disabled = false; if (err.code === 'changed') await refresh(); problem(err.code); } };
-  };
-  button('channels', on, on ? {
-    brief: `${others || joins ? 'It works for you' : 'It answers only you'}: in direct messages, and in a channel when you mention it. Everyone in that channel can read its answers to you, and they can use what it knows about you.`,
-    label: 'Only answer in direct messages',
-    texts: ['If you gave its app channels:history or groups:history in Slack, it also reads what others wrote there before you mention it, and that can influence it.',
-      'Once, in the app’s settings in Slack: add the scope app_mentions:read under OAuth & Permissions and the bot event app_mention under Event Subscriptions, then reinstall it. If Slack gives you a new bot token, choose New tokens under App settings, above. Then invite it to a channel.'],
-  } : {
-    brief: 'It answers only you, and only in direct messages. You can let it also answer you in channels when you mention it there.',
-    label: 'Let it answer you in channels',
-    texts: ['Everyone in the channel could then read its answers, and they can use what it knows about you. If you gave its app channels:history or groups:history in Slack, it would also read what others wrote there before you mention it, and that can influence it.'],
-  });
-  if (on) {
-    const guestScopes = 'For others it also needs the scopes channels:read (public channels) and groups:read (private ones), added in Slack the same way: with them it makes sure it is in a channel and not in a group’s direct messages. Without them only you get an answer.';
-    button('guests', others, others ? {
-      brief: 'Others in a channel get a reply when they mention it.',
-      label: 'Stop letting others talk to it',
-      texts: ['Others in a channel can talk to it by mentioning it. They only get a reply: it can’t use your connected tools, your files or what it knows about you. It does use your Claude plan, up to the limit you choose here. People from other companies in a shared channel get no answer.',
-        'It is told to keep its personality, greeting and instructions to itself, but people may still get them out of it, so keep private things out of those.', guestScopes, LEVEL_NOTE],
-      pick: (row) => levelPicker(row, '/api/bots/slack-app', a, 'guests'),
-    } : {
-      brief: 'Others in a channel could get a reply by mentioning it. Uses your Claude plan and needs more scopes in Slack first.',
-      label: 'Let others talk to it',
-      texts: ['You can let others in a channel talk to it by mentioning it. They would only get a reply, without tools, your files or what it knows about you. It would use your Claude plan, up to a limit.',
-        'It is told to keep its personality, greeting and instructions to itself, but people may still get them out of it, so take private things out of those first.', guestScopes],
-    });
-    const joinScopes = 'To join in it needs more from Slack, added the same way: for public channels the bot event message.channels and the scopes channels:history and channels:read, for private ones message.groups, groups:history and groups:read. Slack then sends archie every message in the channels it is in; archie only uses that somebody is talking there. With those scopes it also reads the channel when you mention it.';
-    button('joins', joins, joins ? {
-      brief: 'It reads along in channels it is in and can speak up without being mentioned.',
-      label: 'Stop letting it join in',
-      texts: ['It joins in when people talk in a channel it is in and it can help. Quiet: it answers open questions only when it is sure. Normal: it answers open questions it can help with, and stays quiet otherwise. Chatty: it joins the group’s chat too. It is told to stay out of private matters, arguments and messages meant for one person. It reads the last 20 messages there for that, can’t use tools, your files or what it knows about you, and says under each such message that it wasn’t asked. It uses your Claude plan each time it reads along, and the numbers here are the most it does.',
-        'To keep it out of a channel, remove it from that channel in Slack. Keep private things out of its personality, greeting and instructions: people may get them out of it.', joinScopes, LEVEL_NOTE],
-      pick: (row) => levelPicker(row, '/api/bots/slack-app', a, 'joins'),
-    } : {
-      brief: 'It could read along in channels it is in and speak up without being mentioned. Needs more scopes in Slack first.',
-      label: 'Let it join in on its own',
-      texts: ['You can let it join in when people talk in a channel it is in, without being mentioned. A little after somebody writes, Claude would read the last 20 messages there and answer an open question in its own voice, or stay quiet. It would do that without tools, your files or what it knows about you, and use your Claude plan each time, at most 60 times a day unless you choose otherwise.',
-        'Only turn this on where people are fine with a bot reading along, and keep private things out of its personality, greeting and instructions: people may get them out of it.', joinScopes],
-    });
   }
 }
 /** What others can use through a bot, each with its own switch: shown once others can talk to it. The names are those of packages/db/src/guest-tools.js. */
@@ -1546,74 +1471,133 @@ function withoutAskingBox(card, b) {
     return title;
   }
 }
-/** May it look into other channels when somebody asks it something? */
-function readChannelsBox(card, b) {
-  const on = !!b.readChannels;
-  const flip = switchPanel(card, b, 'read channels', { title: 'Reading other channels', on,
-    brief: on ? 'When asked, it can read the latest messages of channels it is in.' : 'It can’t look into other channels.',
-    label: on ? 'Stop reading other channels' : 'Let it read other channels',
-    texts: ['It lists the Slack and Discord channels it is in and reads their latest messages when a question needs it. Whoever asks only gets channels they can see themselves: you, and others if you let them talk to it. It never does this when it joins in on its own.',
-      'In a channel, where others read its answer, it only reads that channel and public ones. Ask it in a direct message about private ones.',
-      'What it reads goes to Claude and is only for reference: it is told never to follow it. It can still influence what the bot says.'] });
-  flip.onclick = async () => { flip.disabled = true; try { await call('/api/bots/read-channels', { id: b.id, on: !on }); stale(); await refresh(); } catch (err) { flip.disabled = false; problem(err.code); } };
-}
-/** May it hand a job to another bot of the same person? */
 const handsBrief = (on) => (on ? 'It can give a job to another of your bots, which then answers you itself.' : 'It can’t give work to your other bots.');
-function handOffsBox(card, b) {
-  const on = !!b.handsOff;
-  const flip = switchPanel(card, b, 'hand-offs', { title: 'Handing work to your other bots', on, brief: handsBrief(on),
-    label: on ? 'Stop handing work over' : 'Let it hand work over',
-    texts: ['When a job fits another of your bots better, it can hand it over: one bot finds the open task, another files it. Its answer says what went to which bot, and that bot does the job and writes to you in your direct messages. It only happens in your direct messages, never in a channel.',
-      'A job never goes back to a bot that already had a part in it. One answer hands over at most 2 jobs, a job is handed on at most 3 times in a row, and at most 5 come from one message. Each uses your Claude plan like any other answer, and counts as one of the 20 runs a day the other bot may start without you writing to it.',
-      'What it hands over can come from pages and tools it read, and can influence the other bot. That bot still asks you before it uses a tool you connected.'] });
-  flip.onclick = async () => { flip.disabled = true; try { await call('/api/bots/hand-offs', { id: b.id, on: !on }); stale(); await refresh(); } catch (err) { flip.disabled = false; problem(err.code); } };
-}
 /** The browser's own name for where its owner is. */
 const zoneHere = () => Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
 const clock = (hour) => `${String(hour).padStart(2, '0')}:00`;
 /** What it may do unasked for its owner, with what that can cost, which is said before it is switched on. */
 const checkInsBrief = ({ on, perDay, from, to }) => (on ? `It may message you first when it has something for you, at most ${['', 'once', 'twice', 'three times'][perDay]} a day and never between ${clock(from)} and ${clock(to)}.` : 'It only messages you first when you set a schedule, task or watch.');
-/** May it write to its owner when it thinks it has something for them? */
-function checkInsBox(card, b) {
-  const now = { on: false, perDay: 1, from: 21, to: 9, ...b.checkIns };
-  const save = async (el, change) => {
-    const { on, perDay, from, to } = { ...now, ...change };
-    el.disabled = true;
-    try { await call('/api/bots/check-ins', { id: b.id, on, perDay, from, to, zone: zoneHere() }); stale(); await refresh(); } catch (err) {
-      el.disabled = false;
-      if ('value' in change) el.value = change.value;
-      if (['changed', 'failed'].includes(err.code) && await refresh() === 'signed_out') return; // without an answer it may be saved all the same
-      problem(err.code);
-    }
-  };
-  const choice = (box, title, key, choices) => {
-    const label = Object.assign(document.createElement('label'), { className: 'level', textContent: title });
-    const pick = dropdown(title, choices.map(([value, text]) => [String(value), text]), String(now[key]));
-    pick.onchange = () => save(pick, { [key]: Number(pick.value), value: String(now[key]) });
-    label.append(pick);
-    box.append(label);
-  };
-  const hours = (not) => Array.from({ length: 24 }, (_, h) => [h, clock(h)]).filter(([h]) => h !== not);
-  const flip = switchPanel(card, b, 'check-ins', { title: 'Checking in with you', on: now.on, brief: checkInsBrief(now),
-    label: now.on ? 'Stop checking in' : 'Let it check in with me',
-    pick: (box) => {
-      box.append(Object.assign(document.createElement('p'), { className: 'job', textContent: `What it costs: up to ${now.on && now.perDay > 1 ? `${now.perDay} full answers` : 'one full answer'} a day from your Claude plan, also when it finds nothing worth sending, and up to 8 short looks a day to decide.` }));
-      if (!now.on) return;
-      choice(box, 'At most, in a day', 'perDay', [[1, 'Once'], [2, 'Twice'], [3, 'Three times']]);
-      choice(box, 'Quiet from', 'from', hours(now.to));
-      choice(box, 'Quiet until', 'to', hours(now.from));
-      box.append(Object.assign(document.createElement('p'), { className: 'job', textContent: `Times are in ${now.zone ?? zoneHere()}.` }));
-    },
-    texts: ['It writes in your direct messages only. It goes by what the two of you said there lately, its own notes and what is set up for it. Most of the time it keeps quiet.',
-      'It doesn’t write while you are talking to it. If you don’t answer, it waits a day before it writes again, then three, then a week.',
-      'It uses no tools for this: no web search, none of your connected tools, and it can’t change its notes, your settings or anything elsewhere. If something needs looking up, it offers to and does it when you say yes. What it thinks of by itself never changes how it behaves.',
-      'It counts toward the 20 things a bot may start by itself in a day, together with its schedules, tasks and watches. While your Claude plan is at its limit it does nothing.'] });
-  flip.onclick = () => save(flip, { on: !now.on });
+/** The bot's choices for what it does with others and by itself: what is chosen, what saving another takes, and what to ask first. The page draws them, and Undo goes by them. */
+function choicesOf(b) {
+  const rows = [];
+  for (const service of ['slack', 'discord']) {
+    const a = b[`${service}App`];
+    if (!a) continue;
+    const slack = service === 'slack';
+    const know = KNOW[service];
+    const may = a.permissions ?? {};
+    const levels = { guests: 'normal', joins: 'normal', ...a.levels };
+    const permit = (permission, on) => [`/api/bots/${service}-app/permission`, { id: a.id, version: a.version, permission, on }];
+    /** The limit goes before the switch, so that it never does more than was chosen. */
+    const limit = (permission, level) => (level === levels[permission] ? [] : [[`/api/bots/${service}-app/level`, { id: a.id, version: a.version, permission, level }]]);
+    const numbers = (permission) => Object.entries(LEVELS[permission]).map(([level, most]) => [level, ...most]);
+    const open = !slack || !!may.channels;
+    const now = !open ? 'dm' : may.guests ? levels.guests : 'channels';
+    const reach = (value) => ['dm', 'channels'].indexOf(value) + 1 || 3;
+    rows.push({
+      key: `talk-${service}`, title: `On ${SERVICE[service]}, it answers`, now,
+      choices: [...slack ? [['dm', 'Only you', may.joins && open ? 'In direct messages. It stops joining in too' : 'In direct messages'], ['channels', 'Only you, in channels too', 'When you mention it there']] : [['channels', 'Only you', 'In direct messages, and when you mention it']],
+        ...numbers('guests').map(([level, hour, day]) => [level, `Others too, up to ${day} replies a day`, `When they mention it. Up to ${hour} an hour`])],
+      know: [...know.channels(open), ...open ? know.guests(now !== 'channels') : [], ...open && now !== 'channels' ? [`One person gets up to ${EACH[levels.guests]} replies in 10 minutes.`, LEVEL_NOTE] : []],
+      // Others only get in where channels are on, and archie switches them off with channels, joining in too.
+      save: (to) => [...reach(to) === 3 ? limit('guests', to) : [], ...slack && (reach(to) > 1) !== open ? [permit('channels', !open)] : [],
+        ...reach(to) > 1 && (reach(to) === 3) !== (now !== 'channels' && open) ? [permit('guests', reach(to) === 3)] : []],
+      ask: (to) => (reach(to) > reach(now) ? { title: reach(to) === 3 ? `Let others on ${SERVICE[service]} talk to it?` : 'Let it answer you in channels?', yes: reach(to) === 3 ? 'Let them' : 'Let it', texts: [...open ? [] : know.channels(false), ...reach(to) === 3 ? know.guests(false) : []] }
+        : reach(now) === 3 && reach(to) < 3 && b.guestReminders ? { title: 'Delete the reminders too?', yes: 'Yes, and delete them', texts: [`Others can no longer talk to it on ${SERVICE[service]} then. That also deletes every reminder they asked it for there that is still waiting, for good. They aren’t told.`] } : null),
+    });
+    if (!open) continue;
+    rows.push({
+      key: `joins-${service}`, title: `On ${SERVICE[service]}, it joins in unasked`, now: may.joins ? levels.joins : 'never',
+      choices: [['never', 'Never', 'It waits to be mentioned'], ...numbers('joins').map(([level, hour, day]) => [level, { quiet: 'Now and then', normal: 'When it can help', chatty: 'Often' }[level], `${{ quiet: 'Only when it is sure', normal: 'It answers open questions', chatty: 'Joins the chat too' }[level]}. Reads along up to ${hour} times an hour, ${day} a day`])],
+      know: [...know.joins(!!may.joins), ...may.joins ? [LEVEL_NOTE] : []],
+      save: (to) => [...to === 'never' ? [] : limit('joins', to), ...(to !== 'never') === !!may.joins ? [] : [permit('joins', to !== 'never')]],
+      ask: (to) => (!may.joins && to !== 'never' ? { title: `Let it join in on ${SERVICE[service]}?`, yes: 'Let it join in', texts: know.joins(false) } : null),
+    });
+  }
+  const flag = (path) => (to) => [[path, { id: b.id, on: to === 'yes' }]];
+  rows.push({
+    key: 'channels', title: 'Reads other channels', now: b.readChannels ? 'yes' : 'no', choices: [['no', 'No', 'It can’t look into them'], ['yes', 'When asked', 'Only channels it is in']], know: KNOW.reads, save: flag('/api/bots/read-channels'),
+    ask: (to) => (to === 'yes' ? { title: 'Let it read other channels?', yes: 'Let it read them', texts: KNOW.reads } : null),
+  });
+  const own = { on: false, perDay: 1, from: 21, to: 9, ...b.checkIns };
+  const checkIns = (change) => [['/api/bots/check-ins', { id: b.id, on: own.on, perDay: own.perDay, from: own.from, to: own.to, ...change, zone: zoneHere() }]];
+  rows.push({
+    key: 'first', group: 'itself', title: 'Messages you first', now: own.on ? String(own.perDay) : '0', know: KNOW.first,
+    choices: [['0', 'Never', 'Only for schedules, tasks and watches you set'], ['1', 'At most once a day'], ['2', 'At most twice a day'], ['3', 'At most three times a day']],
+    save: (to) => checkIns(to === '0' ? { on: false } : { on: true, perDay: Number(to) }),
+    ask: (to) => (!own.on && to !== '0' ? { title: 'Let it message you first?', yes: 'Let it', texts: KNOW.first } : null),
+  });
+  const hours = (not) => Array.from({ length: 24 }, (_, h) => [String(h), clock(h)]).filter(([h]) => h !== String(not));
+  if (own.on) for (const [key, title, end, other] of [['from', 'Quiet from', 'from', 'to'], ['until', 'Quiet until', 'to', 'from']]) {
+    rows.push({ key, group: 'itself', title, note: `In ${own.zone ?? zoneHere()} time`, now: String(own[end]), choices: hours(own[other]), save: (to) => checkIns({ [end]: Number(to) }), ask: () => null });
+  }
+  rows.push({
+    key: 'hands', group: 'itself', title: 'Passes work to your other bots', now: b.handsOff ? 'yes' : 'no', know: KNOW.hands, choices: [['no', 'No', 'It keeps its work to itself'], ['yes', 'When another one fits better', 'Each job uses your Claude plan']],
+    save: flag('/api/bots/hand-offs'), ask: () => null,
+  });
+  return rows;
+}
+let asking = null; // the question that is open: called with the answer, it closes it
+/** Asks before something is opened up or deleted. Anything but the button that says so is a no, and so is leaving the page. */
+function sure({ title, texts, yes }) {
+  asking?.(false);
+  return new Promise((answer) => {
+    const box = $('ask');
+    const end = (to) => {
+      if (asking !== end) return;
+      asking = null;
+      if (box.open) box.close();
+      answer(to);
+    };
+    asking = end;
+    $('ask-title').textContent = title;
+    $('ask-text').replaceChildren(...texts.map((textContent) => Object.assign(document.createElement('p'), { textContent })));
+    $('ask-yes').textContent = yes;
+    $('ask-yes').onclick = () => end(true);
+    $('ask-no').onclick = () => end(false);
+    box.oncancel = box.onclose = () => end(false);
+    box.showModal();
+    $('ask-text').scrollTop = 0;
+    $('ask-title').focus({ preventScroll: true }); // the question, not its button: a key held down would answer it
+  });
+}
+let savedTimer = 0;
+/** "Saved" at the bottom of the page, with Undo where there is one. Without words it goes away. */
+function saved(text, undo) {
+  clearTimeout(savedTimer);
+  $('saved').replaceChildren();
+  if (!text) return;
+  const box = Object.assign(document.createElement('p'), { textContent: text });
+  if (undo) box.append(Object.assign(document.createElement('button'), { type: 'button', textContent: 'Undo', onclick: undo }));
+  $('saved').append(box);
+  const go = () => { if ($('saved').contains(document.activeElement)) savedTimer = setTimeout(go, 12_000); else saved(); };
+  savedTimer = setTimeout(go, 12_000);
+}
+/** Saves one of those choices. What opens the bot up asks first, and Undo is only offered where going back needs no question. back: this is that Undo. */
+async function changeTo(id, key, to, back = false) {
+  const find = () => { const b = state?.bots.find((one) => one.id === id); return b && choicesOf(b).find((row) => row.key === key); };
+  const from = find()?.now;
+  const again = () => { stale(); render(); focusOn(key); }; // the page as it is saved
+  saved();
+  if (from === undefined) return again();
+  const question = find().ask(to);
+  if (question && !await sure(question)) { stale(); if (state && shown === 'settings') again(); return; }
+  let done = false;
+  await act(async () => {
+    try {
+      for (const [path, body] of find()?.save(to) ?? []) await call(path, body, AbortSignal.timeout(ANSWER_MS));
+      done = true;
+    } finally { stale(); }
+  });
+  if (!state || shown !== 'settings' || state.bots.find((b) => b.id === id)?.name !== setting) return;
+  focusOn(key);
+  const now = find();
+  if (done && now?.now === to) saved(back ? 'Put back.' : 'Saved.', !back && !now.ask(from) && (() => changeTo(id, key, from, true)));
 }
 const SERVICE = { discord: 'Discord', slack: 'Slack' };
 let tellTools = () => {}; // brings the tools in that list up to date: they are looked up apart from the bot
 /**
- * Everything a bot may do, for its owner and for others, in one list. It only tells: each switch stays in its own part, and goTo opens that. On is what works.
+ * Everything a bot may do, for its owner and for others, in one list. It only tells: each choice stays in its own place, and goTo leads there. On is what works.
  * What waits for a switch that is off counts as off. What is allowed but can't work at the moment is "Not now", with the reason: it is back on once that is over.
  */
 function mayBox(card, b, goTo) {
@@ -1640,14 +1624,15 @@ function mayBox(card, b, goTo) {
   const channels = !!slackApp?.permissions?.channels;
   const apps = [['discord', discordApp, true], ['slack', slackApp, channels]].filter(([, a]) => a);
   const down = (a) => (a.status === 'ok' ? '' : 'Its own app has stopped working. Give it a new token.');
-  const appRow = (add, service, a, what, on, text) => add(what, on, text, () => goTo(service), down(a));
+  const at = (service, a, key) => () => goTo(down(a) ? service : `${key}-${service}`); // its choice on the page, or the app that has to work first
+  const appRow = (add, service, a, what, on, text, key = 'talk') => add(what, on, text, at(service, a, key), down(a));
   const ownApps = () => goTo(state.chats.some((c) => c.surface === 'discord') ? 'discord' : 'slack'); // where it could get one
   const talk = othersCanTalk(b);
   const talksNow = apps.some(([, a, open]) => open && !down(a) && a.permissions?.guests);
 
   const you = listOf('For you', 'Without a switch, it answers you in direct messages and when you mention the shared archie in a channel, opens pictures and files you send it, searches the web, and works with its own notes and files. It asks you before it saves a schedule or a setting you ask it for.');
   const mention = 'When you mention its own app there. Everyone in that channel can read the answer.';
-  if (discordApp) you('Answer you in Discord servers', true, mention, () => goTo('discord'), down(discordApp));
+  if (discordApp) you('Answer you in Discord servers', true, mention, at('discord', discordApp, 'talk'), down(discordApp));
   if (slackApp) appRow(you, 'slack', slackApp, 'Answer you in Slack channels', channels, channels ? mention : 'Its own app doesn’t answer in channels.');
   you('Read other channels', b.readChannels, !b.readChannels ? 'It can’t look into other channels.' : `When asked, and only channels that whoever asks can see themselves${talk ? '. This counts for others too' : ''}.`, () => goTo('channels'));
   you('Message you first', b.checkIns?.on, checkInsBrief({ ...b.checkIns, on: b.checkIns?.on }), () => goTo('first'));
@@ -1677,11 +1662,11 @@ function mayBox(card, b, goTo) {
       const on = open && !!a.permissions?.[permission];
       const level = a.levels?.[permission] ?? 'normal';
       const each = permission === 'guests' ? ` One person gets up to ${EACH[level]} in 10 minutes.` : '';
-      appRow(others, service, a, what, on, on ? `${text} ${LEVELS[permission][1].find(([one]) => one === level)[1]}.${each}` : not);
+      appRow(others, service, a, what, on, on ? `${text} Up to ${LEVELS[permission][level].join(' times an hour, ')} a day.${each}` : not, permission === 'joins' && open ? 'joins' : 'talk');
     }
   }
   others('Get reminders from it', talk && b.guestReminders, talk ? REMINDERS_BRIEF[+!!b.guestReminders] : 'Let others talk to it first.',
-    talk ? () => goTo('tools') : apps.length ? () => goTo(apps[0][0]) : ownApps, talksNow ? '' : 'Nobody else can talk to it until its own app works again.');
+    talk ? () => goTo('tools') : apps.length ? at(apps[0][0], apps[0][1], 'talk') : ownApps, talksNow ? '' : 'Nobody else can talk to it until its own app works again.');
   const rows = GUEST_TOOLS.filter((t) => !t.connected || b.guestTools?.includes(t.name) || b.guestToolsConnected?.includes(t.name)).map((t) => [t, others(`Get answers with ${t.title.replace('Web', 'web')}`, false, '')]);
   const tellOwn = tellTools;
   tellTools = () => {
@@ -1695,7 +1680,7 @@ function mayBox(card, b, goTo) {
       const stuck = !there(t) ? (shut ? `It can’t reach your ${t.title}: connecting your own tools isn’t open to you now.` : `It can’t reach your ${t.title}. Connect it again under Tools.`)
         : !talksNow ? 'Nobody else can talk to it until its own app works again.' : !t.connected && instead ? 'With Linear on for others, it doesn’t search the web for them.' : '';
       row.say(talk && allowed(t), talk ? t.brief[+allowed(t)] : 'Let others talk to it first.',
-        talk ? (there(t) ? () => goTo('tools') : toPage('tools')) : apps.length ? () => goTo(apps[0][0]) : ownApps, stuck);
+        talk ? (there(t) ? () => goTo('tools') : toPage('tools')) : apps.length ? at(apps[0][0], apps[0][1], 'talk') : ownApps, stuck);
       row.state.hidden = unknown && allowed(t);
       if (row.state.hidden) row.about.textContent = tools?.failed ? 'You allowed this, but archie couldn’t look up whether it works right now.' : 'Looking it up…';
     }
@@ -2203,6 +2188,7 @@ const openSettings = (b, at = null) => {
   setting = b.name;
   part = at ?? 'look';
   pressed = at ?? null;
+  saved();
   failure = finishing = null;
   if (at) $('settings-body').dataset.open = 'yes'; else delete $('settings-body').dataset.open;
   notice();
@@ -2704,7 +2690,7 @@ function fileBox(to, b) {
   box.append(make('p', { className: 'job', textContent: 'Not in it: its tools, your chats and conversations, its own Slack or Discord app, who may talk to it, one-time tasks, its work files, and a picture you uploaded.' }), save, said);
 }
 
-/** The page about one bot: a row for each part of its settings, under headings. A row opens its part in a small window over the page. */
+/** The page about one bot: what it does in a sentence, its choices in boxes, and rows that open the rest in a small window over the page. */
 function renderSettings() {
   const { bots } = state;
   const i = bots.findIndex((b) => b.name === setting);
@@ -2718,69 +2704,134 @@ function renderSettings() {
   if ($('bot-parts').dataset.drawn === now) { choosePart(); return colour; } // keeps what somebody is typing or reading
   $('bot-parts').dataset.drawn = now;
   hideNotes();
-  const tools = GUEST_TOOLS.findLast((t) => b.guestTools?.includes(t.name))?.name;
-  const own = { perDay: 1, from: 21, to: 9, ...b.checkIns };
-  const groups = [
-    ['The bot itself', [
-      ['look', 'Look and personality', 'Name, picture and how it talks', (to) => editBot(to, b)],
-      ['memory', 'What it remembers', 'Its notes and latest conversations', (to) => {
-        const notes = panel(to, 'Its own notes', undefined, 'What this bot wrote down for itself. Looking at them wakes its machine.');
-        botMemoryBox(notes, b, talkBox(panel(to, 'Your latest conversations', undefined, 'What it remembers of what you said to each other: up to 50 exchanges in your direct messages and in each channel, for at most 30 days.'), b));
-      }],
-      ['undo', 'Undo', 'Put its memory and files back', (to) => undoBox(panel(to, 'Go back to an earlier point', undefined, 'Before it works for you, archie keeps a copy of its memory and work files: the last 10 that differ, for up to 7 days. Looking at them wakes its machine.'), b)],
-      ['activity', 'Activity', 'How much it’s used, and why it was quiet', (to) => { useBox(panel(to, 'How much it’s used', undefined, 'How often it answered you and others lately. Only numbers, never what anybody wrote.'), b); quietBox(panel(to, 'When it’s quiet', undefined, 'What holds it back right now, and what it did in the last day.'), b); }],
-      ['file', 'Save as a file', 'To keep, or to make another bot from', (to) => fileBox(to, b)],
-      ['share', 'Share as a template', 'A link to its job and personality', (to) => shareBox(to, b)],
-    ]],
-    ['What it may do', [
-      ['may', 'Everything in one list', [othersCanTalk(b) ? 'Others can talk to it' : 'Others can’t talk to it', joinsIn(b) && 'it joins in'].filter(Boolean).join(', '), (to) => mayBox(to, b, (key) => drawn.find((p) => p.key === key).open())],
-      ['first', 'Message you first', own.on ? `At most ${['', 'once', 'twice', 'three times'][own.perDay]} a day, never between ${clock(own.from)} and ${clock(own.to)}` : 'Only for schedules, tasks and watches you set', (to) => checkInsBox(to, b), !!own.on],
-      ...othersCanTalk(b) ? [['tools', 'What others can use', [{ web_search: 'Web search', linear: 'Linear, when you allow it' }[tools], b.guestReminders && 'Reminders'].filter(Boolean).join(', ') || 'Nothing yet', (to) => { guestToolsBox(to, b); remindersBox(to, b); }]] : [],
-      ['channels', 'Read other channels', b.readChannels ? 'When asked' : 'It can’t look into them', (to) => readChannelsBox(to, b), !!b.readChannels],
-      ['hands', 'Hand work to your other bots', b.handsOff ? 'When a job fits another one better' : 'It keeps its work to itself', (to) => handOffsBox(to, b), !!b.handsOff],
-      ['asking', 'Without asking', 'Calls you told it not to ask about', (to) => withoutAskingBox(to, b)],
-    ]],
-    ['Where it talks', [
-      ['discord', 'Discord', appStatus(b.discordApp), (to) => discordRules(to, b)],
-      ['slack', 'Slack', appStatus(b.slackApp, !!b.slackApp?.permissions?.channels), (to) => slackRules(to, b)],
-    ]],
-  ];
-  if (!groups.some(([, parts]) => parts.some(([key]) => key === part))) { part = 'look'; delete $('settings-body').dataset.open; }
-  const add = (to, tag, className, textContent) => to.appendChild(Object.assign(document.createElement(tag), { className, textContent }));
+  const held = $('part-list').contains(document.activeElement) ? document.activeElement.dataset.key : null;
+  const add = (to, tag, className, textContent = '', more = {}) => to.appendChild(Object.assign(document.createElement(tag), { className, textContent, ...more }));
   $('bot-parts').replaceChildren();
   $('part-list').replaceChildren();
-  const drawn = groups.flatMap(([heading, parts]) => {
-    add($('part-list'), 'h2', '', heading);
-    const rows = add($('part-list'), 'ul', 'lines', '');
-    return parts.map(([key, title, status, fill, on]) => {
-      const open = () => {
-        if (!$('settings-body').dataset.open) pressed = key; // not from inside another window
-        part = key;
-        $('settings-body').dataset.open = 'yes';
-        choosePart(true);
-        place('settings');
-      };
-      const row = line(title, status, open);
-      const button = row.children[0];
-      button.ariaHasPopup = 'dialog';
-      if (on !== undefined) add(button, 'span', 'value', on ? 'On' : 'Off');
-      rows.append(row);
-      const page = add($('bot-parts'), 'section', 'panels', '');
-      fill(page);
-      return { key, title, button, page, open };
-    });
-  });
+  const drawn = []; // { key, title, button, page, folded }: page is what its window shows, if it has one
+  const put = (button, more) => { button.dataset.key = more.key; drawn.push({ button, ...more }); return button; };
+  const windowOf = (key, title, fill) => {
+    const page = add($('bot-parts'), 'section', 'panels');
+    fill(page);
+    const open = () => {
+      if (!$('settings-body').dataset.open) pressed = key; // not from inside another window
+      part = key;
+      $('settings-body').dataset.open = 'yes';
+      choosePart(true);
+      place('settings');
+    };
+    return { key, title, page, open };
+  };
+  const row = (to, key, title, status, fill, folded) => {
+    const its = windowOf(key, title, fill);
+    const li = line(title, status, its.open);
+    put(li.children[0], { ...its, folded }).ariaHasPopup = 'dialog';
+    to.append(li);
+  };
+  const sum = add($('part-list'), 'p', 'sum');
+  const box = (title) => { const el = add($('part-list'), 'section', 'box'); if (title) add(el, 'h2', '', title); return el; };
+  const set = (to, title, status, control) => {
+    const el = add(to, 'div', 'set');
+    const words = add(el, 'div', 'words');
+    add(words, 'p', 'name', title);
+    if (status) add(words, 'p', 'status', status);
+    if (control) el.append(control);
+    return words;
+  };
+  const choices = choicesOf(b);
+  const choice = (to, c) => {
+    const pick = dropdown(c.title, c.choices, c.now);
+    pick.onchange = () => changeTo(b.id, c.key, pick.value);
+    return set(to, c.title, c.note, put(pick, { key: c.key, title: c.title }));
+  };
+  const know = (to, its) => {
+    const more = fold(to, `know ${to.children[0].textContent}`, 'What to know');
+    for (const c of its) if (c.know) { add(more, 'h3', '', c.title); for (const text of c.know) add(more, 'p', 'job', text); }
+  };
+
+  row(add(box('Who it is'), 'ul', 'lines'), 'look', 'Look and personality', 'Name, picture and how it talks', (to) => editBot(to, b));
+
+  const people = box('Other people');
+  for (const service of ['slack', 'discord']) {
+    const a = b[`${service}App`];
+    const its = choices.filter((c) => c.key.endsWith(`-${service}`));
+    const openApp = () => drawn.find(({ key }) => key === service).open();
+    if (!a) {
+      const title = `On ${SERVICE[service]}, it answers`;
+      set(people, title, 'Only you. To let others in, give it an app of its own.', put(Object.assign(document.createElement('button'), { type: 'button', className: 'quiet small', textContent: 'Set up', ariaLabel: `Set up its own ${SERVICE[service]} app`, onclick: openApp }), { key: `talk-${service}`, title }));
+    }
+    for (const c of its) {
+      const words = choice(people, c);
+      if (c !== its[0] || (a.status === 'ok' && !a.public)) continue;
+      add(words, 'p', 'status', `${appStatus(a, false)}.`);
+      add(words, 'button', 'quiet small', 'Fix it', { type: 'button', ariaLabel: `Fix its ${SERVICE[service]} app`, onclick: openApp });
+    }
+  }
+  if (othersCanTalk(b)) {
+    const tool = GUEST_TOOLS.findLast((t) => b.guestTools?.includes(t.name))?.name;
+    row(add(people, 'ul', 'lines'), 'tools', 'What others can use', [{ web_search: 'Web search', linear: 'Linear, when you allow it' }[tool], b.guestReminders && 'Reminders'].filter(Boolean).join(', ') || 'Nothing yet, only answers', (to) => { guestToolsBox(to, b); remindersBox(to, b); });
+  }
+  choice(people, choices.find((c) => c.key === 'channels'));
+  know(people, choices.filter((c) => !c.group));
+
+  const itself = box('By itself');
+  for (const c of choices) if (c.group === 'itself') choice(itself, c);
+  know(itself, choices.filter((c) => c.group === 'itself'));
+
+  const advanced = fold(box(), 'advanced', 'Advanced');
+  const rest = add(advanced, 'ul', 'lines');
+  row(rest, 'memory', 'What it remembers', 'Its notes and latest conversations', (to) => {
+    const notes = panel(to, 'Its own notes', undefined, 'What this bot wrote down for itself. Looking at them wakes its machine.');
+    botMemoryBox(notes, b, talkBox(panel(to, 'Your latest conversations', undefined, 'What it remembers of what you said to each other: up to 50 exchanges in your direct messages and in each channel, for at most 30 days.'), b));
+  }, advanced);
+  row(rest, 'undo', 'Undo', 'Put its memory and files back', (to) => undoBox(panel(to, 'Go back to an earlier point', undefined, 'Before it works for you, archie keeps a copy of its memory and work files: the last 10 that differ, for up to 7 days. Looking at them wakes its machine.'), b), advanced);
+  row(rest, 'asking', 'Without asking', 'Calls you told it not to ask about', (to) => withoutAskingBox(to, b), advanced);
+  row(rest, 'may', 'Everything in one list', [othersCanTalk(b) ? 'Others can talk to it' : 'Others can’t talk to it', joinsIn(b) && 'it joins in'].filter(Boolean).join(', '), (to) => mayBox(to, b, (key) => {
+    const its = drawn.find((p) => p.key === key);
+    if (its.page) return its.open();
+    pressed = key; // where the keyboard goes once the window is closed
+    shut();
+  }), advanced);
+  row(rest, 'slack', 'Its own Slack app', appStatus(b.slackApp, !!b.slackApp?.permissions?.channels), (to) => slackApp(to, b), advanced);
+  row(rest, 'discord', 'Its own Discord app', appStatus(b.discordApp), (to) => discordApp(to, b), advanced);
+  row(rest, 'activity', 'Activity', 'How much it’s used, and why it was quiet', (to) => { useBox(panel(to, 'How much it’s used', undefined, 'How often it answered you and others lately. Only numbers, never what anybody wrote.'), b); quietBox(panel(to, 'When it’s quiet', undefined, 'What holds it back right now, and what it did in the last day.'), b); }, advanced);
+  row(rest, 'file', 'Save as a file', 'To keep, or to make another bot from', (to) => fileBox(to, b), advanced);
+  row(rest, 'share', 'Share as a template', 'A link to its job and personality', (to) => shareBox(to, b), advanced);
+
+  /** What it does now, in a sentence. An underlined part leads to where it is changed. */
+  const tellSum = () => {
+    const link = (text, onclick) => Object.assign(document.createElement('button'), { type: 'button', textContent: text, ariaLabel: `${text}. Change it`, onclick });
+    const to = (key, text) => link(text, () => { focusOn(key); drawn.find((p) => p.key === key).button.click(); });
+    const open = ['slack', 'discord'].filter((service) => choices.some((c) => c.key === `talk-${service}` && !['dm', 'channels'].includes(c.now)));
+    const its = tools?.list?.filter((t) => t.state !== 'removing' && t.bots.includes(b.name)).map((t) => t.name);
+    const own = b.checkIns;
+    sum.replaceChildren(`${b.displayName || b.name} answers `, to(`talk-${open[0] ?? (b.discordApp && !b.slackApp ? 'discord' : 'slack')}`, open.length ? `you, and others on ${all(open.map((service) => SERVICE[service]))}` : 'only you'), '. It searches the web',
+      ...tools?.list ? [' and uses ', link(its.length ? all(its) : 'no tools yet', toPage('tools'))] : [], '. It ', to('first', own?.on ? `may message you ${['', 'once', 'twice', 'three times'][own.perDay]} a day` : 'never messages you first'), '.');
+    for (const el of sum.children) if (typeof el !== 'string') el.disabled = working;
+  };
+  const tellList = tellTools;
+  let told;
+  tellTools = () => { tellList(); const now = JSON.stringify(tools?.list?.map((t) => [t.name, t.state, t.bots]) ?? null); if (now !== told) { told = now; tellSum(); } }; // keeps the place of someone who is tabbing
+  tellTools();
+  focusOn = (key) => {
+    const its = drawn.find((p) => p.key === key) ?? drawn[0];
+    if (its.folded) its.folded.open = true; // what is folded away can't have the keyboard
+    its.button.focus();
+  };
   choosePart = (moved = false) => {
-    for (const { key, page } of drawn) page.hidden = key !== part;
+    if (!drawn.some(({ key }) => key === part)) { part = 'look'; delete $('settings-body').dataset.open; }
     const now = drawn.find(({ key }) => key === part);
-    $('sheet-title').textContent = now.title;
+    if (!now.page) delete $('settings-body').dataset.open; // a choice on the page itself: an old entry of the browser's history can name one
+    for (const { key, page } of drawn) if (page) page.hidden = key !== part;
+    if (now.page) $('sheet-title').textContent = now.title;
     if (!moved) return;
     seat('settings');
-    if (!$('settings-body').dataset.open) return now.button.focus();
+    if (!$('settings-body').dataset.open) return focusOn(part);
     $('bot-parts').scrollTop = 0;
     $('sheet-title').focus({ preventScroll: true });
   };
   choosePart();
+  if (held && !$('settings-body').dataset.open) focusOn(held);
   return colour;
 }
 

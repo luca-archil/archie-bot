@@ -118,3 +118,14 @@ test('it closes with a press elsewhere, without its button, and when another one
   changed();
   assert.equal(menu(), undefined, 'the page was drawn again without it');
 });
+
+test('a choice can have a second line, which is not part of its name', () => {
+  const { pick, press, rows, marked } = set('a', [['a', 'Never', 'It waits'], ['b', 'Often', 'Never quiet'], ['c', 'Now and then']]);
+  assert.equal(pick.children[0].textContent, 'Never');
+  pick.onclick();
+  assert.deepEqual(rows().map((row) => [row.textContent, row.children[0]?.textContent, row.children[0]?.children[0].textContent]), [['', 'Never', 'It waits'], ['', 'Often', 'Never quiet'], ['Now and then', undefined, undefined]]);
+  press('o');
+  assert.equal(marked(), 1);
+  press('Enter');
+  assert.deepEqual([pick.value, pick.children[0].textContent], ['b', 'Often']);
+});

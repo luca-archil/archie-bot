@@ -143,7 +143,7 @@
     <p class="state off">Off until you turn it on</p>
     <p>The bot messages you when it thinks it has something for you, like a question that was left open or a date that is close. Most of the time it keeps quiet. It only writes in your direct messages, and it uses some of your Claude plan.</p>
     <h3>Turn it on</h3>
-    <p><b>About</b>, <b>Message you first</b>, <b>Let it check in with me</b>. There you also choose how often, and your quiet hours.</p>
+    <p><b>About</b>, <b>Messages you first</b>. Choose how often, and then your quiet hours.</p>
     <p>There is nothing to type: just answer when it writes.</p>
   </section>
 
@@ -152,7 +152,7 @@
     <p class="state off">Off until you turn it on</p>
     <p>One bot finds the open task, another one files it. The first bot says what it gave to whom, and the other one writes to you in a direct message in Slack or Discord when it’s done. You can ask for it in a direct message or in the chat on your page, not in a channel. There is a limit, so work can’t go round in circles.</p>
     <h3>Turn it on</h3>
-    <p>Open the bot that should hand work over, then <b>Hand work to your other bots</b>, <b>Let it hand work over</b>.</p>
+    <p>Open the bot that should hand work over, press <b>About</b>, and under <b>Passes work to your other bots</b> choose <b>When another one fits better</b>.</p>
   </section>
 
   <section id="digest">
@@ -217,12 +217,12 @@
     <p class="state off">Off until you set it up</p>
     <p>A bot can have its own name and picture in Slack or Discord, so you message it directly instead of through archie. It needs this before other people can talk to it, or before it can join in.</p>
     <h3>Turn it on</h3>
-    <p>On your page: press the bot, then <b>Discord</b> or <b>Slack</b>, and give it an app there.</p>
+    <p>On your page: press the bot, <b>About</b>, <b>Advanced</b>, then <b>Its own Slack app</b> or <b>Its own Discord app</b>.</p>
     <ul>
       <li><strong>Slack:</strong> choose <b>Give it its own Slack app</b>, then <b>Make the app in Slack</b>. Slack opens with everything filled in. Install it there, then paste its two tokens on your page.</li>
       <li><strong>Discord:</strong> make an application on discord.com/developers and copy its bot token. Then choose <b>Give it its own Discord app</b> and paste the token there. Add the bot to your server with the scope <code>bot</code>.</li>
     </ul>
-    <p>In Slack it first answers only in direct messages. For channels: <b>About</b>, <b>Slack</b>, <b>Let it answer you in channels</b>. Your page says what the app still needs in Slack.</p>
+    <p>In Slack it first answers only in direct messages. For channels: <b>About</b>, and where it says who it answers on Slack choose <b>Only you, in channels too</b>. Your page says what the app still needs in Slack.</p>
     <h3>Then type</h3>
     <ul class="type">
       <li><code>add milk</code> in a direct message to the bot</li>
@@ -239,7 +239,7 @@
     <ul class="type">
       <li><code>/archie behaviour shopper</code> opens a form with this and the switches below</li>
     </ul>
-    <p>Or on your page: <b>About</b>, <b>Discord</b> or <b>Slack</b>, <b>Let others talk to it</b>. The bot needs its own app first, and in Slack it has to answer in channels.</p>
+    <p>Or on your page: <b>About</b>, and where it says who it answers on Slack or Discord choose <b>Others too</b>. The bot needs its own app first.</p>
     <h3>Others then type</h3>
     <ul class="type">
       <li><code>@shopper when do you open?</code></li>
@@ -266,7 +266,7 @@
     <ul class="type">
       <li><code>/archie behaviour shopper</code>, then “Joins in on its own”. You can pick quiet, normal or chatty.</li>
     </ul>
-    <p>Or on your page: <b>About</b>, <b>Discord</b> or <b>Slack</b>, <b>Let it join in on its own</b>. It needs its own app, and that app needs a few more permissions in Slack or Discord: your page says which.</p>
+    <p>Or on your page: <b>About</b>, and choose how often it joins in unasked. In Slack it has to answer in channels first. It needs its own app, and that app needs a few more permissions in Slack or Discord: your page says which.</p>
     <p>There is nothing to type. To keep it out of a channel, remove it from that channel.</p>
   </section>
 
@@ -275,7 +275,7 @@
     <p class="state off">Off until you turn it on</p>
     <p>Ask in one place what was said in another. The bot only reads channels that the person asking can see too, and never direct messages. When you ask in a channel, it reads only that channel and public ones, because others see the answer.</p>
     <h3>Turn it on</h3>
-    <p><code>/archie behaviour shopper</code>, then “Reads other channels when asked”. Or on your page: <b>About</b>, <b>Read other channels</b>, <b>Let it read other channels</b>. If the app needs another permission for it, the bot says so.</p>
+    <p><code>/archie behaviour shopper</code>, then “Reads other channels when asked”. Or on your page: <b>About</b>, <b>Reads other channels</b>, <b>When asked</b>. If the app needs another permission for it, the bot says so.</p>
     <h3>Then type</h3>
     <ul class="type">
       <li><code>shopper what did #launch decide this week?</code></li>

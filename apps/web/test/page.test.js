@@ -86,6 +86,17 @@ const within = (el) => (typeof el === 'string' ? [] : [el, ...el.children.flatMa
 const openCard = (page) => within(page.$('bots')).find((el) => el.className === 'open').onclick();
 const openSettings = openCard;
 const rowOf = (page, name) => within(page.$('part-list')).find((el) => el.onclick && textOf(el).includes(name));
+/** A choice on a bot's page, by its key, and picking another one there. A question that opens is answered with yes, or not at all. */
+const choiceOf = (page, key) => within(page.$('part-list')).find((el) => el.dataset.key === key);
+async function choose(page, key, value, yes = null) {
+  const el = choiceOf(page, key);
+  assert.ok(el.choices.some(([one]) => one === value), `${key}: ${value}`);
+  el.value = value;
+  const done = el.onchange();
+  if (yes !== null) { assert.equal(page.$('ask').open, true, 'it asks first'); page.$(yes ? 'ask-yes' : 'ask-no').onclick(); } else assert.equal(page.$('ask').open, false, 'no question');
+  await done;
+}
+const undoOf = (page) => within(page.$('saved')).find((el) => el.textContent === 'Undo');
 const openTool = (page, name) => within(page.$('tool-list')).find((el) => el.onclick && textOf(el).includes(name)).onclick();
 const pickTool = (page, label) => within(page.$('tool-more')).find((el) => el.ariaLabel === `Connect: ${label}`).onclick();
 const tick = () => new Promise((r) => { setImmediate(r); });
@@ -1137,28 +1148,95 @@ test('under Settings are the person\'s chat accounts: added by signing in, disco
   assert.equal(textOf(part()).trim(), '');
 });
 
-test('others may talk to a bot only after the owner presses for it, and the card says what they get and can find out', async () => {
+test('others may talk to a bot only after its owner said yes to what they get and can find out', async () => {
   const app = { id: 'b1', version: 7, name: 'Owl app', status: 'ok' };
-  const state = () => { const s = stateOf('Sam'); Object.assign(s.body, { ownApps: true, bots: [{ name: 'owl', job: 'x', ready: true, discordApp: { ...app } }] }); return s; };
+  const state = () => { const s = stateOf('Sam'); Object.assign(s.body, { ownApps: true, bots: [{ id: 'b1', name: 'owl', job: 'x', ready: true, discordApp: structuredClone(app) }] }); return s; };
   const asked = [];
-  const page = await open({ state, other: (path, body) => { if (path === '/api/bots/discord-app/permission') { asked.push([path, body]); app.permissions = { [body.permission]: body.on }; } return {}; } });
+  const page = await open({ state, other: (path, body) => { if (path.startsWith('/api/bots/discord-app/')) { asked.push([path.split('/').at(-1), body]); if (body.level) app.levels = { [body.permission]: body.level }; else app.permissions = { [body.permission]: body.on }; } return {}; } });
   await settle();
   openSettings(page);
-  const all = (el) => (typeof el === 'string' ? [] : [el, ...el.children.flatMap(all)]);
-  const button = (text) => all(page.$('bot-parts')).find((el) => el.textContent === text);
-  assert.match(textOf(page.$('bot-parts')), /It answers only you/);
-  assert.match(textOf(page.$('bot-parts')), /people may still get them out of it, so take private things out/);
-  await button('Let others talk to it').onclick();
-  await settle();
-  assert.deepEqual(asked, [['/api/bots/discord-app/permission', { id: 'b1', version: 7, permission: 'guests', on: true }]]);
-  assert.match(textOf(page.$('bot-parts')), /They only get a reply/);
-  await button('Stop letting others talk to it').onclick();
-  assert.deepEqual(asked[1], ['/api/bots/discord-app/permission', { id: 'b1', version: 7, permission: 'guests', on: false }]);
+  assert.equal(choiceOf(page, 'talk-discord').value, 'channels', 'only its owner');
+  assert.match(textOf(page.$('part-list')), /answers\s+only you/);
+  await choose(page, 'talk-discord', 'less', false);
+  assert.deepEqual([asked, choiceOf(page, 'talk-discord').value], [[], 'channels'], 'a no changes nothing');
+  await choose(page, 'talk-discord', 'less', true);
+  assert.match(textOf(page.$('ask-text')), /They would only get a reply[^]*people may still get them out of it, so take private things out/);
+  assert.deepEqual(asked.splice(0), [['level', { id: 'b1', version: 7, permission: 'guests', level: 'less' }], ['permission', { id: 'b1', version: 7, permission: 'guests', on: true }]], 'the limit first: it never does more than was chosen');
+  assert.equal(choiceOf(page, 'talk-discord').value, 'less');
+  assert.match(textOf(page.$('part-list')), /you, and others on Discord[^]*They only get a reply/);
+  await choose(page, 'talk-discord', 'channels');
+  assert.deepEqual(asked, [['permission', { id: 'b1', version: 7, permission: 'guests', on: false }]]);
+  assert.deepEqual([/Saved/.test(textOf(page.$('saved'))), undoOf(page)], [true, undefined], 'letting them in again would ask first, so there is no Undo');
 });
 
-test('the settings page has a part for each thing that says how it stands, and stays where it was when it is drawn again', async () => {
+test('a question about opening a bot up is answered by its button only, and a page that is left or a session that ends is a no', async () => {
+  const asked = [];
+  let answer = () => { const s = stateOf('Sam'); s.body.bots = [{ id: 'b1', name: 'owl', job: 'x', ready: true }]; return s; };
+  const page = await open({ state: () => answer(), logout: () => ({}), other: (path, body) => { if (path.startsWith('/api/bots/')) asked.push([path, body]); return {}; } });
+  await settle();
+  openSettings(page);
+  assert.deepEqual(asked, [], 'opening the page saves nothing');
+  for (const [how, no] of [['Escape', () => page.$('ask').oncancel()], ['the browser itself', () => { page.$('ask').close(); page.$('ask').onclose(); }], ['No', () => page.$('ask-no').onclick()], ['Back', () => page.walk(-1)], ['signing out', () => { answer = () => signedOut; return page.$('logout').onclick(); }]]) {
+    const el = choiceOf(page, 'channels');
+    el.value = 'yes';
+    const done = el.onchange();
+    assert.equal(page.$('ask').open, true, how);
+    const yes = page.$('ask-yes').onclick;
+    await no();
+    await done;
+    assert.equal(page.$('ask').open, false, how);
+    await yes(); // a press that comes too late
+    await settle();
+    assert.deepEqual(asked, [], how);
+    if (how === 'Back') openSettings(page);
+    if (how !== 'signing out') assert.equal(choiceOf(page, 'channels').value, 'no', how);
+  }
+});
+
+test('Slack: channels go on before others are let in, one change closes them all, and waiting reminders are only deleted after a yes', async () => {
+  const app = { id: 'a1', version: 3, name: 'Owl', status: 'ok', permissions: { channels: false, guests: false, joins: false }, levels: { guests: 'normal', joins: 'normal' } };
+  const bot = { id: 'b1', name: 'owl', job: 'x', ready: true, guestTools: [], guestReminders: true };
+  const asked = [];
+  let refuse = null;
+  const page = await open({ state: () => { const s = stateOf('Sam'); s.body.bots = [{ ...bot, slackApp: structuredClone(app) }]; return s; }, other: (path, body) => {
+    if (!path.startsWith('/api/bots/slack-app/')) return {};
+    asked.push(body.level ? `${body.permission} ${body.level}` : `${body.permission} ${body.on}`);
+    assert.deepEqual([body.id, body.version], ['a1', 3]);
+    if (body.permission === refuse) return { status: 409, body: { error: 'changed' } };
+    if (body.level) app.levels[body.permission] = body.level;
+    else if (body.permission !== 'channels' && body.on && !app.permissions.channels) return { status: 409, body: { error: 'changed' } }; // as the database has it
+    else Object.assign(app.permissions, { [body.permission]: body.on }, body.permission === 'channels' && !body.on && { guests: false, joins: false });
+    return {};
+  } });
+  await settle();
+  openSettings(page);
+  const now = () => choiceOf(page, 'talk-slack').value;
+  assert.deepEqual([now(), choiceOf(page, 'joins-slack')], ['dm', undefined], 'it can’t join in where it doesn’t answer');
+  refuse = 'guests';
+  await choose(page, 'talk-slack', 'normal', true);
+  assert.match(textOf(page.$('ask-text')), /could then read its answers[^]*app_mentions:read[^]*channels:read \(public channels\) and groups:read/);
+  assert.deepEqual([asked.splice(0), now(), textOf(page.$('saved')).trim()], [['channels true', 'guests true'], 'channels', ''], 'half of it failed: the page shows what is so, and doesn’t say Saved');
+  refuse = null;
+  await choose(page, 'talk-slack', 'more', true);
+  assert.deepEqual([asked.splice(0), now()], [['guests more', 'guests true'], 'more']);
+  await choose(page, 'joins-slack', 'quiet', true);
+  assert.match(textOf(page.$('ask-text')), /would read the last 20 messages[^]*Only turn this on where people are fine[^]*message\.channels and the scopes channels:history and channels:read/);
+  assert.deepEqual([asked.splice(0), choiceOf(page, 'joins-slack').value], [['joins quiet', 'joins true'], 'quiet']);
+  await choose(page, 'talk-slack', 'dm', false);
+  assert.match(textOf(page.$('ask-text')), /deletes every reminder/);
+  assert.deepEqual([asked, now()], [[], 'more']);
+  await choose(page, 'talk-slack', 'dm', true);
+  assert.deepEqual([asked.splice(0), now(), app.permissions], [['channels false'], 'dm', { channels: false, guests: false, joins: false }]);
+  bot.guestReminders = false;
+  Object.assign(app.permissions, { channels: true, guests: true });
+  await refresh(page);
+  await choose(page, 'talk-slack', 'channels');
+  assert.deepEqual([asked, now()], [['guests false'], 'channels'], 'no reminders to lose, so no question');
+});
+
+test('a bot’s page says how each thing stands, in boxes, and stays where it was when it is drawn again', async () => {
   const app = (more = {}) => ({ id: 'b1', version: 7, name: 'Owl', status: 'ok', permissions: { channels: true, guests: true, joins: true }, ...more });
-  const bot = { id: 'b1', name: 'owl', job: 'x', ready: true, guestTools: ['web_search'], discordApp: app(), slackApp: app({ permissions: { channels: false, guests: true } }) };
+  const bot = { id: 'b1', name: 'owl', job: 'x', ready: true, guestTools: ['web_search'], discordApp: app(), slackApp: app({ permissions: { channels: false } }) };
   const answers = { state: () => { const s = stateOf('Sam'); s.body.bots = [structuredClone(bot)]; return s; } };
   const page = await open(answers);
   await settle();
@@ -1166,38 +1244,47 @@ test('the settings page has a part for each thing that says how it stands, and s
   assert.deepEqual(card.map((el) => el.textContent).filter((x) => /app/.test(x)), [], 'an app that works needs no words on the card');
   openSettings(page);
   const parts = () => page.$('bot-parts').children;
-  const groups = () => page.$('part-list').children;
-  const list = () => groups().filter((el) => el.className === 'lines').flatMap((ul) => ul.children.map((li) => li.children[0]));
+  const boxes = () => page.$('part-list').children.filter((el) => el.className === 'box');
+  const list = () => within(page.$('part-list')).filter((el) => el.className === 'lines').flatMap((ul) => ul.children.map((li) => li.children[0]));
   const heads = () => list().map((el) => within(el).filter((x) => ['name', 'status', 'value'].includes(x.className)).map((x) => x.textContent));
+  const picks = () => within(page.$('part-list')).filter((el) => el.choices).map((el) => [el.dataset.key, el.choices.find(([one]) => one === el.value)[1]]);
   const inSight = () => (page.$('sheet').open ? parts().map((el, i) => (el.hidden ? null : heads()[i][0])).filter(Boolean) : []);
   const holds = (el, text) => within(el).some((x) => x.textContent === text);
-  assert.deepEqual(groups().map((el) => el.textContent || el.children.length), ['The bot itself', 6, 'What it may do', 6, 'Where it talks', 2]);
-  assert.deepEqual(heads(), [['Look and personality', 'Name, picture and how it talks'], ['What it remembers', 'Its notes and latest conversations'], ['Undo', 'Put its memory and files back'], ['Activity', 'How much it’s used, and why it was quiet'], ['Save as a file', 'To keep, or to make another bot from'], ['Share as a template', 'A link to its job and personality'],
-    ['Everything in one list', 'Others can talk to it, it joins in'], ['Message you first', 'Only for schedules, tasks and watches you set', 'Off'], ['What others can use', 'Web search'], ['Read other channels', 'It can’t look into them', 'Off'], ['Hand work to your other bots', 'It keeps its work to itself', 'Off'], ['Without asking', 'Calls you told it not to ask about'],
-    ['Discord', 'Its own app, others can talk to it, joins in'], ['Slack', 'Its own app']]);
-  assert.deepEqual(inSight(), [], 'it starts with the rows, and nothing over them');
-  for (const [i, text] of [[1, 'See what it remembers'], [2, 'See earlier points'], [3, 'See how much it’s used'], [3, 'Why has it been quiet?']]) assert.ok(holds(parts()[i], text), text);
+  assert.deepEqual(boxes().map((el) => within(el).find((x) => ['Who it is', 'Other people', 'By itself', 'Advanced'].includes(x.textContent)).textContent), ['Who it is', 'Other people', 'By itself', 'Advanced']);
+  assert.deepEqual(heads(), [['Look and personality', 'Name, picture and how it talks'], ['What others can use', 'Web search'],
+    ['What it remembers', 'Its notes and latest conversations'], ['Undo', 'Put its memory and files back'], ['Without asking', 'Calls you told it not to ask about'], ['Everything in one list', 'Others can talk to it, it joins in'],
+    ['Its own Slack app', 'Its own app'], ['Its own Discord app', 'Its own app, others can talk to it, joins in'], ['Activity', 'How much it’s used, and why it was quiet'], ['Save as a file', 'To keep, or to make another bot from'], ['Share as a template', 'A link to its job and personality']]);
+  assert.deepEqual(picks(), [['talk-slack', 'Only you'], ['talk-discord', `Others too, up to ${GUEST_LEVELS.normal.perOwnerDay} replies a day`], ['joins-discord', 'When it can help'], ['channels', 'No'], ['first', 'Never'], ['hands', 'No']]);
+  assert.deepEqual(inSight(), [], 'it starts with the page, and nothing over it');
+  for (const [i, text] of [[2, 'See what it remembers'], [3, 'See earlier points'], [8, 'See how much it’s used'], [8, 'Why has it been quiet?']]) assert.ok(holds(parts()[i], text), text);
+  const folds = () => within(page.$('part-list')).filter((el) => el.className === 'more');
+  assert.deepEqual(folds().map((el) => !!el.open), [false, false, false], 'explanations and what is rarely needed are folded at first');
+  Object.assign(folds()[2], { open: true }).ontoggle();
 
-  list()[12].onclick();
-  assert.deepEqual([inSight(), page.$('sheet-title').textContent], [['Discord'], 'Discord']);
-  const more = () => within(parts()[12]).filter((el) => el.className === 'more');
-  assert.ok(more().every((el) => !el.open), 'explanations are folded at first');
-  Object.assign(more()[0], { open: true }).ontoggle();
+  list()[7].onclick();
+  assert.deepEqual([inSight(), page.$('sheet-title').textContent], [['Its own Discord app'], 'Its own Discord app']);
   bot.guestTools = [];
   bot.slackApp = app({ public: true });
   await refresh(page);
-  assert.deepEqual([6, 8, 12, 13].map((i) => heads()[i][1]), ['Others can talk to it, it joins in', 'Nothing yet', 'Its own app, others can talk to it, joins in', 'Warning: its app is public']);
-  assert.deepEqual(inSight(), ['Discord']);
-  assert.deepEqual(more().map((el) => el.open), [true, false, false]);
-  list()[8].onclick();
+  assert.deepEqual([1, 5, 6, 7].map((i) => heads()[i][1]), ['Nothing yet, only answers', 'Others can talk to it, it joins in', 'Warning: its app is public', 'Its own app, others can talk to it, joins in']);
+  assert.match(textOf(boxes()[1]), /Warning: its app is public\./);
+  assert.deepEqual(inSight(), ['Its own Discord app']);
+  assert.deepEqual(folds().map((el) => !!el.open), [false, false, true], 'what was unfolded stays so');
+  list()[1].onclick();
   assert.deepEqual(inSight(), ['What others can use']);
   bot.checkIns = { on: true, perDay: 2, from: 22, to: 8 };
   delete bot.slackApp;
   bot.discordApp = app({ status: 'broken', permissions: {} });
   await refresh(page);
-  assert.deepEqual(heads()[7], ['Message you first', 'At most twice a day, never between 22:00 and 08:00', 'On']);
-  assert.equal(heads()[11][1], 'Stopped working: needs a new token');
+  assert.deepEqual(picks(), [['talk-discord', 'Only you'], ['joins-discord', 'Never'], ['channels', 'No'], ['first', 'At most twice a day'], ['from', '22:00'], ['until', '08:00'], ['hands', 'No']]);
+  assert.match(textOf(boxes()[1]), /Stopped working: needs a new token\./);
   assert.deepEqual(inSight(), [], 'the part that was open is gone, and its window with it');
+  within(boxes()[1]).find((el) => el.ariaLabel === 'Fix its Discord app').onclick();
+  assert.deepEqual(inSight(), ['Its own Discord app']);
+  page.$('sheet-close').onclick();
+  within(boxes()[1]).find((el) => el.ariaLabel === 'Set up its own Slack app').onclick();
+  assert.deepEqual(inSight(), ['Its own Slack app']);
+  page.$('sheet-close').onclick();
 
   const settings = () => within(page.$('bot-parts')).find((el) => el.className === 'more' && holds(el, 'App settings'));
   assert.ok(holds(settings(), 'Back to the shared archie'));
@@ -1205,6 +1292,23 @@ test('the settings page has a part for each thing that says how it stands, and s
   bot.discordApp = app();
   await refresh(page);
   assert.ok(holds(settings(), 'New token'), 'and folded away while it works');
+});
+
+test('the sentence at the top of a bot’s page tells who it answers, its tools and whether it writes first, and nothing it doesn’t know', async () => {
+  const bot = { id: 'b1', name: 'owl', displayName: 'Owl', job: 'x', ready: true, guestTools: [] };
+  let list = () => { throw new Error('down'); };
+  const page = await open({ state: () => { const s = stateOf('Sam'); s.body.bots = [structuredClone(bot)]; return s; }, tools: () => list() });
+  await settle();
+  openSettings(page);
+  await settle();
+  const said = () => textOf(page.$('part-list').children.find((el) => el.className === 'sum')).replace(/\s+/g, ' ').replace(/ ([.,])/g, '$1').trim();
+  assert.equal(said(), 'Owl answers only you. It searches the web. It never messages you first.');
+  const tool = (name, bots, state = 'ready') => ({ name, url: 'https://x.test', auth: 'key', state, bots });
+  list = () => ({ body: { open: true, tools: [tool('notion', ['owl']), tool('github', ['cat']), tool('old', ['owl'], 'removing')] } });
+  Object.assign(bot, { checkIns: { on: true, perDay: 1, from: 21, to: 9 }, slackApp: { id: 'a', version: 1, name: 'O', status: 'ok', permissions: { channels: true, guests: true } } });
+  await refresh(page);
+  await settle();
+  assert.equal(said(), 'Owl answers you, and others on Slack. It searches the web and uses notion. It may message you once a day.');
 });
 
 test('one list says everything a bot may do, for its owner and for others, and calls on only what works', async () => {
@@ -1292,16 +1396,24 @@ test('one list says everything a bot may do, for its owner and for others, and c
 
   const { page, read } = await look({ guests: true }, {});
   const inSight = () => page.$('sheet').open && page.$('sheet-title').textContent;
-  for (const [what, part] of [['Talk to it on Slack', 'Slack'], ['Hear from it unasked on Discord', 'Discord'], ['Read other channels', 'Read other channels'], ['Message you first', 'Message you first'], ['Hand work to your other bots', 'Hand work to your other bots'], ['Get answers with web search', 'What others can use'], ['Get reminders from it', 'What others can use']]) {
+  for (const [what, part] of [['Get answers with web search', 'What others can use'], ['Get reminders from it', 'What others can use']]) {
     read().find((x) => x.what === what).change.onclick();
     assert.equal(inSight(), part, `Change: ${what}`);
   }
-  const quiet = await look({}, {});
-  quiet.read().find((x) => x.what === 'Get answers with web search').change.onclick();
-  assert.equal(quiet.page.$('sheet-title').textContent, 'Discord', 'where others are let in first');
+  const quiet = await look({ joins: true }, {});
+  for (const [what, key] of [['Talk to it on Slack', 'talk-slack'], ['Hear from it unasked on Slack', 'talk-slack'], ['Hear from it unasked on Discord', 'joins-discord'], ['Read other channels', 'channels'], ['Message you first', 'first'], ['Hand work to your other bots', 'hands'], ['Get answers with web search', 'talk-discord']]) {
+    rowOf(quiet.page, 'Everything in one list').onclick();
+    let reached = 0;
+    choiceOf(quiet.page, key).focus = () => { reached++; };
+    quiet.read().find((x) => x.what === what).change.onclick();
+    assert.deepEqual([quiet.page.$('sheet').open, reached], [false, 1], `Change: ${what}`);
+  }
+  const old = await look(undefined, undefined, { discordApp: { ...app({ guests: true }), status: 'broken' } });
+  old.read().find((x) => x.what === 'Talk to it on Discord').change.onclick();
+  assert.equal(old.page.$('sheet-title').textContent, 'Its own Discord app', 'what has to work first');
 });
 
-test('reading other channels has one switch in the bot\'s settings, off at first', async () => {
+test('reading other channels is one choice on the bot\'s page, off at first, and asks before it goes on', async () => {
   const bot = { id: 'b1', name: 'owl', job: 'x', ready: true, guestTools: [], readChannels: false };
   const asked = [];
   const page = await open({
@@ -1310,16 +1422,16 @@ test('reading other channels has one switch in the bot\'s settings, off at first
   });
   await settle();
   openSettings(page);
-  const button = (text) => within(page.$('bot-parts')).find((el) => el.textContent === text);
-  assert.match(textOf(page.$('bot-parts')), /can’t look into other channels/);
-  await button('Let it read other channels').onclick();
-  await settle();
-  assert.match(textOf(page.$('bot-parts')), /only gets channels they can see themselves/);
-  await button('Stop reading other channels').onclick();
-  assert.deepEqual(asked, [{ id: 'b1', on: true }, { id: 'b1', on: false }]);
+  assert.equal(choiceOf(page, 'channels').value, 'no');
+  await choose(page, 'channels', 'yes', true);
+  assert.match(textOf(page.$('ask-text')), /only gets channels they can see themselves/);
+  assert.equal(choiceOf(page, 'channels').value, 'yes');
+  await undoOf(page).onclick();
+  assert.deepEqual([asked, choiceOf(page, 'channels').value], [[{ id: 'b1', on: true }, { id: 'b1', on: false }], 'no']);
+  assert.deepEqual([/Put back/.test(textOf(page.$('saved'))), undoOf(page)], [true, undefined]);
 });
 
-test('handing work over has one switch in the bot\'s settings, off at first, with its limits', async () => {
+test('handing work over is one choice on the bot\'s page, off at first, with its limits', async () => {
   const bot = { id: 'b1', name: 'owl', job: 'x', ready: true, guestTools: [], handsOff: false };
   const asked = [];
   const page = await open({
@@ -1328,15 +1440,15 @@ test('handing work over has one switch in the bot\'s settings, off at first, wit
   });
   await settle();
   openSettings(page);
-  const text = () => textOf(page.$('bot-parts'));
-  const button = (label) => within(page.$('bot-parts')).find((el) => el.textContent === label);
-  assert.match(text(), /can’t give work to your other bots/);
-  assert.match(text(), new RegExp(`at most ${HAND_OFFS.perAnswer} jobs, a job is handed on at most ${HAND_OFFS.deep} times in a row, and at most ${HAND_OFFS.perStart} come from one message`));
-  await button('Let it hand work over').onclick();
-  await settle();
-  assert.match(text(), /can give a job to another of your bots/);
-  await button('Stop handing work over').onclick();
+  assert.equal(choiceOf(page, 'hands').value, 'no');
+  assert.match(textOf(page.$('part-list')), new RegExp(`at most ${HAND_OFFS.perAnswer} jobs, a job is handed on at most ${HAND_OFFS.deep} times in a row, and at most ${HAND_OFFS.perStart} come from one message`));
+  await choose(page, 'hands', 'yes');
+  assert.equal(choiceOf(page, 'hands').value, 'yes');
+  await undoOf(page).onclick();
   assert.deepEqual(asked, [{ id: 'b1', on: true }, { id: 'b1', on: false }]);
+  await choose(page, 'hands', 'yes');
+  page.$('to-account').onclick();
+  assert.equal(textOf(page.$('saved')).trim(), '', 'what was saved is not told on another page');
 });
 
 test('the morning digest: a row in Settings, and a window with its time, days, service and bots', async () => {
@@ -1390,7 +1502,7 @@ test('the morning digest: a row in Settings, and a window with its time, days, s
   assert.match(page.$('digest-status').textContent, /^Off/);
 });
 
-test('checking in has one switch that says what it costs first, then how often and the quiet hours', async () => {
+test('messaging first says what it costs before it goes on, then takes how often and the quiet hours', async () => {
   const bot = { id: 'b1', name: 'owl', job: 'x', ready: true, guestTools: [] };
   const asked = [];
   let fail = false;
@@ -1406,31 +1518,25 @@ test('checking in has one switch that says what it costs first, then how often a
   });
   await settle();
   openSettings(page);
-  const parts = () => page.$('bot-parts');
-  const button = (text) => within(parts()).find((el) => el.textContent === text);
-  const picks = () => within(parts()).filter((el) => el.className === 'level' && /^(At most|Quiet)/.test(el.textContent)).map((label) => label.children.at(-1));
-  assert.match(textOf(parts()), /only messages you first when you set a schedule, task or watch[\s\S]*up to one full answer a day from your Claude plan, also when it finds nothing worth sending, and up to 8 short looks/);
-  await button('Let it check in with me').onclick();
-  await settle();
+  assert.deepEqual([choiceOf(page, 'first').value, choiceOf(page, 'from')], ['0', undefined], 'no quiet hours while it never does');
+  await choose(page, 'first', '1', true);
+  assert.match(textOf(page.$('ask-text')), /one full answer from your Claude plan for each time a day you allow, also when it finds nothing worth sending, and up to 8 short looks/);
   const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   assert.deepEqual(asked, [{ id: 'b1', on: true, perDay: 1, from: 21, to: 9, zone }]);
-  assert.match(textOf(parts()), /at most once a day and never between 21:00 and 09:00/);
-  const [often, from, to] = picks();
-  assert.deepEqual([often.value, from.value, to.value, from.choices.length], ['1', '21', '9', 23], 'the two hours can\'t be the same');
-  often.value = '3';
-  await often.onchange();
-  await settle();
-  assert.match(textOf(parts()), /at most three times a day[\s\S]*up to 3 full answers a day/);
+  assert.deepEqual(['first', 'from', 'until'].map((key) => choiceOf(page, key).value), ['1', '21', '9']);
+  assert.deepEqual([choiceOf(page, 'from').choices.length, choiceOf(page, 'until').choices.length], [23, 23], 'the two hours can\'t be the same');
+  await choose(page, 'first', '3');
+  assert.deepEqual([asked.at(-1).perDay, choiceOf(page, 'first').value], [3, '3']);
   fail = true;
-  const again = picks()[1];
-  again.value = '23';
-  await again.onchange();
-  await settle();
+  await choose(page, 'from', '23');
   assert.deepEqual([asked.at(-1).from, asked.at(-1).perDay], [23, 3]);
-  assert.equal(picks()[1].value, '21', 'not saved, so not shown');
+  assert.deepEqual([choiceOf(page, 'from').value, textOf(page.$('saved')).trim()], ['21', ''], 'not saved, so not shown');
   fail = false;
-  await button('Stop checking in').onclick();
-  assert.equal(asked.at(-1).on, false);
+  await choose(page, 'until', '7');
+  await undoOf(page).onclick();
+  assert.deepEqual(asked.slice(-2).map((x) => [x.from, x.to]), [[21, 7], [21, 9]]);
+  await choose(page, 'first', '0');
+  assert.deepEqual([asked.at(-1), undoOf(page)], [{ id: 'b1', on: false, perDay: 3, from: 21, to: 9, zone }, undefined]);
 });
 
 test('what others can use through a bot has its own switch, shown once they can talk to it', async () => {
@@ -1637,21 +1743,20 @@ test('using Linear for others has a switch of its own, offered only where it can
   assert.deepEqual(asked, [true, false].map((on) => ({ id: 'b1', tool: 'linear', on })), 'it can be turned off when Linear is gone');
 });
 
-test('a bot joins in on its own only after the owner presses for it, and the card says what it reads and costs', async () => {
+test('a bot joins in on its own only after its owner said yes to what it reads and costs', async () => {
   const app = { id: 'b1', version: 7, name: 'Owl app', status: 'ok', public: true };
-  const state = () => { const s = stateOf('Sam'); Object.assign(s.body, { ownApps: true, bots: [{ name: 'owl', job: 'x', ready: true, discordApp: { ...app } }] }); return s; };
+  const state = () => { const s = stateOf('Sam'); Object.assign(s.body, { ownApps: true, bots: [{ id: 'b1', name: 'owl', job: 'x', ready: true, discordApp: { ...app } }] }); return s; };
   const asked = [];
   const page = await open({ state, other: (path, body) => { if (path === '/api/bots/discord-app/permission') { asked.push(body); app.permissions = { [body.permission]: body.on }; } return {}; } });
   await settle();
   openSettings(page);
-  const all = (el) => (typeof el === 'string' ? [] : [el, ...el.children.flatMap(all)]);
-  const button = (text) => all(page.$('bot-parts')).find((el) => el.textContent === text);
-  assert.match(textOf(page.$('bot-parts')), /would read the channel’s last 20 messages[^]*at most 60 times a day[^]*Message Content Intent/);
-  await button('Let it join in on its own').onclick();
-  await settle();
-  assert.match(textOf(page.$('bot-parts')), /Your bot could answer others there too/);
-  assert.ok(button('Let others talk to it'), 'the other switch is still off');
-  await button('Stop letting it join in').onclick();
+  assert.equal(choiceOf(page, 'joins-discord').value, 'never');
+  await choose(page, 'joins-discord', 'normal', true);
+  assert.match(textOf(page.$('ask-text')), /would read the last 20 messages[^]*use your Claude plan each time[^]*Message Content Intent/);
+  assert.match(choiceOf(page, 'joins-discord').choices.find(([value]) => value === 'normal')[2], /60 a day/);
+  assert.equal(choiceOf(page, 'joins-discord').value, 'normal');
+  assert.equal(choiceOf(page, 'talk-discord').value, 'channels', 'the other choice is as it was');
+  await choose(page, 'joins-discord', 'never');
   assert.deepEqual(asked, [true, false].map((on) => ({ id: 'b1', version: 7, permission: 'joins', on })));
 });
 
@@ -1737,14 +1842,14 @@ test('what goes wrong in the window of a part is said in it, and what was typed 
 });
 
 test('closing a window that led to another one goes back to the page both belong to, and one opened from another page leaves no window behind', async () => {
-  const page = await open({ state: () => { const s = stateOf('Sam'); s.body.bots = [{ id: 'b1', name: 'owl', job: 'x', ready: true, slackApp: { id: 'a', version: 1, name: 'O', status: 'token_refused', permissions: {} } }]; return s; } });
+  const page = await open({ state: () => { const s = stateOf('Sam'); s.body.bots = [{ id: 'b1', name: 'owl', job: 'x', ready: true, slackApp: { id: 'a', version: 1, name: 'O', status: 'token_refused', permissions: { channels: true, guests: true } }, discordApp: { id: 'd', version: 1, name: 'O', status: 'ok', permissions: { guests: true } } }]; return s; } });
   await settle();
   page.document.querySelectorAll = (q) => (q === 'main > section' ? ['home', 'settings', 'account'].map((id) => Object.assign(page.$(id), { id })) : []);
   openSettings(page);
   const list = page.at();
   rowOf(page, 'Everything in one list').onclick();
-  within(page.$('bot-parts')).find((el) => el.ariaLabel === 'Change: Message you first').onclick();
-  assert.deepEqual([page.at(), page.$('sheet-title').textContent], [list + 2, 'Message you first']);
+  within(page.$('bot-parts')).find((el) => el.ariaLabel === 'Change: Get reminders from it').onclick();
+  assert.deepEqual([page.at(), page.$('sheet-title').textContent], [list + 2, 'What others can use']);
   page.walk(-1);
   assert.deepEqual([page.$('sheet').open, page.$('sheet-title').textContent], [true, 'Everything in one list'], 'Back leads to the list it came from');
   page.walk(1);
@@ -1755,13 +1860,13 @@ test('closing a window that led to another one goes back to the page both belong
   assert.deepEqual([page.at(), page.$('sheet').open], [list, false], 'once, also when it is pressed twice');
 
   const reached = [];
-  for (const name of ['Everything in one list', 'Message you first', 'Slack']) rowOf(page, name).focus = () => { reached.push(name); };
-  rowOf(page, 'Slack').onclick();
+  for (const name of ['Everything in one list', 'What others can use', 'Its own Slack app']) rowOf(page, name).focus = () => { reached.push(name); };
+  rowOf(page, 'Its own Slack app').onclick();
   page.walk(-1);
-  assert.deepEqual(reached, ['Slack'], 'the browser’s Back leads the keyboard to the row that was pressed');
+  assert.deepEqual(reached, ['Its own Slack app'], 'the browser’s Back leads the keyboard to the row that was pressed');
   for (const close of [() => page.$('sheet-close').onclick(), () => { page.walk(-1); page.walk(-1); }]) {
     rowOf(page, 'Everything in one list').onclick();
-    within(page.$('bot-parts')).find((el) => el.ariaLabel === 'Change: Message you first').onclick();
+    within(page.$('bot-parts')).find((el) => el.ariaLabel === 'Change: Get reminders from it').onclick();
     close();
     assert.equal(reached.pop(), 'Everything in one list', 'also when that window led to another');
   }
@@ -2014,50 +2119,51 @@ test('a card says why its bot has been quiet, when its owner asks', async () => 
   assert.deepEqual(asked, Array(4).fill({ bot: 'owl' }));
 });
 
-test('how chatty a bot is and how much others can talk to it are chosen on the card, only while that is on', async () => {
+test('how chatty a bot is and how much others can talk to it are chosen on its page, with the numbers it goes by', async () => {
   for (const service of ['discord', 'slack']) {
     const app = { id: 'b1', version: 7, name: 'Owl app', status: 'ok', permissions: { channels: true, guests: false, joins: true }, levels: { guests: 'normal', joins: 'normal' } };
-    const state = () => { const s = stateOf('Sam'); Object.assign(s.body, { ownApps: true, bots: [{ name: 'owl', job: 'x', ready: true, [`${service}App`]: structuredClone(app) }] }); return s; };
+    const state = () => { const s = stateOf('Sam'); Object.assign(s.body, { ownApps: true, bots: [{ id: 'b1', name: 'owl', job: 'x', ready: true, [`${service}App`]: structuredClone(app) }] }); return s; };
     const asked = [];
     let fail = null;
     const page = await open({ state, other: (path, body) => { if (path.endsWith('/level')) { asked.push([path, body]); if (fail) return fail; app.levels[body.permission] = body.level; } return {}; } });
     await settle();
     openSettings(page);
-    const all = (el) => (typeof el === 'string' ? [] : [el, ...el.children.flatMap(all)]);
-    const levels = (page) => all(page.$('bot-parts')).filter((el) => /^How (much|chatty)/.test(el.textContent) && el.className === 'level').map((el) => el.children[0]);
-    const picks = () => levels(page);
-    const options = (pick) => pick.choices;
-    assert.deepEqual(picks().map((p) => p.value), ['normal'], 'only for what is on');
-    for (const [value, text] of options(picks()[0])) { const l = JOIN_LEVELS[value]; assert.ok(text.endsWith(`: ${l.perBotHour} times an hour, ${l.perOwnerDay} a day`), text); }
-    assert.deepEqual(options(picks()[0]).map(([value]) => value), Object.keys(JOIN_LEVELS));
-    picks()[0].value = 'chatty';
-    await picks()[0].onchange();
-    await settle();
+    const [joins, talk] = [`joins-${service}`, `talk-${service}`];
+    const pick = () => choiceOf(page, joins);
+    assert.deepEqual([pick().value, choiceOf(page, talk).value], ['normal', 'channels']);
+    assert.deepEqual(pick().choices.map(([value]) => value), ['never', ...Object.keys(JOIN_LEVELS)]);
+    for (const [value, , note] of pick().choices.slice(1)) { const l = JOIN_LEVELS[value]; assert.ok(note.endsWith(`up to ${l.perBotHour} times an hour, ${l.perOwnerDay} a day`), note); }
+    await choose(page, joins, 'chatty');
     assert.deepEqual(asked, [[`/api/bots/${service}-app/level`, { id: 'b1', version: 7, permission: 'joins', level: 'chatty' }]]);
-    assert.equal(picks()[0].value, 'chatty');
+    assert.equal(pick().value, 'chatty');
+    await undoOf(page).onclick();
+    assert.equal(pick().value, 'normal');
     fail = { status: 409, body: { error: 'changed' } };
-    const pick = picks()[0];
-    pick.value = 'quiet';
-    await pick.onchange();
-    assert.deepEqual([pick.value, picks()[0].value], ['chatty', 'chatty'], 'not saved, so not shown');
+    await choose(page, joins, 'quiet');
+    assert.equal(pick().value, 'normal', 'not saved, so not shown');
     fail = new Promise(() => {});
-    pick.value = 'quiet';
-    const saving = pick.onchange();
-    assert.equal(pick.disabled, true);
+    const held = pick();
+    held.value = 'quiet';
+    const saving = held.onchange();
+    await tick();
     await tick();
     page.giveUp();
     await saving;
-    assert.deepEqual([pick.disabled, pick.value], [false, 'chatty'], 'no answer: it can be chosen again');
+    assert.deepEqual([pick().disabled, pick().value], [false, 'normal'], 'no answer: it can be chosen again');
     assert.match(page.$('notice').textContent, /Something went wrong/);
     app.permissions = { channels: true, guests: true, joins: false };
     const others = await open({ state });
     await settle();
     openSettings(others);
-    const [guests, ...more] = levels(others);
-    assert.deepEqual([guests.value, more.length, options(guests).map(([value]) => value)], ['normal', 0, Object.keys(GUEST_LEVELS)]);
-    for (const [value, text] of options(guests)) { const l = GUEST_LEVELS[value]; assert.ok(text.endsWith(`: ${l.perBotHour} an hour, ${l.perOwnerDay} a day`), text); }
-    const { less, normal, more: most } = GUEST_LEVELS;
-    assert.ok(textOf(others.$('bot-parts')).includes(`One person gets up to ${less.perPerson} (Less), ${normal.perPerson} (Normal) or ${most.perPerson} (More) in ${normal.perPersonMinutes} minutes.`), 'and what one person gets');
+    const guests = choiceOf(others, talk);
+    assert.deepEqual([guests.value, choiceOf(others, joins).value, guests.choices.map(([value]) => value)], ['normal', 'never', [...service === 'slack' ? ['dm'] : [], 'channels', ...Object.keys(GUEST_LEVELS)]]);
+    for (const [value, text, note] of guests.choices.slice(-3)) { const l = GUEST_LEVELS[value]; assert.deepEqual([text, note], [`Others too, up to ${l.perOwnerDay} replies a day`, `When they mention it. Up to ${l.perBotHour} an hour`]); }
+    for (const level of Object.keys(GUEST_LEVELS)) {
+      app.levels.guests = level;
+      await refresh(others);
+      const { perPerson, perPersonMinutes } = GUEST_LEVELS[level];
+      assert.ok(textOf(others.$('part-list')).includes(`One person gets up to ${perPerson} replies in ${perPersonMinutes} minutes.`), 'and what one person gets');
+    }
   }
 });
 
@@ -2069,7 +2175,6 @@ test('a bot gets its own Slack app from a filled-in link and two tokens, and goe
     if (!path.startsWith('/api/bots/slack-app')) return {};
     asked.push([path, body]);
     if (path.endsWith('/link')) return { body: { url: 'https://api.slack.com/apps?new_app=1' } };
-    if (path.endsWith('/permission')) { app.permissions = { ...app.permissions, [body.permission]: body.on }; return {}; }
     app = path.endsWith('/remove') ? null : { id: 'b1', version: 7, name: 'Owl', status: 'ok', permissions: { channels: false } };
     return { body: { appName: 'Owl' } };
   } });
@@ -2088,29 +2193,7 @@ test('a bot gets its own Slack app from a filled-in link and two tokens, and goe
   await settle();
   assert.deepEqual([bot.value, token.value], ['', '']);
   assert.match(textOf(page.$('bot-parts')), /It is called Owl there\./);
-  assert.match(textOf(page.$('bot-parts')), /only in direct messages[^]*Everyone in the channel could then read its answers[^]*channels:history or groups:history in Slack, it would also read what others wrote/);
-  await button('Let it answer you in channels').onclick();
-  await settle();
-  assert.match(textOf(page.$('bot-parts')), /in a channel when you mention it\. Everyone in that channel can read its answers/);
-  assert.match(textOf(page.$('bot-parts')), /It answers only you[^]*people may still get them out of it, so take private things out/);
-  await button('Let others talk to it').onclick();
-  await settle();
-  assert.match(textOf(page.$('bot-parts')), /It works for you[^]*They only get a reply[^]*channels:read \(public channels\) and groups:read/);
-  await button('Stop letting others talk to it').onclick();
-  await settle();
-  assert.ok(button('Let others talk to it'));
-  assert.deepEqual(asked.splice(3, 2), [true, false].map((on) => ['/api/bots/slack-app/permission', { id: 'b1', version: 7, permission: 'guests', on }]));
-  assert.match(textOf(page.$('bot-parts')), /It answers only you[^]*You can let it join in[^]*Only turn this on where people are fine[^]*message\.channels and the scopes channels:history and channels:read/);
-  await button('Let it join in on its own').onclick();
-  await settle();
-  assert.match(textOf(page.$('bot-parts')), /It works for you[^]*It joins in when people talk[^]*it wasn’t asked/);
-  await button('Stop letting it join in').onclick();
-  await settle();
-  assert.deepEqual(asked.splice(3, 2), [true, false].map((on) => ['/api/bots/slack-app/permission', { id: 'b1', version: 7, permission: 'joins', on }]));
-  await button('Only answer in direct messages').onclick();
-  await settle();
-  assert.ok(button('Let it answer you in channels'));
-  assert.deepEqual(asked.splice(2, 2), [true, false].map((on) => ['/api/bots/slack-app/permission', { id: 'b1', version: 7, permission: 'channels', on }]));
+  assert.equal(choiceOf(page, 'talk-slack').value, 'dm', 'only its owner, and only in direct messages');
   const back = button('Back to the shared archie');
   await back.onclick({ target: back });
   await settle();
@@ -2878,7 +2961,7 @@ test('Settings leads to the Claude account, to each bot’s own apps, and out', 
   page.$('sheet-close').onclick();
   assert.deepEqual([page.$('sheet').open, page.at(), page.$('account').hidden], [false, start, false]);
   within(rows[0]).find((el) => el.onclick).onclick();
-  assert.deepEqual([page.$('settings').hidden, page.$('sheet-title').textContent], [false, 'Slack'], 'to the app that needs them');
+  assert.deepEqual([page.$('settings').hidden, page.$('sheet-title').textContent], [false, 'Its own Slack app'], 'to the app that needs them');
   page.walk(-1);
   page.$('leave-delete').onclick();
   assert.equal(page.$('delete').hidden, false);
