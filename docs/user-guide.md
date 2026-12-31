@@ -67,7 +67,7 @@ You can name one of the ready-made personalities before the job, which then need
 They are the same as on the web page, and archie lists them if you leave it out. Later, `/archie edit shopper personality Playful` does the same. In quotes, `"Playful"` is saved as just that word.
 
 On the web page, the form for a new bot starts with **What it’s for**: pick a kind of bot and its job and picture are filled in, or **Something else** and write the job yourself. Change anything you like. It also has a
-**Personality**, ready-made or in your own words, and **Searches the web**, which starts with what suits that kind of bot. Picking another kind fills the job in anew. Tools come after: you add them on the bot's page (section 7).
+**Personality**, ready-made or in your own words, and, unless your archie runs an older sandbox version, **Searches the web**, which starts with **No** for kinds that work from your own things, like **Writing partner**, and with **Yes** for the others. Picking another kind fills the job in anew. Tools come after: you add them on the bot's page (section 7).
 
 Talk to a bot:
 
@@ -188,7 +188,7 @@ only tells you to ask in a direct message. People see the new name; to pick the 
 
 archie says it is changing the bot and messages you when it is done. The bot reads the change from its next run. You can
 also change these on the web page: press the bot. **About** says in a sentence what it does now and has what you can set below that: **Its tools**, **Other people**, **By itself** and, folded up, **Advanced**. Most of it is a list you pick from, and it counts as soon as you pick.
-A choice that lets the bot or other people do more, or that deletes something, asks you first. Then the page says **Saved.** for a few seconds, with **Undo** where the change can be put back without asking you anything. If it changed elsewhere in the meantime, **Undo** changes nothing and says so.
+A choice that lets the bot or other people do more, or that deletes something, asks you first. Then the page says **Saved.** for a few seconds, with **Undo** where the change can be put back without asking you anything. If you changed the bot's name, personality, greeting or job again elsewhere in the meantime, **Undo** for those changes nothing and says so.
 Rows with an arrow open a window: the cross, Escape or your browser's Back button closes it. **Look and personality** has ready-made personalities,
 greetings and jobs to pick from, or you write your own. Every bot comes with one of archie's own
 drawings as its picture. Under **Change its picture** you pick another, on a background you choose, or a file of yours. archie never replaces one you chose.
@@ -390,7 +390,7 @@ bot that is already starting or working can still use it, and a bot's own notes 
 contain it.
 
 **A bot's own notes.** Each bot also writes down things for itself, and is asked to say so in its answer when it does. Notes are for facts: how it should behave belongs in its instructions, which only change with your Allow (section 3). On the web page, press the bot,
-open **What it remembers** and press **See what it remembers** to read them, and **Forget** next to one to delete it, or **Forget everything**. This wakes the bot's
+open **About**, then **Advanced** and **What it remembers**, and press **See what it remembers** to read them, and **Forget** next to one to delete it, or **Forget everything**. This wakes the bot's
 machine if it is asleep. The bot's earlier conversations and work files can still contain what you deleted, and it can
 write it down again.
 
@@ -462,8 +462,8 @@ archie sends a private link as a reply only you can see (a private reply to the 
 **Its tools**, pick one at **Add a tool**. That can be one you connected, an everyday look-up, or a new one: then the form to connect it opens first. **Remove** takes it away from that bot only. Adding asks you first, because the bot can then send
 that service what you saved.
 
-**Searches the web.** Under **Its tools** you also choose whether the bot searches the web at all. Every bot did before this choice was there, and still does until you pick **No**. **No** counts from its next answer, for you and for others; an answer it has
-already begun is finished as it was. Its look-ups and other tools keep working. If the choice isn't there, your archie runs an older sandbox version, and your bots search the web.
+**Searches the web.** Under **Its tools** you also choose whether the bot searches the web at all. Bots from before this choice was there go on searching until you pick **No**; a new one starts with what you chose when you made it. After **No**, an answer to you that it has
+already begun is finished as it was, and one to somebody else that may be searching is dropped. Its look-ups and other tools keep working. If the choice isn't there, your archie runs an older sandbox version, and that bot searches the web.
 
 **Tools for yourself.** The list has a group **For yourself**: TickTick (to-dos), Fastmail (email and calendar), Granola (meeting notes), Mem (notes),
 Raindrop.io (bookmarks), Kiwi.com (flights) and trivago (hotels). Pick one and its name and address are filled in; press **Connect**, then choose which bots may use

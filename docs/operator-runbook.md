@@ -371,7 +371,10 @@ The revision goes up with each release that changes the file. The operator reads
 
 Going back to a sandbox image in `IMAGES_WITHOUT_CHANNELS` (`packages/provision/src/image.js`) stops bots from answering their owners in channels: they ask for a direct message instead. Answers to other people and direct messages go on. That takes a service image with this check (from PR #260 on). If the service goes back to one from before it too, bots answer in channels again and can read the logs of direct messages there, so don't combine the two.
 
-Going back to a sandbox image in `IMAGES_WITHOUT_NO_WEB` (same file), or to a service release from before migration 0078, leaves each bot whose owner turned **Searches the web** off without answers until the newer one is back: it isn't started, so that it can't search after all. Other bots go on. The choice itself only shows on the page once a sandbox image that can do it is approved. Undoing 0078 is refused while there is such a bot.
+Two ways back matter for a bot whose owner turned **Searches the web** off. Other bots go on in both:
+
+- **An older sandbox image** (`IMAGES_WITHOUT_NO_WEB`, same file) with the current service: that bot doesn't answer its owner or run its schedules, because the image can't keep it from searching. It still answers other people, without the search. Its page still shows the choice, so its owner can pick Yes to have it answer again; nobody can pick No until a newer image is approved.
+- **An older service release**, from before migration 0078, with the migration still in place: the database refuses every start of that bot, for its owner and for others, until the newer release is back. That page doesn't have the choice. Undoing 0078 is refused while there is such a bot.
 
 Rollback floor: a live plan refuses every host image from before the loader (`PRE_LOADER_HOST_IMAGES` in `deploy/archil-plan.js`), because such an image reads the environment alone and could bring back a revoked setting. An older image is reachable only through a reviewed change to that list. Once a release with the loader is recorded, an update is also refused if the image it would roll back to is on that list (the first loader release may still roll back to today's image: nothing has been revoked yet).
 
