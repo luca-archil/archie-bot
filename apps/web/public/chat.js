@@ -130,7 +130,7 @@ const later = (a, b) => (a.length === b.length ? a > b : a.length > b.length);
  *   touch: Enter starts a new line, as on a phone. over(): there is no such chat any more, so the page has to look what there is.
  *   storage(): what this browser keeps. Only the newest message that was on the screen, by bot: its number, nothing it says.
  */
-export function createChat({ $, call, wait, over, touch, storage, document, setTimeout, clearTimeout, AbortSignal }) {
+export function createChat({ $, call, dropdown, wait, over, touch, storage, document, setTimeout, clearTimeout, AbortSignal }) {
   const make = (tag, className, textContent) => Object.assign(document.createElement(tag), { className, textContent });
   const field = $('chat-text');
   const log = $('chat-log');
@@ -496,8 +496,7 @@ export function createChat({ $, call, wait, over, touch, storage, document, setT
     if (!got) return;
     const form = make('form', 'change', '');
     const says = got.says.map((text) => make('p', '', text));
-    const pick = Object.assign(make('select', '', ''), { id: `always-${message}` });
-    pick.append(...got.days.map(({ id, label }) => Object.assign(make('option', '', label), { value: id })));
+    const pick = Object.assign(dropdown('For how long?', got.days.map(({ id, label }) => [String(id), label])), { id: `always-${message}` });
     const yes = Object.assign(make('button', 'small', 'Yes, don’t ask again'), { type: 'submit' });
     const back = Object.assign(make('button', 'small quiet', 'Cancel'), { type: 'button' });
     const problem = make('p', 'wrong', '');

@@ -10,6 +10,7 @@ import { around, createSearch, pieces } from '../public/search.js';
 import { unpack } from '../src/api/chat.js';
 import { createFeed } from '../public/feed.js';
 import { createLinks } from '../public/links.js';
+import { createDrop } from '../public/drop.js';
 import { broughtWords, FILE_MAX, leftWords, planWords, readBotFile, visible } from '../public/move.js';
 import { readShared, shareLink, tidy } from '../public/share.js';
 
@@ -67,8 +68,8 @@ async function open(answers, browser = new Set()) {
   }
   const show = (visible) => { document.hidden = !visible; on.visibilitychange(); };
   answers.opened?.({ show, $, been, walk, at: () => at }); // for a test that acts before the page has finished opening
-  await new AsyncFunction('createLinks', 'tidyPage', 'readShared', 'shareLink', 'tidy', 'broughtWords', 'FILE_MAX', 'leftWords', 'planWords', 'readBotFile', 'visible', 'createPhone', 'PERSONALITIES', 'SAMPLES', 'createChat', 'createFeed', 'createSearch', 'window', 'figures', 'requestAnimationFrame', 'document', 'BroadcastChannel', 'location', 'history', 'fetch', 'setTimeout', 'clearTimeout', 'AbortSignal', 'navigator', 'sessionStorage', 'performance', script)(
-    createLinks, tidyPage, readShared, shareLink, tidy, broughtWords, FILE_MAX, leftWords, planWords, readBotFile, visible, () => ({ look: async () => 'none', on: async () => {}, off: async () => {}, leave() {}, onOpen() {}, ...answers.phone }), PERSONALITIES, SAMPLES, createChat, createFeed, createSearch, window, figures, () => {}, document, BroadcastChannel,
+  await new AsyncFunction('createDrop', 'createLinks', 'tidyPage', 'readShared', 'shareLink', 'tidy', 'broughtWords', 'FILE_MAX', 'leftWords', 'planWords', 'readBotFile', 'visible', 'createPhone', 'PERSONALITIES', 'SAMPLES', 'createChat', 'createFeed', 'createSearch', 'window', 'figures', 'requestAnimationFrame', 'document', 'BroadcastChannel', 'location', 'history', 'fetch', 'setTimeout', 'clearTimeout', 'AbortSignal', 'navigator', 'sessionStorage', 'performance', script)(
+    createDrop, createLinks, tidyPage, readShared, shareLink, tidy, broughtWords, FILE_MAX, leftWords, planWords, readBotFile, visible, () => ({ look: async () => 'none', on: async () => {}, off: async () => {}, leave() {}, onOpen() {}, ...answers.phone }), PERSONALITIES, SAMPLES, createChat, createFeed, createSearch, window, figures, () => {}, document, BroadcastChannel,
     { hash: answers.hash ?? '', search: answers.search ?? '', origin: 'https://archie.test', assign: (to) => { went.push(to); } }, history, fetch, (fn, ms, ...args) => { waits.set(++n, { ms, fn: () => fn(...args) }); return n; }, (id) => { waits.delete(id); }, AbortSignal, { locks: { request: async (...args) => args.at(-1)() } }, sessionStorage, { getEntriesByType: () => [{ type: answers.arrived ?? 'navigate' }] });
   const due = () => [...waits.values()].map((w) => w.ms);
   const clock = () => { const now = [...waits.values()]; waits.clear(); for (const w of now) w.fn(); };
@@ -1415,7 +1416,7 @@ test('checking in has one switch that says what it costs first, then how often a
   assert.deepEqual(asked, [{ id: 'b1', on: true, perDay: 1, from: 21, to: 9, zone }]);
   assert.match(textOf(parts()), /at most once a day and never between 21:00 and 09:00/);
   const [often, from, to] = picks();
-  assert.deepEqual([often.value, from.value, to.value, from.children.length], ['1', '21', '9', 23], 'the two hours can\'t be the same');
+  assert.deepEqual([often.value, from.value, to.value, from.choices.length], ['1', '21', '9', 23], 'the two hours can\'t be the same');
   often.value = '3';
   await often.onchange();
   await settle();
@@ -1890,7 +1891,7 @@ test('a bot’s look and personality are picked from ready-made ones or written,
   const form = () => all().find((el) => el.onsubmit);
   const save = async () => { await form().onsubmit({ preventDefault() {} }); await settle(); };
   const field = (name) => { const [pick, input] = all().find((el) => el.textContent === name && el.children.length === 2).children; return { pick, input }; };
-  const choose = (name, title) => { const { pick, input } = field(name); pick.value = pick.children.find((o) => o.textContent === title).value; pick.onchange(); return input; };
+  const choose = (name, title) => { const { pick, input } = field(name); pick.value = pick.choices.find(([, text]) => text === title)[0]; pick.onchange(); return input; };
   all().find((el) => el.type === 'file').files = [];
   assert.equal(field('Greeting').input.value, 'Ahoy, I am the owl.');
   assert.equal(field('Greeting').input.hidden, false, 'its own greeting is there to change');
@@ -2025,7 +2026,7 @@ test('how chatty a bot is and how much others can talk to it are chosen on the c
     const all = (el) => (typeof el === 'string' ? [] : [el, ...el.children.flatMap(all)]);
     const levels = (page) => all(page.$('bot-parts')).filter((el) => /^How (much|chatty)/.test(el.textContent) && el.className === 'level').map((el) => el.children[0]);
     const picks = () => levels(page);
-    const options = (pick) => pick.children.map((o) => [o.value, o.textContent]);
+    const options = (pick) => pick.choices;
     assert.deepEqual(picks().map((p) => p.value), ['normal'], 'only for what is on');
     for (const [value, text] of options(picks()[0])) { const l = JOIN_LEVELS[value]; assert.ok(text.endsWith(`: ${l.perBotHour} times an hour, ${l.perOwnerDay} a day`), text); }
     assert.deepEqual(options(picks()[0]).map(([value]) => value), Object.keys(JOIN_LEVELS));
@@ -3162,7 +3163,8 @@ test('"Don\'t ask again" says in the card what will not be asked, and for how lo
   const to = (path) => chat.asked.filter(([x]) => x === path).map(([, body]) => body);
   const yes = async () => { form().onsubmit({ preventDefault() {} }); await settle(); };
   await button('Don\'t ask again').onclick();
-  assert.match(textOf(form()), /It may use <b>x<\/b>\.[^]*It still asks\.[^]*For how long\?[^]*30 days[^]*1 day/);
+  assert.match(textOf(form()), /It may use <b>x<\/b>\.[^]*It still asks\.[^]*For how long\?[^]*30 days/);
+  assert.deepEqual(within(form()).find((el) => el.id === 'always-4').choices, [['30', '30 days'], ['1', '1 day']]);
   button('Cancel').onclick();
   assert.ok(!form());
   assert.deepEqual(to('/stand'), [], 'looking at it does nothing');

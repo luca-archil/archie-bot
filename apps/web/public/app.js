@@ -8,6 +8,7 @@ import { createSearch } from '/search.js';
 import { createFeed } from '/feed.js';
 import { createPhone } from '/phone.js';
 import { createLinks } from '/links.js';
+import { createDrop } from '/drop.js';
 import { broughtWords, FILE_MAX, leftWords, planWords, readBotFile, visible } from '/move.js';
 import { readShared, shareLink, tidy } from '/share.js';
 
@@ -268,7 +269,8 @@ const stale = () => { for (const id of ['bots', 'rail-bots', 'coming-list', 'bot
 /** Buttons that wait for an answer. A look at the server in between leaves them waiting (render). */
 const wait = (buttons, on) => { for (const b of buttons) { b.disabled = on; if (on) b.dataset.waits = 'yes'; else delete b.dataset.waits; } };
 const closeNotes = new Set(); // takes away the notes of a bot that are on the page, or on their way to it
-const chat = createChat({ $, call, wait, document, setTimeout, clearTimeout, AbortSignal, touch: () => !!window.matchMedia?.('(pointer: coarse)').matches, over: () => refresh(), storage: () => window.localStorage });
+const dropdown = createDrop({ window, document });
+const chat = createChat({ $, call, dropdown, wait, document, setTimeout, clearTimeout, AbortSignal, touch: () => !!window.matchMedia?.('(pointer: coarse)').matches, over: () => refresh(), storage: () => window.localStorage });
 const finds = createSearch({ $, call, document, AbortSignal, face: (...a) => smallFace(...a), open: (b) => openBot(b), problem: (err) => PROBLEMS[err.code] ?? PROBLEMS.failed });
 const feed = createFeed({ $, call, document, AbortSignal, line: (...a) => line(...a), face: (...a) => smallFace(...a), problem: (err) => PROBLEMS[err.code] ?? PROBLEMS.failed, open: (b, kind) => (kind === 'plan' ? openPlans(b) : openBot(b)) });
 const phone = createPhone({ window, navigator, call, signedIn: () => state?.phone?.as ?? null });
@@ -1055,7 +1057,6 @@ function openShared() {
   if (state.bots.length) want = 'bot'; // before there is one, they get there step by step
 }
 let startFrom = null; // the row of templates on the form for a new bot
-const option = (value, textContent) => Object.assign(document.createElement('option'), { value, textContent });
 /** The drawn pictures to pick from, and what goes behind them. figure: the one picked to begin with, if any. */
 let newPicture = null; // the one on the form for a new bot
 let newVoice = null; // and its personality: text is there once the owner picked or typed one, so an untouched form never replaces what was saved
@@ -1241,9 +1242,7 @@ function levelPicker(box, at, a, permission) {
   const [title, choices, hint] = LEVELS[permission];
   const now = a.levels?.[permission] ?? 'normal';
   const label = Object.assign(document.createElement('label'), { className: 'level', textContent: title });
-  const pick = document.createElement('select');
-  for (const [value, textContent] of choices) pick.append(Object.assign(document.createElement('option'), { value, textContent }));
-  pick.value = now;
+  const pick = dropdown(title, choices, now);
   pick.onchange = async () => {
     pick.disabled = true;
     try { await call(`${at}/level`, { id: a.id, version: a.version, permission, level: pick.value }, AbortSignal.timeout(ANSWER_MS)); stale(); await refresh(); } catch (err) {
@@ -1589,9 +1588,7 @@ function checkInsBox(card, b) {
   };
   const choice = (box, title, key, choices) => {
     const label = Object.assign(document.createElement('label'), { className: 'level', textContent: title });
-    const pick = document.createElement('select');
-    for (const [value, textContent] of choices) pick.append(Object.assign(document.createElement('option'), { value: String(value), textContent }));
-    pick.value = String(now[key]);
+    const pick = dropdown(title, choices.map(([value, text]) => [String(value), text]), String(now[key]));
     pick.onchange = () => save(pick, { [key]: Number(pick.value), value: String(now[key]) });
     label.append(pick);
     box.append(label);
@@ -2064,9 +2061,8 @@ const OWN = 'own';
 /** A dropdown of ready-made texts for a field. "Write my own" shows the field, with what was in it before. none: what an empty field is called. always: the field is in sight for every choice, and changing a ready-made text there makes it their own. onset: told when the owner picks or, with always, types. */
 function readyMade(wrap, input, { choices, none, always = false, row = false, title, onset }) {
   const entries = [...(none ? [['', none]] : []), ...choices.map(([name], i) => [String(i), name]), [OWN, always ? 'Its own text' : 'Write my own']];
-  const box = Object.assign(document.createElement(row ? 'div' : 'select'), { ariaLabel: title }, row && { className: 'pick', role: 'radiogroup' });
+  const box = row ? Object.assign(document.createElement('div'), { ariaLabel: title, className: 'pick', role: 'radiogroup' }) : dropdown(title, entries);
   const pick = row ? pickRow(box, entries) : box;
-  if (!row) box.append(...entries.map(([value, name]) => option(value, name)));
   const at = choices.findIndex(([, text]) => text === input.value.trim());
   pick.value = at >= 0 ? String(at) : none && !input.value.trim() ? '' : OWN;
   let own = pick.value === OWN ? input.value : null;
@@ -2626,10 +2622,7 @@ function renderDigest() {
   const form = add(box, 'form', '');
   const field = (title, el) => { const label = add(form, 'label', 'level', title); label.append(el); return el; };
   const choice = (title, value, choices) => {
-    const pick = document.createElement('select');
-    for (const [v, textContent] of choices) pick.append(Object.assign(document.createElement('option'), { value: v, textContent }));
-    pick.value = value;
-    return field(title, pick);
+    return field(title, dropdown(title, choices, value));
   };
   const time = field('Send it at', Object.assign(document.createElement('input'), { type: 'time', required: true, min: '00:01', value: timeOf(d?.minute ?? 510) }));
   add(form, 'p', 'hint', `Time in ${d?.zone ?? zoneHere()}.`);
