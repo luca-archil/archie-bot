@@ -487,6 +487,29 @@ test('own app: people talking in a channel are told on only when joins() says so
   assert.deepEqual(slack.calls.filter(([m]) => m !== 'auth.test'), [], 'and Slack is asked nothing');
 });
 
+test('own app: what people say in a channel is only passed on while the bot has a rule on every message', async (t) => {
+  let follows = false;
+  const { slack, socket, heard } = await start(t, { own: { channels: async () => true, follows: () => follows } });
+  slack.names.U9 = 'Kim';
+  const say = (text, more, body) => socket.deliver(slack.event({ type: 'message', channel_type: 'channel', channel: 'C1', user: 'U8', text, ...more }, body));
+  const idle = () => until(() => socket.pending.size === 0, 'given back');
+  say('no rule');
+  await idle();
+  assert.deepEqual(heard, []);
+  follows = true;
+  say('a bot', { bot_id: 'B9' });
+  say('an edit', { subtype: 'message_changed' });
+  say('other company', { user_team: 'T2' });
+  say('shared', {}, { is_ext_shared_channel: true });
+  say('<@UOWN> comes by itself');
+  say('a group of people', { channel_type: 'mpim', channel: 'G2' });
+  await idle();
+  assert.deepEqual(heard, []);
+  say('ask <@U9> &amp; co', { ts: '5.3', thread_ts: '5.2' });
+  await until(() => heard.length === 1, 'heard');
+  assert.deepEqual(heard[0], { kind: 'overheard', surface: 'slack', workspaceId: 'T1', botId: BOT, userId: OWNER, gen: 3, via: 'slack:AOWN', said: { externalUserId: 'U8', text: 'ask @Kim & co' }, place: 'C1:5.2', channelId: 'C1', threadId: '5.2', react: { channelId: 'C1', messageId: '5.3' } });
+});
+
 /** An own app that may read, and somebody talking in C1. */
 async function listening(t, own) {
   const w = await start(t, { listen: false, own: { channels: async () => true, ...own } });

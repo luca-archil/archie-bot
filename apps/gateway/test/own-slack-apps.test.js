@@ -285,3 +285,51 @@ test('own Slack app: a rule is set off by whoever mentions the bot, once for eac
   await deliver(w.slack.mention('UOTHER', 'refund'));
   assert.equal((await runs()).length, 3, 'with channels off no rule reads one');
 });
+
+test('own Slack app: a rule on every message is set off once by each, also when Slack sends it again or the database was away, and by nothing else', async (t) => {
+  const w = await world(t);
+  await db.query(`UPDATE bots SET home_channel = '{"surface":"slack"}' WHERE id = $1`, [w.bot.id]);
+  await switchOn(w, true);
+  w.slack.scopes.push('channels:read');
+  await w.m.tick();
+  await until(() => w.socket.connections() === 1, 'connected');
+  const deliver = async (e) => { w.socket.deliver(e); await until(() => !w.socket.pending.size, 'given back'); };
+  const say = (user, text, more) => w.slack.event({ type: 'message', channel_type: 'channel', channel: 'C1', user, text, ts: w.slack.ts(), ...more });
+  const add = async (spec) => (await db.query("INSERT INTO triggers (bot_id, kind, spec) VALUES ($1, 'rule', $2) RETURNING id", [w.bot.id, JSON.stringify({ who: 'anyone', words: ['refund'], do: 'message', ...spec })])).rows[0].id;
+  const runs = async () => (await db.query("SELECT trigger_id, event FROM runs WHERE user_id = $1 AND trigger_kind = 'rule' ORDER BY created_at", [w.user.id])).rows;
+  const mention = await add({ on: 'mention' });
+  await w.m.tick();
+  await deliver(say('UOTHER', 'a refund'));
+  assert.equal((await runs()).length, 0, 'a rule on what is written to the bot is not for this');
+  const every = await add({ on: 'channel', app: 'slack' });
+  await w.m.tick();
+  const one = say('UOTHER', 'a refund, please');
+  await deliver(one);
+  await deliver(one);
+  await deliver(say('UOTHER', 'refunds'));
+  await deliver(say('UOTHER', 'refund', { channel_type: 'mpim', channel: 'G2' }));
+  assert.deepEqual((await runs()).map((r) => [r.trigger_id, r.event.news.text, r.event.news.own, r.event.news.to.channelId]), [[every, 'a refund, please', false, 'C1']]);
+  await deliver(say(w.me, 'my refund'));
+  assert.equal((await runs())[1].event.news.own, true, 'the owner is known by who wrote it');
+  // While the database can't take it, it isn't given back to Slack, which sends it again.
+  await db.query('ALTER FUNCTION rule_fire RENAME TO rule_fire_away');
+  const late = say('UOTHER', 'a late refund');
+  try {
+    w.socket.deliver(late);
+    await until(() => w.logged.some(([what]) => what === 'rule not carried out'), 'tried');
+  } finally { await db.query('ALTER FUNCTION rule_fire_away RENAME TO rule_fire'); }
+  assert.deepEqual([w.socket.pending.size, (await runs()).length], [1, 2]);
+  w.socket.pending.clear();
+  await deliver(late);
+  assert.equal((await runs())[2].event.news.text, 'a late refund');
+  // A mention comes as two events: as one to the bot, and as a message like any other.
+  const ts = w.slack.ts();
+  await deliver(w.slack.event({ type: 'app_mention', channel: 'C1', user: 'UOTHER', user_team: 'T1', text: '<@UOWN> refund', ts }));
+  await deliver(say('UOTHER', '<@UOWN> refund', { ts }));
+  assert.deepEqual((await runs()).slice(3).map((r) => r.trigger_id).sort(), [mention, every].sort(), 'each rule once');
+  assert.equal(w.heard.length + w.dms.length + w.slack.messages.length, 0, 'nobody is let in or answered');
+  assert.equal((await db.query('SELECT 1 FROM guest_messages WHERE bot_id = $1', [w.bot.id])).rows.length, 0);
+  await switchOn(w, false); // before the next look
+  await deliver(say('UOTHER', 'refund'));
+  assert.equal((await runs()).length, 5, 'with channels off no rule reads one');
+});
