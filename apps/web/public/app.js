@@ -717,7 +717,7 @@ function render() {
     want = bots.length ? 'account' : null;
   }
   const now = screen();
-  if (goal?.page && !working && !(now === 'tools' && opened === 'new')) goal = null; // that form was left: what is connected later isn't for that bot
+  if (goal && !working && !(now === 'tools' && (opened === 'new' || (goal.window && opened === goal.window)))) goal = null; // that form was left: what is connected later isn't for that bot
   const inside = bots.length > 0 && !['adding', 'step-ready'].includes(now);
   // Before there are bots, what is under Leaving in Settings is around the page
   show('logout', !inside);
@@ -3068,6 +3068,7 @@ function drawNew() {
   const pick = dropdown('Connect a new tool', [...left.map((p) => [`new:${p.name}`, bare(p.label), [aboutOf(p), how(p)].filter(Boolean).join('. ')]), ['own', 'Another one, by its address', 'For a tool that isn’t listed']], '');
   pick.onchange = () => {
     const p = left.find((one) => pick.value === `new:${one.name}`);
+    goal = null; // from here it is for no bot yet
     pick.value = '';
     if (p || connecting) pickPreset(p); // what was typed for one of their own is still there
     notice();
@@ -3125,8 +3126,8 @@ function renderTools() {
   show('connected', some);
   show('tool-none', !!open && !some);
   show('tool-about', !connecting);
-  const b = goal?.page && botFor(goal);
-  $('tool-for').textContent = b ? `Once it’s connected, ${b.displayName || b.name} may use it. Your other bots can’t until you add it to them.` : '';
+  const b = botFor(goal);
+  $('tool-for').textContent = b ? `Once it’s connected, ${b.displayName || b.name} may use it.${tools?.list?.some((one) => one.name === goal.tool) ? '' : ' Your other bots can’t until you add it to them.'}` : '';
   show('tool-for', !!b);
   if (opened) $('sheet-title').textContent = opened !== 'new' ? (t ? nameOf(t) : opened.slice(5)) : connecting ? `Connect ${connecting}` : 'Connect your own';
   return 'sun';
@@ -3236,7 +3237,7 @@ const connectedText = (name, key) => (tools?.list?.some((t) => t.name === name &
   : `${name} is connected. Now add it to a bot.${key ? ' We haven’t tried your key.' : ''}`);
 const AT_TOOL = 'at-tool'; // which tool this tab went to sign in at: its name, with ' known' after it if that was a well-known one at its own address
 const FOR_CHAT = 'for-chat'; // what a link from the chat asked for, while this tab is away to sign in: { tool, was, bot, surface }, and the state of a sign-in to archie
-let goal = null; // the same, while it is being done here. tool, was, url: that very one, or whichever is connected next. bot: an id, so it is one person's. page: asked on that bot's page, and only while the form is open
+let goal = null; // the same, while it is being done here. tool, was, url: that very one, or whichever is connected next. bot: an id, so it is one person's. page: asked on that bot's page. Only while its form is open, or window: the tool's own, after a sign-in that didn't work
 const botFor = (asked) => state?.bots.find((b) => b.id === asked?.bot);
 /** It is connected. If the chat asked for that, the server has let the bot use it in the same step: the list says so, and the way back is shown. */
 async function connected(name, key, asked) {
@@ -3287,9 +3288,10 @@ async function goOn(asked) {
 async function connectTool(tool) {
   let key = false; // what is missing is a key
   let code = null;
+  let asked = null;
   const still = samePersonStill();
   await act(async () => {
-    const asked = goal && (!goal.tool || (goal.tool === tool.name && goal.url === tool.url)) ? goal : null;
+    asked = goal && (!goal.tool || (goal.tool === tool.name && goal.url === tool.url)) ? goal : null;
     const r = await askTools('/api/connections', asked ? { ...tool, bot: asked.bot, ...(asked.tool && { was: asked.was }), ...(asked.page && { onlyNew: true }) } : tool).catch((err) => { key = /_(needs_app|bad_app_id|needs_key|bad_key|no_issuer|no_sign_in|not_accepted)$/.test(err.code); code = err.code; throw err; });
     if (!still()) return; // someone else is signed in here by now
     if (r.signIn) {
@@ -3311,6 +3313,7 @@ async function connectTool(tool) {
     $('notice').scrollIntoView({ block: 'nearest' });
   }, 'Connecting…');
   if (key && still() && shown === 'tools' && tools?.open) {
+    if (opened !== 'new' && asked && !asked.page) goal = asked; // straight from the chat: this form is the rest of the same request
     if (opened !== 'new' || (code === 'tool_needs_app' && !takesApp())) askKey(tool); // it came from the list, or from the chat, or its address was typed
     show('notice', true);
     $(!takesApp() || code === 'tool_bad_key' ? 'tool-key' : 'tool-client').focus();
@@ -3716,7 +3719,7 @@ if (token && bot && !await here()) {
       if (kept && still()) goal = kept;
       const had = list.find((t) => t.name === atTool);
       if (still() && open && had && toolCode(came) === 'tool_app_refused' && appFor(had.url)) askKey(had); // signing in again would only send the same ones
-      else if (still() && had) openWindow(`tool:${atTool}`);
+      else if (still() && had) { if (goal && !goal.page) goal.window = `tool:${atTool}`; openWindow(`tool:${atTool}`); }
       else if (still() && open) { pickPreset(wellKnown && presets.find((p) => p.name === atTool)); openWindow('new'); } // one of their own can have a well-known one's name: its address is typed again
     }
     if (still()) { if (state) problem(atTool ? toolCode(came) : came); else stopped(came); }

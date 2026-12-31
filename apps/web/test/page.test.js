@@ -935,6 +935,68 @@ async function fromChat(o, answers = {}) {
 }
 const TO_LINEAR = '#connect=tok_1-a&tool=linear&was=&bot=b-notes';
 
+test('a form from the chat is for its bot only while it is open: what is connected on Tools later is for no bot', async () => {
+  const connect = { here: true, surface: 'slack' };
+  const submit = async (w, name) => {
+    Object.assign(w.page.$('tool-name'), { value: name });
+    Object.assign(w.page.$('tool-url'), { value: `https://${name}.example/mcp` });
+    w.page.$('tool-key').value = 'a-long-enough-key';
+    w.page.$('tool-form').onsubmit({ preventDefault() {} });
+    await settle();
+    return w.changes().at(-1)[1];
+  };
+  const own = '#connect=tok&tool=&was=&bot=b-notes';
+  const w = await fromChat({ connect }, { hash: own });
+  assert.deepEqual([w.page.$('sheet').open, w.page.$('tool-for').hidden], [true, false]);
+  assert.match(w.page.$('tool-for').textContent, /^Once it’s connected, notes may use it\. Your other bots can’t/);
+  assert.equal((await submit(w, 'wiki')).bot, 'b-notes', 'the form itself still does what the chat asked');
+
+  for (const hash of [own, '#connect=tok&tool=github&was=&bot=b-notes']) {
+    const left = await fromChat({ connect }, { hash });
+    left.page.$('sheet-close').onclick();
+    await settle();
+    assert.equal(left.page.$('sheet').open, false);
+    if (hash === own) pickOwn(left.page); else pickTool(left.page, 'GitHub');
+    assert.equal(left.page.$('tool-for').hidden, true, 'no bot is named');
+    const sent = hash === own ? await submit(left, 'wiki') : await (async () => { left.page.$('tool-key').value = 'a-long-enough-key'; left.page.$('tool-form').onsubmit({ preventDefault() {} }); await settle(); return left.changes().at(-1)[1]; })();
+    assert.equal('bot' in sent, false, `${hash}: nothing is given to the bot`);
+    assert.match(left.said(), /Now add it to a bot/);
+  }
+});
+
+test('a tool picked in the chat that turns out to need a key is still for that bot, and says so', async () => {
+  const sent = [];
+  const w = await fromChat({ connect: { here: true, surface: 'slack' } }, { hash: TO_LINEAR, change: (path, body) => {
+    if (path === '/api/connections/picked') return { body: { name: 'linear', url: PICKS[0].url, key: false } };
+    sent.push(body);
+    return body.key ? { body: {} } : { status: 400, body: { error: 'tool_needs_key' } };
+  } });
+  assert.deepEqual([w.page.$('sheet').open, w.page.$('tool-for').hidden], [true, false]);
+  w.page.$('tool-key').value = 'a-long-enough-key';
+  w.page.$('tool-form').onsubmit({ preventDefault() {} });
+  await settle();
+  assert.deepEqual(sent.map((b) => b.bot), ['b-notes', 'b-notes']);
+});
+
+test('after a sign-in for the chat that failed, trying again in that tool’s window is for its bot, and nothing after it is', async () => {
+  const kept = { 'at-tool': 'wiki', 'for-chat': JSON.stringify({ tool: '', was: '', bot: 'b-notes', surface: 'slack' }) };
+  const wiki = { name: 'wiki', url: 'https://wiki.example/mcp', auth: 'sign_in', state: 'sign_in_again', bots: [] };
+  const back = () => fromChat({ tools: [wiki] }, { search: '?problem=tool_failed', kept });
+  const again = (w) => within(w.page.$('tool-parts')).find((e) => e.textContent === 'Sign in again');
+  const w = await back();
+  assert.equal(w.page.$('sheet-title').textContent, 'wiki');
+  again(w).onclick();
+  await settle();
+  assert.equal(w.changes().at(-1)[1].bot, 'b-notes');
+  const left = await back();
+  left.page.$('sheet-close').onclick();
+  await settle();
+  openTool(left.page, 'wiki');
+  again(left).onclick();
+  await settle();
+  assert.equal('bot' in left.changes().at(-1)[1], false);
+});
+
 test('from the chat straight to a tool\'s own sign-in, and back: what the server says of it, with the way back to the chat', async () => {
   const w = await fromChat({ connect: { here: true, surface: 'slack' } }, { hash: TO_LINEAR });
   assert.deepEqual(w.asked.filter(([path]) => path.startsWith('/api/connect')), [['/api/connect', { token: 'tok_1-a', tool: true }], ['/api/connections', { name: 'linear', url: PICKS[0].url, bot: 'b-notes', was: '' }]]);
