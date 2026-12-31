@@ -270,25 +270,21 @@
 
   <section id="tools" class="lists" hidden>
     <h1 tabindex="-1">Tools</h1>
-    <p class="top">What your bots can look things up in, and work with. <a href="/how-to#tools">How to use tools</a></p>
+    <p class="top">Connect a tool once here. Then add it to a bot, on that bot’s page or here. Look-ups like the weather need no account: add those on the bot’s page. <a href="/how-to#tools">How to use tools</a></p>
     <p id="tools-text"></p>
     <button id="tools-retry" hidden>Try again</button>
-    <input id="tool-find" type="search" placeholder="Search tools" aria-label="Search tools" autocomplete="off" autocapitalize="none" spellcheck="false" hidden>
-    <div id="connected" hidden>
+    <section id="available" class="box" hidden>
+      <h2>Connect a new one</h2>
+      <div class="set">
+        <div class="words"><p class="name">Tool</p><p class="status">Pick it, then sign in or paste its key</p></div>
+        <div id="connect-new"></div>
+      </div>
+    </section>
+    <section id="connected" class="box" hidden>
       <h2>Connected</h2>
       <ul id="tool-list" class="lines"></ul>
-    </div>
-    <div id="everyday" hidden>
-      <h2>Everyday look-ups</h2>
-      <p>No account and no key. Add one, then choose which bots may use it. A bot can only look things up with it, and archie doesn’t ask you each time.</p>
-      <ul id="everyday-list" class="lines"></ul>
-    </div>
-    <div id="available" hidden>
-      <h2>Available</h2>
-      <ul id="tool-more" class="lines"></ul>
-    </div>
-    <p id="tool-none" role="status"></p>
-    <button id="tool-own" class="quiet" hidden>Connect your own</button>
+    </section>
+    <p id="tool-none" hidden>Nothing connected yet.</p>
   </section>
 
   <section id="account" class="lists" hidden>
