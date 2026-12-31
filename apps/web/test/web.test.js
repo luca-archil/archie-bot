@@ -1166,6 +1166,30 @@ test('bots: a new one can start with a personality, checked as in its settings, 
   assert.equal(await saved('b'), null);
 });
 
+test('bots: deleting one from the page frees its place and name at once, and leaves the rest to the worker; nobody else\'s', async (t) => {
+  const w = await start(t);
+  const me = await w.signIn({ surface: 'slack', workspaceId: 'T1', externalUserId: 'UDELETES' });
+  await w.machine(me);
+  const make = async (name) => { const r = await w.post('/api/bots', { name, job: 'Keep lists.' }, me); return r.status === 200 ? 'ok' : (await r.json()).error; };
+  for (const name of ['a', 'b', 'c']) assert.equal(await make(name), 'ok');
+  assert.equal(await make('d'), 'too_many_bots');
+  const bots = async () => (await w.state(me)).bots;
+  const [{ id }, { id: second }] = await bots();
+  const remove = async (body, who = me) => { const r = await w.post('/api/bots/delete', body, who); return r.status === 200 ? 'ok' : (await r.json()).error; };
+  const stranger = await w.signIn();
+  for (const [body, who] of [[{ id }, stranger], [{ id: 'a' }], [{ id: [id] }], [{}]]) assert.equal(await remove(body, who), 'no_such_bot', JSON.stringify(body));
+  assert.equal((await bots()).length, 3);
+  const jobs = async () => (await db.query("SELECT c.args, c.tell, c.status FROM chores c JOIN bots b ON b.user_id = c.user_id WHERE b.id = $1 AND c.kind = 'delete_bot' ORDER BY c.created_at", [id])).rows;
+  assert.deepEqual(await jobs(), []);
+  const both = await Promise.all([remove({ id }), remove({ id })]);
+  assert.deepEqual(both.sort(), ['no_such_bot', 'ok'], 'pressed twice, it is deleted once');
+  assert.deepEqual(await jobs(), [{ args: { botId: id, name: 'a', decided: true }, tell: { surface: 'slack', workspaceId: 'T1', externalUserId: 'UDELETES' }, status: 'queued' }]);
+  assert.deepEqual((await bots()).map((b) => b.name), ['b', 'c']);
+  assert.equal(await make('a'), 'ok', 'its place and its name are free');
+  await db.query('UPDATE bots SET ready_at = NULL WHERE id = $1', [second]);
+  assert.equal(await remove({ id: second }), 'ok', 'one that was never finished goes too');
+});
+
 test('bots: handing work over is off until its owner turns it on, for that bot only; turned off, what nobody began is dropped', async (t) => {
   const w = await start(t);
   const me = await w.signIn();
