@@ -15,6 +15,7 @@ export { DIGEST, digestSql } from './digest.js';
 export { HAND_OFFS, STOP_HANDED, handOffsSql } from './hand-offs.js';
 export { askedBy, ASKED_AGAIN, dmFits, DM_ORDER, endLeftCards, endPageCards, PAGE_CHAT, pageChatSql, pageFilesSql, pageFilesUndoSql, sentPagesDownSql, sentPagesSql } from './page-chat.js';
 export { guestsSql, slackGuestsSql, GUEST_LIMITS } from './guests.js';
+export { RULE_LIMITS, RULE_ROUTINES, rulesSql, rulesUndoSql } from './rules.js';
 export { joinsSql, slackJoinsSql, JOIN_LIMITS } from './joins.js';
 export { GUEST_TOOLS, GUEST_TOOL_HOSTS, guestLinearSql } from './guest-tools.js';
 export { BOT_SWITCHES_ROUTINES, botSwitchesSql } from './bot-switches.js';
@@ -23,7 +24,7 @@ export { EDITABLE, editableFields, EDIT_APPROVALS_ROUTINES, editApprovalsSql } f
 export { ASKS_EACH_TIME, covered, mayStand, READING, ruleStands, STANDING, STANDING_ROUTINES, standingSql } from './standing-approvals.js';
 export { talkPageSql, talkSearchSql, talkSql, TALK_LIMITS, TALK_PAGE_ROUTINES, TALK_SEARCH_ROUTINES, TALK_SHOWN } from './talk.js';
 export { guestRemindersSql, REMINDER_LIMITS, REMINDER_STANDS, reminderApp } from './guest-reminders.js';
-export { askedFewLooksSql, askedOwnerFirstSql, askedPersonaSql, askedPersonaUndoSql, askedPressBeforeSettingsSql, askedSettingsSql, askedWakesSql, botNamesLock, LOOKS_PER_BOT } from './asked-wakes.js';
+export { askedFewLooksSql, askedFewRulesSql, askedOwnerFirstSql, askedPersonaSql, askedPersonaUndoSql, askedPressBeforeSettingsSql, askedSettingsSql, askedWakesSql, botNamesLock, LOOKS_PER_BOT, RULES_KEPT } from './asked-wakes.js';
 export { ASKED_PRACTICE_ROUTINES, askedPracticeSql, askedPracticeUndoSql, canPractise } from './asked-practice.js';
 export { quietSql, whyOf, WHY } from './quiet.js';
 export { levelsSql, LEVELS, JOIN_LEVELS, GUEST_LEVELS } from './levels.js';

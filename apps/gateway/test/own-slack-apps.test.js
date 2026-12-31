@@ -247,3 +247,41 @@ test('own Slack app: a copy of the tokens that is not there yet is waited for, n
   await w.m.tick();
   await until(() => w.socket.connections() === 1, 'connected');
 });
+
+test('own Slack app: a rule is set off by whoever mentions the bot, once for each message, and lets nobody in', async (t) => {
+  const w = await world(t);
+  await db.query(`UPDATE bots SET home_channel = '{"surface":"slack"}' WHERE id = $1`, [w.bot.id]);
+  await w.m.tick();
+  await until(() => w.socket.connections() === 1, 'connected');
+  const deliver = async (e) => { w.socket.deliver(e); await until(() => !w.socket.pending.size, 'given back'); };
+  const add = async (words, who = 'anyone') => (await db.query("INSERT INTO triggers (bot_id, kind, spec) VALUES ($1, 'rule', $2) RETURNING id", [w.bot.id, JSON.stringify({ on: 'mention', who, words, do: 'message' })])).rows[0].id;
+  const runs = async () => (await db.query("SELECT * FROM runs WHERE user_id = $1 AND trigger_kind = 'rule' ORDER BY created_at", [w.user.id])).rows;
+  const guests = async () => (await db.query('SELECT 1 FROM guest_messages WHERE bot_id = $1', [w.bot.id])).rows.length;
+  await switchOn(w, true);
+  w.slack.scopes.push('channels:read');
+  await deliver(w.slack.mention('UOTHER', 'a refund before there is a rule'));
+  const id = await add(['refund']);
+  const event = w.slack.mention('UOTHER', 'can I get a Refund?');
+  await deliver(event);
+  await deliver(event); // Slack sends it again
+  await deliver(w.slack.mention('UOTHER', 'nothing to refunds here'));
+  await deliver(w.slack.dmFrom('UOTHER', 'refund, in private'));
+  const [run, ...more] = await runs();
+  assert.equal(more.length, 0);
+  assert.equal(run.trigger_id, id);
+  assert.deepEqual([run.event.news.text, run.event.news.own, run.event.news.to.via, run.event.news.to.channelId], ['can I get a Refund?', false, w.via, 'C1']);
+  assert.equal(await guests(), 0, 'who set it off isn\'t let in');
+  assert.equal(w.heard.length + w.dms.length + w.slack.messages.length, 0, 'and gets no answer');
+  await add([], 'others');
+  await deliver(w.slack.mention(w.me, 'my own refund'));
+  assert.deepEqual((await runs()).map((r) => r.event.news.own), [false, true], 'the owner\'s own counts, where the rule says anyone');
+  assert.deepEqual(w.heard.map((m) => m.text), ['my own refund'], 'and is answered as ever');
+  await db.query('UPDATE users SET claude_signed_in = true WHERE id = $1', [w.user.id]); // a rule went without
+  assert.equal((await asService(db, 'web').query('SELECT slack_app_guests($1, $2, 1, true) AS n', [w.user.id, w.bot.id])).rows[0].n, 1);
+  await deliver(w.slack.mention('UOTHER', 'hello'));
+  assert.equal(await guests(), 1, 'let in, they are heard as well');
+  assert.equal((await runs()).length, 3);
+  await switchOn(w, false);
+  await deliver(w.slack.mention('UOTHER', 'refund'));
+  assert.equal((await runs()).length, 3, 'with channels off no rule reads one');
+});

@@ -72,11 +72,14 @@ const OWNER_FIRST = `  -- The owner first and then the card, as Try it now does 
 `;
 /** At most so many looks for something new in a tool for one bot (EVENTS_PER_BOT in packages/triggers/src/events.js). */
 export const LOOKS_PER_BOT = 5;
-const FEW_LOOKS = `      -- The count was right when the card was made, but another one may have been allowed since. No two are at once: the owner is locked.
-      ok := ok AND (NOT a.changes->'add' @> '[{"kind": "event"}]' OR ${LOOKS_PER_BOT} >= (SELECT count(*) FROM triggers t WHERE t.bot_id = a.bot_id AND t.kind = 'event')
-        + (SELECT count(*) FROM jsonb_array_elements(a.changes->'add') e WHERE e->>'kind' = 'event')
-        - (SELECT count(DISTINCT e->>'id') FROM jsonb_array_elements(a.changes->'cancel') e WHERE e->>'kind' = 'event'));
+/** And so many rules (RULES_PER_BOT in packages/triggers/src/rules.js). */
+export const RULES_KEPT = 10;
+const few = (kind, most) => `      ok := ok AND (NOT a.changes->'add' @> '[{"kind": "${kind}"}]' OR ${most} >= (SELECT count(*) FROM triggers t WHERE t.bot_id = a.bot_id AND t.kind = '${kind}')
+        + (SELECT count(*) FROM jsonb_array_elements(a.changes->'add') e WHERE e->>'kind' = '${kind}')
+        - (SELECT count(DISTINCT e->>'id') FROM jsonb_array_elements(a.changes->'cancel') e WHERE e->>'kind' = '${kind}'));
 `;
+const FEW_LOOKS = `      -- The count was right when the card was made, but another one may have been allowed since. No two are at once: the owner is locked.
+${few('event', LOOKS_PER_BOT)}`;
 const pressSql = ({ settings = '', first = '', few = '' } = {}) => `${settings ? 'CREATE OR REPLACE' : 'CREATE'} FUNCTION asked_changes_press(p_user uuid, p_id uuid, p_yes boolean, p_surface text, p_workspace text, p_actor text, p_channel text, p_message text)
 RETURNS TABLE (status text, says text, bot text) LANGUAGE plpgsql SECURITY DEFINER AS $f$
 DECLARE a record; c jsonb; came text; ok boolean;${settings ? ' was text; n int;' : ''}
@@ -136,6 +139,8 @@ export const askedPersonaSql = () => `-- The owner can also ask their bot to cha
 export const askedOwnerFirstSql = () => `${pressSql({ settings: PERSONA, first: OWNER_FIRST })}\n${PIN}`;
 /** For migration 0077: the same press, which counts the looks for something new again. Undoing it puts back askedOwnerFirstSql. */
 export const askedFewLooksSql = () => `${pressSql({ settings: PERSONA, first: OWNER_FIRST, few: FEW_LOOKS })}\n${PIN}`;
+/** For migration 0079: the same press, which counts the rules again as well. Undoing it puts back askedFewLooksSql. */
+export const askedFewRulesSql = () => `${pressSql({ settings: PERSONA, first: OWNER_FIRST, few: `${FEW_LOOKS}${few('rule', RULES_KEPT)}` })}\n${PIN}`;
 /** What undoing 0073 puts back: the press of 0044. */
 export const askedOwnerFirstUndoSql = () => `${pressSql({ settings: PERSONA })}\n${PIN}`;
 /** What undoing 0044 puts back: the press of 0043. */

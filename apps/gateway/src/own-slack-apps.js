@@ -5,6 +5,7 @@ import { botIdentity } from '@archie/core';
 import { dbError, GUEST_LIMITS } from '@archie/db';
 import { createSlack, ownTokenName, unpackTokens } from '@archie/slack';
 import { appChannels, appFence } from '@archie/web';
+import { createRules } from './rules.js';
 import { listener } from './server.js';
 
 const WAIT_MS = 5_000; // before an app whose token copy is not there yet is tried again
@@ -27,6 +28,7 @@ export function manageOwnSlackApps({ db, vault, surfaces, route, log, origin, po
   const running = new Map(); // bot id -> { version, appId, fence, surface, stop }
   const failed = new Map(); // bot id -> { n, at }: apps that would not start, so they are not tried at every look
   const hear = listener(route, log);
+  const rules = createRules({ db, log });
   let timer = null;
   let ticking = null;
   let closed = false;
@@ -77,9 +79,14 @@ export function manageOwnSlackApps({ db, vault, surfaces, route, log, origin, po
     // Let in as somebody else, it is never heard as the owner, and the other way round: who they are may have changed in between.
     const owner = await isOwner(row, m.externalUserId);
     if (owner !== !m.guest) return null;
-    if (owner) return hear(m);
-    await hearGuest(row, m); // not taken in because the database is away: Slack sends it again
-    return null;
+    // The bot's rules, for the owner's words in a channel and for others'. They never keep anybody from being heard, and what couldn't be looked at is
+    // when Slack sends it again: neither a rule nor the message is taken twice.
+    const unruled = await rules.run(row, m).then(() => null, (err) => err);
+    let heard = null;
+    if (owner) heard = await hear(m);
+    else if (m.guest.rev !== null) await hearGuest(row, m); // not taken in because the database is away: Slack sends it again
+    if (unruled) throw unruled;
+    return heard;
   };
   const joinsOf = (row) => (row.joins ? { rev: row.joins_rev } : null);
   async function open(row) {
@@ -99,7 +106,7 @@ export function manageOwnSlackApps({ db, vault, surfaces, route, log, origin, po
         hears: async (externalUserId) => {
         if (await isOwner(row, externalUserId)) return 'owner';
         const rev = await guestsRev(row);
-        return rev !== null && { rev };
+        return (rev !== null || await rules.any(row.bot_id)) && { rev }; // no rev: only for the bot's rules, and it isn't let in
       }, channels: appChannels(db, { botId: row.bot_id, gen: row.version }), joins: (place) => { // as in own-apps.js: without a query, and the database has the last word
         if (!entry.joins || (entry.asked.get(place) ?? 0) > now()) return null;
         if (entry.asked.size >= 1000) entry.asked.clear();

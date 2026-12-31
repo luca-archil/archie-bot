@@ -305,3 +305,27 @@ test('joining in: off by default, only a place is passed on, not again for a whi
   time += 10_000;
   assert.equal(joins('555'), null);
 });
+
+test('a rule is set off by what anyone writes to the bot in a server, once for each message, and lets nobody in', async (t) => {
+  const w = await world();
+  await db.query(`UPDATE bots SET home_channel = '{"surface":"discord"}' WHERE id = $1`, [w.bot.id]);
+  const m = manageOwnApps({ db: w.db, vault: w.vault, surfaces: w.surfaces, route: async () => ({}), log: (...a) => w.logged.push(a), make: w.make, pollMs: 3_600_000 });
+  t.after(() => m.stop());
+  await m.tick();
+  const [{ hear, own: { hears } }] = w.made;
+  const say = (id, more) => hear({ botId: w.bot.id, userId: w.user.id, gen: 1, via: `discord:${w.appId}`, surface: 'discord', workspaceId: '1', channelId: '555', threadId: id, react: { channelId: '555', messageId: id }, kind: 'message', text: 'a refund?', externalUserId: 'x1', guest: { rev: null }, private: false, dedupeKey: `${w.appId}:${id}`, ...more });
+  const runs = async () => (await db.query("SELECT event FROM runs WHERE user_id = $1 AND trigger_kind = 'rule' ORDER BY created_at", [w.user.id])).rows.map((r) => [r.event.news.text, r.event.news.own]);
+  assert.equal(await hears('x1'), false);
+  await db.query("INSERT INTO triggers (bot_id, kind, spec) VALUES ($1, 'rule', $2)", [w.bot.id, { on: 'mention', who: 'anyone', words: ['refund'], do: 'message' }]);
+  assert.deepEqual(await hears('x1'), { rev: null });
+  for (const id of ['1', '1', '2']) assert.equal(await say(id), null);
+  await say('3', { text: 'hello' });
+  await say('4', { private: true });
+  await say('5', { gen: 0 });
+  await say('6', { guest: undefined });
+  await say('7', { guest: undefined, externalUserId: `9${n}`, text: 'my refund' });
+  assert.deepEqual(await runs(), [['a refund?', false], ['a refund?', false], ['my refund', true]]);
+  assert.equal((await db.query('SELECT 1 FROM guest_messages WHERE bot_id = $1', [w.bot.id])).rows.length, 0);
+  await db.query('UPDATE triggers SET enabled = false WHERE bot_id = $1', [w.bot.id]);
+  assert.equal(await hears('x1'), false, 'paused, nobody is listened to for it');
+});

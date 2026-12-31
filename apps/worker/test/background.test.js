@@ -11,7 +11,7 @@ import { createRouter } from '@archie/gateway/router';
 import { connect, migrateUp } from '@archie/db';
 import { createWorker } from '@archie/worker';
 import { UnresolvedRunError } from '@archie/provision';
-import { createDuePicker, createWakeStep } from '@archie/triggers';
+import { createDuePicker, createTriggerStore, createWakeStep } from '@archie/triggers';
 import { STEPS } from '../src/steps/index.js';
 import { withoutRealFetch } from './no-real-fetch.js';
 import { MachineLimitError } from '@archie/provision';
@@ -27,7 +27,7 @@ const pause = (ms) => new Promise((r) => { setTimeout(r, ms); });
 /** For rows whose order matters: PGlite's clock only counts milliseconds, and the queue goes by it. Postgres has microseconds. */
 const inserted = async (sql, params) => { await pause(2); return (await one(sql, params)).id; };
 
-async function start(t, { leaseMs = 2000, steps = [], allowed = () => true, result = {}, run, home, sending, create, roomMs = 10, tools, guestReply } = {}) {
+async function start(t, { leaseMs = 2000, steps = [], allowed = () => true, result = {}, run, home, sending, create, roomMs = 10, tools, guestReply, more = {} } = {}) {
   await db.query("UPDATE runs SET status = 'cancelled' WHERE status IN ('queued', 'running')");
   await db.query("UPDATE chores SET status = 'failed' WHERE status IN ('queued', 'running')");
   // An earlier test's wakes stay due. A watch left behind would make this worker's due picker fetch a real page,
@@ -57,7 +57,7 @@ async function start(t, { leaseMs = 2000, steps = [], allowed = () => true, resu
     [user, JSON.stringify(home === undefined ? { surface: 'discord', workspaceId: '', externalUserId: who } : home)])).id;
   const logged = [];
   const noFetch = withoutRealFetch(steps);
-  const worker = createWorker({ roomMs, tools, db, provisioner, onboarding: { createBot: async () => { await create?.(); did.push('create'); } }, surfaces: { discord }, origin: 'https://a.example', allowed, steps: noFetch.makers, log: (e, f) => logged.push(`${e} ${JSON.stringify(f ?? {})}`), pollMs: 10, leaseMs, editMs: 1, retryMs: 20 });
+  const worker = createWorker({ roomMs, tools, db, provisioner, onboarding: { createBot: async () => { await create?.(); did.push('create'); } }, surfaces: { discord, ...more }, origin: 'https://a.example', allowed, steps: noFetch.makers, log: (e, f) => logged.push(`${e} ${JSON.stringify(f ?? {})}`), pollMs: 10, leaseMs, editMs: 1, retryMs: 20 });
   t.after(async () => { await worker.stop({ graceMs: 500 }); noFetch.check(); });
   // These tests assert queue order. Distinct timestamps keep it independent of UUID tie-breaking.
   let queuedAt = Date.now();
@@ -300,6 +300,95 @@ test('a plain reminder is only its words, where it was asked for: no Claude, and
   assert.deepEqual((await placesOf(w)).map((k) => k.answer), ['You asked me to remind you: water the plants', 'You asked me to remind you: pills']);
   assert.deepEqual((await db.query('SELECT 1 FROM runs r JOIN talk k ON k.bot_id = r.bot_id AND k.created_at = r.finished_at WHERE k.user_id = $1', [w.user])).rows.length, 2, 'each ended by the statement that kept it, which is how the page pairs them');
   assert.deepEqual((await db.query('SELECT status, wake_state FROM runs WHERE id = ANY($1)', [ids])).rows, Array(2).fill({ status: 'succeeded', wake_state: 'dispatched' }));
+});
+
+const RULE = { on: 'mention', who: 'anyone', words: ['refund'], do: 'message' };
+async function ruled(w, { last = false, to = {} } = {}) {
+  const id = (await one("INSERT INTO triggers (bot_id, kind, spec) VALUES ($1, 'rule', $2) RETURNING id", [w.bot, RULE])).id;
+  const event = { kind: 'rule', spec: RULE, last, news: { to: { surface: 'discord', workspaceId: '1', channelId: 'c9', react: { channelId: 'c9', messageId: '5' }, ...to }, text: 'a refund, @everyone', own: false } };
+  return { id, run: await inserted("INSERT INTO runs (user_id, bot_id, trigger_id, trigger_kind, event) VALUES ($1, $2, $3, 'rule', $4) RETURNING id", [w.user, w.bot, id, event]), missed: async () => (await createTriggerStore(asService(db, 'web')).list(w.user, 'rule', undefined, { looks: true })).find((r) => r.id === id).missedAt };
+}
+
+test('a rule sends its owner what was written, without Claude, and the bot\'s conversation keeps none of it', async (t) => {
+  const w = await start(t, { steps: [() => ({ name: 's', beforeRun: async () => ({ notBefore: new Date(Date.now() + 1e6) }) })] });
+  w.surface.parts = (x) => [x];
+  w.surface.linkTo = async ({ react }) => { if (react.messageId === 'bad') throw new Error('away'); return `https://discord.com/channels/1/${react.channelId}/${react.messageId}`; };
+  const asked = [];
+  w.surface.ownerThere = async (to) => { asked.push([to.channelId, to.externalUserId]); return true; };
+  await db.query('UPDATE users SET claude_signed_in = false WHERE id = $1', [w.user]);
+  const [a, b] = [await ruled(w), await ruled(w, { to: { react: { channelId: 'c9', messageId: 'bad' } } })];
+  await w.worker.start();
+  for (const r of [a, b]) await w.over(r.run);
+  const words = 'Someone wrote to me in a Discord channel, with “refund” in it:\n```\na refund, @everyone\n```';
+  assert.deepEqual(w.posted, [{ how: 'dm', to: w.who, text: `${words}\nhttps://discord.com/channels/1/c9/5` }, { how: 'dm', to: w.who, text: words }], 'once each, to its owner only, and without a link rather than not');
+  assert.deepEqual(asked, Array(4).fill(['c9', w.who]), 'before the words are put together, and again right before they are sent');
+  assert.deepEqual(w.ran, []);
+  const kept = await placesOf(w);
+  assert.equal(kept.length, 2);
+  for (const k of kept) { assert.equal(k.place, 'private'); assert.match(k.answer, /by the rule you set: when anyone writes to me/); assert.doesNotMatch(k.answer, /everyone/); }
+  assert.equal((await one('SELECT event FROM runs WHERE id = $1', [a.run])).event.news, undefined);
+  assert.equal(await a.missed(), null);
+});
+
+test('a rule shows its owner nothing from a channel they can\'t read, or when that can\'t be told', async (t) => {
+  const w = await start(t);
+  w.surface.parts = (x) => [x];
+  w.surface.linkTo = async () => 'https://discord.com/channels/1/c9/5';
+  const there = { no: async () => false, away: async () => { throw new Error('away'); }, thread: async ({ channelId }) => channelId === 'c9', none: undefined };
+  await w.worker.start();
+  for (const [what, ownerThere] of Object.entries(there)) {
+    w.surface.ownerThere = ownerThere;
+    const r = await ruled(w, what === 'thread' ? { to: { threadId: 't1', react: { channelId: 't1', messageId: '5' } } } : {});
+    await w.over(r.run);
+    assert.match(w.posted.at(-1).text, /^Someone wrote to me in a Discord channel, and it fits a rule you set\.\nI can't show you/, what);
+    assert.doesNotMatch(w.posted.at(-1).text, /everyone|https|refund/, what);
+    assert.equal((await one('SELECT event FROM runs WHERE id = $1', [r.run])).event.news, undefined, what);
+  }
+  assert.equal(w.posted.length, 4);
+  let asked = 0;
+  w.surface.ownerThere = async () => (asked += 1) === 1;
+  const left = await ruled(w);
+  await w.over(left.run);
+  assert.equal(w.posted.length, 4, 'taken out of it just before it was sent');
+  assert.ok(await left.missed());
+});
+
+test('a yes for an account that was unlinked while it was asked about counts for nothing: heard in Slack, told on Discord', async (t) => {
+  const slack = { name: 'slack' };
+  const w = await start(t, { more: { slack } });
+  w.surface.parts = (x) => [x];
+  await w.worker.start();
+  const hear = async (unlinkAt) => {
+    const before = w.posted.length;
+    let looks = 0;
+    await db.query("INSERT INTO identities (user_id, surface, workspace_id, external_user_id) VALUES ($1, 'slack', 'T1', $2)", [w.user, `U${w.who}`]);
+    slack.ownerThere = async () => {
+      if ((looks += 1) === unlinkAt) await db.query("DELETE FROM identities WHERE user_id = $1 AND surface = 'slack'", [w.user]);
+      return true;
+    };
+    await w.over((await ruled(w, { to: { surface: 'slack', workspaceId: 'T1', channelId: 'C9', react: { channelId: 'C9', messageId: '5' } } })).run);
+    await db.query("DELETE FROM identities WHERE user_id = $1 AND surface = 'slack'", [w.user]);
+    assert.equal(looks, unlinkAt ?? 2);
+    return w.posted.slice(before).map((p) => p.text).join('');
+  };
+  assert.match(await hear(), /a refund, @everyone/);
+  assert.match(await hear(1), /^Someone wrote to me in a Slack channel, and it fits a rule you set\.\nI can't show you/, 'as it is written');
+  assert.equal(await hear(2), '', 'right before it is sent');
+});
+
+test('a rule whose message can\'t be sent says so on record, and nothing of it goes to a channel', async (t) => {
+  const w = await start(t, { sending: async () => { throw Object.assign(new Error('closed'), { refused: true }); } });
+  const r = await ruled(w);
+  await w.worker.start();
+  await w.over(r.run);
+  assert.equal((await w.status(r.run)).status, 'failed');
+  assert.ok(await r.missed());
+  const open = await start(t, { home: { surface: 'discord', workspaceId: '', channelId: 'c1' } });
+  const o = await ruled(open);
+  await open.worker.start();
+  await open.over(o.run);
+  assert.deepEqual(open.posted.filter((p) => /refund/.test(p.text)), []);
+  assert.ok(await o.missed());
 });
 
 test('a reminder in its owner\'s own messages has buttons: once more in an hour or tomorrow, or done; only they can press, and only once', async (t) => {
