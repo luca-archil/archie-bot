@@ -108,7 +108,7 @@ export function cardText({ tool, args, bot, connection, where = null, leftMs }) 
   let name;
   try { name = quote(tool); } catch { return null; }
   const { does } = connection;
-  const opening = does ? `${plain(bot ?? 'One of your bots')} wants to do this in ${does.service}, with its own app there.\n${doesText(does, true).join('\n')}\nExactly this, as \`${name}\`:`
+  const opening = does ? `${plain(bot ?? 'One of your bots')} wants to do this in ${does.service}, with its own app there.\n${doesText(does, true).join('\n')}\nExactly this will be sent:`
     : `${plain(bot ?? 'One of your bots')} wants to use \`${name}\` on ${plain(connection.name)} (${goesTo(connection) ?? plain(connection.url ?? connection.host)}). It will send:`;
   const text = `${where ? `Somebody else asked this bot something in a channel: ${where}\n` : ''}${opening}\n\`\`\`\n${body}\n\`\`\`\n${connection.about ? `${OPENS}: \`${plain(connection.about)}\`\n` : ''}${where ? 'If you press Allow, it can tell everybody in that channel what comes back. ' : ''}${unless(connection, where, leftMs)}`;
   return text.replaceAll('](', ']\\(').length <= MAX_CARD ? text : null; // as the chat service writes it
