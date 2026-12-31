@@ -571,7 +571,7 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
     const threadId = e.thread_ts ?? e.ts;
     const place = threadId === e.ts ? e.channel : `${e.channel}:${threadId}`; // a thread is a conversation of its own
     const joins = own.joins?.(place);
-    const said = own.follows?.() === true && { externalUserId: e.user, text: unescape(await withNames(String(e.text ?? ''))).trim().slice(0, TEXT_IN) };
+    const said = own.follows?.() === true && { externalUserId: e.user, text: await whole(e) };
     if (!joins && !said) return null;
     return { kind: 'overheard', surface: 'slack', workspaceId: teamId, botId: own.botId, userId: own.userId, gen: own.gen, via, ...(joins && { joins }), ...(said && { said }), place, channelId: e.channel, threadId, react: { channelId: e.channel, messageId: e.ts } };
   }
@@ -585,6 +585,9 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
     })));
     return text.replace(/<@([UW][A-Z0-9]+)(?:\|[^<>]*)?>/g, (it, id) => (names.get(id) ? `@${names.get(id)}` : it));
   }
+
+  /** All of a message, for a rule on every message: the same however it was heard, also where it mentions the bot. */
+  const whole = async (e) => unescape(await withNames(String(e.text ?? ''))).trim().slice(0, TEXT_IN);
 
   /** What a person said, as archie knows it; null: nothing to do. */
   async function event(body) {
@@ -614,7 +617,7 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
     const said = String(e.text ?? '').replace(self ? new RegExp(`^\\s*<@${String(self).replace(/\W/g, '')}(\\|[^>]*)?>[\\s,:]*`) : /^\s*<@[A-Z0-9]+(\|[^>]*)?>[\s,:]*/, dm && !self ? '$&' : '');
     const files = filesOf(e);
     return {
-      kind: 'message', dedupeKey: `${own ? via : 'slack'}:event:${body.event_id}`, surface: 'slack', workspaceId: teamId, externalUserId: e.user, ...(own ? { botId: own.botId, userId: own.userId, gen: own.gen, via } : {}), ...(guest ? { guest } : {}), ...(own && body.is_ext_shared_channel === true ? { shared: true } : {}),
+      kind: 'message', dedupeKey: `${own ? via : 'slack'}:event:${body.event_id}`, surface: 'slack', workspaceId: teamId, externalUserId: e.user, ...(own ? { botId: own.botId, userId: own.userId, gen: own.gen, via } : {}), ...(guest ? { guest } : {}), ...(own && body.is_ext_shared_channel === true ? { shared: true } : {}), ...(own && !dm && own.follows?.() === true ? { whole: await whole(e) } : {}),
       channelId: e.channel, threadId: e.thread_ts ?? e.ts, ...(e.thread_ts && e.thread_ts !== e.ts ? { inReply: true } : {}), private: dm, text: unescape(guest ? await withNames(said) : said).trim().slice(0, TEXT_IN),
       react: { channelId: e.channel, messageId: e.ts }, ...(files.length ? { files } : {}),
     };

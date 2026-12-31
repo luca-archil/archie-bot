@@ -327,6 +327,22 @@ test('own Slack app: a rule on every message is set off once by each, also when 
   await deliver(w.slack.event({ type: 'app_mention', channel: 'C1', user: 'UOTHER', user_team: 'T1', text: '<@UOWN> refund', ts }));
   await deliver(say('UOTHER', '<@UOWN> refund', { ts }));
   assert.deepEqual((await runs()).slice(3).map((r) => r.trigger_id).sort(), [mention, every].sort(), 'each rule once');
+  // A name is found the same, whoever wrote it and whether or not the bot is mentioned as well.
+  const kim = await add({ on: 'channel', app: 'slack', words: ['Kim'] });
+  w.slack.names.U9 = 'Kim';
+  for (const [user, text] of [[w.me, '<@UOWN> ask <@U9>'], ['UOTHER', '<@UOWN> ask <@U9>'], [w.me, 'ask <@U9>']]) {
+    const e = { channel: 'C1', user, user_team: 'T1', text, ts: w.slack.ts() };
+    const n = (await runs()).length;
+    if (text.startsWith('<@UOWN>')) await deliver(w.slack.event({ type: 'app_mention', ...e }));
+    await deliver(w.slack.event({ type: 'message', channel_type: 'channel', ...e }));
+    const [run, ...more] = (await runs()).slice(n);
+    assert.deepEqual([run?.trigger_id, more.length], [kim, 0], `${user} ${text}`);
+    assert.match(run.event.news.text, /ask @Kim$/);
+  }
+  assert.ok(w.heard.every((m) => !('whole' in m)) && w.heard.length === 1, 'the bot hears its owner as ever');
+  w.heard.length = 0;
+  await db.query('DELETE FROM runs WHERE trigger_id = $1', [kim]);
+  await db.query('DELETE FROM triggers WHERE id = $1', [kim]);
   // In a channel shared with another company neither way of hearing it sets this one off; the rule on what is written to the bot is as before.
   const [shared, before] = [w.slack.ts(), (await runs()).length];
   const inShared = (e) => w.slack.event({ channel: 'C1', user: 'UOTHER', user_team: 'T1', text: '<@UOWN> refund', ts: shared, ...e }, { is_ext_shared_channel: true });

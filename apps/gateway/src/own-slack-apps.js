@@ -69,7 +69,7 @@ export function manageOwnSlackApps({ db, vault, surfaces, route, log, origin, po
     await one.stop().catch(() => {});
   }
   /** The owner is heard, and others where the owner allows it. Anybody else is dropped with no answer at all, and so is anything for an installation that is over. */
-  const gate = (row, entry) => async (m) => {
+  const gate = (row, entry) => async ({ whole, shared, ...m }) => { // those two are for the rules alone
     if (running.get(row.bot_id) !== entry || m.gen !== row.version || m.botId !== row.bot_id) return null;
     if (m.kind === 'overheard') {
       // A look is not worth hearing from Slack again.
@@ -88,7 +88,7 @@ export function manageOwnSlackApps({ db, vault, surfaces, route, log, origin, po
     if (owner !== !m.guest) return null;
     // The bot's rules, for the owner's words in a channel and for others'. They never keep anybody from being heard, and what couldn't be looked at is
     // when Slack sends it again: neither a rule nor the message is taken twice.
-    const unruled = await rules.run(row, m).then(() => null, (err) => err);
+    const unruled = await rules.run(row, { ...m, whole, shared }).then(() => null, (err) => err);
     let heard = null;
     if (owner) heard = await hear(m);
     else if (m.guest.rev !== null) await hearGuest(row, m); // not taken in because the database is away: Slack sends it again
