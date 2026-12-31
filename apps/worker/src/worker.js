@@ -8,7 +8,7 @@ import { createApprovals } from '@archie/connectors';
 // person: it may have done half its work, so it isn't simply run again. Until then the bot's next message waits.
 // Making or deleting a bot is safe to repeat, so that is.
 import { randomUUID } from 'node:crypto';
-import { botIdentity, emojiOf, FILE_LIMITS, previewText, previewWithoutRequests, reactionNote, renderAgents, SIGN_IN_SURFACES, takeReactions } from '@archie/core';
+import { botIdentity, customEmoji, emojiOf, FILE_LIMITS, previewText, previewWithoutRequests, reactionNote, renderAgents, SIGN_IN_SURFACES, takeReactions } from '@archie/core';
 import { noteMail } from '@archie/connectors';
 import { ImageNotApprovedError, MachineLimitError, UnresolvedRunError } from '@archie/provision';
 import { fitsReminder, reminderButtons, reminderText, ruleKept, ruleMessage, saysNothing } from '@archie/triggers';
@@ -51,6 +51,7 @@ class Unasked extends Error {}
 class SwitchedOff extends Error {}
 class NotReady extends Error { constructor(step) { super('not ready'); this.step = step; } }
 const READY_TRIES = 3;
+const EMOJI_WAIT_MS = 3000;
 
 /** Its owner asked for the run to be stopped. */
 class Stopped extends Error { constructor() { super('stopped'); } }
@@ -585,6 +586,10 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     const going = { signal: AbortSignal.any([claim.signal, stop]), check: async () => { stop.throwIfAborted(); await claim.check(); } };
     // The message that started the run can be reacted to, where the surface can.
     const reactable = !!(asked && to.react && surface.react && run.event?.kind === 'message' && typeof run.event.text === 'string');
+    // With a custom emoji of that place too. Nobody waits long for that list: without it there are the standard ones.
+    const emojis = reactable && surface.emojis ? await aside(() => Promise.race([surface.emojis(to, claim), new Promise((r) => { setTimeout(r, EMOJI_WAIT_MS).unref(); })])
+      .catch((err) => { log('custom emoji not listed', { run: run.id, ...dbError(err) }); throw err; })) : null;
+    const custom = customEmoji(emojis?.list ?? []);
     // Where the bot was mentioned in a channel or thread, what was said there before (surfaces with recent(): Slack). Read
     // now, for this run only, and never stored; if it can't be read (no scope yet), the bot answers without it.
     // Not even read for a sandbox image that can't take it.
@@ -612,7 +617,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     // Only where nobody else reads the answer.
     // Not for what came in at a link, or something new in a tool: others wrote that, so the run has no tools, and the bot it hands work to would have them.
     if (!inChannel && typeof run.event?.text === 'string') hands = await openHandOffs(run);
-    const notes = `${reactable ? reactionNote() : ''}${mayAsk ? `${wakesNote(!!events)}${memoryNote()}` : ''}${hands?.note ?? ''}`; // with every start: only the last reply counts for them
+    const notes = `${reactable ? reactionNote({ list: custom, tell: emojis?.tell }, run.event.text) : ''}${mayAsk ? `${wakesNote(!!events)}${memoryNote()}` : ''}${hands?.note ?? ''}`; // with every start: only the last reply counts for them
     const bare = { ...run.event, ...(written && { text: wrote }), ...(practice && { kind: 'schedule', text: `${run.event.prompt}${PRACTICE_NOTE}`, prompt: undefined }), files: undefined };
     let said = notes || reader ? { ...bare, text: `${bare.text}${notes}${reader?.note ?? ''}` } : bare; // without what was read
     // And what was said with the bot there lately: every message starts from that, a new conversation too. In one that goes on, only what its session doesn't have.
@@ -767,7 +772,8 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     const wakes = takeWakes(reader && result?.reply ? reader.take(result.reply).text : result?.reply);
     const memory = takeMemory(wakes.text);
     const jobs = hands ? takeHandOffs(memory.text) : { jobs: [], text: memory.text };
-    const taken = short ? { names: [], text: '' } : takeReactions(jobs.text);
+    const taken = short ? { names: [], text: '' } : takeReactions(jobs.text, custom);
+    const ownEmoji = (name) => custom.find((e) => e.name === name);
     // Made from other channels: before each request, a second try and an edit too, whoever asked must still be able to read them. The claim is asked last.
     const guarded = reader?.looked ? { ...claim, last: async () => {
       await reader.still().catch((err) => { throw err instanceof ClaimLost ? err : new ChannelsOver(); });
@@ -776,7 +782,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       await claim.check();
     } } : claim;
     if (reactable && result?.status === 'succeeded') {
-      for (const name of taken.names) await aside(() => surface.react(to.react, name, guarded).catch((err) => { log('reaction not added', { run: run.id, ...dbError(err) }); throw err; }));
+      for (const name of taken.names) await aside(() => surface.react(to.react, ownEmoji(name) ?? name, guarded).catch((err) => { log('reaction not added', { run: run.id, ...dbError(err) }); throw err; }));
     }
     // What was set or cancelled is archie's to say, under the bot's words.
     const changed = mayAsk && wakes.asked && result?.status === 'succeeded' ? await askedWakes.handle(run, claim, async () => surface.fence?.(), { learn: wakes.learn, stays: staysThere }) : '';
@@ -792,7 +798,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     const empty = ['watch', 'event'].includes(run.trigger_kind) && ok && saysNothing(taken.text);
     const quiet = empty && !handed;
     const spoken = [empty ? '' : taken.text, handed, changed].filter(Boolean).join('\n\n') || (mayAsk && wakes.learn && ok ? SAY.heard : '');
-    const words = [spoken, recalled?.says].filter(Boolean).join('\n\n') || (reactable && result?.status === 'succeeded' && taken.names.length ? taken.names.map(emojiOf).join(' ') : '');
+    const words = [spoken, recalled?.says].filter(Boolean).join('\n\n') || (reactable && result?.status === 'succeeded' && taken.names.length ? taken.names.map((name) => ownEmoji(name)?.shown ?? emojiOf(name)).join(' ') : '');
     // For the morning digest: kept here instead of sent, and sent by steps/digest.js. What came from other channels goes by itself: whether they may still be read is asked as it is sent.
     const nothing = reader && ok && result.reply ? SAY.no_answer : SAY.failed;
     const told = await withSent(run, quiet ? '' : short ? (asked ? short : '') : words || nothing);

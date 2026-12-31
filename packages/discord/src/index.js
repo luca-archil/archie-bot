@@ -43,6 +43,7 @@ const safeName = (s) => String(s ?? '').replace(/[[\]<>,:\s]+/g, ' ').trim().sli
 const nameOf = (u) => safeName(u?.global_name || u?.username);
 /** For a channel the bot was asked to read: how many messages, and in how many servers it looks for channels. */
 const [READ_MAX, SERVERS_MAX] = [50, 50];
+const [EMOJI_MS, EMOJI_SERVERS] = [10 * 60_000, 10]; // how long a list of custom emoji is good for, and from how many other servers they may be
 const TEXT_CHANNELS = [0, 5]; // text and announcements
 const [ADMINISTRATOR, SEES] = [1n << 3n, (1n << 10n) | (1n << 16n)]; // SEES: View Channel and Read Message History
 
@@ -176,6 +177,7 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
   }
   const dm = async ({ externalUserId }, text, o) => send(await open(externalUserId, o), body(plain(text)), o);
 
+  const emojis = new Map(); // server and person -> the custom emoji to use there
   const channels = new Map(); // id -> the channel it is a thread of, or null
   const direct = new Map(); // id -> is it a one-to-one direct message (not a group of people)?
   async function oneToOne(channelId) {
@@ -591,10 +593,33 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
       await o?.check?.();
       return send(to.channelId, body(words), o);
     },
-    /** Put an emoji on a message (name: a short name, as for Slack). No new setting is needed, but the bot must be allowed to add reactions where it is. */
+    /** Put an emoji on a message (name: a short name, as for Slack, or one of emojis()). No new setting is needed, but the bot must be allowed to add reactions where it is. */
     async react({ channelId, messageId }, name, o) {
-      if (!emojiOf(name)) throw Object.assign(new TypeError('not a standard emoji'), { refused: true });
-      await call('PUT', `/channels/${id(channelId)}/messages/${id(messageId)}/reactions/${encodeURIComponent(emojiOf(name))}/@me`, null, o);
+      const emoji = typeof name === 'string' ? emojiOf(name) : `${name.name}:${id(name.id)}`;
+      if (!emoji) throw Object.assign(new TypeError('not a standard emoji'), { refused: true });
+      await call('PUT', `/channels/${id(channelId)}/messages/${id(messageId)}/reactions/${encodeURIComponent(emoji)}/@me`, null, o);
+    },
+    /**
+     * The custom emoji a bot can use on the message it answers: that server's, then those of other servers both it and the person who wrote are in
+     * (Discord wants the permission Use External Emojis for these). Asked for again after EMOJI_MS.
+     */
+    async emojis({ react, externalUserId }, o) {
+      const { guild_id: here } = await call('GET', `/channels/${id(react.channelId)}`, undefined, o);
+      const key = `${here} ${externalUserId}`;
+      const kept = emojis.get(key);
+      if (kept && now() - kept.at < EMOJI_MS) return kept.found;
+      const usable = async (server) => (await call('GET', `/guilds/${id(server)}/emojis`, undefined, o))
+        .filter((e) => e.available !== false && !e.managed && !e.roles?.length) // the others are for some members only
+        .map((e) => ({ name: e.name, id: e.id, shown: `<${e.animated ? 'a' : ''}:${e.name}:${e.id}>` }));
+      const own = here ? await usable(here) : [];
+      const others = [];
+      for (const { id: server } of (await call('GET', '/users/@me/guilds?limit=200', undefined, o)).filter((s) => s.id !== here).slice(0, EMOJI_SERVERS)) {
+        if (await serverOf(server, externalUserId, o)) others.push(...await usable(server));
+      }
+      const found = { list: [...own, ...others], ...(here && others.length && { tell: 'Some of these are from other servers. If they say one doesn’t show up, the bot needs the permission Use External Emojis here.' }) };
+      if (emojis.size >= 1000) emojis.clear();
+      emojis.set(key, { at: now(), found });
+      return found;
     },
 
     async card({ channelId, threadId, externalUserId, react }, text, buttons, o) {

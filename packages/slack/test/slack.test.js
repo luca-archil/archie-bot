@@ -310,7 +310,7 @@ test('slack: the list may also be a question asked each time; anything but a cle
 test('slack: the manifest asks for direct messages, mentions, the command and reading where it is mentioned, but no channel events', async () => {
   const { readFile } = await import('node:fs/promises');
   const m = JSON.parse(await readFile(new URL('../manifest.json', import.meta.url), 'utf8'));
-  assert.deepEqual([...m.oauth_config.scopes.bot].sort(), ['app_mentions:read', 'channels:history', 'channels:read', 'chat:write', 'chat:write.customize', 'commands', 'files:read', 'groups:history', 'groups:read', 'im:history', 'im:write', 'mpim:history', 'reactions:write', 'users:read']);
+  assert.deepEqual([...m.oauth_config.scopes.bot].sort(), ['app_mentions:read', 'channels:history', 'channels:read', 'chat:write', 'chat:write.customize', 'commands', 'emoji:read', 'files:read', 'groups:history', 'groups:read', 'im:history', 'im:write', 'mpim:history', 'reactions:write', 'users:read']);
   assert.deepEqual([...m.settings.event_subscriptions.bot_events].sort(), ['app_mention', 'message.im'], 'it hears only mentions and direct messages, never every channel message');
   assert.deepEqual(m.features.slash_commands.map((c) => [c.command, c.url]), [['/archie', 'https://<archie-address>/slack/commands']]);
 });
@@ -337,7 +337,7 @@ test('slack: archie writes in channels it is in, but never joins one, and lists 
   const { readFile } = await import('node:fs/promises');
   const source = await readFile(new URL('../src/index.js', import.meta.url), 'utf8');
   const called = new Set([...source.matchAll(/call\('([a-zA-Z.]+)'/g)].map((x) => x[1]));
-  for (const method of called) assert.ok(['files.info', 'views.open', 'chat.postMessage', 'chat.update', 'chat.postEphemeral', 'conversations.open', 'auth.test', 'assistant.threads.setStatus', 'reactions.add', 'conversations.history', 'conversations.replies', 'conversations.info', 'users.info', 'chat.getPermalink', 'users.conversations'].includes(method), method);
+  for (const method of called) assert.ok(['files.info', 'views.open', 'chat.postMessage', 'chat.update', 'chat.postEphemeral', 'conversations.open', 'auth.test', 'assistant.threads.setStatus', 'reactions.add', 'emoji.list', 'conversations.history', 'conversations.replies', 'conversations.info', 'users.info', 'chat.getPermalink', 'users.conversations'].includes(method), method);
   assert.doesNotMatch(source, /conversations\.join|conversations\.list/);
 });
 
@@ -351,6 +351,25 @@ test('slack: a reaction is put on one message with an allowed name, and only the
   const bare = createFakeSlack({ scopes: ['chat:write'] });
   const other = createSlack({ ...bare, fetch: bare.fetch });
   await assert.rejects(other.react({ channelId: 'C1', messageId: '9.9' }, 'tada'), (e) => e.refused === true && e.needed === 'reactions:write');
+});
+
+test('slack: the workspace’s own emoji are listed and can be put on a message; without the scope there are none, and it says which is missing', async () => {
+  const own = createFakeSlack();
+  own.emoji = { party_owl: 'https://emoji.example/1.png', shipit: 'alias:squirrel' };
+  let time = 0;
+  const s = createSlack({ ...own, fetch: own.fetch, now: () => time });
+  const { list, tell } = await s.emojis({});
+  assert.deepEqual([list.map((e) => [e.name, e.shown]), tell], [[['party_owl', ':party_owl:'], ['shipit', ':shipit:']], undefined]);
+  await s.react({ channelId: 'C1', messageId: '9.9' }, list[0]);
+  assert.equal(own.reactions.at(-1).name, 'party_owl');
+  own.emoji = { fresh: 'https://emoji.example/2.png' };
+  assert.equal((await s.emojis({})).list.length, 2, 'not asked again at once');
+  time = 11 * 60_000;
+  assert.deepEqual((await s.emojis({})).list.map((e) => e.name), ['fresh']);
+  const bare = createFakeSlack({ scopes: ['chat:write', 'reactions:write'] });
+  const without = await createSlack({ ...bare, fetch: bare.fetch }).emojis({});
+  assert.deepEqual(without.list, []);
+  assert.match(without.tell, /emoji:read/);
 });
 
 test('slack: a card whose recipient check fails sends nothing, not even the first time', async () => {

@@ -175,6 +175,25 @@ test('discord: a reaction is put on a message with an allowed name, as its emoji
   assert.equal(fake.reactions.length, 1);
 });
 
+test('discord: custom emoji are the server’s that anybody may use, then those of other servers the person is in too', async () => {
+  const { fake, discord } = pair();
+  const server = (id, people, emojis) => fake.guilds.set(id, { id, name: id, owner_id: '99', roles: [{ id, permissions: '0' }], members: Object.fromEntries([fake.self, ...people].map((p) => [p, []])), emojis });
+  server('400', ['1', '2'], [{ id: '11', name: 'owl' }, { id: '12', name: 'vip', roles: ['7'] }, { id: '13', name: 'gone', available: false }, { id: '14', name: 'sub', managed: true }]);
+  server('500', ['1'], [{ id: '21', name: 'dance', animated: true }]);
+  fake.channels.set('300', { id: '300', type: 0, guild_id: '400' });
+  fake.channels.set('301', { id: '301', type: 1 });
+  const at = (externalUserId, channelId = '300') => discord.emojis({ externalUserId, react: { channelId, messageId: '555' } });
+  const one = await at('1');
+  assert.deepEqual(one.list.map((e) => e.shown), ['<:owl:11>', '<a:dance:21>']);
+  assert.match(one.tell, /Use External Emojis/);
+  const two = await at('2');
+  assert.deepEqual([two.list.map((e) => e.name), two.tell], [['owl'], undefined], 'nothing of a server they are not in');
+  assert.deepEqual((await at('1', '301')).list.map((e) => e.name), ['owl', 'dance'], 'in a direct message too');
+  await discord.react({ channelId: '300', messageId: '555' }, one.list[1]);
+  assert.deepEqual(fake.reactions, [{ channel: '300', message: '555', emoji: 'dance:21' }]);
+  await assert.rejects(discord.react({ channelId: '300', messageId: '555' }, { name: 'dance', id: '21/x' }));
+});
+
 test('discord: a card whose recipient check fails sends nothing, not even the first part', async () => {
   const { fake, discord } = pair();
   const before = fake.messages.length;
