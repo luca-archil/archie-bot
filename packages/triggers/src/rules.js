@@ -59,10 +59,10 @@ export const sentLength = (text) => text.length + text.split('](').length - 1;
  */
 export function ruleMessage({ spec, news, last = false }, { shown = false, link = null } = {}) {
   const text = String(news.text ?? '').trim();
-  const hit = found(spec.words, text);
+  const hit = shown ? found(spec.words, text) : []; // which of the words it was is also something they wrote
   const first = [...text].slice(0, RULE_TEXT);
   const all = (what) => [
-    `${news.own ? 'You' : 'Someone'} wrote to me in a ${SERVICES[news.to?.surface] ?? 'chat'} channel${hit.length ? `, with ${named(hit)} in it` : ''}${shown ? ':' : '.'}`,
+    `${news.own ? 'You' : 'Someone'} wrote to me in a ${SERVICES[news.to?.surface] ?? 'chat'} channel${hit.length ? `, with ${named(hit)} in it` : ''}${shown ? ':' : ', and it fits a rule you set.'}`,
     ...(shown ? [text ? quoted(what) : '(no words, only a file or a mention)']
       : [`I can't show you what they wrote, as I can't make sure that you can read that channel${news.to?.surface === 'slack' ? '. My Slack app needs channels:read for that, or groups:read if it is private' : ''}.`]),
     ...(shown && /^https:\/\/[^\s<>|]+$/.test(link ?? '') ? [link] : []),

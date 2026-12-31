@@ -236,12 +236,12 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       return !!surface && await surface.inChannels?.() !== false && await surface.ownerThere?.(there) !== false;
     } catch (err) { log('channel not checked', dbError(err)); return false; }
   }
-  /** Can that person read the channel or thread a message was written in, with any account of theirs there? Only a clear yes is one. */
+  /** Can that person read the channel or thread a message was written in, with any account of theirs there? Only a clear yes is one, for an account that is still theirs once it comes. */
   async function readsThere(userId, { surface: name, workspaceId, react, ...to }) {
     try {
       const surface = await surfaceOf({ surface: name, workspaceId, ...to });
-      const who = await rows('SELECT external_user_id AS id FROM identities WHERE user_id = $1 AND surface = $2 AND workspace_id = $3', [userId, name, name === 'discord' ? '' : workspaceId]);
-      for (const { id } of who) if (await surface?.ownerThere?.({ ...to, channelId: react.channelId, externalUserId: id }) === true) return true;
+      const accounts = async () => (await rows('SELECT external_user_id AS id FROM identities WHERE user_id = $1 AND surface = $2 AND workspace_id = $3', [userId, name, name === 'discord' ? '' : workspaceId])).map(({ id }) => id);
+      for (const id of await accounts()) if (await surface?.ownerThere?.({ ...to, channelId: react.channelId, externalUserId: id }) === true && (await accounts()).includes(id)) return true;
     } catch (err) { log('channel not checked', dbError(err)); }
     return false;
   }

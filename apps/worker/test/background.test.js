@@ -27,7 +27,7 @@ const pause = (ms) => new Promise((r) => { setTimeout(r, ms); });
 /** For rows whose order matters: PGlite's clock only counts milliseconds, and the queue goes by it. Postgres has microseconds. */
 const inserted = async (sql, params) => { await pause(2); return (await one(sql, params)).id; };
 
-async function start(t, { leaseMs = 2000, steps = [], allowed = () => true, result = {}, run, home, sending, create, roomMs = 10, tools, guestReply } = {}) {
+async function start(t, { leaseMs = 2000, steps = [], allowed = () => true, result = {}, run, home, sending, create, roomMs = 10, tools, guestReply, more = {} } = {}) {
   await db.query("UPDATE runs SET status = 'cancelled' WHERE status IN ('queued', 'running')");
   await db.query("UPDATE chores SET status = 'failed' WHERE status IN ('queued', 'running')");
   // An earlier test's wakes stay due. A watch left behind would make this worker's due picker fetch a real page,
@@ -57,7 +57,7 @@ async function start(t, { leaseMs = 2000, steps = [], allowed = () => true, resu
     [user, JSON.stringify(home === undefined ? { surface: 'discord', workspaceId: '', externalUserId: who } : home)])).id;
   const logged = [];
   const noFetch = withoutRealFetch(steps);
-  const worker = createWorker({ roomMs, tools, db, provisioner, onboarding: { createBot: async () => { await create?.(); did.push('create'); } }, surfaces: { discord }, origin: 'https://a.example', allowed, steps: noFetch.makers, log: (e, f) => logged.push(`${e} ${JSON.stringify(f ?? {})}`), pollMs: 10, leaseMs, editMs: 1, retryMs: 20 });
+  const worker = createWorker({ roomMs, tools, db, provisioner, onboarding: { createBot: async () => { await create?.(); did.push('create'); } }, surfaces: { discord, ...more }, origin: 'https://a.example', allowed, steps: noFetch.makers, log: (e, f) => logged.push(`${e} ${JSON.stringify(f ?? {})}`), pollMs: 10, leaseMs, editMs: 1, retryMs: 20 });
   t.after(async () => { await worker.stop({ graceMs: 500 }); noFetch.check(); });
   // These tests assert queue order. Distinct timestamps keep it independent of UUID tie-breaking.
   let queuedAt = Date.now();
@@ -340,8 +340,8 @@ test('a rule shows its owner nothing from a channel they can\'t read, or when th
     w.surface.ownerThere = ownerThere;
     const r = await ruled(w, what === 'thread' ? { to: { threadId: 't1', react: { channelId: 't1', messageId: '5' } } } : {});
     await w.over(r.run);
-    assert.match(w.posted.at(-1).text, /^Someone wrote to me in a Discord channel, with “refund” in it\.\nI can't show you/, what);
-    assert.doesNotMatch(w.posted.at(-1).text, /everyone|https/, what);
+    assert.match(w.posted.at(-1).text, /^Someone wrote to me in a Discord channel, and it fits a rule you set\.\nI can't show you/, what);
+    assert.doesNotMatch(w.posted.at(-1).text, /everyone|https|refund/, what);
     assert.equal((await one('SELECT event FROM runs WHERE id = $1', [r.run])).event.news, undefined, what);
   }
   assert.equal(w.posted.length, 4);
@@ -351,6 +351,29 @@ test('a rule shows its owner nothing from a channel they can\'t read, or when th
   await w.over(left.run);
   assert.equal(w.posted.length, 4, 'taken out of it just before it was sent');
   assert.ok(await left.missed());
+});
+
+test('a yes for an account that was unlinked while it was asked about counts for nothing: heard in Slack, told on Discord', async (t) => {
+  const slack = { name: 'slack' };
+  const w = await start(t, { more: { slack } });
+  w.surface.parts = (x) => [x];
+  await w.worker.start();
+  const hear = async (unlinkAt) => {
+    const before = w.posted.length;
+    let looks = 0;
+    await db.query("INSERT INTO identities (user_id, surface, workspace_id, external_user_id) VALUES ($1, 'slack', 'T1', $2)", [w.user, `U${w.who}`]);
+    slack.ownerThere = async () => {
+      if ((looks += 1) === unlinkAt) await db.query("DELETE FROM identities WHERE user_id = $1 AND surface = 'slack'", [w.user]);
+      return true;
+    };
+    await w.over((await ruled(w, { to: { surface: 'slack', workspaceId: 'T1', channelId: 'C9', react: { channelId: 'C9', messageId: '5' } } })).run);
+    await db.query("DELETE FROM identities WHERE user_id = $1 AND surface = 'slack'", [w.user]);
+    assert.equal(looks, unlinkAt ?? 2);
+    return w.posted.slice(before).map((p) => p.text).join('');
+  };
+  assert.match(await hear(), /a refund, @everyone/);
+  assert.match(await hear(1), /^Someone wrote to me in a Slack channel, and it fits a rule you set\.\nI can't show you/, 'as it is written');
+  assert.equal(await hear(2), '', 'right before it is sent');
 });
 
 test('a rule whose message can\'t be sent says so on record, and nothing of it goes to a channel', async (t) => {

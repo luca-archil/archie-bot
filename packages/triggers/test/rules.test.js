@@ -56,10 +56,10 @@ test('it is one message, however long what was written gets when it is sent, so 
 });
 
 test('an owner who may not read there learns that somebody wrote, and neither what nor where', () => {
-  const said = (surface) => ruleMessage({ spec: make(['refund']), news: { to: { surface }, text: 'refund for Bob', own: false } }, { link: 'https://x.example/1' });
-  assert.equal(said('discord'), "Someone wrote to me in a Discord channel, with “refund” in it.\nI can't show you what they wrote, as I can't make sure that you can read that channel.");
+  const said = (surface) => ruleMessage({ spec: make(['refund', 'layoff']), news: { to: { surface }, text: 'refund for Bob', own: false } }, { link: 'https://x.example/1' });
+  assert.equal(said('discord'), "Someone wrote to me in a Discord channel, and it fits a rule you set.\nI can't show you what they wrote, as I can't make sure that you can read that channel.");
   assert.match(said('slack'), /channels:read for that, or groups:read if it is private\.$/);
-  for (const s of ['slack', 'discord']) assert.doesNotMatch(said(s), /Bob|https/);
+  for (const s of ['slack', 'discord']) assert.doesNotMatch(said(s), /Bob|https|refund|layoff/, 'nor which of the words it was');
 });
 
 test('it is said from what is saved, and what stays in the conversation has nothing of what was written', () => {
