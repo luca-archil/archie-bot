@@ -4821,6 +4821,14 @@ test('a yes for a tool that changed while the question was open adds nothing', a
   assert.deepEqual(calls, []);
 });
 
+test('a tool that was changed in another tab, unseen here, is not added by a yes for the old one', async () => {
+  const { page, now, calls, pick } = await withTools({ tools: [DOCS] });
+  now.tools[0].url = 'https://elsewhere.example/mcp';
+  await pick('have:docs', true);
+  assert.deepEqual(calls, []);
+  assert.match(textOf(page.$('saved')), /Nothing was saved: your tools changed/);
+});
+
 test('a refused change is not called saved', async () => {
   const { page, pick } = await withTools({ tools: [DOCS], refuse: { status: 500, body: { error: 'failed' } } });
   await pick('have:docs', true);
@@ -4847,6 +4855,10 @@ test('a tool connected from a bot’s page is for that bot only, and only while 
 
   openSettings(page);
   await settle();
+  await pick(`new:${p.name}`);
+  await submit({ 'tool-name': 'renamed', 'tool-key': 'k' });
+  assert.deepEqual([calls.at(-1)[1].name, calls.at(-1)[1].bot], ['renamed', 'b1'], 'a changed name is still for the bot the form names');
+  assert.match(textOf(page.$('saved')), /renamed is connected, and Owl can use it/);
   await pick('own');
   await submit({ 'tool-name': 'ours', 'tool-url': 'https://ours.example/mcp', 'tool-key': 'k' });
   assert.equal(calls.at(-1)[1].bot, 'b1');

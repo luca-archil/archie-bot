@@ -3201,7 +3201,7 @@ async function giveTool(id, pick) {
     opened = failure = finishing = null;
     notice();
     pickPreset(p);
-    goal = { bot: id, page: true, ...(p && { tool: p.name, url: p.url }) };
+    goal = { bot: id, page: true }; // whatever this form connects, also under another name or address than it was filled in with
     return openWindow('new', p ? pick : 'new');
   }
   const has = find();
@@ -3213,6 +3213,9 @@ async function giveTool(id, pick) {
   const texts = sends ? [`archie looks this up itself, ${t.name === 'pages' ? 'mostly without asking you' : 'without asking you each time'}.`, sends]
     : [`It could then look things up in ${title} and work with it for you, and may send it what you saved.`, t.asks && CONTACT(t), appFor(t.url)?.does].filter(Boolean);
   if (!await sure({ title: `Let ${who} use ${title}?`, texts, yes: 'Let it' })) { if (state && shown === 'settings') focusOn('add-tool'); return; }
+  const still = samePersonStill();
+  await loadTools(); // it may have been changed elsewhere
+  if (!still() || !onPageOf(id)) return;
   if (find()?.rests !== has.rests) { focusOn('add-tool'); return saved('Nothing was saved: your tools changed in the meantime. This is how they are now.'); }
   if (pick.startsWith('have:')) await changeTool('enable', { name: t.name, bot: b.name });
   else await act(async () => { try { await askTools('/api/connections', { name: t.name, url: t.url, bot: id }); } finally { await loadTools(); } });
