@@ -2235,7 +2235,67 @@ test('a bot’s look and personality are picked from ready-made ones or written,
   all().find((el) => el.type === 'file').files = [];
   all().find((el) => el.textContent === 'Name shown on its messages').children[0].value = ' Hoot ';
   await save();
-  assert.equal(page.$('notice').textContent, 'Saved. Hoot uses it from its next message.', 'the name it has now');
+  assert.match(textOf(page.$('saved')).trim(), /^Saved\. Hoot uses it from its next message\./, 'the name it has now');
+  assert.equal(page.$('notice').hidden, true);
+});
+
+test('what is changed in words in About, and what others may use, says Saved with Undo where that is safe', async () => {
+  const bot = { id: 'b1', name: 'owl', displayName: 'Owl', personality: 'Dry.', greeting: null, job: 'Watch.', instructions: null, ready: true, guestTools: [], discordApp: { id: 'a1', version: 1, status: 'ok', permissions: { guests: true } } };
+  const asked = [];
+  let fails = false;
+  const page = await open({
+    state: () => { const s = stateOf('Sam'); s.body.bots = [structuredClone(bot)]; return s; },
+    other: (path, body) => {
+      if (!/persona|guest-tool$/.test(path)) return {};
+      asked.push(body);
+      if (fails) return { status: 500, body: { error: 'failed' } };
+      if (path.endsWith('persona')) { for (const [field, value] of Object.entries(body)) { if (field !== 'bot') bot[field] = value; } } else bot.guestTools = body.on ? [body.tool] : [];
+      return {};
+    },
+  });
+  await settle();
+  openSettings(page);
+  const all = () => within(page.$('bot-parts'));
+  const said = () => textOf(page.$('saved')).trim();
+  const write = async (label, value) => {
+    const field = all().find((el) => el.textContent === label && el.children.length === 2).children[1];
+    for (const el of all()) if (el.type === 'file') el.files = [];
+    field.value = value;
+    await all().find((el) => el.onsubmit).onsubmit({ preventDefault() {} });
+    await settle();
+  };
+  rowOf(page, 'Look and personality').onclick();
+  await write('Personality', 'Salty.');
+  assert.match(said(), /^Saved\. Owl uses it from its next message/);
+  assert.deepEqual([page.$('sheet').open, page.$('sheet').children.includes(page.$('saved'))], [true, true], 'with a window open, everything behind it is out of reach');
+  await undoOf(page).onclick();
+  await settle();
+  assert.deepEqual([asked.splice(0), bot.personality, undoOf(page)], [[{ bot: 'owl', personality: 'Salty.' }, { bot: 'owl', personality: 'Dry.' }], 'Dry.', undefined]);
+  assert.match(said(), /^Put back/);
+  // Changed elsewhere since: Undo would take that away.
+  await write('Greeting', 'Hoo.');
+  bot.greeting = 'Hello.';
+  await undoOf(page).onclick(); // the page hasn’t heard of it yet
+  await settle();
+  assert.deepEqual([asked.splice(0).length, bot.greeting], [1, 'Hello.']);
+  assert.match(said(), /Nothing was put back/);
+  fails = true;
+  await write('Personality', 'Loud.');
+  assert.deepEqual([said(), page.$('notice').hidden], ['', false], 'what went wrong isn’t called saved');
+  fails = false;
+  asked.length = 0;
+
+  const flip = (label) => all().find((el) => el.textContent === label && el.onclick);
+  await flip('Let it search the web for others').onclick();
+  await settle();
+  assert.match(said(), /^Saved/);
+  await undoOf(page).onclick();
+  await settle();
+  assert.deepEqual([asked.map((a) => a.on), bot.guestTools, undoOf(page)], [[true, false], [], undefined]);
+  Object.assign(bot, { guestTools: ['web_search'], noWeb: true });
+  await refresh(page);
+  const panel = all().find((el) => el.className === 'panel' && /Searching the web is off for this bot/.test(textOf(el)));
+  assert.equal(within(panel).find((el) => /^state/.test(el.className ?? '')).textContent, 'Off');
 });
 
 test('in Settings each bot has its own picture by its name', async () => {
@@ -3301,14 +3361,32 @@ test('Settings: a shared folder is made with ticks for the bots, changed one tic
   await box().find((el) => el.onsubmit).onsubmit({ preventDefault() {} });
   assert.deepEqual(sent.pop(), ['/api/folders', { name: 'plans', bots: ['b1'] }]);
   assert.equal(page.$('sheet').open, false);
+  assert.match(textOf(page.$('saved')).trim(), /^plans is made\./);
+  await refresh(page);
+  assert.match(textOf(page.$('saved')), /plans is made/, 'a look at the server leaves it there');
   assert.deepEqual(rows()[0], ['plans', 'scout']);
 
   press(0);
   assert.deepEqual(ticks().map((t) => t.checked), [true, false]);
   folders = [{ ...folders[0], bots: ['b1', 'b2'] }];
-  await ticks()[1].onchange({ target: { checked: true } });
+  // Letting one in is asked first, with what it means. A no leaves the tick off, and nothing is sent.
+  const turn = async (i, checked, answer) => { ticks()[i].checked = checked; const turning = ticks()[i].onchange({ target: { checked } }); await settle(); if (answer) { assert.deepEqual([page.$('ask').open, sent.length], [true, 0]); page.$(answer).onclick(); } await turning; await settle(); };
+  folders = [{ ...folders[0], bots: ['b1'] }];
+  await turn(1, true, 'ask-no');
+  assert.deepEqual([ticks().map((t) => t.checked), sent.length], [[true, false], 0]);
+  folders = [{ ...folders[0], bots: ['b1', 'b2'] }];
+  const asks = turn(1, true, 'ask-yes');
+  await asks;
+  assert.match(textOf(page.$('ask-text')), /can read, add, change and delete everything[^]*no bot can open it/);
   assert.deepEqual(sent.pop(), ['/api/folders/bot', { id: 'f1', bot: 'b2', on: true }]);
   assert.deepEqual(ticks().map((t) => t.checked), [true, true]);
+  assert.equal(page.$('notice').textContent, 'Saved. minutes can use this folder.');
+  folders = [{ ...folders[0], bots: ['b1'] }];
+  await turn(1, false);
+  assert.deepEqual(sent.pop(), ['/api/folders/bot', { id: 'f1', bot: 'b2', on: false }], 'taking one out isn’t asked');
+  assert.equal(page.$('notice').textContent, 'Saved. minutes can’t use this folder any more.');
+  folders = [{ ...folders[0], bots: ['b1', 'b2'] }];
+  await refresh(page);
   button('Delete this folder').onclick();
   assert.equal(sent.length, 0, 'it asks first');
   button('Keep it').onclick();
@@ -4689,6 +4767,34 @@ test('only a yes that was picked on the form of an unfinished bot is sent as one
   pick('yes');
   pick('no');
   assert.deepEqual(await add(), ['owl', false, undefined]);
+});
+
+test('the form for a new bot names the file it is filled from, gives a shared bot its picture back, and takes no job of spaces', async () => {
+  const sent = [];
+  const state = () => { const s = stateOf('Sam'); s.body.templates = [{ id: 'study', title: 'Study', about: 'Learn', job: 'Teach', searches: true, picture: { figure: 'mug', background: 'sky' } }]; return s; };
+  const page = await open({ hash: hashOf({ name: 'chef', personality: 'Salty.', job: 'Cook soup.' }), state, bots: (body) => { sent.push(body); return {}; } });
+  await settle();
+  const ticked = () => within(page.$('bot-pictures')).filter((el) => el.type === 'radio' && el.checked).map((el) => el.value);
+  const kind = (id) => { kindOf(page).value = id; kindOf(page).onchange(); };
+  const began = ticked();
+  kind('study');
+  assert.deepEqual(ticked(), ['mug', 'sky']);
+  kind('shared-bot');
+  assert.deepEqual([ticked(), page.$('bot-job').value], [began, 'Cook soup.']);
+  const input = within(page.$('bot-file')).find((el) => el.type === 'file');
+  input.files = [{ name: 'owl.archie.json', size: 9, text: async () => JSON.stringify(OWL) }];
+  await input.onchange();
+  await settle();
+  assert.match(textOf(kindOf(page)), /From your file/);
+  assert.deepEqual([page.$('bot-name').value, page.$('bot-job').value], ['owl', 'Watch the pond.']);
+  kind('study');
+  assert.deepEqual([kindOf(page).value, page.$('bot-job').value, ticked()], ['study', 'Teach', ['mug', 'sky']]);
+  assert.equal(kindOf(page).choices.some(([, title]) => title === 'From your file'), false, 'the file is gone, and so is its choice');
+  let told = 0;
+  page.$('bot-job').reportValidity = () => { told++; };
+  page.$('bot-job').value = '  \n ';
+  await page.$('bot-form').onsubmit({ preventDefault() {} });
+  assert.deepEqual([told, page.$('bot-job').value, sent.length], [1, '', 0]);
 });
 
 test('an import that fails halfway stays at that bot with the file, also when it is the first bot', async () => {

@@ -189,12 +189,14 @@ main .set .drop { margin: 0; }
 .lists .lines { background: var(--paper); }
 #part-list .lines button:hover, .lists .lines li > :first-child:is(button, a):hover { background: color-mix(in srgb, var(--ink) 8%, var(--paper)); }
 #part-list .lines button::after, .lists .lines li > :first-child:is(button, a)::after { content: ""; flex: none; width: 9px; height: 9px; margin: 0 4px 0 12px; border: solid currentColor; border-width: 3px 3px 0 0; transform: rotate(45deg); }
-#saved { position: fixed; z-index: 3; left: 50%; bottom: calc(22px + env(safe-area-inset-bottom)); transform: translateX(-50%); max-width: calc(100% - 32px); }
+#saved { position: fixed; z-index: 3; left: 50%; bottom: calc(22px + env(safe-area-inset-bottom)); transform: translateX(-50%); width: max-content; max-width: calc(100% - 32px); }
 @media (min-width: 901px) { #saved { left: calc(50% + 132px); max-width: calc(100% - 296px); } }
 @media (max-width: 900px) { #saved { bottom: calc(92px + env(safe-area-inset-bottom)); } }
 #saved p { display: flex; align-items: center; gap: 18px; min-height: 52px; margin: 0; padding: 4px 22px; border-radius: 16px; background: var(--ink); color: var(--on-ink); font-weight: 650; box-shadow: 0 4px 18px #1d143040; }
 main #saved button { min-height: 44px; padding: 0 4px; border: 0; background: none; color: inherit; font-size: inherit; font-weight: 800; text-decoration: underline; text-underline-offset: 4px; }
 main #saved button:focus-visible { outline-color: currentColor; }
+#sheet > #saved { position: static; flex: none; width: auto; max-width: none; transform: none; }
+#sheet > #saved p { margin: 10px 20px calc(16px + env(safe-area-inset-bottom)); justify-content: space-between; }
 /* A question before something is opened up or deleted. */
 #ask { --back: var(--paper); width: min(560px, calc(100% - 32px)); max-height: min(680px, calc(100% - 32px)); margin: auto; padding: 24px 26px 22px; border: 2.5px solid var(--ink); border-radius: 26px; background: var(--paper); color: inherit; }
 #ask[open] { display: flex; flex-direction: column; }
@@ -230,7 +232,9 @@ main #saved button:focus-visible { outline-color: currentColor; }
 #tool-parts .how { font-weight: 700; margin: 8px 0 18px; }
 #tool-parts h3 { margin: 18px 0 10px; font-size: 18px; }
 #tool-parts .drop { margin: 0 0 18px; }
-#tool-parts .offered .words { font-weight: 700; }
+#tool-parts .lines { margin-bottom: 18px; }
+#tool-parts .offered { flex-wrap: wrap; }
+#tool-parts .offered .words { flex: 1 1 130px; min-width: 0; font-weight: 700; overflow-wrap: anywhere; }
 #tool-parts .offered .small-face { margin-right: 0; }
 #account-folder fieldset, #tool-parts .hint { margin-bottom: 16px; }
 #tool-parts .job { font-size: 16px; margin-bottom: 10px; }
@@ -245,7 +249,7 @@ main #saved button:focus-visible { outline-color: currentColor; }
 /* Tools and Settings: lists under headings, each row leading further */
 .lists { width: 100%; max-width: 760px; margin: 0 auto; padding: 38px 40px 60px; }
 .lists h1 { font-size: clamp(38px, 4.6vw, 62px); }
-.lists section:not(.box) h2 { font-size: 24px; margin: 34px 0 14px; }
+.lists section:not(.box) h2, #account > h2, #account > div > h2 { font-size: 24px; margin: 34px 0 14px; }
 .lists h2 + p { margin-bottom: 14px; }
 .lists .top { font-size: 20px; margin: 10px 0 22px; }
 .lists .lines a { display: flex; align-items: center; font-weight: 700; text-decoration: none; }
@@ -378,6 +382,8 @@ main .persona input, main .persona textarea { width: 100%; box-sizing: border-bo
 #bot-parts .why-quiet .problem:empty { display: none; }
 #bot-parts .why-quiet button { margin: 4px 10px 4px 0; }
 #bot-voice .pick { margin: 8px 0 12px; }
+#bot-voice .drop + textarea { margin-top: 10px; }
+#bot-work, #bot-job { scroll-margin-top: 84px; } /* clear of the bar on a phone */
 #bot-file { --back: var(--paper); margin-top: 14px; }
 #bot-file .job { font-size: 16px; margin-bottom: 6px; }
 #bot-file summary { min-height: 44px; padding: 10px 0; font-weight: 700; cursor: pointer; }
