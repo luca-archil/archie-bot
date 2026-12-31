@@ -1699,6 +1699,17 @@ test('bots: the page changes a persona, checks every field, and rewrites AGENTS.
   assert.match(agents(), /> Warm\.\n/);
   assert.equal(await edit({ personality: '', greeting: '' }), 'ok');
   assert.equal(agents(), '# Fox\n\nKeep my lists.\n');
+  // Undo: only over what was saved then, compared as it is kept.
+  assert.equal(await edit({ personality: ' Loud. ', greeting: 'Yo.' }), 'ok');
+  const undo = { personality: '', greeting: 'Hi!', was: { personality: ' Loud. ', greeting: 'Yo.' } };
+  assert.equal(await edit({ greeting: 'Later.' }), 'ok');
+  assert.equal(await edit(undo, saved.id), 'changed_since');
+  const words = async () => { const b = (await w.state(me)).bots.find((x) => x.name === 'a'); return [b.personality, b.greeting]; };
+  assert.deepEqual(await words(), ['Loud.', 'Later.'], 'all or nothing');
+  for (const was of [null, 'x', [], {}, { personality: ' Loud. ' }, { personality: 5, greeting: 'Later.' }]) assert.equal(await edit({ ...undo, was }, saved.id), 'bad_value');
+  assert.equal(await edit({ ...undo, was: { ...undo.was, greeting: 'Later.' } }, saved.id), 'ok');
+  assert.deepEqual(await words(), [null, 'Hi!']);
+  assert.equal(await edit({ greeting: '' }), 'ok');
   // Another person's bot is a bot that isn't there; signed out is signed out.
   const kim = await w.signIn();
   await w.machine(kim);

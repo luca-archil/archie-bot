@@ -2243,13 +2243,20 @@ test('what is changed in words in About, and what others may use, says Saved wit
   const bot = { id: 'b1', name: 'owl', displayName: 'Owl', personality: 'Dry.', greeting: null, job: 'Watch.', instructions: null, ready: true, guestTools: [], discordApp: { id: 'a1', version: 1, status: 'ok', permissions: { guests: true } } };
   const asked = [];
   let fails = false;
+  let after = null;
   const page = await open({
     state: () => { const s = stateOf('Sam'); s.body.bots = [structuredClone(bot)]; return s; },
     other: (path, body) => {
       if (!/persona|guest-tool$/.test(path)) return {};
       asked.push(body);
       if (fails) return { status: 500, body: { error: 'failed' } };
-      if (path.endsWith('persona')) { for (const [field, value] of Object.entries(body)) { if (field !== 'bot') bot[field] = value; } } else bot.guestTools = body.on ? [body.tool] : [];
+      if (path.endsWith('persona')) {
+        const { was, ...changes } = body;
+        delete changes.bot;
+        if (was && Object.keys(changes).some((field) => bot[field] !== was[field])) return { status: 409, body: { error: 'changed_since' } };
+        Object.assign(bot, changes);
+        after?.();
+      } else bot.guestTools = body.on ? [body.tool] : [];
       return {};
     },
   });
@@ -2258,7 +2265,7 @@ test('what is changed in words in About, and what others may use, says Saved wit
   const all = () => within(page.$('bot-parts'));
   const said = () => textOf(page.$('saved')).trim();
   const write = async (label, value) => {
-    const field = all().find((el) => el.textContent === label && el.children.length === 2).children[1];
+    const field = all().find((el) => el.textContent === label && el.children.some((kid) => 'value' in kid && kid.maxLength)).children.at(-1);
     for (const el of all()) if (el.type === 'file') el.files = [];
     field.value = value;
     await all().find((el) => el.onsubmit).onsubmit({ preventDefault() {} });
@@ -2270,15 +2277,32 @@ test('what is changed in words in About, and what others may use, says Saved wit
   assert.deepEqual([page.$('sheet').open, page.$('sheet').children.includes(page.$('saved'))], [true, true], 'with a window open, everything behind it is out of reach');
   await undoOf(page).onclick();
   await settle();
-  assert.deepEqual([asked.splice(0), bot.personality, undoOf(page)], [[{ bot: 'owl', personality: 'Salty.' }, { bot: 'owl', personality: 'Dry.' }], 'Dry.', undefined]);
+  assert.deepEqual([asked.splice(0), bot.personality, undoOf(page)], [[{ bot: 'owl', personality: 'Salty.' }, { bot: 'b1', personality: 'Dry.', was: { personality: 'Salty.' } }], 'Dry.', undefined]);
   assert.match(said(), /^Put back/);
   // Changed elsewhere since: Undo would take that away.
   await write('Greeting', 'Hoo.');
   bot.greeting = 'Hello.';
   await undoOf(page).onclick(); // the page hasn’t heard of it yet
   await settle();
-  assert.deepEqual([asked.splice(0).length, bot.greeting], [1, 'Hello.']);
+  assert.deepEqual([asked.splice(0).at(-1), bot.greeting], [{ bot: 'b1', greeting: '', was: { greeting: 'Hoo.' } }, 'Hello.']);
   assert.match(said(), /Nothing was put back/);
+  // The same when it changed before the page first saw what it had saved.
+  after = () => { bot.personality = 'Theirs.'; after = null; };
+  await write('Personality', 'Mine.');
+  await undoOf(page).onclick();
+  await settle();
+  assert.deepEqual([asked.splice(0).at(-1).was, bot.personality], [{ personality: 'Mine.' }, 'Theirs.']);
+  await write('Personality', '猫'.repeat(4000));
+  await write('Personality', '犬'.repeat(4000));
+  assert.ok(undoOf(page), 'one long text twice still fits in a request');
+  asked.length = 0;
+  // A bot that had no name of its own shows the one it is written to by.
+  bot.displayName = null;
+  await refresh(page);
+  await write('Name shown on its messages', 'Hoot');
+  await undoOf(page).onclick();
+  await settle();
+  assert.deepEqual([asked.splice(0).at(-1), bot.displayName], [{ bot: 'b1', displayName: 'owl', was: { displayName: 'Hoot' } }, 'owl']);
   fails = true;
   await write('Personality', 'Loud.');
   assert.deepEqual([said(), page.$('notice').hidden], ['', false], 'what went wrong isn’t called saved');

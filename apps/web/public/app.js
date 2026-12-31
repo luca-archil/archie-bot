@@ -1628,14 +1628,14 @@ function saved(text, undo) {
   const go = () => { if ($('saved').contains(document.activeElement)) savedTimer = setTimeout(go, 12_000); else saved(); };
   savedTimer = setTimeout(go, 12_000);
 }
-/** Does what the person asked and says so at the bottom of the page. What goes wrong is said by itself. */
+/** Does what the person asked and says so at the bottom of the page. What goes wrong is said by itself. text may be a function, for what is only known afterwards. */
 async function savedBy(fn, text, undo, doing = '') {
   const still = samePersonStill();
   const from = shown;
   let done = false;
   saved();
   await act(async () => { await fn(); done = true; }, doing);
-  if (done && still() && shown === from && $('notice').hidden) saved(text, undo);
+  if (done && still() && shown === from && $('notice').hidden) saved(typeof text === 'function' ? text() : text, undo);
 }
 /** Takes away what was said about the change before this one. */
 const afresh = () => { saved(); notice(); };
@@ -2200,19 +2200,17 @@ function editBot(card, b) {
       } else if (drawnPicture.changed()) await call('/api/bots/avatar', { bot: b.name, ...drawnPicture.choice() });
       stale();
       await refresh();
-      const its = () => { const now = state?.bots.find((one) => one.id === b.id); return now && JSON.stringify([now.name, personaOf(now)]); };
-      const made = its();
-      /** Its words as they were, unless they changed again since. A picture isn't kept, so that one has no way back. */
+      /** Its words as they were. The server compares them with what was sent here and puts nothing back over a later change. A picture isn't kept, so that one has no way back. */
+      const fits = new TextEncoder().encode(JSON.stringify([changes, before])).length < 30_000; // both go in one request, which holds 32 KB
       const back = async () => {
-        const still = samePersonStill();
-        afresh();
-        stale();
-        await refresh();
-        if (!still() || !onPageOf(b.id)) return;
-        if (its() !== made) return saved('Nothing was put back: it changed in the meantime.');
-        await savedBy(async () => { await call('/api/bots/persona', { bot: b.name, ...Object.fromEntries(Object.keys(changes).map((field) => [field, before[field]])) }); stale(); }, 'Put back.');
+        let late = false;
+        await savedBy(async () => {
+          const old = Object.fromEntries(Object.keys(changes).map((field) => [field, before[field] || (field === 'displayName' ? b.name : '')])); // a name is never empty
+          try { await call('/api/bots/persona', { bot: b.id, ...old, was: changes }); } catch (err) { if (err.code !== 'changed_since') throw err; late = true; }
+          stale();
+        }, () => (late ? 'Nothing was put back: it changed in the meantime.' : 'Put back.'));
       };
-      savedHere(b.id, `Saved. ${('displayName' in changes ? changes.displayName.trim() : b.displayName) || b.name} uses it from its next message.`, !file && !drawnPicture.changed() && back);
+      savedHere(b.id, `Saved. ${('displayName' in changes ? changes.displayName.trim() : b.displayName) || b.name} uses it from its next message.`, !file && !drawnPicture.changed() && fits && back);
     } catch (err) {
       save.disabled = false;
       problem(err.code);
