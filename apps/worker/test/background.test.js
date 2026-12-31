@@ -377,10 +377,11 @@ test('what a rule took in isn\'t told once channels are switched off, also right
 test('channels switched off while the claim is looked at right before sending: nothing is sent', async (t) => {
   const w = await start(t);
   w.surface.parts = (x) => [x];
-  await db.query("CREATE TABLE test_switch (state text NOT NULL); INSERT INTO test_switch VALUES ('on')");
-  await db.query(`CREATE FUNCTION test_switch_off() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN UPDATE test_switch SET state = 'off' WHERE state = 'armed'; RETURN NEW; END $f$;
-    CREATE TRIGGER test_switch_off BEFORE UPDATE OF lease_until ON runs FOR EACH ROW EXECUTE FUNCTION test_switch_off()`);
-  t.after(() => db.query('DROP TRIGGER test_switch_off ON runs; DROP FUNCTION test_switch_off(); DROP TABLE test_switch'));
+  await db.query('CREATE TABLE test_switch (state text NOT NULL)');
+  await db.query("INSERT INTO test_switch VALUES ('on')");
+  await db.query(`CREATE FUNCTION test_switch_off() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN UPDATE test_switch SET state = 'off' WHERE state = 'armed'; RETURN NEW; END $f$`);
+  await db.query('CREATE TRIGGER test_switch_off BEFORE UPDATE OF lease_until ON runs FOR EACH ROW EXECUTE FUNCTION test_switch_off()');
+  t.after(async () => { for (const what of ['TRIGGER test_switch_off ON runs', 'FUNCTION test_switch_off()', 'TABLE test_switch']) await db.query(`DROP ${what}`); });
   let asked = 0;
   w.surface.ownerThere = async () => { if ((asked += 1) === 2) await db.query("UPDATE test_switch SET state = 'armed'"); return true; }; // the second is right before sending
   w.surface.inChannels = async () => (await one('SELECT state FROM test_switch')).state !== 'off';
