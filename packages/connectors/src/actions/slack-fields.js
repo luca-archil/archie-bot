@@ -54,7 +54,6 @@ export default Object.freeze({
   'conversations.requestSharedInvite.list': {"scopes":["conversations.connect:manage"],"body":{"user_id?":"any","include_expired?":"boolean","include_approved?":"boolean","include_denied?":"boolean","invite_ids?":"array","limit?":"integer","cursor?":"string"}},
   'conversations.setPurpose': {"scopes":["channels:write.topic","groups:write.topic","mpim:write.topic","im:write.topic","channels:manage","groups:write","im:write","mpim:write"],"body":{"channel":"string","purpose":"string"}},
   'conversations.setTopic': {"scopes":["channels:write.topic","groups:write.topic","mpim:write.topic","im:write.topic","channels:manage","groups:write","im:write","mpim:write"],"body":{"channel":"string","topic":"string"}},
-  'conversations.unarchive': {"scopes":["groups:write","im:write","mpim:write","channels:write","channels:manage"],"body":{"channel":"string"}},
   'dnd.info': {"scopes":["dnd:read"],"body":{"user?":"string","team_id?":"string"}},
   'dnd.teamInfo': {"scopes":["dnd:read"],"body":{"users":"string","team_id?":"string"}},
   'emoji.list': {"scopes":["emoji:read"],"body":{"include_categories?":"boolean"}},

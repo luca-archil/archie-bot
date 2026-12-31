@@ -26,6 +26,8 @@ export const PERMISSIONS = Object.freeze({
 
 const back = (says, ...needs) => Object.freeze({ says, needs, forGood: false });
 const gone = (says, ...needs) => Object.freeze({ says, needs, forGood: true });
+/** Only with one of these fields is it gone; without them it can be put right. */
+const goneWith = (fields, says, ...needs) => Object.freeze({ says, needs, forGood: (args) => fields.some((k) => Object.hasOwn(args, k)) });
 /** Permissions that hang on which fields are given. */
 const by = (fields, ...always) => (args) => [...always, ...Object.entries(fields).filter(([k]) => Object.hasOwn(args, k)).map(([, p]) => p)];
 const SEEN = ['VIEW_CHANNEL', 'READ_MESSAGE_HISTORY'];
@@ -60,7 +62,7 @@ export const CHANGES = Object.freeze({
   delete_thread_member: back('Remove {user_id} from the thread {channel_id}', 'MANAGE_THREADS'),
   // Channels
   create_guild_channel: back('Make a channel named {name} in the server {guild_id}', 'MANAGE_CHANNELS'),
-  update_channel: back('Change the settings of {channel_id}', channel),
+  update_channel: goneWith(['permission_overwrites', 'available_tags', 'type'], 'Change the settings of {channel_id}[ and replace who may do what there, the old permissions are not kept ({permission_overwrites})][ and replace its tags, posts lose those that go ({available_tags})]', channel),
   bulk_update_guild_channels: back('Move channels around in the server {guild_id}', 'MANAGE_CHANNELS'),
   delete_channel: gone('Delete the channel {channel_id} with everything in it', 'MANAGE_CHANNELS'),
   set_channel_permission_overwrite: back('Change what the role or person {overwrite_id} may do in {channel_id}', 'MANAGE_ROLES'),
@@ -96,7 +98,7 @@ export const CHANGES = Object.freeze({
   update_guild_incident_actions: back('Pause or allow invites and direct messages in the server {guild_id}', 'MANAGE_GUILD'),
   update_guild_welcome_screen: back('Change the welcome screen of the server {guild_id}', 'MANAGE_GUILD'),
   update_guild_widget_settings: back('Change the widget of the server {guild_id}, which anybody on the web can see', 'MANAGE_GUILD'),
-  put_guilds_onboarding: back('Replace what new members of the server {guild_id} are asked and shown', 'MANAGE_GUILD', 'MANAGE_ROLES'),
+  put_guilds_onboarding: gone('Replace what new members of the server {guild_id} are asked and shown. What was there is not kept', 'MANAGE_GUILD', 'MANAGE_ROLES'),
   delete_guild_integration: gone('Remove the integration {integration_id} from the server {guild_id}, with its webhooks and its bot', 'MANAGE_GUILD'),
   leave_guild: gone('Leave the server {guild_id}. Only a person can add it again'),
   create_auto_moderation_rule: back('Add the AutoMod rule {name} in the server {guild_id}', ...RULES),
@@ -115,10 +117,10 @@ export const CHANGES = Object.freeze({
   delete_guild_soundboard_sound: gone('Delete the sound {sound_id} in the server {guild_id}', 'MANAGE_GUILD_EXPRESSIONS'),
   // Events and stages
   create_guild_scheduled_event: back('Add the event {name} in the server {guild_id}', 'CREATE_EVENTS'),
-  update_guild_scheduled_event: back('Change the event {guild_scheduled_event_id} in the server {guild_id}', 'MANAGE_EVENTS'),
+  update_guild_scheduled_event: goneWith(['status'], 'Change the event {guild_scheduled_event_id} in the server {guild_id}[: {status}]', 'MANAGE_EVENTS'),
   delete_guild_scheduled_event: gone('Delete the event {guild_scheduled_event_id} in the server {guild_id}', 'MANAGE_EVENTS'),
-  create_guild_scheduled_event_exception: back('Change one date of the event {guild_scheduled_event_id} in the server {guild_id}', 'MANAGE_EVENTS'),
-  update_guild_scheduled_event_exception: back('Change one changed date ({exception_id}) of the event {guild_scheduled_event_id} in the server {guild_id}', 'MANAGE_EVENTS'),
+  create_guild_scheduled_event_exception: goneWith(['is_canceled'], 'Change one date ({original_scheduled_start_time}) of the event {guild_scheduled_event_id} in the server {guild_id}[, cancelled: {is_canceled}]', 'MANAGE_EVENTS'),
+  update_guild_scheduled_event_exception: goneWith(['is_canceled'], 'Change one changed date ({exception_id}) of the event {guild_scheduled_event_id} in the server {guild_id}[, cancelled: {is_canceled}]', 'MANAGE_EVENTS'),
   delete_guild_scheduled_event_exception: gone('Delete one changed date ({exception_id}) of the event {guild_scheduled_event_id} in the server {guild_id}', 'MANAGE_EVENTS'),
   create_stage_instance: back('Start a stage about {topic} in {channel_id}', 'MANAGE_CHANNELS', 'MUTE_MEMBERS', 'MOVE_MEMBERS'),
   update_stage_instance: back('Change the stage in {channel_id}', 'MANAGE_CHANNELS', 'MUTE_MEMBERS', 'MOVE_MEMBERS'),
@@ -128,6 +130,9 @@ export const CHANGES = Object.freeze({
   update_webhook: back('Change the webhook {webhook_id}', 'MANAGE_WEBHOOKS'),
   delete_webhook: gone('Delete the webhook {webhook_id}. What posts with it stops working', 'MANAGE_WEBHOOKS'),
 });
+
+/** Numbers that say nothing to whoever has to allow them. */
+export const VALUES = Object.freeze({ update_guild_scheduled_event: { status: { 1: 'set it to planned', 2: 'start it now', 3: 'end it', 4: 'cancel it' } } });
 
 /** What only reads and wants more than seeing the channel. */
 export const READ_NEEDS = Object.freeze({

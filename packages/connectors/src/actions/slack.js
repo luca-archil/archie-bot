@@ -1,6 +1,12 @@
 // What a bot can do in Slack with its own app. The same as discord.js, which says how to read it. Which scopes a method wants comes from Slack's own pages (slack-fields.js).
 const back = (says) => Object.freeze({ says, forGood: false });
 const gone = (says) => Object.freeze({ says, forGood: true });
+/** Who may open something. Making somebody else its owner is another thing: only the new owner can give it back. So anything but to read or write is gone. */
+const access = (what) => Object.freeze({
+  says: (args) => (['read', 'write'].includes(args.access_level) ? `Let others open the ${what}: {access_level}[, for {user_ids}][, for {channel_ids}]`
+    : args.access_level === 'owner' ? `Give the ${what} away: its owner becomes[ {user_ids}][ {channel_ids}]. Only the new owner can give it back` : `Change who has the ${what}: {access_level}[, for {user_ids}][, for {channel_ids}]`),
+  forGood: (args) => !['read', 'write'].includes(args.access_level),
+});
 
 export const CHANGES = Object.freeze({
   // Messages
@@ -18,8 +24,7 @@ export const CHANGES = Object.freeze({
   // Channels
   'conversations.create': back('Make a channel named {name}'),
   'conversations.rename': back('Rename {channel} to {name}'),
-  'conversations.archive': back('Archive {channel}. Nobody can write there any more'),
-  'conversations.unarchive': back('Open the archived channel {channel} again'),
+  'conversations.archive': gone('Archive {channel}. Nobody can write there any more, and only a person can open it again'),
   'conversations.setTopic': back('Set the topic of {channel} to {topic}'),
   'conversations.setPurpose': back('Set the description of {channel} to {purpose}'),
   'conversations.invite': back('Add {users} to {channel}'),
@@ -31,7 +36,7 @@ export const CHANGES = Object.freeze({
   'conversations.mark': back('Mark {channel} as read by it up to {ts}'),
   // Channels shared with other organizations
   'conversations.inviteShared': gone('Invite people outside your organization to {channel}[: {emails}][: {user_ids}]'),
-  'conversations.acceptSharedInvite': back('Accept an invitation to share the channel {channel_name} with another organization'),
+  'conversations.acceptSharedInvite': gone('Accept an invitation to share the channel {channel_name} with another organization'),
   'conversations.approveSharedInvite': gone('Approve the invitation {invite_id} to share a channel with another organization'),
   'conversations.declineSharedInvite': gone('Decline the invitation {invite_id} to share a channel with another organization'),
   'conversations.externalInvitePermissions.set': back('Change what the other organization {target_team} may do in {channel}: {action}'),
@@ -46,11 +51,11 @@ export const CHANGES = Object.freeze({
   'conversations.canvases.create': back('Make the canvas of the channel {channel_id}'),
   'canvases.edit': gone('Change the canvas {canvas_id}. What is replaced is not kept'),
   'canvases.delete': gone('Delete the canvas {canvas_id}'),
-  'canvases.access.set': back('Let others open the canvas {canvas_id}: {access_level}[, for {user_ids}][, for {channel_ids}]'),
+  'canvases.access.set': access('canvas {canvas_id}'),
   'canvases.access.delete': back('No longer let others open the canvas {canvas_id}[: {user_ids}][: {channel_ids}]'),
   'slackLists.create': back('Make a list named {name}'),
   'slackLists.update': back('Change the list {id}'),
-  'slackLists.access.set': back('Let others open the list {list_id}: {access_level}[, for {user_ids}][, for {channel_ids}]'),
+  'slackLists.access.set': access('list {list_id}'),
   'slackLists.access.delete': back('No longer let others open the list {list_id}[: {user_ids}][: {channel_ids}]'),
   'slackLists.items.create': back('Add an item to the list {list_id}'),
   'slackLists.items.update': gone('Change items in the list {list_id}. What is replaced is not kept'),
@@ -70,7 +75,7 @@ export const CHANGES = Object.freeze({
   'usergroups.update': back('Change the user group {usergroup}'),
   'usergroups.enable': back('Turn the user group {usergroup} on again'),
   'usergroups.disable': back('Turn the user group {usergroup} off'),
-  'usergroups.users.update': back('Replace everybody in the user group {usergroup} with {users}'),
+  'usergroups.users.update': gone('Replace everybody in the user group {usergroup} with {users}. Who was in it is not kept'),
   // Calls, workflows, itself
   'calls.add': back('Show a call that people can join at {join_url}'),
   'calls.update': back('Change the call {id}'),
@@ -79,7 +84,7 @@ export const CHANGES = Object.freeze({
   'calls.participants.remove': back('No longer show some people as in the call {id}'),
   'workflows.featured.add': back('Feature workflows in {channel_id}'),
   'workflows.featured.remove': back('No longer feature some workflows in {channel_id}'),
-  'workflows.featured.set': back('Replace the workflows featured in {channel_id}'),
+  'workflows.featured.set': gone('Replace the workflows featured in {channel_id}. Which they were is not kept'),
   'workflows.triggers.permissions.add': back('Let more people start the workflow {trigger_id}'),
   'workflows.triggers.permissions.remove': back('Let fewer people start the workflow {trigger_id}'),
   'workflows.triggers.permissions.set': back('Change who can start the workflow {trigger_id}: {permission_type}'),
@@ -115,7 +120,7 @@ export const LEFT_OUT = Object.freeze({
   'assistant.search.': 'wants a press or a mention that Slack hands over', 'chat.unfurl': 'wants an event that Slack hands over',
   'chat.startStream': 'chat.postMessage does it', 'chat.appendStream': 'chat.postMessage does it', 'chat.stopStream': 'chat.postMessage does it',
   'files.upload': "sends a file, which a card can't show", 'files.getUploadURLExternal': "sends a file, which a card can't show", 'files.completeUploadExternal': "sends a file, which a card can't show",
-  'users.setActive': 'does nothing any more',
+  'users.setActive': 'does nothing any more', 'conversations.unarchive': 'Slack only lets a person do it',
 });
 /** Left out wherever they stand in a request. */
 export const NOWHERE = Object.freeze(Object.fromEntries(['blocks', 'attachments', 'unfurled_attachments', 'action_id'].map((k) => [k, 'buttons and menus: a press on them would reach archie as if they were its own'])));

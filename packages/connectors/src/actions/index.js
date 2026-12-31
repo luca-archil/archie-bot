@@ -19,11 +19,14 @@ const inPath = (path) => [...(path ?? '').matchAll(/\{(\w+)\}/g)].map((m) => m[1
 const isEmoji = (v) => /^\w{2,32}:\d{15,20}$/.test(v) || (v.length <= 40 && /[^\p{ASCII}]/u.test(v) && !/[\s./\\?&%\p{Cc}]/u.test(v));
 const fitsPath = (k, v) => typeof v === 'string' && (k === 'emoji_name' ? isEmoji(v) : k === 'code' ? CODE.test(v) : ID.test(v));
 
+/** The sentence of a call, before its fields are filled in. */
+const saysOf = (service, id, args = {}) => { const says = own(SERVICES[service].CHANGES, id)?.says; return (typeof says === 'function' ? says(args) : says) ?? ''; };
+
 /** The fields of a call: { name: { is, required, where } }, or null when there is no such call. */
 function fieldsOf(service, id) {
   const call = own(SERVICES[service].all, id);
   if (!call) return null;
-  const says = own(SERVICES[service].CHANGES, id)?.says.replace(/\[[^\]]*\]/g, '') ?? '';
+  const says = saysOf(service, id).replace(/\[[^\]]*\]/g, '');
   const wanted = new Set([...says.matchAll(/\{(\w+)\}/g)].map((m) => m[1])); // what the card's sentence can't do without
   const all = Object.fromEntries(inPath(call.path).map((k) => [k, { is: k === 'emoji_name' ? 'an emoji, or name:id for one of the server' : k === 'code' ? 'string' : 'id', required: true, where: 'path' }]));
   for (const where of ['query', 'body']) for (const [k, is] of Object.entries(call[where] ?? {})) {
@@ -60,14 +63,36 @@ function hidden(nowhere, v) {
   return null;
 }
 
+/** Text that isn't whole characters is sent as something else than it is shown. */
+const wellFormed = (v) => (typeof v === 'string' ? v.isWellFormed() : v === null || typeof v !== 'object' || Object.entries(v).every(([k, x]) => k.isWellFormed() && wellFormed(x)));
+
 /** Messages in Discord notify nobody unless it is asked for: { the field that holds the message, or '' for the call itself }. */
 const TELLS = Object.freeze({ create_message: '', update_message: '', create_thread: 'message' });
 const QUIET = Object.freeze({ parse: [] });
+/** In Slack only what is written as a mention is one, unless it is asked for: it never looks for names in the words by itself. */
+const QUIET_SLACK = Object.freeze({ parse: 'none', link_names: false, reply_broadcast: false });
+
+/** The fields as they are sent, with the quiet ones that weren't given. The card is made from these too. For what requestOf() finds right. */
+export function effective(service, id, args) {
+  if (service === 'slack') {
+    const takes = fieldsOf(service, id);
+    const given = Object.fromEntries(Object.entries(args).filter(([, v]) => v !== null));
+    return { ...(id.startsWith('chat.') && Object.fromEntries(Object.entries(QUIET_SLACK).filter(([k]) => Object.hasOwn(takes, k)))), ...given };
+  }
+  if (!Object.hasOwn(TELLS, id)) return args;
+  const inside = TELLS[id];
+  const quiet = (m) => ({ ...m, allowed_mentions: m.allowed_mentions ?? QUIET });
+  return !inside ? quiet(args) : plainObject(args[inside]) ? { ...args, [inside]: quiet(args[inside]) } : args;
+}
 
 export const reads = (service, id) => own(SERVICES[service].all, id) !== undefined && own(SERVICES[service].CHANGES, id) === undefined;
 export const changes = (service, id) => own(SERVICES[service].all, id) !== undefined && own(SERVICES[service].CHANGES, id) !== undefined;
-/** True unless the list says it can be put right. */
-export const forGood = (service, id) => changes(service, id) && own(SERVICES[service].CHANGES, id).forGood !== false;
+/** True unless the list says that this, with these fields, can be put right. */
+export const forGood = (service, id, args = {}) => {
+  if (!changes(service, id)) return false;
+  const is = own(SERVICES[service].CHANGES, id).forGood;
+  return (typeof is === 'function' ? is(args) : is) !== false;
+};
 
 /**
  * What to send for a call, or what is wrong with it, in words for the bot.
@@ -91,26 +116,30 @@ export function requestOf(service, id, args) {
     if (!Object.hasOwn(args, k)) { if (f.required) return { problem: `"${k}" is missing.` }; continue; }
     if (!(f.where === 'path' ? fitsPath(k, args[k]) : fits(f.is, args[k]))) return { problem: `"${k}" isn't right. It should be: ${clip(f.is, 200)}.` };
   }
+  if (!wellFormed(args)) return { problem: 'A text in it has broken characters.' };
   const nowhere = hidden(it.NOWHERE, args);
   if (nowhere) return { problem: `"${nowhere}" can't be used: ${it.NOWHERE[nowhere]}.` };
-  const part = (where) => Object.entries(args).filter(([k]) => fields[k].where === where);
+  const sent = effective(service, id, args);
+  const part = (where) => Object.entries(sent).filter(([k]) => fields[k].where === where);
   if (service === 'slack') {
     const text = (v) => (typeof v === 'string' ? v : Array.isArray(v) && v.every((x) => typeof x === 'string') ? v.join(',') : JSON.stringify(v));
-    return { request: { method: 'POST', path: `/${id}`, query: [], body: part('body').filter(([, v]) => v !== null).map(([k, v]) => [k, text(v)]) } };
+    return { request: { method: 'POST', path: `/${id}`, query: [], body: part('body').map(([k, v]) => [k, text(v)]) } };
   }
   const path = call.path.replace(/\{(\w+)\}/g, (_, k) => encodeURIComponent(args[k]));
   const query = part('query').filter(([, v]) => v !== null).flatMap(([k, v]) => [v].flat().map((x) => [k, String(x)]));
-  let body = call.whole ? args.list : call.body ? Object.fromEntries(part('body')) : undefined;
-  if (Object.hasOwn(TELLS, id)) {
-    const inside = TELLS[id];
-    const quiet = (m) => ({ ...m, allowed_mentions: m.allowed_mentions ?? QUIET });
-    if (!inside) body = quiet(body);
-    else if (plainObject(body[inside])) body = { ...body, [inside]: quiet(body[inside]) };
-  }
+  const body = call.whole ? args.list : call.body ? Object.fromEntries(part('body')) : undefined;
   return { request: { method: call.method, path, query, ...(body !== undefined && { body }) } };
 }
 
-const said = (v) => `“${clip(String(v).replace(/[“”]/g, "'"), 80)}”`;
+/**
+ * Something from outside, inside a sentence of the card: as code, which both services show letter by letter, so it can't format, mention, link or pass for archie's words.
+ * What is invisible, breaks the line or turns the reading around is written out.
+ */
+const said = (v) => {
+  const text = clip(String(v), 80).replace(/\\/g, '\\\\').replace(/\n/g, '\\n').replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Co}\p{Cn}\p{Cs}\p{Default_Ignorable_Code_Point}]|(?! )\p{Zs}/gu, (c) => `\\u{${c.codePointAt(0).toString(16)}}`)
+    .replace(/`/g, "'").replace(/</g, '‹').replace(/>/g, '›').replace(/&/g, '＆');
+  return text.trim() ? `\`${text}\`` : 'an empty text';
+};
 /** One field in a sentence. named: its name as archie looked it up, null when it couldn't, undefined when there is nothing to look up. */
 function inWords(field, v, named) {
   if (Array.isArray(v)) return v.length ? `${v.slice(0, 5).map((x) => inWords(field, x, named)).join(', ')}${v.length > 5 ? ` and ${v.length - 5} more` : ''}` : 'nobody or nothing';
@@ -139,7 +168,7 @@ function powers(v, found = []) {
   return found;
 }
 /** Who a message notifies. */
-function notifies(service, id, args) {
+function notifies(service, id, args, named) {
   if (service === 'discord') {
     if (!Object.hasOwn(TELLS, id)) return [];
     const m = TELLS[id] ? args[TELLS[id]] : args;
@@ -149,24 +178,35 @@ function notifies(service, id, args) {
     const who = [parse.includes('everyone') && 'everybody (@everyone and @here)', (parse.includes('roles') || a?.roles?.length) && 'roles it names', (parse.includes('users') || a?.users?.length) && 'people it names', a?.replied_user && 'who it answers'].filter(Boolean);
     return [who.length ? `It can notify ${who.join(', ')}.` : 'It notifies nobody by name.'];
   }
-  if (!id.startsWith('chat.')) return [];
-  const text = `${args.text ?? ''} ${args.markdown_text ?? ''}`;
-  const loud = /<!(channel|here|everyone)\b/i.test(text) || /@(channel|here|everyone)\b/i.test(text);
-  return [loud && 'It can notify everybody in the channel.', /<!subteam/i.test(text) && 'It can notify a user group.'].filter(Boolean);
+  const text = textsIn(args).join('\n');
+  const people = [...new Set([...text.matchAll(/(?:<|\]\()[@!]([UW][A-Z0-9]+)/g)].map((m) => m[1]))];
+  const byName = args.link_names === true || ('parse' in args && args.parse !== 'none'); // Slack looks for names in the words
+  return [
+    (/<!(channel|here|everyone)\b/i.test(text) || /@(channel|here|everyone)\b/i.test(text)) && 'It can notify everybody in the channel.',
+    /<!subteam/i.test(text) && 'It can notify a user group.',
+    people.length > 0 && `It can notify ${inWords('user', people, named)}.`,
+    byName && 'It can notify anybody, and any group, whose name stands in it after an @.',
+    args.reply_broadcast === true && 'Everybody in the channel sees it too, not only those in the thread.',
+  ].filter(Boolean);
 }
+/** Every text in what is sent, however deep. */
+const textsIn = (v) => (typeof v === 'string' ? [v] : v === null || typeof v !== 'object' ? [] : Object.values(v).flatMap(textsIn));
 
 /**
- * What a card says about a call that requestOf() finds right. Names are quoted, so none of them reads as the card's own words.
+ * What a card says about a call that requestOf() finds right, in the light markup both services share. It is ready to show: escaping it again would spoil it.
  * @param {(field: string, value: string) => string|null|undefined} [named]
  */
 export function describe(service, id, args, named) {
-  const change = own(SERVICES[service].CHANGES, id);
-  const fill = (s) => s.replace(/\{(\w+)\}/g, (_, k) => inWords(k, own(args, k) ?? null, named));
+  const sent = effective(service, id, args);
+  const change = changes(service, id);
+  const values = service === 'discord' ? own(discord.VALUES, id) : undefined;
+  const one = (k) => { const v = own(sent, k) ?? null; return own(own(values ?? {}, k) ?? {}, String(v)) ?? inWords(k, v, named); };
+  const fill = (s) => s.replace(/\{(\w+)\}/g, (_, k) => one(k));
   // Read once, from left to right: what a field says is never taken for a part of the sentence.
   const says = change
-    ? change.says.replace(/\[([^\]]*)\]|\{(\w+)\}/g, (all, maybe) => (maybe === undefined ? fill(all) : [...maybe.matchAll(/\{(\w+)\}/g)].every((m) => own(args, m[1]) !== undefined) ? fill(maybe) : ''))
+    ? saysOf(service, id, sent).replace(/\[([^\]]*)\]|\{(\w+)\}/g, (all, maybe) => (maybe === undefined ? fill(all) : [...maybe.matchAll(/\{(\w+)\}/g)].every((m) => own(sent, m[1]) !== undefined) ? fill(maybe) : ''))
     : `Look up “${id.replace(/[_.]/g, ' ')}”`;
-  return { says: `${says}.`, notes: change ? [...notifies(service, id, args), ...(service === 'discord' ? powers(args) : [])] : [], forGood: forGood(service, id) };
+  return { says: `${says}.`, notes: change ? [...notifies(service, id, sent, named), ...(service === 'discord' ? powers(sent) : [])] : [], forGood: forGood(service, id, sent) };
 }
 
 /** What the app needs for a call: names of permissions in Discord, scopes in Slack (any one of them). */
@@ -208,12 +248,12 @@ export function find(service, words) {
   const asked = wordsIn(String(words)).slice(0, 12);
   const scored = Object.keys(it.all).map((id) => {
     const name = new Set(wordsIn(id.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/_/g, ' ')).map(stem));
-    const says = new Set(wordsIn(own(it.CHANGES, id)?.says ?? '').map(stem));
+    const says = new Set(wordsIn(saysOf(service, id)).map(stem));
     const score = asked.reduce((n, w) => n + (name.has(stem(w)) ? 3 : 0) + (says.has(stem(w)) ? 2 : 0) + ((own(ALSO, w) ?? []).filter((o) => name.has(stem(o))).length), 0);
     return { id, score, size: name.size };
   }).filter((x) => x.score > 0).sort((a, b) => b.score - a.score || a.size - b.size || (a.id < b.id ? -1 : 1));
   return scored.slice(0, MOST_FOUND).map(({ id }) => ({
-    action: id, ...(own(it.CHANGES, id) ? { does: it.CHANGES[id].says.replace(/[[\]]/g, ''), changes: true, forGood: forGood(service, id) } : { changes: false }),
+    action: id, ...(own(it.CHANGES, id) ? { does: saysOf(service, id).replace(/[[\]]/g, ''), changes: true, forGood: typeof it.CHANGES[id].forGood === 'function' ? 'with some fields' : forGood(service, id) } : { changes: false }),
     fields: Object.fromEntries(Object.entries(fieldsOf(service, id)).map(([k, f]) => [`${k}${f.required ? '' : '?'}`, f.is])),
     needs: needs(service, id).map((n) => (service === 'discord' ? discord.PERMISSIONS[n][1] : n)),
   }));

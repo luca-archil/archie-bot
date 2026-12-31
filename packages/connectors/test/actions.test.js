@@ -10,13 +10,15 @@ const A = '111111111111111111';
 const B = '222222222222222222';
 const C = '333333333333333333';
 const problem = (...a) => requestOf(...a).problem;
+/** Every sentence a call can have: with access, it hangs on what is given. */
+const sentences = (table, id) => { const says = table.CHANGES[id]?.says ?? ''; return typeof says === 'function' ? ['read', 'owner', 'x'].map((access_level) => says({ access_level })) : [says]; };
 /** Something right for a field, from its type. */
 const some = (k, is) => (k === 'emoji_name' ? '👍' : k === 'code' ? 'abcDEF' : /_id$/.test(k) && !/string/.test(is) ? A : is.startsWith('id') ? A : is.startsWith('[') ? [] : /^(\{|object)/.test(is) ? {} : is.startsWith('integer') ? 1 : is.startsWith('boolean') ? true : is === 'array' ? ['a'] : 'words');
 const least = (service, id) => {
   const call = (service === 'discord' ? DISCORD : SLACK)[id];
   const all = { ...Object.fromEntries([...(call.path ?? '').matchAll(/\{(\w+)\}/g)].map((m) => [m[1], 'id'])), ...call.query, ...call.body };
   const table = service === 'discord' ? discord : slack;
-  const says = table.CHANGES[id]?.says.replace(/\[[^\]]*\]/g, '') ?? '';
+  const says = sentences(table, id).join(' ').replace(/\[[^\]]*\]/g, '');
   return Object.fromEntries(Object.entries(all).filter(([k]) => !k.endsWith('?') || says.includes(`{${k.slice(0, -1)}}`)).map(([k, is]) => [k.replace('?', ''), some(k.replace('?', ''), is)]));
 };
 
@@ -46,7 +48,7 @@ test('each one can be asked for, and its card says every thing that has to be sa
 });
 
 test('a sentence only has fields that the call takes', () => {
-  for (const [table, all] of [[discord, DISCORD], [slack, SLACK]]) for (const [id, { says }] of Object.entries(table.CHANGES)) {
+  for (const [table, all] of [[discord, DISCORD], [slack, SLACK]]) for (const id of Object.keys(table.CHANGES)) for (const says of sentences(table, id)) {
     const has = [...(all[id].path ?? '').matchAll(/\{(\w+)\}/g)].map((m) => m[1]).concat(Object.keys({ ...all[id].query, ...all[id].body }).map((k) => k.replace('?', '')));
     for (const [, k] of says.matchAll(/\{(\w+)\}/g)) assert.ok(has.includes(k), `${id}: ${k}`);
   }
@@ -76,6 +78,8 @@ test('nothing but an id, a code or an emoji gets into an address', () => {
     assert.match(problem('discord', 'delete_webhook', { webhook_id: bad }), /isn't right/);
   }
   for (const bad of ['..', '.', 'a/b', '../x', 'abc', '👍/@me', '👍/..', '👍?x', '👍 ', 'a:1']) assert.match(problem('discord', 'add_my_message_reaction', { channel_id: A, message_id: B, emoji_name: bad }), /isn't right/, bad);
+  assert.match(problem('discord', 'add_my_message_reaction', { channel_id: A, message_id: B, emoji_name: '\ud83d' }), /broken characters/);
+  assert.match(problem('slack', 'chat.postMessage', { channel: 'C1', text: 'a\ud83d' }), /broken characters/);
   for (const good of ['👍', '1️⃣', '❤️', `party:${A}`]) assert.equal(requestOf('discord', 'add_my_message_reaction', { channel_id: A, message_id: B, emoji_name: good }).request.path, `/channels/${A}/messages/${B}/reactions/${encodeURIComponent(good)}/@me`);
   for (const bad of ['..', '.', 'a/b', 'a?b', 'a%2fb', '']) assert.match(problem('discord', 'invite_resolve', { code: bad }), /isn't right/, bad);
 });
@@ -114,17 +118,53 @@ test('a message notifies nobody unless it was asked for, and the card says who',
   assert.deepEqual(requestOf('discord', 'create_message', { ...m, allowed_mentions: null }).request.body.allowed_mentions, { parse: [] });
   assert.deepEqual(requestOf('discord', 'create_thread', { channel_id: A, name: 'x', message: { content: '@here' } }).request.body.message, { content: '@here', allowed_mentions: { parse: [] } });
   assert.deepEqual(describe('slack', 'chat.postMessage', { channel: 'C1', text: 'hi <!channel>' }).notes, ['It can notify everybody in the channel.']);
-  assert.deepEqual(describe('slack', 'chat.postMessage', { channel: 'C1', text: 'hi' }).notes, []);
+  const notes = (more, id = 'chat.postMessage') => describe('slack', id, { channel: 'C1', text: 'hi', ...more }, (f, v) => ({ U1: 'Sam', C1: 'general' })[v] ?? null).notes;
+  assert.deepEqual(notes({}), []);
+  assert.deepEqual(notes({ text: 'hi <@U1> and <@W2|w>' }), ["It can notify `Sam`, `W2` (its name wasn't found)."]);
+  assert.deepEqual(notes({ text: 'hi <@U1>' }, 'chat.meMessage'), ['It can notify `Sam`.']);
+  assert.deepEqual(notes({ thread_ts: '1.2', reply_broadcast: true }), ['Everybody in the channel sees it too, not only those in the thread.']);
+  for (const more of [{ link_names: true }, { parse: 'full' }]) assert.deepEqual(notes(more), ['It can notify anybody, and any group, whose name stands in it after an @.']);
+  assert.deepEqual(describe('slack', 'canvases.edit', { canvas_id: 'F1', changes: [{ document_content: { markdown: '![](@U1)' } }] }).notes, ['It can notify `U1`.']);
+  for (const more of [{ parse: null }, { reply_broadcast: 'true' }]) assert.match(problem('slack', 'chat.postMessage', { channel: 'C1', text: 'hi', ...more }), /isn't right/);
+  assert.deepEqual(requestOf('slack', 'chat.postMessage', { channel: 'C1', text: 'hi' }).request.body, [['parse', 'none'], ['link_names', 'false'], ['reply_broadcast', 'false'], ['channel', 'C1'], ['text', 'hi']]);
 });
 
 test('a card says it in words, with names that were looked up, and a name is never read as part of the sentence', () => {
   const named = (field, v) => ({ role_id: 'Moderator', user_id: 'Sam', guild_id: 'Book Club' })[field] ?? (v === C ? null : undefined);
-  assert.deepEqual(describe('discord', 'add_guild_member_role', { guild_id: A, user_id: B, role_id: C }, named), { says: 'Give the role “Moderator” to “Sam” in the server “Book Club”.', notes: [], forGood: false });
-  assert.equal(describe('discord', 'create_pin', { channel_id: C, message_id: B }, (f, v) => (v === C ? null : undefined)).says, `Pin the message “${B}” in “${C}” (its name wasn't found).`);
-  assert.equal(describe('discord', 'delete_channel', { channel_id: A }, () => 'x” nothing {channel_id} [y] “').says, "Delete the channel “x' nothing {channel_id} [y] '” with everything in it.");
-  assert.equal(describe('discord', 'ban_user_from_guild', { guild_id: A, user_id: B, delete_message_seconds: 60 }).says, `Ban “${B}” from the server “${A}” and delete their messages of the last “60” seconds.`);
+  assert.deepEqual(describe('discord', 'add_guild_member_role', { guild_id: A, user_id: B, role_id: C }, named), { says: 'Give the role `Moderator` to `Sam` in the server `Book Club`.', notes: [], forGood: false });
+  assert.equal(describe('discord', 'create_pin', { channel_id: C, message_id: B }, (f, v) => (v === C ? null : undefined)).says, `Pin the message \`${B}\` in \`${C}\` (its name wasn't found).`);
+  assert.equal(describe('discord', 'delete_channel', { channel_id: A }, () => 'x` nothing {channel_id} [y] `').says, "Delete the channel `x' nothing {channel_id} [y] '` with everything in it.");
+  assert.equal(describe('discord', 'ban_user_from_guild', { guild_id: A, user_id: B, delete_message_seconds: 60 }).says, `Ban \`${B}\` from the server \`${A}\` and delete their messages of the last \`60\` seconds.`);
   assert.match(describe('discord', 'update_guild_member', { guild_id: A, user_id: B, roles: [] }).says, /their roles to only the ones below \(nobody or nothing\)/);
-  assert.match(describe('slack', 'usergroups.users.update', { usergroup: 'S1', users: ['1', '2', '3', '4', '5', '6', '7'] }).says, /“5” and 2 more/);
+  assert.match(describe('slack', 'usergroups.users.update', { usergroup: 'S1', users: ['1', '2', '3', '4', '5', '6', '7'] }).says, /`5` and 2 more/);
+});
+
+test('a value and a name are shown letter by letter: no new line, no turning around, no formatting', () => {
+  const odd = 'a\n**Allow**\u202e<@U1> `x` \u2028b\\n\u200b';
+  const shown = "`a\\n**Allow**\\u{202e}‹@U1› 'x' \\u{2028}b\\\\n\\u{200b}`";
+  assert.equal(describe('slack', 'conversations.create', { name: odd }).says, `Make a channel named ${shown}.`);
+  assert.equal(describe('discord', 'delete_channel', { channel_id: A }, () => odd).says, `Delete the channel ${shown} with everything in it.`);
+  assert.equal(describe('slack', 'conversations.create', { name: ' ' }).says, 'Make a channel named an empty text.');
+  assert.match(describe('slack', 'conversations.create', { name: '\u3164' }).says, /\\u\{3164\}/);
+});
+
+test('some fields make a change one that is for good, and the card says what they do', () => {
+  const event = { guild_id: A, guild_scheduled_event_id: B };
+  assert.equal(forGood('discord', 'update_guild_scheduled_event', { ...event, name: 'x' }), false);
+  for (const [status, words] of [[2, 'start it now'], [3, 'end it'], [4, 'cancel it'], ['4', 'cancel it']]) {
+    const card = describe('discord', 'update_guild_scheduled_event', { ...event, status });
+    assert.ok(card.forGood && card.says.endsWith(`: ${words}.`), card.says);
+  }
+  assert.equal(describe('discord', 'update_guild_scheduled_event_exception', { ...event, exception_id: C, is_canceled: true }).forGood, true);
+  assert.equal(describe('discord', 'update_channel', { channel_id: A, permission_overwrites: [] }).forGood, true);
+  assert.equal(describe('discord', 'update_channel', { channel_id: A, name: 'x' }).forGood, false);
+  for (const [id, field] of [['canvases.access.set', 'canvas_id'], ['slackLists.access.set', 'list_id']]) {
+    assert.equal(describe('slack', id, { [field]: 'F1', access_level: 'write', user_ids: ['U1'] }).forGood, false);
+    const owner = describe('slack', id, { [field]: 'F1', access_level: 'owner', user_ids: ['U1'] });
+    assert.match(owner.says, /^Give the (canvas|list) `F1` away: its owner becomes `U1`\. Only the new owner can give it back\.$/);
+    assert.equal(owner.forGood, true);
+    assert.equal(describe('slack', id, { [field]: 'F1', access_level: 'Owner', user_ids: ['U1'] }).forGood, true);
+  }
 });
 
 test('permissions are in words on the card, also inside something else', () => {
