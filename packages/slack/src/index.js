@@ -328,7 +328,7 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
 
   let toldRead = false;
   /** An own app reads a channel only while its owner has channels switched on. Asked before every request for one, retries too, and when it has answered. */
-  const mayRead = async () => { if (own && await own.channels?.() !== true) throw Object.assign(new Error('channels are switched off'), { tell: 'The user has this bot answer only in direct messages. For it to read channels they first have to press "Let it answer you in channels" on archie\'s page.' }); };
+  const mayRead = async () => { if (own && await own.channels?.() !== true) throw Object.assign(new Error('channels are switched off'), { tell: 'The user has this bot answer only in direct messages. For it to read channels they first have to choose "Only you, in channels too" for Slack under About on archie\'s page.' }); };
   const reading = (o) => ({ ...o, check: async () => { await o?.check?.(); await mayRead(); } });
   const mine = (m) => !!own && (m.user === own.botUserId || m.app_id === appId);
   /** The text of a message as Slack has it; the app's own without the line in small letters under it (o.small), which Claude would copy. */

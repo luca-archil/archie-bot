@@ -265,6 +265,7 @@
     <div id="settings-body">
       <div id="part-list"></div>
     </div>
+    <div id="saved" role="status"></div>
   </section>
 
   <section id="tools" class="lists" hidden>
@@ -354,6 +355,12 @@
     </div>
     </div>
   </section>
+
+  <dialog id="ask" aria-labelledby="ask-title">
+    <h2 id="ask-title" tabindex="-1"></h2>
+    <div id="ask-text"></div>
+    <div class="row"><button id="ask-yes" type="button" class="small"></button><button id="ask-no" type="button" class="quiet small">No, leave it</button></div>
+  </dialog>
 
   <dialog id="sheet" aria-labelledby="sheet-title">
     <div id="sheet-top">
