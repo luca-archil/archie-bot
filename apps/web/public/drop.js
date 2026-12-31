@@ -22,8 +22,9 @@ export function createDrop({ window, document }) {
     menu.remove();
     el.setAttribute('aria-expanded', 'false');
     el.removeAttribute('aria-activedescendant');
+    el.removeAttribute('aria-controls'); // the list is gone
   }
-  /** Marks the choice that Enter would pick. scroll: also brings it into sight. */
+  /** Marks the choice that Enter or Tab would pick. scroll: also brings it into sight. */
   function light(at, scroll) {
     open.rows[open.at]?.classList.remove('at');
     open.at = at;
@@ -95,7 +96,7 @@ export function createDrop({ window, document }) {
     }
     const last = open.rows.length - 1;
     const to = { ArrowDown: Math.min(open.at + 1, last), ArrowUp: Math.max(open.at - 1, 0), Home: 0, End: last, PageDown: Math.min(open.at + 6, last), PageUp: Math.max(open.at - 6, 0) }[e.key];
-    if (e.key === 'Tab') { shut(); return; }
+    if (e.key === 'Tab') { choose(open.at); return; } // picks like Enter, and the browser moves on
     if (to !== undefined) light(to, true);
     else if (e.key === 'Escape') { e.stopPropagation(); shut(); } // only the list closes, not the window it is in
     else if (e.key === 'Enter' || (e.key === ' ' && !(typed && Date.now() - typedAt < 700))) { if (!e.repeat) choose(open.at); }

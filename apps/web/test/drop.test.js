@@ -79,9 +79,14 @@ test('the keyboard opens it, moves in it, finds by typing, picks and leaves', ()
   assert.deepEqual([esc.prevented, esc.stopped, menu(), pick.value], [true, true, undefined, 'c'], 'only the list closes, not the window around it');
   assert.equal(press('Escape').prevented, false, 'closed, the key is for the window');
   press('ArrowUp');
+  assert.equal(pick.getAttribute('aria-controls'), menu().children[0].id);
+  press('Tab');
+  assert.deepEqual([menu(), pick.value, picked], [undefined, 'c', ['c']], 'nothing else was marked');
+  assert.ok(!pick.getAttribute('aria-controls'), 'points at no list that is gone');
+  press('ArrowUp');
   press('Home');
-  assert.equal(press('Tab').prevented, false);
-  assert.deepEqual([menu(), pick.value, picked], [undefined, 'c', ['c']]);
+  assert.equal(press('Tab').prevented, false, 'the browser moves on to the next field');
+  assert.deepEqual([menu(), pick.value, picked], [undefined, 'a', ['c', 'a']], 'with the marked choice, told once');
   assert.equal(press('c', { ctrlKey: true }).prevented, false);
   assert.equal(menu(), undefined, 'a shortcut of the browser stays one');
   press('d');
