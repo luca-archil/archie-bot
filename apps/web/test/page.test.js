@@ -3103,6 +3103,20 @@ test('home says on a bot’s card what is wrong with its app, and only that', as
   assert.equal(page.$('home-lead').textContent.includes('Slack'), true, 'where this person writes to them');
 });
 
+test('a rule is shown among the plans, with when one wasn’t sent, and nowhere among what comes next', async () => {
+  const rule = (id, more, spec) => ({ id, botId: 'b-notes', botName: 'notes', kind: 'rule', enabled: true, nextRunAt: null, spec: { on: 'mention', who: 'anyone', words: [], do: 'message', ...spec }, lookedAt: null, failedLooks: 0, missedAt: null, ...more });
+  const triggers = [rule('a', {}, { words: ['refund', '<b>price</b>'] }), rule('b', { missedAt: '2026-02-03T12:00:00Z' }, { who: 'others' })];
+  const page = await open({ state: async () => ({ body: stateOf('Sam').body }), other: (path) => (path === '/api/triggers/list' ? { body: { triggers } } : {}) });
+  await settle();
+  openSettings(page);
+  page.$('tab-plans').onclick();
+  const [first, second] = within(page.$('plans-list')).filter((el) => el.className === 'plan').map(textOf);
+  assert.match(first, /When anyone writes to it in a channel with “refund” or “<b>price<\/b>” in it, archie messages you what they wrote/);
+  assert.doesNotMatch(first, /Couldn’t send|Watches|undefined/);
+  assert.match(second, /When anyone but you writes to it in a channel, archie messages you[^]*Couldn’t send you one, or held it back, on /);
+  assert.doesNotMatch(textOf(page.$('coming-list')), /channel/);
+});
+
 test('looking for mail, reviews and meetings is shown among the plans and in what comes next, and as switched off where archie looks for none', async () => {
   const soon = new Date(Date.now() + 60_000).toISOString();
   const row = (id, spec, more) => ({ id, botId: 'b-notes', botName: 'notes', kind: 'event', enabled: true, nextRunAt: soon, spec: { prompt: `do ${id}`, ...spec }, lookedAt: null, failedLooks: 0, ...more });

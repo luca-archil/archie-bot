@@ -344,7 +344,7 @@ test('web routes enforce ownership and the wake migration rolls back cleanly', a
   const { trigger } = await call('create', f.user, input);
   assert.equal(trigger.spec.intervalMinutes, 15);
   assert.deepEqual(await call('list', f.other, { botId: f.bot }), { triggers: [] });
-  assert.deepEqual(await call('list', f.user, {}), { triggers: [{ ...trigger, botName: 'helper', lookedAt: null, failedLooks: 0 }] });
+  assert.deepEqual(await call('list', f.user, {}), { triggers: [{ ...trigger, botName: 'helper', lookedAt: null, failedLooks: 0, missedAt: null }] });
   assert.deepEqual(await call('delete', f.other, { id: trigger.id, kind: 'watch' }), { error: 'not_found' });
   assert.deepEqual(await call('delete', f.user, { id: trigger.id, kind: 'watch' }), { ok: true });
   // Later ones go down first, whatever they are.
@@ -540,4 +540,21 @@ test('while all bots are paused nothing is started; turned back on, schedules go
   f.move('2027-03-16T16:00:00Z');
   await picker.tick();
   assert.ok((await f.runs()).some((r) => schedules.some((x) => x.id === r.trigger_id)));
+});
+
+test('a rule is listed, paused, turned on again and cancelled by its owner alone, and never comes due', async (t) => {
+  const f = await fixture(t);
+  const routes = triggerRoutes();
+  const call = async (route, user, body) => routes[`POST /api/triggers/${route}`](user, body, { db: asService(f.db, 'web') });
+  const spec = { on: 'mention', who: 'anyone', words: ['refund'], do: 'message' };
+  const id = (await f.db.query("INSERT INTO triggers (bot_id, kind, spec) VALUES ($1, 'rule', $2) RETURNING id", [f.bot, spec])).rows[0].id;
+  const seen = async () => { const { triggers: [r] } = await call('list', f.user, {}); return r && [r.kind, r.spec, r.enabled, r.nextRunAt, r.missedAt]; };
+  assert.deepEqual(await seen(), ['rule', spec, true, null, null]);
+  for (const route of ['pause', 'resume', 'delete']) assert.deepEqual(await call(route, f.other, { id, kind: 'rule' }), { error: 'not_found' }, route);
+  await call('pause', f.user, { id, kind: 'rule' });
+  assert.equal((await seen())[2], false);
+  await call('resume', f.user, { id, kind: 'rule' });
+  assert.deepEqual((await seen()).slice(2, 4), [true, null]);
+  assert.deepEqual(await call('delete', f.user, { id, kind: 'rule' }), { ok: true });
+  assert.equal(await seen(), undefined);
 });

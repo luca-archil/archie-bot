@@ -302,6 +302,46 @@ test('a plain reminder is only its words, where it was asked for: no Claude, and
   assert.deepEqual((await db.query('SELECT status, wake_state FROM runs WHERE id = ANY($1)', [ids])).rows, Array(2).fill({ status: 'succeeded', wake_state: 'dispatched' }));
 });
 
+const RULE = { on: 'mention', who: 'anyone', words: ['refund'], do: 'message' };
+async function ruled(w, { last = false, to = {} } = {}) {
+  const id = (await one("INSERT INTO triggers (bot_id, kind, spec) VALUES ($1, 'rule', $2) RETURNING id", [w.bot, RULE])).id;
+  const event = { kind: 'rule', spec: RULE, last, news: { to: { surface: 'discord', workspaceId: '1', channelId: 'c9', react: { channelId: 'c9', messageId: '5' }, ...to }, text: 'a refund, @everyone', own: false } };
+  return { id, run: await inserted("INSERT INTO runs (user_id, bot_id, trigger_id, trigger_kind, event) VALUES ($1, $2, $3, 'rule', $4) RETURNING id", [w.user, w.bot, id, event]), missed: async () => (await one('SELECT missed_at FROM triggers WHERE id = $1', [id])).missed_at };
+}
+
+test('a rule sends its owner what was written, without Claude, and the bot\'s conversation keeps none of it', async (t) => {
+  const w = await start(t, { steps: [() => ({ name: 's', beforeRun: async () => ({ notBefore: new Date(Date.now() + 1e6) }) })] });
+  w.surface.parts = (x) => [x];
+  w.surface.linkTo = async ({ react }) => { if (react.messageId === 'bad') throw new Error('away'); return `https://discord.com/channels/1/${react.channelId}/${react.messageId}`; };
+  await db.query('UPDATE users SET claude_signed_in = false WHERE id = $1', [w.user]);
+  const [a, b] = [await ruled(w), await ruled(w, { to: { react: { channelId: 'c9', messageId: 'bad' } } })];
+  await w.worker.start();
+  for (const r of [a, b]) await w.over(r.run);
+  const words = 'Someone wrote to me in a Discord channel, with “refund” in it:\n```\na refund, @everyone\n```';
+  assert.deepEqual(w.posted, [{ how: 'dm', to: w.who, text: `${words}\nhttps://discord.com/channels/1/c9/5` }, { how: 'dm', to: w.who, text: words }], 'once each, to its owner only, and without a link rather than not');
+  assert.deepEqual(w.ran, []);
+  const kept = await placesOf(w);
+  assert.equal(kept.length, 2);
+  for (const k of kept) { assert.equal(k.place, 'private'); assert.match(k.answer, /by the rule you set: when anyone writes to me/); assert.doesNotMatch(k.answer, /everyone/); }
+  assert.equal((await one('SELECT event FROM runs WHERE id = $1', [a.run])).event.news, undefined);
+  assert.equal(await a.missed(), null);
+});
+
+test('a rule whose message can\'t be sent says so on record, and nothing of it goes to a channel', async (t) => {
+  const w = await start(t, { sending: async () => { throw Object.assign(new Error('closed'), { refused: true }); } });
+  const r = await ruled(w);
+  await w.worker.start();
+  await w.over(r.run);
+  assert.equal((await w.status(r.run)).status, 'failed');
+  assert.ok(await r.missed());
+  const open = await start(t, { home: { surface: 'discord', workspaceId: '', channelId: 'c1' } });
+  const o = await ruled(open);
+  await open.worker.start();
+  await open.over(o.run);
+  assert.deepEqual(open.posted.filter((p) => /refund/.test(p.text)), []);
+  assert.ok(await o.missed());
+});
+
 test('a reminder in its owner\'s own messages has buttons: once more in an hour or tomorrow, or done; only they can press, and only once', async (t) => {
   const w = await start(t);
   w.surface.parts = (x) => (x.length > 300 ? [x.slice(0, 300), x.slice(300)] : [x]);

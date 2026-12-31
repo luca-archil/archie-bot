@@ -5,6 +5,7 @@ import { dbError, GUEST_LIMITS, isDefaultPicture } from '@archie/db';
 import { createDiscord, tokenName } from '@archie/discord';
 import { appFence } from '@archie/web';
 import { liveSession } from './live-session.js';
+import { createRules } from './rules.js';
 import { listener } from './server.js';
 
 const RETRY_MS = 10 * 60_000; // before the name or picture of an app is tried again after Discord said no
@@ -32,6 +33,7 @@ export function manageOwnApps({ db, vault, surfaces, route, log, allowed = () =>
   const waiting = new Map(); // bot id -> when the profile may be tried again
   const tried = new Map(); // bot id -> the last name and picture asked for: not asked again until they change
   const hear = listener(route, log);
+  const rules = createRules({ db, log });
   const failed = new Map(); // bot id -> { n, at }: apps that would not start, so they are not tried at every look
   let timer = null;
   let ticking = null;
@@ -93,8 +95,11 @@ export function manageOwnApps({ db, vault, surfaces, route, log, allowed = () =>
     if (running.get(row.bot_id) !== entry || m.gen !== row.version || m.botId !== row.bot_id) return null;
     try { await entry.fence(); } catch { return null; }
     if (m.kind === 'overheard') { await overhear(row, m).catch((err) => log('could not ask for a look at a conversation', { bot: row.bot_id, ...dbError(err) })); return null; }
-    if (await isOwner(row, m.externalUserId)) return hear(m);
-    await hearGuest(row, m).catch((err) => log('could not take in a message from somebody else', { bot: row.bot_id, ...dbError(err) }));
+    const owner = await isOwner(row, m.externalUserId);
+    // The bot's rules, for the owner's words in a server and for others'. They never keep anybody from being heard. Not for somebody who stopped being the owner in between, or became it.
+    if (owner === !m.guest) await rules.run(row, m).catch(() => {}); // logged there; Discord doesn't send it again
+    if (owner) return hear(m);
+    if (m.guest?.rev !== null) await hearGuest(row, m).catch((err) => log('could not take in a message from somebody else', { bot: row.bot_id, ...dbError(err) }));
     return null;
   };
   const joinsOf = (row) => (row.joins ? { rev: row.joins_rev } : null);
@@ -112,7 +117,7 @@ export function manageOwnApps({ db, vault, surfaces, route, log, allowed = () =>
       own: { botId: row.bot_id, userId: row.user_id, gen: row.version, botUserId: row.bot_user_id, fence, hears: async (externalUserId) => {
         if (await isOwner(row, externalUserId)) return 'owner';
         const rev = await guestsRev(row);
-        return rev !== null && { rev };
+        return (rev !== null || await rules.any(row.bot_id)) && { rev }; // no rev: only for the bot's rules, and it isn't let in
       }, joins: (place) => { // asked for every message in every channel, so without a query: the switch as of the last look, and the database has the last word
         if (!entry.joins || (entry.asked.get(place) ?? 0) > now()) return null;
         if (entry.asked.size >= 1000) entry.asked.clear();

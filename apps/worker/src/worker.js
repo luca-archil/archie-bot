@@ -11,7 +11,7 @@ import { randomUUID } from 'node:crypto';
 import { botIdentity, FILE_LIMITS, previewText, previewWithoutRequests, reactionNote, REACTIONS, renderAgents, SIGN_IN_SURFACES, takeReactions } from '@archie/core';
 import { noteMail } from '@archie/connectors';
 import { ImageNotApprovedError, MachineLimitError, UnresolvedRunError } from '@archie/provision';
-import { fitsReminder, reminderButtons, reminderText, saysNothing } from '@archie/triggers';
+import { fitsReminder, reminderButtons, reminderText, ruleKept, ruleMessage, saysNothing } from '@archie/triggers';
 import { Refused } from '@archie/web';
 import { createConnectLink, isInvited, isTheirs } from '@archie/web/access';
 import { createAskedMemory, memoryNote, previewWithoutMemory, takeMemory } from './asked-memory.js';
@@ -343,7 +343,8 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     const endOff = () => end(run, claim, { status: 'cancelled', reason: 'hand-offs switched off' });
     if (run.handed_stopped) { await endOff(); return; } // it was held when that happened, and put back
     const reminder = !asked && run.wake?.say === true && typeof run.event?.text === 'string';
-    const decision = reminder || stop.aborted ? null : await each('beforeRun', run); // those are about starting Claude, and a reminder doesn't
+    const rule = run.trigger_kind === 'rule';
+    const decision = reminder || rule || stop.aborted ? null : await each('beforeRun', run); // those are about starting Claude, and a reminder or a rule doesn't
     if (decision?.notBefore) {
       // Not a try. Never at once again, so that a date that has passed can't keep the worker busy.
       const at = new Date(Math.max(new Date(decision.notBefore).getTime() || 0, Date.now() + pollMs));
@@ -515,6 +516,16 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       const delivery = await tell(text);
       // Kept like all it says there, so that it knows what an answer to it is about.
       await end(run, claim, delivery ? { status: 'failed', reason: delivery } : { status: 'succeeded', reason: null, kept: { place: saidAt(), text: forTalk(text), era } });
+      return;
+    }
+    if (rule) {
+      // What somebody wrote goes to the owner alone, and the bot's own conversation only gets that it happened. A link is good to have, no more.
+      if (place !== PRIVATE) { await end(run, claim, { status: 'failed', reason: 'no direct message' }); return; }
+      const { spec, news, last } = run.event;
+      const link = await (async () => await (await surfaceOf(news.to))?.linkTo?.(news.to) ?? null)().catch((err) => { log('no link for a rule', { run: run.id, ...dbError(err) }); return null; });
+      await dispatch(); // from here on it isn't sent again
+      const delivery = await tell(ruleMessage({ spec, news, last }, link));
+      await end(run, claim, delivery ? { status: 'failed', reason: delivery } : { status: 'succeeded', reason: null, kept: { place, text: forTalk(ruleKept({ spec })), era } });
       return;
     }
     // Where others can read the answer the bot works without its notes, files, logs and profile. A sandbox image that can't keep them from it

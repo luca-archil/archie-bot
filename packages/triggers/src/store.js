@@ -2,12 +2,13 @@ import { nextRun, parseWhen } from './time.js';
 import { watchUrl } from './page.js';
 import { promptOf, TriggerError } from './details.js';
 import { eventSpec } from './events.js';
+import { ruleSpec } from './rules.js';
 
 export { promptOf, TriggerError };
 
 export const KINDS = ['schedule', 'task', 'watch'];
 const AGAIN = [...KINDS, 'event']; // one of those is only made from what its owner asked for in the chat and allowed on a card (apps/worker/src/asked-wakes.js)
-const LISTED = [...AGAIN, 'hook']; // a link is made in hooks.js, and only on the page; here it is listed, paused and deleted
+const LISTED = [...AGAIN, 'hook', 'rule']; // a link is made in hooks.js, and only on the page; here it is listed, paused and deleted. A rule (rules.js) is made as an event is
 const MIN_WATCH_MINUTES = 15;
 export const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
@@ -38,6 +39,7 @@ export function wakeDetails(kind, input, timezone, now) {
     return { spec: { due, prompt: promptOf(input.prompt) }, next: Date.parse(due) };
   }
   if (kind === 'event') return { spec: eventSpec(input), next: now };
+  if (kind === 'rule') return { spec: ruleSpec(input), next: null }; // it never comes due by the clock
   const intervalMinutes = input.intervalMinutes ?? MIN_WATCH_MINUTES;
   if (!Number.isSafeInteger(intervalMinutes) || intervalMinutes < MIN_WATCH_MINUTES || !Number.isFinite(+new Date(now + intervalMinutes * 60_000))) {
     throw new TriggerError('Choose a valid whole number of minutes, at least 15.');
@@ -93,7 +95,7 @@ export function createTriggerStore(db, { clock = Date.now } = {}) {
       const kinds = kind === undefined ? LISTED : [kind];
       for (const type of kinds) validate(type, botId, LISTED);
       const { rows } = await db.query(
-        `SELECT ${fields}, b.name AS "botName"${looks ? ', t.looked_at AS "lookedAt", t.failed_looks AS "failedLooks"' : ''} FROM triggers t JOIN bots b ON b.id = t.bot_id
+        `SELECT ${fields}, b.name AS "botName"${looks ? ', t.looked_at AS "lookedAt", t.failed_looks AS "failedLooks", t.missed_at AS "missedAt"' : ''} FROM triggers t JOIN bots b ON b.id = t.bot_id
          WHERE b.user_id = $1 AND t.kind = ANY($2::text[]) AND b.deleted_at IS NULL AND ($3::uuid IS NULL OR b.id = $3)
          ORDER BY t.created_at, t.id`, [userId, kinds, botId ?? null]);
       return rows;
@@ -105,6 +107,12 @@ export function createTriggerStore(db, { clock = Date.now } = {}) {
     },
 
     async resume(userId, kind, id, { requestId } = {}) {
+      if (kind === 'rule') { // without a next time, so only switched on; what it missed while it was off stays missed
+        validate(kind, id, LISTED);
+        const { rows } = await db.query(`UPDATE triggers t SET enabled = true FROM bots b
+          WHERE t.id = $1 AND t.kind = 'rule' AND b.id = t.bot_id AND b.user_id = $2 AND b.deleted_at IS NULL RETURNING ${fields}`, [id, userId]);
+        return rows[0] ?? null;
+      }
       validate(kind, id, AGAIN);
       const saved = await replay(userId, requestId);
       if (saved !== undefined) return visible(saved);

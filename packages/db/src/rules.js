@@ -1,0 +1,77 @@
+// A bot's rules: when this happens, do that (packages/triggers/src/rules.js). The gateway says that a message fits one, and the database decides whether
+// it is carried out: the rule and the bot's app as they are at that moment, each message once for each rule, and the limits.
+// Its migration is built from this text, and a test keeps them equal.
+
+/** How often rules may write to their owner. Beyond that nothing is sent, and the page says when that was (triggers.missed_at). */
+export const RULE_LIMITS = Object.freeze({ perRuleHour: 20, perOwnerDay: 100, text: 2000 });
+
+export const RULE_ROUTINES = Object.freeze(['rule_fire(uuid, text, integer, text, jsonb, text, boolean)']);
+
+/** Migration 0079. */
+export function rulesSql(L = RULE_LIMITS) {
+  return `-- A rule never comes due by the clock: next_run_at stays null. Its spec is all of it, and nothing changes one: a new one takes its place.
+ALTER TABLE triggers DROP CONSTRAINT triggers_kind_check, ADD CONSTRAINT triggers_kind_check CHECK (kind IN ('message', 'schedule', 'task', 'watch', 'hook', 'event', 'rule'));
+ALTER TABLE runs DROP CONSTRAINT runs_trigger_kind_check, ADD CONSTRAINT runs_trigger_kind_check CHECK (trigger_kind IN ('message', 'schedule', 'task', 'watch', 'hook', 'event', 'rule'));
+-- When something last came up for it that its owner wasn't sent.
+ALTER TABLE triggers ADD COLUMN missed_at timestamptz;
+CREATE INDEX runs_rules_idx ON runs (user_id, created_at) WHERE trigger_kind = 'rule';
+
+-- What somebody wrote is there only until its run is over, as what was found in a tool.
+DROP TRIGGER event_news_over ON runs;
+CREATE TRIGGER event_news_over BEFORE UPDATE ON runs FOR EACH ROW WHEN (NEW.trigger_kind IN ('event', 'rule') AND NEW.status NOT IN ('queued', 'running')) EXECUTE FUNCTION event_news_over();
+
+-- One that couldn't be sent, however its run ended: the page says when. Whoever ends a run may write to triggers.
+CREATE FUNCTION rule_failed() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $f$
+BEGIN
+  EXECUTE format('UPDATE %I.triggers SET missed_at = now() WHERE id = $1', TG_TABLE_SCHEMA) USING NEW.trigger_id;
+  RETURN NULL;
+END
+$f$;
+REVOKE ALL ON FUNCTION rule_failed() FROM PUBLIC;
+CREATE TRIGGER rule_failed AFTER UPDATE ON runs FOR EACH ROW WHEN (NEW.trigger_kind = 'rule' AND NEW.status = 'failed' AND OLD.status <> 'failed' AND NEW.trigger_id IS NOT NULL) EXECUTE FUNCTION rule_failed();
+
+-- A message fits a rule. p_gen: the installation it was heard by. p_key: which message, the same however often it comes in. 'sent', or why not.
+-- The owner's row is locked, so what comes up at the same moment is counted one by one, and then the rule: pausing it takes back what is waiting.
+CREATE FUNCTION rule_fire(p_rule uuid, p_surface text, p_gen integer, p_key text, p_to jsonb, p_text text, p_own boolean) RETURNS text
+LANGUAGE plpgsql SECURITY DEFINER AS $f$
+DECLARE r record; n integer; d integer;
+BEGIN
+  PERFORM 1 FROM users u JOIN bots b ON b.user_id = u.id JOIN triggers t ON t.bot_id = b.id WHERE t.id = p_rule FOR NO KEY UPDATE OF u;
+  SELECT t.id, t.spec, t.bot_id, b.user_id INTO r FROM triggers t JOIN bots b ON b.id = t.bot_id JOIN users u ON u.id = b.user_id
+   WHERE t.id = p_rule AND t.kind = 'rule' AND t.enabled AND b.deleted_at IS NULL AND b.ready_at IS NOT NULL AND b.home_channel IS NOT NULL AND u.deleting_at IS NULL AND u.paused_at IS NULL
+     AND (p_surface = 'slack' AND EXISTS (SELECT 1 FROM bot_slack_apps a WHERE a.bot_id = b.id AND a.user_id = u.id AND a.version = p_gen AND a.status = 'ok' AND a.channels)
+       OR p_surface = 'discord' AND EXISTS (SELECT 1 FROM bot_discord_apps a WHERE a.bot_id = b.id AND a.user_id = u.id AND a.version = p_gen AND a.status = 'ok'))
+   FOR UPDATE OF t;
+  IF NOT FOUND THEN RETURN 'off'; END IF;
+  INSERT INTO surface_events (dedupe_key, user_id) VALUES ('rule:' || p_rule || ':' || p_key, r.user_id) ON CONFLICT (dedupe_key) DO NOTHING;
+  IF NOT FOUND THEN RETURN 'seen'; END IF;
+  n := (SELECT count(*) FROM runs WHERE user_id = r.user_id AND trigger_kind = 'rule' AND trigger_id = p_rule AND created_at > now() - interval '1 hour');
+  d := (SELECT count(*) FROM runs WHERE user_id = r.user_id AND trigger_kind = 'rule' AND created_at > now() - interval '1 day');
+  IF n >= ${L.perRuleHour} OR d >= ${L.perOwnerDay} THEN
+    UPDATE triggers SET missed_at = now() WHERE id = p_rule;
+    RETURN 'held';
+  END IF;
+  INSERT INTO runs (user_id, bot_id, trigger_id, trigger_kind, event) VALUES (r.user_id, r.bot_id, p_rule, 'rule',
+    jsonb_build_object('kind', 'rule', 'spec', r.spec, 'last', n + 1 >= ${L.perRuleHour} OR d + 1 >= ${L.perOwnerDay}, 'news', jsonb_build_object('to', p_to, 'text', left(p_text, ${L.text}), 'own', p_own)));
+  RETURN 'sent';
+END
+$f$;
+`;
+}
+
+/** Undoing it: they all stop, and what isn't done ends here, also what a worker has right now, so that no older worker takes it for something else. */
+export function rulesUndoSql() {
+  return `UPDATE runs SET status = 'cancelled', finished_at = now(), claim_id = NULL, lease_until = NULL WHERE trigger_kind = 'rule' AND status IN ('queued', 'running');
+DROP FUNCTION rule_fire(uuid, text, integer, text, jsonb, text, boolean);
+DROP TRIGGER rule_failed ON runs;
+DROP FUNCTION rule_failed();
+DROP TRIGGER event_news_over ON runs;
+DROP INDEX runs_rules_idx;
+UPDATE runs SET trigger_kind = 'watch' WHERE trigger_kind = 'rule';
+CREATE TRIGGER event_news_over BEFORE UPDATE ON runs FOR EACH ROW WHEN (NEW.trigger_kind = 'event' AND NEW.status NOT IN ('queued', 'running')) EXECUTE FUNCTION event_news_over();
+DELETE FROM triggers WHERE kind = 'rule';
+ALTER TABLE triggers DROP COLUMN missed_at;
+ALTER TABLE runs DROP CONSTRAINT runs_trigger_kind_check, ADD CONSTRAINT runs_trigger_kind_check CHECK (trigger_kind IN ('message', 'schedule', 'task', 'watch', 'hook', 'event'));
+ALTER TABLE triggers DROP CONSTRAINT triggers_kind_check, ADD CONSTRAINT triggers_kind_check CHECK (kind IN ('message', 'schedule', 'task', 'watch', 'hook', 'event'));
+`;
+}

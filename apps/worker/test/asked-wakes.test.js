@@ -1103,3 +1103,31 @@ test('where archie looks for nothing, a bot is told of no such thing and can set
   assert.doesNotMatch(wakesNote(), /new mail/);
   assert.match(wakesNote(true), /when new mail comes in[^]*review on GitHub[^]*before a meeting/);
 });
+
+test('a rule: asked for in chat, saved as the fields on the card, and only where it can work', async () => {
+  const w = await world();
+  const rule = { add: 'rule', words: ['refund', 'price list'], who: 'anyone' };
+  const app = (on) => db.query("INSERT INTO bot_slack_apps (bot_id, user_id, app_id, team_id, bot_user_id, app_name, version, channels) VALUES ($1, $2, $3, 'T1', 'U1', 'App', 1, $4) ON CONFLICT (bot_id) DO UPDATE SET channels = $4", [w.botId, w.userId, `A${String(n += 1)}RULE`, on]);
+  const ask = (d, o) => w.say('tell me when somebody asks for a refund', { ...none, do: d }, o);
+  assert.match(await ask([rule]), /Slack or Discord app of my own/);
+  await app(false);
+  assert.match(await ask([rule]), /answering in channels has to be on/);
+  await app(true);
+  assert.match(w.given.at(-1)[2].plan.system, /"add": "rule"/);
+  assert.match(await ask([rule], { to: { ...DM, channelId: 'C1', private: false } }), /Ask me that in a direct message/);
+  assert.match(await ask([{ ...rule, words: ['.*'] }]), /plain letters and numbers/);
+  assert.match(await ask([{ ...rule, words: 'refund' }]), /at most 5 words/);
+  assert.deepEqual(await w.set(), []);
+  const done = await w.allow('tell me when somebody asks for a refund', { ...none, do: [rule] });
+  assert.match(done, /Set: when anyone writes to me in a channel with “refund” or “price list” in it, message you what they wrote, with a link/);
+  assert.match(done, /without your Claude plan/);
+  assert.doesNotMatch(done, /20 times a day|1970|Los_Angeles/);
+  assert.equal(w.cards.at(-1).buttons.length, 2, 'there is nothing to try out');
+  assert.deepEqual(await w.set(), [{ kind: 'rule', spec: { on: 'mention', who: 'anyone', words: ['refund', 'price list'], do: 'message' }, next: null, enabled: true }]);
+  assert.match(await w.say('what do you have set?', { ...none, list: true }), /when anyone writes to me in a channel with “refund” or “price list” in it/);
+  for (let i = 0; i < 9; i += 1) await w.add('rule', { on: 'mention', who: 'anyone', words: [], do: 'message' }, null);
+  assert.match(await ask([rule]), /10 of these rules at most/);
+  await db.query("DELETE FROM triggers WHERE bot_id = $1 AND spec->'words' = '[]'", [w.botId]);
+  assert.match(await w.allow('stop that', { ...none, do: [{ cancel: 1 }] }), /^Done/);
+  assert.deepEqual(await w.set(), []);
+});

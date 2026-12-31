@@ -125,6 +125,7 @@ export const RUNTIME_ROUTINES = Object.freeze({
   'discord_app_sync_profile(uuid, uuid, boolean)': ['web'],
   'discord_app_guests(uuid, uuid, integer, boolean)': ['web'],
   'discord_guest_admit(uuid, integer, integer, text, text, jsonb, text)': ['gateway'], // migration 0030: the gateway's one way to guest_messages
+  'rule_fire(uuid, text, integer, text, jsonb, text, boolean)': ['gateway'], // migration 0079: a message that fits a rule, once for each
   'discord_app_joins(uuid, uuid, integer, boolean)': ['web'],
   'discord_join_look(uuid, integer, integer, text, jsonb)': ['gateway'], // migration 0031: and to join_looks
   'discord_app_level(uuid, uuid, integer, text, text)': ['web'], // migration 0036

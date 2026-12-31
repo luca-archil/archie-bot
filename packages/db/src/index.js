@@ -15,6 +15,7 @@ export { DIGEST, digestSql } from './digest.js';
 export { HAND_OFFS, STOP_HANDED, handOffsSql } from './hand-offs.js';
 export { askedBy, ASKED_AGAIN, dmFits, DM_ORDER, endLeftCards, endPageCards, PAGE_CHAT, pageChatSql, pageFilesSql, pageFilesUndoSql, sentPagesDownSql, sentPagesSql } from './page-chat.js';
 export { guestsSql, slackGuestsSql, GUEST_LIMITS } from './guests.js';
+export { RULE_LIMITS, RULE_ROUTINES, rulesSql, rulesUndoSql } from './rules.js';
 export { joinsSql, slackJoinsSql, JOIN_LIMITS } from './joins.js';
 export { GUEST_TOOLS, GUEST_TOOL_HOSTS, guestLinearSql } from './guest-tools.js';
 export { BOT_SWITCHES_ROUTINES, botSwitchesSql } from './bot-switches.js';
