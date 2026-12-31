@@ -886,7 +886,6 @@ export function createProvisioner({
         if (grants) used.s = s;
         const outside = await syncTools(user, s, lease, { botId, claim, grant: grants?.mint, othersRead, noTools });
         const { note: folders, same } = await attachFolders(user, s, lease, botId, claim);
-        // As it is now: waking the machine can take a while, and it may have been turned off meanwhile.
         const { noWeb } = await loadBot(userId, botId);
         if (noWeb && IMAGES_WITHOUT_NO_WEB.includes(user.sandboxImageId)) throw new TypeError('this sandbox image can’t keep a bot from the web');
         const botDir = names.botPath(botId);
@@ -947,8 +946,9 @@ export function createProvisioner({
             }
             take(pending);
             ({ exitCode } = await proc.wait());
-          // The folders last: what the caller asks may take a while. To a run others can read they are closed: there the caller's question stays the last.
-          }, { claim, ready: async () => { await ready?.(); if (!inChannel) await same(); }, signal: stopped });
+          // After the caller's question, which may take a while: the folders, unless others can read the run (they are closed to it), and whether it may still search the web.
+          // Before each request, as what it sends was packed before. It doesn't start with a search its owner has turned off; the next try is packed without.
+          }, { claim, ready: async () => { await ready?.(); if (!inChannel) await same(); if (!noWeb && (await loadBot(userId, botId)).noWeb) throw new UnresolvedRunError(`searching the web was turned off for bot ${botId} while its run was being prepared`); }, signal: stopped });
         } catch (err) {
           if (err instanceof NotStarted) {
             await store.removeLaunch(handle);

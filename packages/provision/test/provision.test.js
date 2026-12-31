@@ -138,6 +138,32 @@ test('runBot: a bot kept from the web is started that way, as it is once the mac
   await store.updateUser(userId, { sandboxImageId });
 });
 
+test('runBot: searching the web turned off as late as the caller\'s last question: nothing starts with it, nor when a request is sent again; the next try goes without', async () => {
+  const started = [];
+  const { store, userId, botIds: [a], prov } = await setup({ onRun: async ({ argv }) => {
+    if (argv[1] !== 'start') return { exitCode: 0 };
+    for (let i = 0; i < 2; i++) await sending.getStore().check(); // as archil.js does right before each request: the first got a clear no here
+    started.push(argv);
+    return { stdout: lines({ type: 'result', status: 'succeeded' }) };
+  } });
+  await prov.provisionUser(userId);
+  await prov.addBot(userId, a);
+  const run = (o) => prov.runBot(userId, a, { event: { kind: 'message', text: 'hi' }, ...o });
+  for (const inChannel of [false, true]) {
+    for (const last of [1, 2, 3]) { // before the first request is prepared, right before it, and before it is sent again
+      store.bots.get(a).noWeb = false;
+      let asked = 0;
+      await assert.rejects(run({ inChannel, ready: async () => { asked += 1; await null; if (asked === last) store.bots.get(a).noWeb = true; } }), (err) => err instanceof UnresolvedRunError && !err.started);
+      assert.deepEqual([asked, started.length, await store.listLaunches(userId)], [last, 0, []]);
+    }
+    assert.equal((await run({ inChannel })).result.status, 'succeeded');
+    assert.ok(started.pop().includes('--no-web'));
+  }
+  // Turned on meanwhile: this one goes on without.
+  assert.equal((await run({ ready: async () => { store.bots.get(a).noWeb = false; } })).result.status, 'succeeded');
+  assert.ok(started.pop().includes('--no-web'));
+});
+
 test('runBot: files go to the input of the run, never into its arguments', async () => {
   const seen = [];
   const { store, userId, botIds, prov } = await setup({ onRun: async ({ argv, opts }) => { seen.push({ argv, opts }); return { stdout: lines({ type: 'result', status: 'succeeded', reply: 'ok', sessionId: 's1' }) }; } });
