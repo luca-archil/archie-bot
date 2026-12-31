@@ -20,7 +20,7 @@ const AsyncFunction = (async () => {}).constructor;
 function element() {
   return {
     hidden: false, disabled: false, textContent: '', value: '', className: '', children: [], dataset: {}, style: { setProperty() {} },
-    classList: { toggle() {} }, open: false, showModal() { this.open = true; }, close() { this.open = false; },
+    classList: { toggle() {} }, open: false, showModal() { this.open = true; }, close() { if (this.open) setImmediate(() => this.onclose?.()); this.open = false; }, // a browser tells it a moment later, too
     append(...kids) { for (const kid of kids) this.appendChild(kid); },
     appendChild(kid) { this.children.push(kid); if (typeof kid !== 'string') kid.remove = () => { this.children = this.children.filter((k) => k !== kid); }; if (typeof kid !== 'string') kid.after = (next) => this.insertBefore(next, this.children[this.children.indexOf(kid) + 1]); return kid; },
     replaceChildren(...kids) { this.children = kids; },

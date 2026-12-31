@@ -1560,7 +1560,8 @@ function sure({ title, texts, yes }) {
     $('ask-yes').textContent = yes;
     $('ask-yes').onclick = () => end(true);
     $('ask-no').onclick = () => end(false);
-    box.oncancel = box.onclose = () => end(false);
+    box.oncancel = () => end(false);
+    box.onclose = () => { if (!box.open) end(false); }; // it comes a moment late: when open again, it is about the question before
     box.showModal();
     $('ask-text').scrollTop = 0;
     $('ask-title').focus({ preventScroll: true }); // the question, not its button: a key held down would answer it
