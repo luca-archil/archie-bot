@@ -30,6 +30,8 @@ test('pg store: records disk and sandbox ids on users and bots, lists bot disks 
     await store.updateBot(b1, { diskId: 'dsk-b1' });
     assert.deepEqual(await store.listBotDisks(u), [{ id: b1, diskId: 'dsk-b1' }, { id: b2, diskId: 'dsk-b2' }]);
     assert.deepEqual(await store.getBot(b1), { id: b1, userId: u, diskId: 'dsk-b1', deleted: false });
+    await db.query('UPDATE bots SET no_web = true WHERE id = $1', [b1]);
+    assert.deepEqual([(await store.getBot(b1)).noWeb, (await store.getBot(b2)).noWeb], [true, undefined]);
     const launch = { handle: randomUUID(), userId: u, botId: b1, sandboxId: 'sbx-1', runId: 'r1', leaseId: randomUUID() };
     await store.addLaunch(launch);
     assert.deepEqual(await store.listLaunches(u), [launch]);

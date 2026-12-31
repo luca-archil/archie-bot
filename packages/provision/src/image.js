@@ -52,6 +52,16 @@ export const IMAGES_WITHOUT_FILES = Object.freeze([
 ]);
 
 /**
+ * The approved images from before a bot could be kept from searching the web: their runner refuses --no-web. While one of these is approved nobody can
+ * turn it off, and a bot for which it is off isn't started on one. The list is complete: every image built since can do it.
+ */
+export const IMAGES_WITHOUT_NO_WEB = Object.freeze([
+  '28a9577273553afad784761132a584f8dea6d9115b9f4e2e07a820997874eb23',
+  'a419d009a4b10a7df46f3803f1a9c5bf2d7f6ad9d08a7f77feafd979ab24f31e',
+  ...IMAGES_WITHOUT_FILES,
+]);
+
+/**
  * Write the build context into a new temp folder: the runner workspaces (with runtime-cc's tests, which the
  * gate runs and the repro's fake claude uses), a package.json naming them, and bin/ (fake-claude, run-group, mount-tools, check-tools, archie).
  * @returns {Promise<string>} the folder; the caller removes it

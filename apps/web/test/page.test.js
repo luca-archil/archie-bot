@@ -1620,6 +1620,38 @@ test('handing work over is one choice on the bot\'s page, off at first, with its
   assert.equal(textOf(page.$('saved')).trim(), '', 'what was saved is not told on another page');
 });
 
+test('searching the web is one choice on the bot\'s page: off at once, on again only after a question', async () => {
+  const bot = { id: 'b1', name: 'owl', job: 'x', ready: true, guestTools: ['web_search'], noWeb: false, discordApp: { status: 'connected', permissions: { guests: true } } };
+  const asked = [];
+  let choice = true;
+  const page = await open({
+    state: () => { const s = stateOf('Sam'); Object.assign(s.body, { webChoice: choice, bots: [structuredClone(bot)] }); return s; },
+    other: (path, body) => { if (path === '/api/bots/web-search') { asked.push(body); bot.noWeb = !body.on; } return {}; },
+  });
+  await settle();
+  openSettings(page);
+  assert.equal(choiceOf(page, 'web').value, 'yes');
+  await choose(page, 'web', 'no');
+  assert.deepEqual([asked, choiceOf(page, 'web').value, undoOf(page)], [[{ id: 'b1', on: false }], 'no', undefined], 'going back would open it up again');
+  assert.match(textOf(page.$('part-list')), /doesn’t search the web/);
+  assert.match(textOf(page.$('bot-parts')), /Searching the web is off for this bot\. You allowed it for others/);
+  await choose(page, 'web', 'yes', false);
+  assert.equal(asked.length, 1);
+  await choose(page, 'web', 'yes', true);
+  assert.match(textOf(page.$('ask-text')), /without asking you each time.*search for others who talk to it too/s);
+  assert.deepEqual([asked.at(-1), choiceOf(page, 'web').value], [{ id: 'b1', on: true }, 'yes']);
+  await undoOf(page).onclick();
+  assert.equal(bot.noWeb, true);
+  // Not offered while the machines can't do it, unless it is off already.
+  bot.noWeb = false; choice = false;
+  await refresh(page);
+  assert.equal(choiceOf(page, 'web'), undefined);
+  assert.match(textOf(page.$('part-list')), /It +searches the web/);
+  bot.noWeb = true;
+  await refresh(page);
+  assert.equal(choiceOf(page, 'web').value, 'no');
+});
+
 test('the morning digest: a row in Settings, and a window with its time, days, service and bots', async () => {
   const bots = [{ id: 'b1', name: 'owl', job: 'x', ready: true, guestTools: [] }, { id: 'b2', name: 'fox', displayName: 'Fox', job: 'x', ready: true, guestTools: [] }, { id: 'b3', name: 'new', job: 'x', ready: false, guestTools: [] }];
   const chats = [{ surface: 'slack', workspaceId: 'T1', id: 'U1' }, { surface: 'discord', workspaceId: '', id: '1' }];

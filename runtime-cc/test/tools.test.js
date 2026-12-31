@@ -38,6 +38,23 @@ test("a bot is told of its own tools, can read them, and not another bot's", asy
   } finally { await env.cleanup(); }
 });
 
+test('a bot kept from the web has no web tools and is told why; any other has what it had', async () => {
+  const env = await makeEnv();
+  try {
+    const given = async (o) => {
+      const { argv } = await (await runFixture(env, 'success', o)).fake.args();
+      return { prompt: argv[argv.indexOf('--append-system-prompt') + 1], ...JSON.parse(argv[argv.indexOf('--settings') + 1]).permissions };
+    };
+    const off = await given({ noWeb: true });
+    assert.ok(!off.allow.some((rule) => rule.startsWith('Web')) && off.allow.includes('Read') && off.allow.includes('Bash'));
+    assert.deepEqual(off.deny.filter((rule) => rule.startsWith('Web')), ['WebSearch', 'WebFetch']);
+    assert.match(off.prompt, /You can’t search the web: the user turned that off for you\. Tools you were given still work/);
+    const on = await given({});
+    assert.ok(on.allow.includes('WebSearch') && !on.deny.some((rule) => rule.startsWith('Web')));
+    assert.ok(!on.prompt.includes('search the web'));
+  } finally { await env.cleanup(); }
+});
+
 test('when tools ask first, the bot is told so and its commands may wait for the answer', async () => {
   const env = await makeEnv();
   try {

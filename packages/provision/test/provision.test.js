@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { userInfo } from 'node:os';
 import {
-  createProvisioner, createMemoryStore, OwnershipError, UnresolvedRunError, gateVerdict, channelVerdict, CHANNEL_DENIED, CHANNEL_PROBES, toolsVerdict, TOOLS_CHECKS, AFTER_PAUSE, HOLDING, hasOldTool, withOldTool, pauseVerdict, GATE_ALLOWED, GATE_DENIED, GATE_PROBES, GUEST, RUN_USER, DEFAULT_NETWORK, namesFor, shellQuote,
+  createProvisioner, createMemoryStore, OwnershipError, UnresolvedRunError, gateVerdict, channelVerdict, CHANNEL_DENIED, CHANNEL_PROBES, toolsVerdict, TOOLS_CHECKS, AFTER_PAUSE, HOLDING, hasOldTool, withOldTool, pauseVerdict, GATE_ALLOWED, GATE_DENIED, GATE_PROBES, GUEST, RUN_USER, DEFAULT_NETWORK, IMAGES_WITHOUT_NO_WEB, namesFor, shellQuote,
 } from '../src/index.js';
 import { sending } from '../src/locks.js';
 import { createFakeArchil } from '../src/fake-archil.js';
@@ -112,6 +112,30 @@ test('runBot: wakes the sandbox, execs archie-cc-run as the run user with quoted
   assert.equal(opts.user, 'root');
   assert.equal(opts.cwd, '/');
   assert.equal(opts.timeoutSeconds, 660);
+});
+
+test('runBot: a bot kept from the web is started that way, as it is once the machine is awake, and never on an image that can\'t do it', async () => {
+  const seen = [];
+  const { api, store, userId, botIds, prov } = await setup({ onRun: async ({ argv }) => { if (argv.includes('archie-cc-run')) seen.push(argv); return { stdout: lines({ type: 'result', status: 'succeeded', reply: 'ok', sessionId: 's1' }) }; } });
+  await prov.provisionUser(userId);
+  for (const id of botIds.slice(0, 2)) await prov.addBot(userId, id);
+  const run = (id) => prov.runBot(userId, id, { event: { kind: 'message', text: '--no-web' }, runId: 'r1' });
+  await run(botIds[0]);
+  assert.ok(!seen.at(-1).includes('--no-web'));
+  const { sandboxId, sandboxImageId } = await store.getUser(userId);
+  api.forceStatus(sandboxId, 'paused');
+  const { resumeSandbox } = api;
+  api.resumeSandbox = (...a) => { store.bots.get(botIds[0]).noWeb = true; return resumeSandbox.apply(api, a); };
+  await run(botIds[0]);
+  assert.ok(seen.at(-1).includes('--no-web'), 'turned off while the machine was waking');
+  await run(botIds[1]);
+  assert.ok(!seen.at(-1).includes('--no-web'), 'for that bot only');
+  for (const old of IMAGES_WITHOUT_NO_WEB) {
+    await store.updateUser(userId, { sandboxImageId: old });
+    await assert.rejects(run(botIds[0]), /can’t keep a bot from the web/);
+  }
+  assert.equal(seen.length, 3);
+  await store.updateUser(userId, { sandboxImageId });
 });
 
 test('runBot: files go to the input of the run, never into its arguments', async () => {

@@ -20,7 +20,7 @@ import { runClock, CAP_MS } from './clock.js';
 import { CHANNEL_ROOT, GUEST, RUN_USER, namesFor, assertId } from './names.js';
 import { mountArgv, mountInput, networkWithTools, opensOnly, readMounts, toolsPath, unmountArgv } from './connections.js';
 import { NO_TOOLS, toolsNote } from './tool-trouble.js';
-import { IMAGES_WITHOUT_CHANNELS, IMAGES_WITHOUT_CONTEXT, IMAGES_WITHOUT_FILES, IMAGES_WITHOUT_RELAY } from './image.js';
+import { IMAGES_WITHOUT_CHANNELS, IMAGES_WITHOUT_CONTEXT, IMAGES_WITHOUT_FILES, IMAGES_WITHOUT_NO_WEB, IMAGES_WITHOUT_RELAY } from './image.js';
 import { copiesInstructions, GUEST_ASKS_CAP_MS, GUEST_MAX_MS, GUEST_TOOLS_MAX_MS, guestArgv, guestInput, readGuest, renewArgv, staysQuiet, usedOf } from './guest.js';
 import { memoryArgv, memoryInput, readMemory } from './memory-files.js';
 import { attachArgv, eraseArgv, foldersNote, readAttached, readErased } from './shared-folders.js';
@@ -658,6 +658,8 @@ export function createProvisioner({
     closesNotes: !!approvedImageId && !IMAGES_WITHOUT_CHANNELS.includes(approvedImageId),
     /** And be given files (runBot's files). */
     takesFiles: !!approvedImageId && !IMAGES_WITHOUT_FILES.includes(approvedImageId),
+    /** And be kept from searching the web (bots.no_web). */
+    closesWeb: !!approvedImageId && !IMAGES_WITHOUT_NO_WEB.includes(approvedImageId),
 
     /**
      * Create (or finish creating) the user's home and profile disks and sandbox. Safe to call again. A sandbox made
@@ -884,12 +886,16 @@ export function createProvisioner({
         if (grants) used.s = s;
         const outside = await syncTools(user, s, lease, { botId, claim, grant: grants?.mint, othersRead, noTools });
         const { note: folders, same } = await attachFolders(user, s, lease, botId, claim);
+        // As it is now: waking the machine can take a while, and it may have been turned off meanwhile.
+        const { noWeb } = await loadBot(userId, botId);
+        if (noWeb && IMAGES_WITHOUT_NO_WEB.includes(user.sandboxImageId)) throw new TypeError('this sandbox image can’t keep a bot from the web');
         const botDir = names.botPath(botId);
         const handle = randomUUID();
         // With cards, the run's own time stops while it waits for an answer (clock.js); the sandbox is told the longest it may take.
         const longest = waited ? CAP_MS : maxMs;
         const argv = [runnerBin, '--bot-dir', botDir, '--user-dir', GUEST.user, '--home-dir', GUEST.home,
           '--event', JSON.stringify(outside?.note || (folders && !inChannel) || last ? { ...event, text: `${event.text ?? ''}${outside?.note ?? ''}${inChannel ? '' : folders}${last}` } : event), '--max-ms', String(longest), '--run-id', logId];
+        if (noWeb) argv.push('--no-web');
         if (inChannel) argv.push('--channel-dir', `${CHANNEL_ROOT}/${botId}`);
         // Always, so that a run that is given none can't look at another bot's either.
         const input = files?.length ? packFiles(files) : undefined;

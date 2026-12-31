@@ -31,6 +31,8 @@ import path from 'node:path';
 /** Where tools are mounted. Always closed, also for a bot without any: another bot's can appear while it runs. */
 export const TOOLS_ROOT = '/mcp';
 export const DEFAULT_ALLOW = Object.freeze(['Read', 'Glob', 'Grep', 'Edit(./**)', 'Bash', 'WebSearch']);
+/** What a bot loses whose owner turned the web off for it. The sandbox reaches no website anyway. */
+const WEB_TOOLS = ['WebSearch', 'WebFetch'];
 
 // Settings that need these Claude Code versions: hook onFailure (2.1.295), sign-in token files hidden
 // from sandboxed commands (2.1.341), blockReadsOutsideWorkingDirectories (2.1.257).
@@ -57,7 +59,7 @@ export function shellQuote(s) {
  * @param {string} o.hookCommand   shell command that runs guard-hook.js
  * @param {string[]} [o.allow]     tools this bot may use (Claude Code rule syntax)
  */
-export function buildSettings({ botDir, userDir = null, homeDir, toolsDir = null, closed = [], tmpDir = null, filesDir = null, filesRoot = null, hookCommand, allow = DEFAULT_ALLOW }) {
+export function buildSettings({ botDir, userDir = null, homeDir, toolsDir = null, closed = [], tmpDir = null, filesDir = null, filesRoot = null, noWeb = false, hookCommand, allow = DEFAULT_ALLOW }) {
   const fence = path.dirname(botDir); // the folder holding the bot disks
   const loginDir = path.join(homeDir, '.claude');
   const accountFile = path.join(homeDir, '.claude.json');
@@ -67,8 +69,9 @@ export function buildSettings({ botDir, userDir = null, homeDir, toolsDir = null
   return {
     permissions: {
       defaultMode: 'dontAsk', // anything not allowed below is denied, never prompted
-      allow: [...allow],
+      allow: allow.filter((tool) => !noWeb || !WEB_TOOLS.includes(tool)),
       deny: [
+        ...(noWeb ? WEB_TOOLS : []), // a denied tool isn't even offered
         ...fileRules('~/.claude/**'),
         ...fileRules(abs(`${loginDir}/**`)),
         ...fileRules('~/.claude.json'),

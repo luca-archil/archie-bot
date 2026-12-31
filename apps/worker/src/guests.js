@@ -33,7 +33,7 @@ export function createGuests({ rows, provisioner, surfaceOf, invited, talk, gran
   const botOf = async (g) => {
     const [table, on] = SWITCH[g.reply_to.via?.startsWith('slack:') ? 'slack' : 'discord'];
     return (await rows(
-    `SELECT b.name, b.display_name AS "displayName", b.personality, b.greeting, b.job, b.guest_tools AS tools, b.guest_tools_rev AS "toolsRev", b.guest_reminders AS reminders, ${EXAMPLES} FROM ${table} a
+    `SELECT b.name, b.display_name AS "displayName", b.personality, b.greeting, b.job, CASE WHEN b.no_web THEN array_remove(b.guest_tools, 'web_search') ELSE b.guest_tools END AS tools, b.guest_tools_rev AS "toolsRev", b.guest_reminders AS reminders, ${EXAMPLES} FROM ${table} a
        JOIN bots b ON b.id = a.bot_id AND b.deleted_at IS NULL JOIN users u ON u.id = a.user_id AND u.deleting_at IS NULL AND u.paused_at IS NULL
      WHERE a.bot_id = $1 AND a.user_id = $2 AND a.version = $3 AND a.status = 'ok' AND ${on} AND a.guests_rev = $4`, [g.bot_id, g.user_id, g.gen, g.guests_rev]))[0] ?? null;
   };

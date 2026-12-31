@@ -99,6 +99,7 @@ export async function runClaudeCode({
   toolsDir = null,
   toolsDown = [],
   toolsAsk = false,
+  noWeb = false,
   channelDir = null,
   filesDir = null,
   files = null,
@@ -213,7 +214,7 @@ export async function runClaudeCode({
     const closed = channel ? [path.dirname(real.botDir), real.botDir, real.userDir, path.dirname(channel.dir), home, ...SHARED_TMP].filter(Boolean) : [path.dirname(real.botDir), ...(own ? [path.dirname(own.dir)] : [])];
     const hookArgs = ['--home', home, ...closed.flatMap((d) => ['--fence', d]), ...open.flatMap((d) => ['--allow', d]), '--fence', tools ? path.dirname(tools) : TOOLS_ROOT, ...(tools ? ['--allow', tools] : [])];
     const hookCommand = [process.execPath, guardHook, ...hookArgs].map(shellQuote).join(' ');
-    const settings = buildSettings({ botDir: cwd, userDir: channel ? null : real.userDir, closed: channel ? closed : [], tmpDir: channel?.tmp, filesDir: theirs, filesRoot: own && path.dirname(own.dir), homeDir: home, toolsDir: tools, hookCommand, allow });
+    const settings = buildSettings({ noWeb, botDir: cwd, userDir: channel ? null : real.userDir, closed: channel ? closed : [], tmpDir: channel?.tmp, filesDir: theirs, filesRoot: own && path.dirname(own.dir), homeDir: home, toolsDir: tools, hookCommand, allow });
     const settingsJson = JSON.stringify(settings);
     // What this run was given, for the record. Nothing on the bot's disk configures Claude Code.
     await writeLog('settings.json', settings);
@@ -254,7 +255,7 @@ export async function runClaudeCode({
       '--strict-mcp-config',
       '--disable-slash-commands',
       '--append-system-prompt',
-      await buildAppendedPrompt(scope, { ...real, toolsDir: tools, toolsDown, toolsAsk, channel: channel?.work ?? null }),
+      await buildAppendedPrompt(scope, { ...real, toolsDir: tools, toolsDown, toolsAsk, noWeb, channel: channel?.work ?? null }),
       // The profile is a working directory so native Read/Grep/Glob reach it; writes to it are denied by
       // Edit rules and the sandbox's denyWrite (and the profile disk should be mounted read-only).
       ...(real.userDir && !channel ? ['--add-dir', real.userDir] : []),

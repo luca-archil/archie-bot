@@ -29,6 +29,10 @@ export const setup = {
     await onboarding.readChannels(user.id, id, on === true, { claim });
     return { ok: true };
   },
+  'POST /api/bots/web-search': async (user, { id, on }, { onboarding, claim }) => {
+    await onboarding.searchesWeb(user.id, id, on === true, { claim });
+    return { ok: true };
+  },
   'POST /api/bots/hand-offs': async (user, { id, on }, { onboarding, claim }) => {
     await onboarding.handsOff(user.id, id, on === true, { claim });
     return { ok: true };

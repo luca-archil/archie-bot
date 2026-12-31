@@ -1276,6 +1276,51 @@ test('bots: reading other channels is off until its owner turns it on, for that 
   assert.deepEqual((await db.query('SELECT read_channels FROM bots WHERE id = $1', [id])).rows, [{ read_channels: false }]);
 });
 
+test('bots: searching the web is on until its owner turns it off, for that bot only; an answer to others that may be searching ends', async (t) => {
+  const w = await start(t);
+  const me = await w.signIn();
+  await w.machine(me);
+  for (const name of ['a', 'b']) assert.equal((await w.post('/api/bots', { name, job: 'Keep lists.' }, me)).status, 200);
+  const now = async () => (await w.state(me)).bots.map((b) => b.noWeb);
+  const set = async (body, who = me) => (await w.post('/api/bots/web-search', body, who)).status;
+  const [{ id }] = (await w.state(me)).bots;
+  const rev = async () => Number((await db.query('SELECT guest_tools_rev AS rev FROM bots WHERE id = $1', [id])).rows[0].rev);
+  assert.deepEqual([await now(), (await w.state(me)).webChoice], [[false, false], true]);
+  const stranger = await w.signIn();
+  for (const [body, who] of [[{ id, on: false }, stranger], [{ id: 'a', on: false }], [{ id: [id], on: false }], [{ on: false }]]) {
+    const status = await set(body, who);
+    assert.ok(status >= 400 && status < 500, `${JSON.stringify(body)}: ${status}`);
+  }
+  assert.deepEqual(await now(), [false, false]);
+  const first = await rev();
+  assert.equal(await set({ id, on: false }), 200);
+  assert.deepEqual([await now(), await rev()], [[true, false], first], 'nobody else may search with it: nothing to end');
+  assert.equal(await set({ id, on: 'yes' }), 200);
+  assert.deepEqual(await now(), [true, false], 'only a true turns it on');
+  assert.equal(await set({ id, on: true }), 200);
+  assert.deepEqual(await now(), [false, false]);
+  await db.query("UPDATE bots SET guest_tools = '{web_search}' WHERE id = $1", [id]);
+  assert.equal(await set({ id, on: false }), 200);
+  assert.equal(await set({ id, on: false }), 200);
+  assert.equal(await rev(), first + 1);
+  assert.equal(await set({ id, on: true }), 200);
+  assert.equal(await rev(), first + 1);
+});
+
+test('bots: while the approved machine can\'t keep a bot from the web, turning it off is refused and not offered; turning it on works', async (t) => {
+  const w = await start(t);
+  const me = await w.signIn();
+  await w.machine(me);
+  assert.equal((await w.post('/api/bots', { name: 'a', job: 'Keep lists.' }, me)).status, 200);
+  const [{ id }] = (await w.state(me)).bots;
+  w.provisioner.closesWeb = false;
+  const refused = await w.post('/api/bots/web-search', { id, on: false }, me);
+  assert.deepEqual([refused.status >= 400, (await refused.json()).error, (await w.state(me)).webChoice, (await w.state(me)).bots[0].noWeb], [true, 'web_stays', false, false]);
+  await db.query('UPDATE bots SET no_web = true WHERE id = $1', [id]);
+  assert.equal((await w.post('/api/bots/web-search', { id, on: true }, me)).status, 200);
+  assert.equal((await w.state(me)).bots[0].noWeb, false);
+});
+
 test('the morning digest is off until its person turns it on, with their own bots and chats only', async (t) => {
   const w = await start(t);
   const me = await w.signIn();
