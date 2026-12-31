@@ -228,7 +228,11 @@ main #saved button:focus-visible { outline-color: currentColor; }
 #account-claude .row > * { flex: 1 1 auto; }
 #tool-parts .at { font-size: 16px; overflow-wrap: anywhere; }
 #tool-parts .how { font-weight: 700; margin: 8px 0 18px; }
-#tool-parts fieldset, #account-folder fieldset, #tool-parts .hint { margin-bottom: 16px; }
+#tool-parts h3 { margin: 18px 0 10px; font-size: 18px; }
+#tool-parts .drop { margin: 0 0 18px; }
+#tool-parts .offered .words { font-weight: 700; }
+#tool-parts .offered .small-face { margin-right: 0; }
+#account-folder fieldset, #tool-parts .hint { margin-bottom: 16px; }
 #tool-parts .job { font-size: 16px; margin-bottom: 10px; }
 /* What the well-known tool needs, instead of what any may need */
 #tool-key-hint:has(+ #tool-key-where:not([hidden])) { display: none; }
@@ -237,18 +241,15 @@ main #saved button:focus-visible { outline-color: currentColor; }
 #account-folder [tabindex] { margin-top: 14px; }
 #tool-new h3 { margin: 26px 0 14px; }
 #tool-new #tool-about[hidden] + form > :first-child { margin-top: 0; }
-#tool-parts input:disabled { cursor: default; }
-#tool-parts label:has(:disabled), #account-folder label:has(:disabled) { opacity: .5; }
+#account-folder label:has(:disabled) { opacity: .5; }
 /* Tools and Settings: lists under headings, each row leading further */
 .lists { width: 100%; max-width: 760px; margin: 0 auto; padding: 38px 40px 60px; }
 .lists h1 { font-size: clamp(38px, 4.6vw, 62px); }
-.lists h2 { font-size: 24px; margin: 34px 0 14px; }
+.lists section:not(.box) h2 { font-size: 24px; margin: 34px 0 14px; }
 .lists h2 + p { margin-bottom: 14px; }
 .lists .top { font-size: 20px; margin: 10px 0 22px; }
 .lists .lines a { display: flex; align-items: center; font-weight: 700; text-decoration: none; }
 #tools-text { font-weight: 700; margin-bottom: 18px; }
-#tool-own { margin-top: 26px; }
-#tool-none:empty { display: none; }
 #tool-none { margin-top: 26px; font-weight: 700; }
 .offered { display: flex; align-items: center; gap: 16px; padding: 12px 18px; }
 .offered .name { font-weight: 700; }
