@@ -2253,6 +2253,7 @@ test('what is changed in words in About, and what others may use, says Saved wit
       if (path.endsWith('persona')) {
         const { was, ...changes } = body;
         delete changes.bot;
+        delete changes.id;
         if (was && Object.keys(changes).some((field) => bot[field] !== was[field])) return { status: 409, body: { error: 'changed_since' } };
         Object.assign(bot, changes);
         after?.();
@@ -2277,14 +2278,14 @@ test('what is changed in words in About, and what others may use, says Saved wit
   assert.deepEqual([page.$('sheet').open, page.$('sheet').children.includes(page.$('saved'))], [true, true], 'with a window open, everything behind it is out of reach');
   await undoOf(page).onclick();
   await settle();
-  assert.deepEqual([asked.splice(0), bot.personality, undoOf(page)], [[{ bot: 'owl', personality: 'Salty.' }, { bot: 'b1', personality: 'Dry.', was: { personality: 'Salty.' } }], 'Dry.', undefined]);
+  assert.deepEqual([asked.splice(0), bot.personality, undoOf(page)], [[{ bot: 'owl', personality: 'Salty.' }, { id: 'b1', personality: 'Dry.', was: { personality: 'Salty.' } }], 'Dry.', undefined]);
   assert.match(said(), /^Put back/);
   // Changed elsewhere since: Undo would take that away.
   await write('Greeting', 'Hoo.');
   bot.greeting = 'Hello.';
   await undoOf(page).onclick(); // the page hasn’t heard of it yet
   await settle();
-  assert.deepEqual([asked.splice(0).at(-1), bot.greeting], [{ bot: 'b1', greeting: '', was: { greeting: 'Hoo.' } }, 'Hello.']);
+  assert.deepEqual([asked.splice(0).at(-1), bot.greeting], [{ id: 'b1', greeting: '', was: { greeting: 'Hoo.' } }, 'Hello.']);
   assert.match(said(), /Nothing was put back/);
   // The same when it changed before the page first saw what it had saved.
   after = () => { bot.personality = 'Theirs.'; after = null; };
@@ -2296,13 +2297,13 @@ test('what is changed in words in About, and what others may use, says Saved wit
   await write('Personality', '犬'.repeat(4000));
   assert.ok(undoOf(page), 'one long text twice still fits in a request');
   asked.length = 0;
-  // A bot that had no name of its own shows the one it is written to by.
+  // A bot that had no name for its messages has none again.
   bot.displayName = null;
   await refresh(page);
   await write('Name shown on its messages', 'Hoot');
   await undoOf(page).onclick();
   await settle();
-  assert.deepEqual([asked.splice(0).at(-1), bot.displayName], [{ bot: 'b1', displayName: 'owl', was: { displayName: 'Hoot' } }, 'owl']);
+  assert.deepEqual([asked.splice(0).at(-1), bot.displayName], [{ id: 'b1', displayName: '', was: { displayName: 'Hoot' } }, '']);
   fails = true;
   await write('Personality', 'Loud.');
   assert.deepEqual([said(), page.$('notice').hidden], ['', false], 'what went wrong isn’t called saved');

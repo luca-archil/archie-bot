@@ -1703,12 +1703,30 @@ test('bots: the page changes a persona, checks every field, and rewrites AGENTS.
   assert.equal(await edit({ personality: ' Loud. ', greeting: 'Yo.' }), 'ok');
   const undo = { personality: '', greeting: 'Hi!', was: { personality: ' Loud. ', greeting: 'Yo.' } };
   assert.equal(await edit({ greeting: 'Later.' }), 'ok');
-  assert.equal(await edit(undo, saved.id), 'changed_since');
+  const putBack = async (body, id = saved.id, who = me) => { const r = await w.post('/api/bots/persona', { id, ...body }, who); return r.status === 200 ? 'ok' : (await r.json()).error; };
+  assert.equal(await putBack(undo), 'changed_since');
   const words = async () => { const b = (await w.state(me)).bots.find((x) => x.name === 'a'); return [b.personality, b.greeting]; };
   assert.deepEqual(await words(), ['Loud.', 'Later.'], 'all or nothing');
-  for (const was of [null, 'x', [], {}, { personality: ' Loud. ' }, { personality: 5, greeting: 'Later.' }]) assert.equal(await edit({ ...undo, was }, saved.id), 'bad_value');
-  assert.equal(await edit({ ...undo, was: { ...undo.was, greeting: 'Later.' } }, saved.id), 'ok');
+  for (const was of [null, 'x', [], {}, { personality: ' Loud. ' }, { personality: 5, greeting: 'Later.' }]) assert.equal(await putBack({ ...undo, was }), 'bad_value');
+  assert.equal(await putBack({ ...undo, was: { ...undo.was, greeting: 'Later.' } }), 'ok');
   assert.deepEqual(await words(), [null, 'Hi!']);
+  // By its id only: another bot of theirs may be named like it, and one's name isn't its id.
+  const other = (await w.state(me)).bots.find((x) => x.name === 'b');
+  const back = { greeting: '', was: { greeting: 'Hi!' } };
+  await db.query('UPDATE bots SET name = $2, greeting = $3 WHERE id = $1', [other.id, saved.id, 'Hi!']);
+  assert.equal(await putBack(back, 'a'), 'no_such_bot');
+  assert.equal(await edit(back), 'no_such_bot', 'a name in the place for it neither');
+  assert.equal(await edit({ greeting: 'x', id: saved.id }), 'bad_field');
+  assert.equal(await putBack(back), 'ok');
+  const greets = async () => (await w.state(me)).bots.filter((x) => [saved.id, other.id].includes(x.id)).map((x) => [x.id === saved.id, x.greeting]).sort();
+  assert.deepEqual(await greets(), [[false, 'Hi!'], [true, null]]);
+  await db.query("UPDATE bots SET name = 'b', greeting = NULL WHERE id = $1", [other.id]);
+  // A display name there was none of goes away again, with the rest; an ordinary save can't empty it.
+  assert.equal(await edit({ displayName: 'Bee', greeting: 'Bzz.' }, 'b'), 'ok');
+  assert.equal(await edit({ displayName: '' }, 'b'), 'bad_name');
+  assert.equal(await putBack({ displayName: '', greeting: '', was: { displayName: 'Bee', greeting: 'Bzz.' } }, other.id), 'ok');
+  assert.deepEqual((await w.state(me)).bots.filter((x) => x.name === 'b').map((x) => [x.displayName, x.greeting]), [[null, null]]);
+  assert.ok([...w.archil.disks.values()].some((d) => d.files?.get('AGENTS.md') === '# b\n\nOther.\n'));
   assert.equal(await edit({ greeting: '' }), 'ok');
   // Another person's bot is a bot that isn't there; signed out is signed out.
   const kim = await w.signIn();

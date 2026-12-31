@@ -2205,8 +2205,8 @@ function editBot(card, b) {
       const back = async () => {
         let late = false;
         await savedBy(async () => {
-          const old = Object.fromEntries(Object.keys(changes).map((field) => [field, before[field] || (field === 'displayName' ? b.name : '')])); // a name is never empty
-          try { await call('/api/bots/persona', { bot: b.id, ...old, was: changes }); } catch (err) { if (err.code !== 'changed_since') throw err; late = true; }
+          const old = Object.fromEntries(Object.keys(changes).map((field) => [field, before[field]]));
+          try { await call('/api/bots/persona', { id: b.id, ...old, was: changes }); } catch (err) { if (err.code !== 'changed_since') throw err; late = true; }
           stale();
         }, () => (late ? 'Nothing was put back: it changed in the meantime.' : 'Put back.'));
       };

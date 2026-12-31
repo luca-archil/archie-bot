@@ -14,10 +14,15 @@ export const setup = {
     return { ok: true, ...made };
   },
   // The bot is its name. Fields left out stay as they are; "" clears personality and greeting.
-  // was: what these fields say now, as they were sent before. Undo gives it, and nothing is saved if one says something else.
-  'POST /api/bots/persona': async (user, { bot, was, ...changes }, { onboarding, claim }) => {
-    if (was !== undefined && (!was || typeof was !== 'object' || Array.isArray(was) || Object.keys(changes).some((field) => typeof was[field] !== 'string'))) throw new Refused('bad_value');
-    await onboarding.editBot(user.id, bot, changes, { claim, was: was && Object.fromEntries(Object.keys(changes).map((field) => [field, personaValue(was[field])])) });
+  // Undo gives the bot's id instead, and was: what these fields said when that was saved. Nothing is put back if one says something else by now.
+  'POST /api/bots/persona': async (user, { bot, id, was, ...changes }, { onboarding, claim }) => {
+    if (was === undefined) {
+      if (id !== undefined) throw new Refused('bad_field');
+      await onboarding.editBot(user.id, bot, changes, { claim });
+    } else {
+      if (!was || typeof was !== 'object' || Array.isArray(was) || Object.keys(changes).some((field) => typeof was[field] !== 'string')) throw new Refused('bad_value');
+      await onboarding.editBot(user.id, id, changes, { claim, undo: true, was: Object.fromEntries(Object.keys(changes).map((field) => [field, personaValue(was[field])])) });
+    }
     return { ok: true };
   },
   'POST /api/bots/pause': async (user, { on }, { onboarding, claim }) => {
