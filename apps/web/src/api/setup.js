@@ -6,11 +6,11 @@ export const setup = {
     onboarding.startMachine(user.id, { claim }).catch(() => {}); // logged there; the page sees it in the state
     return { ok: true };
   },
-  'POST /api/bots': async (user, { name, template, job, personality }, { onboarding, claim }) => { await onboarding.createBot(user.id, { name, template, job, personality }, { claim }); return { ok: true }; },
+  'POST /api/bots': async (user, { name, template, job, personality, searches, yesFor }, { onboarding, claim }) => { const { keptOff } = await onboarding.createBot(user.id, { name, template, job, personality, searches, yesFor }, { claim }); return { ok: true, ...(keptOff && { keptOff }) }; },
   'POST /api/bots/export': async (user, { id }, { onboarding, claim }) => onboarding.exportBot(user.id, id, { claim }),
-  'POST /api/bots/import': async (user, { name, job, personality, greeting, displayName, notes, plans }, { onboarding, claim }) => {
-    const { shown } = await onboarding.createBot(user.id, { name, job, personality, from: { greeting, displayName, notes, plans } }, { claim });
-    return { ok: true, shown };
+  'POST /api/bots/import': async (user, { name, job, personality, searches, yesFor, greeting, displayName, notes, plans }, { onboarding, claim }) => {
+    const made = await onboarding.createBot(user.id, { name, job, personality, searches, yesFor, from: { greeting, displayName, notes, plans } }, { claim });
+    return { ok: true, ...made };
   },
   // The bot is its name. Fields left out stay as they are; "" clears personality and greeting.
   'POST /api/bots/persona': async (user, { bot, ...changes }, { onboarding, claim }) => {

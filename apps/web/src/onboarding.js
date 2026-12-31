@@ -30,16 +30,31 @@ const JOB_MAX = 4000;
 const API_KEY_RE = /^sk-ant-api\d{2}-[A-Za-z0-9_-]{20,200}$/;
 const CHECK_EVERY_MS = 10_000; // each check is a real request on the user's plan
 
+/**
+ * The kinds of bot to start from. Each fills in the form for a new bot, where all of it can be changed: about says what it is, picture is one of ours,
+ * searches: may it search the web? Never a tool, and nothing with other people: needs only says what it is no use without.
+ */
 export const TEMPLATES = Object.freeze({
-  notes: { title: 'Notes and lists', job: 'Keep track of what I tell you: notes, lists and things to remember. When I ask, give me back what matters, short. If something I said has changed since, tell me what changed.' },
-  research: { title: 'Research helper', job: 'When I ask a question, look into it properly and answer in a few sentences, with where each fact comes from. Say what you could not confirm. Remember what I have asked before so you can build on it.' },
-  writing: { title: 'Writing partner', job: 'Help me write and edit messages, posts and documents. Learn how I like to write from my corrections and keep to it. Suggest the shorter version when there is one.' },
-  planner: { title: 'Day planner', job: 'Help me plan my days and weeks. Keep my to-dos and deadlines, tell me what matters most today, and ask when something I gave you has no date. Keep plans realistic: say so when I have put too much in one day.' },
-  ideas: { title: 'Brainstorm partner', job: 'Help me come up with ideas. Give me a handful of different directions first, not one long answer, and build on the ones I like. Tell me honestly when an idea is weak, and why.' },
-  study: { title: 'Study buddy', job: 'Help me learn. Explain things step by step in plain words, with an example, and check that I got it with a short question. Remember what I found hard and come back to it later.' },
-  cooking: { title: 'Cooking helper', job: 'Help me decide what to cook. Suggest simple meals from what I have, with amounts and steps. Remember what I like, what I don’t, and anything I can’t eat, and keep my shopping list.' },
-  travel: { title: 'Trip planner', job: 'Help me plan trips. Ask for dates, budget and what I enjoy, then suggest a simple plan day by day. Keep the bookings and details I give you in one place, and say what I should still check myself.' },
-  habits: { title: 'Habit coach', job: 'Help me stick to my habits. Keep track of what I want to do and how it goes, cheer me on without lecturing, and suggest a smaller step when I keep missing one.' },
+  helper: { title: 'Helper', about: 'Everyday questions, notes, lists and reminders', picture: { figure: 'mug', background: 'coral' }, searches: true,
+    job: 'Help me with everyday things: questions, notes, lists and reminders. Keep track of what I tell you, and when I ask, give me back what matters, short. If something I said has changed since, tell me what changed.' },
+  research: { title: 'Researcher', about: 'Looks into things and says where it found them', picture: { figure: 'bulb', background: 'mint' }, searches: true,
+    job: 'When I ask a question, look into it properly and answer in a few sentences, with where each fact comes from. Say what you could not confirm. Remember what I have asked before so you can build on it.' },
+  mail: { title: 'Mail and calendar', about: 'Knows your day and finds things in your mail', picture: { figure: 'letter', background: 'lilac' }, searches: false, needs: 'It needs your mail or calendar first. Add one on its page, under Its tools.',
+    job: 'Help me with my mail and calendar. Tell me what is on my day, find things in my mail, and write a draft when I ask. Don’t send, move or delete anything, or answer an invitation, unless I ask you to. If you can’t reach my mail or calendar, say so.' },
+  writing: { title: 'Writing partner', about: 'Helps with messages, posts and documents', picture: { figure: 'page', background: 'pink' }, searches: false,
+    job: 'Help me write and edit messages, posts and documents. Learn how I like to write from my corrections and keep to it. Suggest the shorter version when there is one.' },
+  planner: { title: 'Day planner', about: 'Keeps your to-dos and says what matters today', picture: { figure: 'clock', background: 'sky' }, searches: false,
+    job: 'Help me plan my days and weeks. Keep my to-dos and deadlines, tell me what matters most today, and ask when something I gave you has no date. Keep plans realistic: say so when I have put too much in one day.' },
+  ideas: { title: 'Brainstorm partner', about: 'Different directions first, then builds on yours', picture: { figure: 'cloud', background: 'sky' }, searches: true,
+    job: 'Help me come up with ideas. Give me a handful of different directions first, not one long answer, and build on the ones I like. Tell me honestly when an idea is weak, and why.' },
+  study: { title: 'Study buddy', about: 'Explains step by step and checks that you got it', picture: { figure: 'computer', background: 'mint' }, searches: true,
+    job: 'Help me learn. Explain things step by step in plain words, with an example, and check that I got it with a short question. Remember what I found hard and come back to it later.' },
+  cooking: { title: 'Cooking helper', about: 'Simple meals from what you have', picture: { figure: 'toast', background: 'coral' }, searches: true,
+    job: 'Help me decide what to cook. Suggest simple meals from what I have, with amounts and steps. Remember what I like, what I don’t, and anything I can’t eat, and keep my shopping list.' },
+  travel: { title: 'Trip planner', about: 'A plan day by day, with your bookings in one place', picture: { figure: 'rocket', background: 'lilac' }, searches: true,
+    job: 'Help me plan trips. Ask for dates, budget and what I enjoy, then suggest a simple plan day by day. Keep the bookings and details I give you in one place, and say what I should still check myself.' },
+  habits: { title: 'Habit coach', about: 'Keeps track and cheers you on, without lecturing', picture: { figure: 'cactus', background: 'mint' }, searches: false,
+    job: 'Help me stick to my habits. Keep track of what I want to do and how it goes, cheer me on without lecturing, and suggest a smaller step when I keep missing one.' },
 });
 
 /** Which tools of the owner's own (hosts: GUEST_TOOL_HOSTS as JSON) are connected to a row of bots and working. */
@@ -665,9 +680,11 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, relay
         [bot.id, userId, png, randomBytes(16).toString('hex'), drawing?.figure ?? null, drawing?.background ?? null]);
     }),
 
-    /** Make a bot from a template or a described job. Calling it again with the name finishes one that broke off; without a personality that one keeps its own. */
+    /** Make a bot from a template or a described job. Calling it again with the name finishes one that broke off; without a personality that one keeps its own.
+     *  searches: may it search the web? Left out, a new one may and one that broke off keeps what was chosen. Only a true lets it,
+     *  and one that broke off with a no keeps that, unless yesFor is its id: the person picked yes on the form for that very bot. keptOff: it asked to, and may not. */
     /** home: where it posts when it runs unasked; without it, a private message to the account the person has had longest. */
-    createBot: (userId, { name, template, job, personality, from = null }, { claim, home = null } = {}) => only(userId, 'bot', async () => {
+    createBot: (userId, { name, template, job, personality, searches, yesFor, from = null }, { claim, home = null } = {}) => only(userId, 'bot', async () => {
       await claim?.();
       await needMachine(userId);
       if (typeof name !== 'string' || !NAME_RE.test(name)) throw new Refused('bad_name');
@@ -675,21 +692,24 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, relay
       if (!text || text.length > JOB_MAX) throw new Refused('bad_job');
       const problem = personality === undefined ? null : personaProblem('personality', personality);
       if (problem) throw new Refused(problem);
+      if (searches !== undefined && searches !== true && !provisioner?.closesWeb) throw new Refused('web_stays');
       const { time_zone: zone } = await one('SELECT time_zone FROM users WHERE id = $1', [userId]);
       const brings = from && broughtBy(from, zone, Date.now());
       if (typeof brings === 'string') throw new Refused(brings);
       const known = async (on) => {
-        const [bot] = (await on.query('SELECT id, ready_at, personality FROM bots WHERE user_id = $1 AND name = $2 AND deleted_at IS NULL', [userId, name])).rows;
+        const [bot] = (await on.query('SELECT id, ready_at, personality, no_web FROM bots WHERE user_id = $1 AND name = $2 AND deleted_at IS NULL', [userId, name])).rows;
         if (bot?.ready_at) throw new Refused('name_taken');
         return bot;
       };
       await known(db); // said at once; what is asked under the lock below is what counts
       let bot;
+      let keptOff = false;
       let shown = null; // the name it shows in its file, unless another bot here has it, or one like it
       const draft = (own) => db.transaction(async (tx) => {
         await own(tx);
         bot = await known(tx);
         const again = !!bot;
+        keptOff = searches === true && !!bot?.no_web && yesFor !== bot.id;
         const voice = personality === undefined ? bot?.personality ?? null : personaValue(personality);
         if (bot) await tx.query('UPDATE bots SET job = $2, personality = $3 WHERE id = $1', [bot.id, text, voice]);
         else {
@@ -701,6 +721,7 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, relay
             WHERE (SELECT count(*) FROM bots WHERE user_id = $1 AND deleted_at IS NULL) < $4 RETURNING id`, [userId, name, text, MAX_BOTS, home && JSON.stringify(home), drawnAvatar(figure, background), defaultPictureId(), voice, figure, background])).rows;
           if (!bot) throw new Refused('too_many_bots');
         }
+        if (searches !== undefined) await tx.query('UPDATE bots SET no_web = $2 WHERE id = $1', [bot.id, searches !== true || keptOff]);
         const greeting = brings ? personaValue(brings.greeting) : null;
         await tx.query(`SELECT ${botNamesLock('$1')}`, [userId]);
         const others = (await tx.query('SELECT name, display_name FROM bots WHERE user_id = $1 AND id <> $2 AND deleted_at IS NULL', [userId, bot.id])).rows.flatMap((b) => [b.name, b.display_name].filter(Boolean));
@@ -723,7 +744,7 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, relay
         await tx.query('UPDATE bots SET ready_at = now() WHERE id = $1', [bot.id]);
       });
       await provisioner.makeBot(userId, { draft, publish, claim });
-      return { shown };
+      return { shown, ...(keptOff && { keptOff }) };
     }),
   };
 }

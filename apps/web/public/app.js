@@ -141,7 +141,7 @@ const WELCOME_TITLES = { link_expired: 'That link is used up.', not_invited: 'Yo
 const OPEN_SHARED = 'Somebody shared a bot with you. Sign in first and keep this tab open: the bot is here when you’re back. To sign in, open the link archie sent you in a direct message, or write /archie sign-in in Slack or Discord.';
 const OPEN_LINK = 'Open the link archie sent you in a direct message to start, or to sign in again.';
 /** Something to try with a new bot, by what it started from. */
-const EXAMPLES = { notes: 'remember that the plumber comes on Tuesday', research: 'what should I check before I rent a van?', writing: 'make this shorter: …', planner: 'what should I do first today?', ideas: 'give me five names for a book club', study: 'explain compound interest to me', cooking: 'what can I make with eggs and rice?', travel: 'plan a weekend in Lisbon', habits: 'I want to read every evening', '': 'what can you do for me?' };
+const EXAMPLES = { helper: 'remember that the plumber comes on Tuesday', mail: 'what is on my calendar tomorrow?', research: 'what should I check before I rent a van?', writing: 'make this shorter: …', planner: 'what should I do first today?', ideas: 'give me five names for a book club', study: 'explain compound interest to me', cooking: 'what can I make with eggs and rice?', travel: 'plan a weekend in Lisbon', habits: 'I want to read every evening', '': 'what can you do for me?' };
 const CHATS = {
   slack: { title: 'Slack', url: (id) => `https://app.slack.com/client/${encodeURIComponent(id)}` },
   discord: { title: 'Discord', url: () => 'https://discord.com/channels/@me' },
@@ -472,7 +472,7 @@ function dropTyped() {
   }
   dropFolder();
   $('bot-templates').replaceChildren(); // the form starts afresh when it is next shown
-  newPicture = newVoice = null;
+  newPicture = newVoice = newWeb = null;
   $('bot-voice').replaceChildren();
   for (const id of ['doing', 'adding-text', 'bot-title', 'bot-unfinished', 'bot-tag', 'bot-sample', 'ready-title', 'ready-say']) $(id).textContent = '';
   drawTools();
@@ -513,7 +513,7 @@ function forget() {
   state = wakes = tools = goal = want = offer = failure = made = finishing = placed = pressed = opened = connecting = null;
   closing = false;
   working = offline = looking = unsure = false;
-  held = newPicture = newVoice = null;
+  held = newPicture = newVoice = newWeb = null;
   dropFile();
   openFolds.clear();
   closeNotes.clear();
@@ -940,23 +940,40 @@ function renderBot() {
   $('bot-name').readOnly = again >= 0;
   $('bot-cancel').textContent = bots.length ? 'Cancel' : 'Back to Claude account';
   if (!$('bot-templates').children.length) {
-    startFrom = pickRow($('bot-templates'), [...(shared ? [{ id: SHARED, title: 'Shared with you' }] : []), ...templates, { id: '', title: 'Describe it myself' }].map((t) => [t.id, t.title]), () => { fileReads++; if (brought) { dropFile(); newPicture = newVoice = null; render(); } fillBot(startFrom.value); });
+    startFrom = dropdown('What it’s for', [...(shared ? [[SHARED, 'Shared with you', 'As the person who shared it wrote it']] : []), ...templates.map((t) => [t.id, t.title, t.about]), ['', 'Something else', 'You write its job yourself']]);
+    startFrom.onchange = () => {
+      fileReads++;
+      if (brought) { dropFile(); newPicture = newVoice = null; }
+      fillBot(startFrom.value);
+      render();
+    };
+    $('bot-templates').append(Object.assign(document.createElement('p'), { className: 'label', textContent: 'What it’s for' }), startFrom);
     fillBot(shared ? SHARED : templates[0].id);
   }
   drawFile();
   if (!newPicture) {
     $('bot-pictures').replaceChildren();
     const names = Object.keys(figures.avatars);
-    const its = brought?.picture;
+    const its = brought?.picture ?? kindPicture();
     newPicture = picturePicker($('bot-pictures'), { figure: Object.hasOwn(figures.avatars, its?.figure ?? '') ? its.figure : names[bots.length % names.length], colour: Object.hasOwn(figures.backgrounds, its?.background ?? '') ? its.background : colour, onpick: (picked) => draw('bot-figure', figures.avatars[picked][1]), onbehind: render });
   }
   if (!newVoice) {
     const voice = newVoice = {};
-    const field = voice.field = Object.assign(document.createElement('textarea'), { id: 'bot-personality', value: brought?.personality ?? bots[again]?.personality ?? shared?.personality ?? '', maxLength: 4000, rows: 3, placeholder: 'Warm, short and a little funny.' });
-    $('bot-voice').replaceChildren(Object.assign(document.createElement('label'), { textContent: 'Personality', htmlFor: field.id }));
-    readyMade($('bot-voice'), field, { choices: PERSONALITIES, none: 'Nothing special', always: true, row: true, title: 'Personality to start from', onset: () => { voice.text = field.value; sample(); grow(field); } });
+    const field = voice.field = Object.assign(document.createElement('textarea'), { id: 'bot-personality', ariaLabel: 'Personality, in your words', value: brought?.personality ?? bots[again]?.personality ?? shared?.personality ?? '', maxLength: 4000, rows: 3, placeholder: 'Warm, short and a little funny.' });
+    field.oninput = () => { voice.text = field.value; sample(); grow(field); };
+    $('bot-voice').replaceChildren(Object.assign(document.createElement('p'), { className: 'label', textContent: 'Personality' }));
+    readyMade($('bot-voice'), field, { choices: PERSONALITIES, none: 'Nothing special', title: 'Personality', onset: field.oninput });
     $('bot-voice').append(field);
     if (brought || shared) { voice.text = field.value; grow(field); }
+  }
+  if (!newWeb) {
+    const web = newWeb = { touched: again >= 0 }; // what an unfinished one was given doesn't follow its kind
+    $('bot-web').replaceChildren();
+    if (state.webChoice) {
+      web.pick = dropdown('Searches the web', [['yes', 'Yes', 'Without asking you each time'], ['no', 'No', 'It answers from what it knows and what you give it']], again >= 0 ? (bots[again].noWeb ? 'no' : 'yes') : kindSearches());
+      web.pick.onchange = () => { web.touched = true; web.yesFor = web.pick.value === 'yes' ? formFor ?? undefined : undefined; };
+      $('bot-web').append(Object.assign(document.createElement('p'), { className: 'label', textContent: 'Searches the web' }), web.pick);
+    }
   }
   $('bot-tag').textContent = $('bot-name').value || 'No name yet';
   sample();
@@ -1005,7 +1022,7 @@ function drawFile() {
     return fold;
   }), make('button', { type: 'button', className: 'quiet small', textContent: 'Don’t use this file', onclick: () => { startAfresh(); $('bot-title').focus(); } }));
 }
-/** The form as it is before anything is on it. An unfinished bot keeps its name. */
+/** The form as it is before anything is on it. An unfinished bot keeps its name, and a choice about the web stays. */
 function startAfresh() {
   dropFile();
   newPicture = newVoice = null;
@@ -1020,7 +1037,8 @@ async function pickFile(file) {
   const found = file.size <= FILE_MAX ? readBotFile(await file.text().catch(() => '')) : null;
   if (mine !== fileReads) return;
   if (!found) { problem('bad_file'); return; }
-  if (shared) { dropShared(); render(); } // the form holds one of the two
+  const web = newWeb; // no file has a say in that
+  if (shared) { dropShared(); newWeb = web; render(); } // the form holds one of the two
   dropFile(); // after that: the box is drawn anew, with what this file brings
   const name = $('bot-name');
   brought = { ...found, file: file.name, taken: !name.readOnly && state.bots.some((b) => b.name === found.name) };
@@ -1028,6 +1046,9 @@ async function pickFile(file) {
   startFrom.value = 'file'; // none of them
   if (!name.readOnly) name.value = brought.taken ? '' : found.name;
   $('bot-job').value = found.job;
+  $('bot-work').open = true;
+  followKind();
+  kindSaid();
   render();
   typed();
   $('bot-file').children[0].focus();
@@ -1041,7 +1062,7 @@ function dropShared() {
   if (shared) { // none of it stays on the form
     for (const id of ['bot-templates', 'bot-voice']) $(id).replaceChildren();
     for (const id of ['bot-name', 'bot-job']) $(id).value = '';
-    newVoice = null;
+    newVoice = newWeb = null;
   }
   shared = null;
   sharedOpen = false;
@@ -1059,41 +1080,30 @@ function openShared() {
   dropFile();
   sessionStorage.removeItem(SHARED); // it is this person's now: the next one to open this tab doesn't get it
   finishing = formFor = null;
-  newPicture = newVoice = null;
+  newPicture = newVoice = newWeb = null;
   $('bot-name').value = '';
   $('bot-templates').replaceChildren();
   if (state.bots.length) want = 'bot'; // before there is one, they get there step by step
 }
-let startFrom = null; // the row of templates on the form for a new bot
+let startFrom = null; // the dropdown of kinds on the form for a new bot
+const OWN_KIND = { picture: { figure: 'cat', background: 'pink' } }; // a job in the person's own words
+const kindNow = () => (startFrom?.value === '' ? OWN_KIND : state.templates.find((t) => t.id === startFrom?.value));
+const kindPicture = () => kindNow()?.picture;
+const kindSearches = () => (kindNow()?.searches === false ? 'no' : 'yes');
 /** The drawn pictures to pick from, and what goes behind them. figure: the one picked to begin with, if any. */
 let newPicture = null; // the one on the form for a new bot
 let newVoice = null; // and its personality: text is there once the owner picked or typed one, so an untouched form never replaces what was saved
+let newWeb = null; // and whether it searches the web: pick is its dropdown, while there is that choice; touched once the person picked; yesFor: the id of the unfinished bot they picked yes for, which alone undoes a no it was given before
 let pickers = 0;
-/** A row of choices of which one is picked. entries: [value, text]. It is asked and told like a select. */
-function pickRow(to, entries, onchange) {
-  const name = `pick-${++pickers}`;
-  const pick = {
-    onchange,
-    get value() { return inputs.find((i) => i.checked)?.value ?? ''; },
-    set value(value) { for (const i of inputs) i.checked = i.value === value; },
-  };
-  const inputs = entries.map(([value, text]) => {
-    const label = document.createElement('label');
-    const input = Object.assign(document.createElement('input'), { type: 'radio', name, value, onchange: () => { pick.value = value; pick.onchange?.(); } });
-    label.append(input, text);
-    to.append(label);
-    return input;
-  });
-  return pick;
-}
 function picturePicker(to, { figure = null, colour = 'lilac', onpick, onbehind } = {}) {
   const make = (tag, more = {}) => Object.assign(document.createElement(tag), more);
   const name = `picture-${++pickers}`;
+  let touched = false;
   const box = make('fieldset', { className: 'pictures' });
   const grid = make('div', { className: 'avatars' });
   const inputs = Object.entries(figures.avatars).map(([value, [title, svg]]) => {
     const label = make('label', { title });
-    const input = make('input', { type: 'radio', name, value, checked: value === figure, ariaLabel: title, onchange: () => { onpick?.(value); paint(); } });
+    const input = make('input', { type: 'radio', name, value, checked: value === figure, ariaLabel: title, onchange: () => { touched = true; onpick?.(value); paint(); } });
     const tile = make('span', { innerHTML: svg }); // a fixed drawing of ours
     label.append(input, tile);
     grid.append(label);
@@ -1103,7 +1113,7 @@ function picturePicker(to, { figure = null, colour = 'lilac', onpick, onbehind }
   const colours = Object.entries(figures.backgrounds).map(([value, [title, shade]]) => {
     const label = make('label', { title });
     label.style.setProperty('--shade', shade);
-    const input = make('input', { type: 'radio', name: `${name}-behind`, value, checked: value === colour, ariaLabel: title, onchange: () => { paint(); onbehind?.(); } });
+    const input = make('input', { type: 'radio', name: `${name}-behind`, value, checked: value === colour, ariaLabel: title, onchange: () => { touched = true; paint(); onbehind?.(); } });
     label.append(input);
     behind.append(label);
     return input;
@@ -1118,7 +1128,8 @@ function picturePicker(to, { figure = null, colour = 'lilac', onpick, onbehind }
   box.append(make('legend', { textContent: 'Picture' }), grid, behind);
   to.append(box);
   const changed = () => !!picked() && (picked() !== figure || background() !== colour);
-  return { picked, changed, clear: () => { for (const i of inputs) i.checked = false; paint(); }, choice: () => ({ figure: picked(), background: background() }) };
+  const set = (to) => { if (to) { for (const i of inputs) i.checked = i.value === to.figure; for (const i of colours) i.checked = i.value === to.background; paint(); } };
+  return { picked, changed, set, touched: () => touched, clear: () => { for (const i of inputs) i.checked = false; paint(); }, choice: () => ({ figure: picked(), background: background() }) };
 }
 /** Start the form from a template, with a name that is still free. The person's own name for it stays. */
 function fillBot(id, bot = null) {
@@ -1128,7 +1139,19 @@ function fillBot(id, bot = null) {
   else if (id === SHARED) { if (!name.value || state.templates.some((t) => t.id === name.value)) name.value = state.bots.some((b) => b.name === shared.name) ? '' : shared.name; }
   else if (!name.readOnly && (!name.value || state.templates.some((t) => t.id === name.value))) name.value = state.bots.some((b) => b.name === id) ? '' : id;
   $('bot-job').value = bot?.job ?? (id === SHARED ? shared.job : null) ?? state.templates.find((t) => t.id === id)?.job ?? '';
+  $('bot-work').open = !!bot || !state.templates.some((t) => t.id === id); // a job of our own can be read there; one of theirs or of somebody else is in sight
+  if (newPicture && !newPicture.touched()) newPicture.set(kindPicture());
+  followKind();
+  kindSaid();
   typed();
+}
+function followKind() {
+  if (newWeb?.pick && !newWeb.touched) newWeb.pick.value = kindSearches();
+}
+/** What the kind that is picked is, under its name. */
+function kindSaid() {
+  const { about, needs } = kindNow() ?? {};
+  $('kind-hint').textContent = about ? `${about}.${needs ? ` ${needs}` : ''}` : '';
 }
 function typed() {
   $('bot-tag').textContent = $('bot-name').value || 'No name yet';
@@ -2076,16 +2099,14 @@ function talkBox(card, b) {
 /** Ready-made answers for a bot's persona. Picking one fills in the text, which can be changed. */
 const GREETINGS = ['Hi! What shall we do?', 'Hello! How can I help?', 'Hey, good to see you. What’s on your mind?', 'Good to hear from you. Where shall we start?', 'Ready when you are.'].map((text) => [text, text]);
 const OWN = 'own';
-/** A dropdown of ready-made texts for a field. "Write my own" shows the field, with what was in it before. none: what an empty field is called. always: the field is in sight for every choice, and changing a ready-made text there makes it their own. onset: told when the owner picks or, with always, types. */
-function readyMade(wrap, input, { choices, none, always = false, row = false, title, onset }) {
-  const entries = [...(none ? [['', none]] : []), ...choices.map(([name], i) => [String(i), name]), [OWN, always ? 'Its own text' : 'Write my own']];
-  const box = row ? Object.assign(document.createElement('div'), { ariaLabel: title, className: 'pick', role: 'radiogroup' }) : dropdown(title, entries);
-  const pick = row ? pickRow(box, entries) : box;
+/** A dropdown of ready-made texts for a field. "Write my own" shows the field, with what was in it before. none: what an empty field is called. onset: told when the owner picks. */
+function readyMade(wrap, input, { choices, none, title, onset }) {
+  const pick = dropdown(title, [...(none ? [['', none]] : []), ...choices.map(([name], i) => [String(i), name]), [OWN, 'Write my own']]);
   const at = choices.findIndex(([, text]) => text === input.value.trim());
   pick.value = at >= 0 ? String(at) : none && !input.value.trim() ? '' : OWN;
   let own = pick.value === OWN ? input.value : null;
   let was = pick.value;
-  const showField = () => { input.hidden = !always && pick.value !== OWN; };
+  const showField = () => { input.hidden = pick.value !== OWN; };
   pick.onchange = () => {
     if (was === OWN) own = input.value;
     was = pick.value;
@@ -2093,9 +2114,8 @@ function readyMade(wrap, input, { choices, none, always = false, row = false, ti
     showField();
     onset?.();
   };
-  if (always) input.oninput = () => { pick.value = was = OWN; onset?.(); };
   showField();
-  wrap.append(box);
+  wrap.append(pick);
 }
 /** The persona of a bot as a form: what people see (name, avatar) and how it talks (personality, greeting, instructions). */
 function editBot(card, b) {
@@ -2162,12 +2182,13 @@ function makeBot(bot = null) {
   finishing = bot?.name ?? null;
   formFor = bot?.id ?? null;
   want = 'bot';
-  newPicture = newVoice = null;
+  newPicture = newVoice = newWeb = null;
   dropFile();
   notice();
   $('bot-name').value = '';
   render();
   fillBot(bot ? '' : (state.templates.find((t) => !state.bots.some((b) => b.name === t.id)) ?? { id: '' }).id, bot);
+  render(); // with the picture of that kind
 }
 
 function renderReady() {
@@ -2179,6 +2200,9 @@ function renderReady() {
     : signInOpen ? 'It can answer once you’ve signed in to Claude. Then start your message with its name, like this:'
     : 'It can answer once signing in to Claude opens. Then start your message with its name, like this:';
   $('ready-say').textContent = `${made.name}, ${EXAMPLES[made.template] ?? EXAMPLES['']}`;
+  const { needs } = state.templates.find((t) => t.id === made.template) ?? {};
+  $('ready-needs').textContent = needs ?? '';
+  show('ready-needs', !!needs);
   show('ready-open', can && !!url);
   if (url) { $('ready-open').href = url(chat.workspaceId); $('ready-open').textContent = `Open ${title}`; }
   show('ready-more', bots.length < state.maxBots);
@@ -3467,24 +3491,32 @@ $('key-form').onsubmit = (e) => {
 $('bot-first').onclick = () => { want = 'bot'; notice(); render(); }; // what was typed before going back is still there
 $('bot-name').oninput = typed;
 $('bot-job').oninput = typed;
-$('bot-cancel').onclick = () => { fileReads++; if (brought) startAfresh(); dropShared(); if (state.bots.length) home(); else toClaude(); };
+$('bot-work').ontoggle = () => grow($('bot-job'));
+$('bot-job').oninvalid = () => { $('bot-work').open = true; }; // the browser can only say so where it is in sight
+$('bot-cancel').onclick = () => { fileReads++; newWeb = null; if (brought) startAfresh(); dropShared(); if (state.bots.length) home(); else toClaude(); };
 $('bot-form').onsubmit = async (e) => {
   e.preventDefault();
-  const bot = { name: $('bot-name').value, template: startFrom?.value ?? '', job: $('bot-job').value, personality: newVoice?.text };
+  const bot = { name: $('bot-name').value, template: startFrom?.value ?? '', job: $('bot-job').value, personality: newVoice?.text, ...(newWeb?.pick && { searches: newWeb.pick.value === 'yes', yesFor: newWeb.yesFor }) };
   const picture = newPicture;
   const file = brought;
+  const says = []; // what isn't as the form had it
   fileReads++;
   await act(async () => {
+    let off;
     if (file) {
       const { greeting, displayName, notes, plans } = file;
-      const { shown } = await call('/api/bots/import', { name: bot.name, job: bot.job, personality: bot.personality, greeting, displayName, notes, plans });
-      if (displayName && !shown) notice(`${bot.name} is made. It doesn’t show the name in its file, ${visible(displayName)}: another of your bots goes by that name, or it can’t be used. Give it one in About, under Look and personality.`);
-    } else await call('/api/bots', bot);
+      const { shown, keptOff } = await call('/api/bots/import', { name: bot.name, job: bot.job, personality: bot.personality, searches: bot.searches, yesFor: bot.yesFor, greeting, displayName, notes, plans });
+      if (displayName && !shown) says.push(`${bot.name} is made. It doesn’t show the name in its file, ${visible(displayName)}: another of your bots goes by that name, or it can’t be used. Give it one in About, under Look and personality.`);
+      off = keptOff;
+    } else off = (await call('/api/bots', bot))?.keptOff;
+    if (off) says.push(`${bot.name} is made, but it doesn’t search the web: that was chosen for it before. You can change it in About, under Its tools.`);
+    if (says.length) notice(says.join(' '));
     // The bot is made. Without its picture it still has its figure, and the picture can be set again in About.
     if (picture?.picked()) {
       try { await call('/api/bots/avatar', { bot: bot.name, ...picture.choice() }); } catch (err) {
         if (err.code === 'signed_out') throw err;
-        notice(`${bot.name} is made, but its picture wasn’t saved. Pick it again in About, under Look and personality.`);
+        says.push(`${bot.name} is made, but its picture wasn’t saved. Pick it again in About, under Look and personality.`);
+        notice(says.join(' '));
       }
     }
     made = bot;
@@ -3500,6 +3532,7 @@ $('bot-form').onsubmit = async (e) => {
   want = 'bot';
   finishing = half.name;
   formFor = half.id;
+  if (half.noWeb) newWeb = null; // shown as it was saved
   render();
   $('bot-title').focus({ preventScroll: true });
 };
