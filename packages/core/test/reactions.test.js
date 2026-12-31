@@ -27,7 +27,7 @@ test('reactions: a reply still being written shows nothing of an unfinished dire
 });
 
 test('reactions: any standard emoji works, by its name or itself, in any skin colour, and each has a name Slack takes', () => {
-  for (const [written, name] of [['wave', 'wave'], ['👋', 'wave'], ['👋🏽', 'wave'], [':owl:', 'owl'], ['+1', 'thumbsup'], ['👍🏿', 'thumbsup'], ['🇳🇴', 'flag-no'], ['👩‍💻', 'female-technologist'], ['❤', 'heart'], ['🏴‍☠️', 'pirate_flag']]) {
+  for (const [written, name] of [['wave', 'wave'], ['👋', 'wave'], ['👋🏽', 'wave'], [':owl:', 'owl'], ['+1', 'thumbsup'], ['👍🏿', 'thumbsup'], ['🫱🏻‍🫲🏿', 'handshake'], ['🤝🏽', 'handshake'], ['Ⓜ️', 'm'], ['Owl', 'owl'], ['👩🏻‍🤝‍👨🏿', 'man_and_woman_holding_hands'], ['🧑🏻‍❤️‍💋‍🧑🏾', 'couplekiss'], ['🇳🇴', 'flag-no'], ['👩‍💻', 'female-technologist'], ['❤', 'heart'], ['🏴‍☠️', 'pirate_flag']]) {
     assert.deepEqual(takeReactions(`[react: ${written}]\nHey!`), { names: [name], text: 'Hey!' }, written);
   }
   assert.deepEqual(takeReactions('[react: +1]\n[react: 👍]\n[react: 🦉]\nok').names, ['thumbsup', 'owl'], 'the same one in two ways is one');

@@ -123,6 +123,21 @@ new_moon_with_face 🌚|first_quarter_moon_with_face 🌛|last_quarter_moon_with
 barely_sunny,sun_behind_cloud 🌥️|partly_sunny_rain,sun_behind_rain_cloud 🌦️|rain_cloud 🌧️|snow_cloud 🌨️|lightning,lightning_cloud 🌩️|tornado,tornado_cloud 🌪️|fog 🌫️|wind_blowing_face 🌬️|cyclone 🌀|rainbow 🌈|closed_umbrella 🌂|umbrella ☂️|umbrella_with_rain_drops ☔|umbrella_on_ground ⛱️|zap ⚡
 snowflake ❄️|snowman ☃️|snowman_without_snow ⛄|comet ☄️|fire 🔥|droplet 💧|ocean 🌊`;
 
+// These are made of other parts when their skin colours differ: 🫱🏻‍🫲🏿 is a 🤝.
+const PARTS = {
+  handshake: '🫱‍🫲',
+  dancers: '🧑‍🐰‍🧑',
+  'men-with-bunny-ears-partying': '👨‍🐰‍👨',
+  'women-with-bunny-ears-partying': '👩‍🐰‍👩',
+  wrestlers: '🧑‍🫯‍🧑',
+  'man-wrestling': '👨‍🫯‍👨',
+  'woman-wrestling': '👩‍🫯‍👩',
+  two_women_holding_hands: '👩‍🤝‍👩',
+  man_and_woman_holding_hands: '👩‍🤝‍👨',
+  two_men_holding_hands: '👨‍🤝‍👨',
+  couplekiss: '🧑‍❤‍💋‍🧑',
+  couple_with_heart: '🧑‍❤‍🧑',
+};
 const SKIN = /[\u{1F3FB}-\u{1F3FF}]/gu;
 const plain = (s) => s.replaceAll('\uFE0F', '').replace(SKIN, ''); // ❤️ and ❤ are the same, and so is 👋 in any skin colour
 const byName = new Map();
@@ -132,11 +147,12 @@ for (const line of ALL.trim().split(/[|\n]/)) {
   for (const name of names.split(',')) byName.set(name, look);
   byLook.set(plain(look), names.split(',').find((name) => /^\w/.test(name))); // thumbsup rather than +1
 }
+for (const [name, parts] of Object.entries(PARTS)) byLook.set(parts, name);
 
 /** The emoji with this short name, as it is shown. Undefined for a name that no standard emoji has. */
 export const emojiOf = (name) => byName.get(name);
 /** The usual short name for what somebody wrote: wave, :wave: or 👋. Undefined when it is no standard emoji. */
 export const emojiName = (written) => {
-  const said = written.trim().replace(/^:|:$/g, '').toLowerCase();
-  return byLook.get(plain(byName.get(said) ?? said));
+  const said = written.trim().replace(/^:|:$/g, '');
+  return byLook.get(plain(byName.get(said.toLowerCase()) ?? said));
 };
