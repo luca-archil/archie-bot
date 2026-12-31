@@ -227,3 +227,28 @@ test('listAllSandboxIds: every page, and no answer that could be missing some', 
   for (const bad of [[page(['a'], 'p2'), page(['b'], 'p2')], [page(['a'], 'p2'), page(['b'], 'p3'), page(['c'], 'p2')], [page(['a'], '')], [page(['a'], null)], [page([], null)], [page(['a'], 7)], [page([1])], [{ data: { success: true, data: {} } }],
     [{ data: { success: false, data: { sandboxes: [] } } }], [{ error: { error: 'busy' } }], [page(['a'], 'p2'), { error: {} }]]) await assert.rejects(list(...bad), /incomplete|no clear end/);
 });
+
+test('undoing 0078 waits for a choice being saved at that moment, and then leaves it and the guard alone', { skip: !process.env.TEST_DATABASE_URL && 'needs two connections' }, async () => {
+  const db = await openTestDb();
+  try {
+    await migrateUp(db);
+    const u = randomUUID();
+    const b = randomUUID();
+    await db.query('INSERT INTO users (id) VALUES ($1)', [u]);
+    await db.query("INSERT INTO bots (id, user_id, name) VALUES ($1, $2, 'b')", [b, u]);
+    const steps = (await appliedVersions(db)).filter((v) => Number(v) >= 78).length;
+    let undone;
+    await db.transaction(async (tx) => {
+      await tx.query('UPDATE bots SET no_web = true WHERE id = $1', [b]);
+      undone = migrateDown(db, { steps }).then(() => 'undone', (err) => err.message);
+      const waits = async () => (await tx.query("SELECT 1 FROM pg_locks WHERE NOT granted AND relation = 'bots'::regclass")).rows.length > 0;
+      for (const until = Date.now() + 10_000; !await waits();) {
+        assert.ok(Date.now() < until, 'it never waited for the save');
+        await new Promise((r) => { setTimeout(r, 20); });
+      }
+    });
+    assert.match(await undone, /some bots are kept from the web/);
+    assert.equal((await createPgStore(db).getBot(b)).noWeb, true);
+    await assert.rejects(db.query("INSERT INTO run_launches (handle, user_id, bot_id, sandbox_id, run_id) VALUES ($1, $2, $3, 'sbx-1', 'old')", [randomUUID(), u, b]), /can't keep a bot from the web/);
+  } finally { await db.close(); }
+});
