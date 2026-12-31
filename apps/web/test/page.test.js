@@ -3306,6 +3306,13 @@ test('with as many bots as one may have, the side list offers no new one', async
   assert.equal(page.$('to-make').hidden, true);
 });
 
+test('the owner of this archie can always make one more', async () => {
+  const words = (el) => [el.textContent, ...(el.children ?? []).map(words)].join(' ');
+  const page = await open({ state: async () => ({ body: { ...stateOf('Ann').body, maxBots: null } }) });
+  assert.equal(page.$('to-make').hidden, false);
+  assert.match(words(page.$('bots')), /Room for more/);
+});
+
 test('Tools opens also when the tools could not be looked up', async () => {
   const page = await open({ state: async () => stateOf('Ann'), tools: async () => ({ status: 500, body: { error: 'failed' } }) });
   await settle();

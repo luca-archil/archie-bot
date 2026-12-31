@@ -605,6 +605,20 @@ test('a sign-in counts for one proposal, once, and only the newest one; without 
   } finally { await db.close(); }
 });
 
+test('every program may ask who has no limit of bots: only the owner, by whichever account they use', async () => {
+  const { db } = await setup();
+  try {
+    const { rows: [{ user_id: user }] } = await db.query("SELECT user_id FROM identities WHERE external_user_id = 'UOWNER'");
+    const { rows: [{ id: other }] } = await db.query('INSERT INTO users DEFAULT VALUES RETURNING id');
+    const free = async (service, id) => (await asService(db, service).query('SELECT bots_unlimited($1) AS yes', [id])).rows[0].yes;
+    for (const service of ['gateway', 'web', 'worker']) assert.deepEqual([await free(service, user), await free(service, other), await free(service, null)], [true, false, false], service);
+    await db.query("UPDATE people_policy SET owner_workspace = 'T2'");
+    assert.equal(await free('worker', user), false, 'the same id in another workspace is somebody else');
+    await db.query('DELETE FROM people_policy');
+    assert.equal(await free('worker', user), false, 'with no owner on record nobody is');
+  } finally { await db.close(); }
+});
+
 test('web learns whose archie this is, and no other program does', async () => {
   const { db } = await setup();
   try {

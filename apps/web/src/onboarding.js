@@ -24,7 +24,7 @@ const UPLOAD_WINDOW_MS = 10 * 60_000;
 const UPLOADS_PER_WINDOW = 6;
 const uploads = new Map();
 
-export const MAX_BOTS = 3; // free plan
+export const MAX_BOTS = 3; // free plan. The owner of this archie has no limit: bots_unlimited, migration 0080
 const NAME_RE = /^[a-z0-9][a-z0-9-]{0,39}$/; // as in the bots table
 const JOB_MAX = 4000;
 const API_KEY_RE = /^sk-ant-api\d{2}-[A-Za-z0-9_-]{20,200}$/;
@@ -209,7 +209,7 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, relay
         digest: await morning.digest(userId),
         paused: u.paused_at, // since when all of them are
         chats,
-        maxBots: MAX_BOTS,
+        maxBots: (await db.query('SELECT bots_unlimited($1) AS yes', [userId])).rows[0].yes ? null : MAX_BOTS, // null: as many as they like
         templates: Object.entries(TEMPLATES).map(([id, t]) => ({ id, ...t })),
       };
     },
@@ -740,7 +740,7 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, relay
           [bot] = (await tx.query(`INSERT INTO bots (user_id, name, job, personality, avatar_png, avatar_id, avatar_figure, avatar_background, avatar_drawn_id, home_channel) SELECT $1, $2, $3, $8, $6, $7, $9, $10, $7, coalesce($5::jsonb, (
               SELECT jsonb_build_object('surface', surface, 'workspaceId', workspace_id, 'externalUserId', external_user_id)
               FROM identities WHERE user_id = $1 AND surface <> 'web' ORDER BY created_at, id LIMIT 1))
-            WHERE (SELECT count(*) FROM bots WHERE user_id = $1 AND deleted_at IS NULL) < $4 RETURNING id`, [userId, name, text, MAX_BOTS, home && JSON.stringify(home), drawnAvatar(figure, background), defaultPictureId(), voice, figure, background])).rows;
+            WHERE (SELECT count(*) FROM bots WHERE user_id = $1 AND deleted_at IS NULL) < $4 OR bots_unlimited($1) RETURNING id`, [userId, name, text, MAX_BOTS, home && JSON.stringify(home), drawnAvatar(figure, background), defaultPictureId(), voice, figure, background])).rows;
           if (!bot) throw new Refused('too_many_bots');
         }
         if (searches !== undefined) await tx.query('UPDATE bots SET no_web = $2 WHERE id = $1', [bot.id, searches !== true || keptOff]);
