@@ -4,7 +4,7 @@
 // Store:
 //   getUser(userId)            → { id, homeDiskId, profileDiskId, sandboxId, sandboxImageId } | null
 //   updateUser(userId, patch)  patch keys: homeDiskId, profileDiskId, sandboxId, sandboxImageId (null clears)
-//   getBot(botId)              → { id, userId, diskId, deleted } | null
+//   getBot(botId)              → { id, userId, diskId, deleted, noWeb: true when its owner turned searching the web off } | null
 //   updateBot(botId, patch)    patch keys: diskId
 //   listBotDisks(userId)       → [{ id, diskId }] for the user's bots that have a disk, oldest first
 //   addLaunch({ handle, userId, botId, sandboxId, runId, leaseId })   a run about to be sent to that sandbox; botId null: a Claude sign-in or check
@@ -43,9 +43,9 @@ export function createPgStore(db) {
       if (rowCount !== 1) throw new Error(`user ${userId} not found`);
     },
     async getBot(botId) {
-      const { rows } = await db.query('SELECT id, user_id, disk_id, deleted_at FROM bots WHERE id = $1', [botId]);
+      const { rows } = await db.query('SELECT id, user_id, disk_id, deleted_at, no_web FROM bots WHERE id = $1', [botId]);
       const r = rows[0];
-      return r ? { id: r.id, userId: r.user_id, diskId: r.disk_id, deleted: r.deleted_at !== null } : null;
+      return r ? { id: r.id, userId: r.user_id, diskId: r.disk_id, deleted: r.deleted_at !== null, ...(r.no_web && { noWeb: true }) } : null;
     },
     async updateBot(botId, patch) {
       const { sql, values } = setClause(patch, BOT_COLS);
@@ -63,7 +63,8 @@ export function createPgStore(db) {
       return rows;
     },
     async addLaunch({ handle, userId, botId, sandboxId, runId, leaseId = null }) {
-      await db.query('INSERT INTO run_launches (handle, user_id, bot_id, sandbox_id, run_id, lease_id) VALUES ($1, $2, $3, $4, $5, $6)',
+      // heeds_no_web: this code goes by the owner's choice about searching the web (runBot, guests.js). Without it the database refuses (0078).
+      await db.query('INSERT INTO run_launches (handle, user_id, bot_id, sandbox_id, run_id, lease_id, heeds_no_web) VALUES ($1, $2, $3, $4, $5, $6, true)',
         [handle, userId, botId, sandboxId, runId, leaseId]);
     },
     async removeLaunch(handle) {
@@ -108,7 +109,7 @@ export function createMemoryStore() {
     },
     async getBot(id) {
       const b = bots.get(id);
-      return b ? { id: b.id, userId: b.userId, diskId: b.diskId, deleted: b.deleted } : null;
+      return b ? { id: b.id, userId: b.userId, diskId: b.diskId, deleted: b.deleted, ...(b.noWeb && { noWeb: true }) } : null;
     },
     async updateBot(id, patch) {
       setClause(patch, BOT_COLS);

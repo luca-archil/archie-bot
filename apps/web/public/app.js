@@ -44,6 +44,7 @@ const PROBLEMS = {
   gate_closed: "Signing in to Claude isn't open yet. We're still finishing the safety checks on the machines.",
   no_machine: 'Create your machine first.',
   old_machine: 'Update your machine first.',
+  web_stays: 'This can’t be turned off yet: the machines your bots work on need an update first.',
   busy: 'Still working on the last step. Give it a moment.',
   no_room: "I'm busy right now. Try again in a few minutes.",
   too_soon: 'Just checked. Try again in a few seconds.',
@@ -1392,7 +1393,8 @@ function guestToolsBox(card, b) {
   for (const t of GUEST_TOOLS) {
     const on = !!b.guestTools?.includes(t.name);
     if (t.connected && !on && !b.guestToolsConnected?.includes(t.name)) continue;
-    const flip = switchPanel(card, b, `tool ${t.name}`, { title: t.title, on, brief: t.brief[+on], label: on ? t.stop : t.start, texts: [on ? t.on : t.off, t.note] });
+    const off = t.name === 'web_search' && b.noWeb; // for everybody: this one then waits
+    const flip = switchPanel(card, b, `tool ${t.name}`, { title: t.title, on, brief: off ? `Searching the web is off for this bot. ${on ? 'You allowed it for others, for when it is on again.' : ''}`.trim() : t.brief[+on], label: on ? t.stop : t.start, texts: [on ? t.on : t.off, t.note] });
     flip.onclick = async () => { flip.disabled = true; try { await call('/api/bots/guest-tool', { id: b.id, tool: t.name, on: !on }); stale(); await refresh(); } catch (err) { flip.disabled = false; problem(err.code); } };
   }
 }
@@ -1522,6 +1524,11 @@ function choicesOf(b) {
     });
   }
   const flag = (path) => (to) => [[path, { id: b.id, on: to === 'yes' }]];
+  if (state.webChoice || b.noWeb) rows.push({
+    key: 'web', group: 'tools', title: 'Searches the web', now: b.noWeb ? 'no' : 'yes', note: b.noWeb ? 'Its look-ups and other tools still work' : '',
+    choices: [['yes', 'Yes', 'Without asking you each time'], ['no', 'No', 'From its next answer on, not for others either']], save: flag('/api/bots/web-search'),
+    ask: (to) => (b.noWeb && to === 'yes' ? { title: 'Let it search the web?', yes: 'Let it', texts: ['It could then search whenever it thinks that helps, without asking you each time. What it searches for leaves archie.', ...othersCanTalk(b) && b.guestTools?.includes('web_search') ? ['It would search for others who talk to it too: you allowed that under What others can use.'] : []] } : null),
+  });
   rows.push({
     key: 'channels', title: 'Reads other channels', now: b.readChannels ? 'yes' : 'no', choices: [['no', 'No', 'It can’t look into them'], ['yes', 'When asked', 'Only channels it is in']], know: KNOW.reads, save: flag('/api/bots/read-channels'),
     ask: (to) => (to === 'yes' ? { title: 'Let it read other channels?', yes: 'Let it read them', texts: KNOW.reads } : null),
@@ -1654,7 +1661,9 @@ function mayBox(card, b, goTo) {
   const talk = othersCanTalk(b);
   const talksNow = apps.some(([, a, open]) => open && !down(a) && a.permissions?.guests);
 
-  const you = listOf('For you', 'Without a switch, it answers you in direct messages and when you mention the shared archie in a channel, opens pictures and files you send it, searches the web, and works with its own notes and files. It asks you before it saves a schedule or a setting you ask it for.');
+  const webRow = state.webChoice || b.noWeb;
+  const you = listOf('For you', 'Without a switch, it answers you in direct messages and when you mention the shared archie in a channel, opens pictures and files you send it, ' + (webRow ? '' : 'searches the web, ') + 'and works with its own notes and files. It asks you before it saves a schedule or a setting you ask it for.');
+  if (webRow) you('Search the web', !b.noWeb, b.noWeb ? 'It can’t search the web, for you or for others.' : 'When it thinks that helps, without asking you each time.', () => goTo('web'));
   const mention = 'When you mention its own app there. Everyone in that channel can read the answer.';
   if (discordApp) you('Answer you in Discord servers', true, mention, at('discord', discordApp, 'talk'), down(discordApp));
   if (slackApp) appRow(you, 'slack', slackApp, 'Answer you in Slack channels', channels, channels ? mention : 'Its own app doesn’t answer in channels.');
@@ -1702,7 +1711,7 @@ function mayBox(card, b, goTo) {
     const unknown = !tools?.list && instead && talksNow; // whether they may still use their own tools comes with the list, and the web waits for that too
     for (const [t, row] of rows) {
       const stuck = !there(t) ? (shut ? `It can’t reach your ${t.title}: connecting your own tools isn’t open to you now.` : `It can’t reach your ${t.title}. Connect it again under Tools.`)
-        : !talksNow ? 'Nobody else can talk to it until its own app works again.' : !t.connected && instead ? 'With Linear on for others, it doesn’t search the web for them.' : '';
+        : !talksNow ? 'Nobody else can talk to it until its own app works again.' : !t.connected && b.noWeb ? 'It doesn’t search the web at all now.' : !t.connected && instead ? 'With Linear on for others, it doesn’t search the web for them.' : '';
       row.say(talk && allowed(t), talk ? t.brief[+allowed(t)] : 'Let others talk to it first.',
         talk ? (there(t) ? () => goTo('tools') : toPage('tools')) : apps.length ? at(apps[0][0], apps[0][1], 'talk') : ownApps, stuck);
       row.state.hidden = unknown && allowed(t);
@@ -2711,7 +2720,7 @@ function fileBox(to, b) {
     }
     wait([save], false);
   };
-  box.append(make('p', { className: 'job', textContent: 'Not in it: its tools, your chats and conversations, its own Slack or Discord app, who may talk to it, one-time tasks, its work files, and a picture you uploaded.' }), save, said);
+  box.append(make('p', { className: 'job', textContent: 'Not in it: its tools, whether it searches the web, your chats and conversations, its own Slack or Discord app, who may talk to it, one-time tasks, its work files, and a picture you uploaded.' }), save, said);
 }
 
 /** The page about one bot: what it does in a sentence, its choices in boxes, and rows that open the rest in a small window over the page. */
@@ -2793,10 +2802,11 @@ function renderSettings() {
     }
   }
   if (othersCanTalk(b)) {
-    const tool = GUEST_TOOLS.findLast((t) => b.guestTools?.includes(t.name))?.name;
+    const tool = GUEST_TOOLS.findLast((t) => b.guestTools?.includes(t.name) && !(b.noWeb && t.name === 'web_search'))?.name;
     row(add(people, 'ul', 'lines'), 'tools', 'What others can use', [{ web_search: 'Web search', linear: 'Linear, when you allow it' }[tool], b.guestReminders && 'Reminders'].filter(Boolean).join(', ') || 'Nothing yet, only answers', (to) => { guestToolsBox(to, b); remindersBox(to, b); });
   }
   choice(people, choices.find((c) => c.key === 'channels'));
+  for (const c of choices) if (c.group === 'tools') choice(itsTools, c);
   know(people, choices.filter((c) => !c.group));
 
   const itself = box('By itself');
@@ -2824,13 +2834,13 @@ function renderSettings() {
   row(rest, 'share', 'Share as a template', 'A link to its job and personality', (to) => shareBox(to, b), advanced);
 
   /** Its tools, each with a way to take it away, and one list to add from. Drawn anew when what is known of them changes. */
-  const [toolsHead] = itsTools.children;
+  const fixed = [...itsTools.children];
   const tellIts = () => {
     const at = itsTools.contains(document.activeElement) ? document.activeElement.dataset.key : null;
     drawn.splice(0, Infinity, ...drawn.filter((p) => !p.tool));
-    itsTools.replaceChildren(toolsHead);
+    itsTools.replaceChildren(...fixed);
     const { open = false, failed = false, list = [] } = tools ?? {};
-    itsTools.hidden = !!tools && !failed && !open && !list.length;
+    itsTools.hidden = fixed.length === 1 && !!tools && !failed && !open && !list.length;
     const button = (key, title, label, onclick) => put(Object.assign(document.createElement('button'), { type: 'button', className: 'quiet small', textContent: label, ariaLabel: `${label}: ${title}`, onclick }), { key, title, tool: true });
     if (!tools) set(itsTools, 'Looking up its tools…');
     if (failed) set(itsTools, 'We couldn’t look up its tools just now.', '', button('tools-again', 'its tools', 'Try again', () => act(loadTools)));
@@ -2866,7 +2876,7 @@ function renderSettings() {
     const [use, not] = [true, false].map((yes) => its.filter((t) => toolWorks(t) === yes).map(nameOf));
     const own = b.checkIns;
     sum.replaceChildren(`${b.displayName || b.name} answers `, to(`talk-${open[0] ?? apps[0] ?? 'slack'}`, open.length ? `you, and others on ${all(open.map((service) => SERVICE[service]))}` : 'only you'), '. ',
-      ...apps.filter((service) => !works(service)).flatMap((service) => [link(`Its ${SERVICE[service]} app has stopped working`, () => drawn.find((p) => p.key === service).open()), '. ']), 'It searches the web',
+      ...apps.filter((service) => !works(service)).flatMap((service) => [link(`Its ${SERVICE[service]} app has stopped working`, () => drawn.find((p) => p.key === service).open()), '. ']), 'It ', ...choices.some((c) => c.key === 'web') ? [to('web', b.noWeb ? 'doesn’t search the web' : 'searches the web')] : ['searches the web'],
       ...tools?.list ? [' and uses ', link(use.length ? all(use) : not.length ? 'no tools right now' : 'no tools yet', () => { if (drawn.some((p) => p.key === 'add-tool')) focusOn('add-tool'); else toPage('tools')(); }), ...use.length && not.length ? [`, but not ${all(not)} right now`] : []] : [],
       '. It ', to('first', own?.on ? `may message you ${['', 'once', 'twice', 'three times'][own.perDay]} a day` : 'never messages you first'), '.');
   };

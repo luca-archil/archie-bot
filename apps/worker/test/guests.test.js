@@ -93,6 +93,12 @@ test('what the owner lets others use goes with the question; switched off meanwh
   await added.go();
   assert.equal(added.said.length, 1, 'switched on meanwhile changes nothing for this one');
   await assert.rejects(set(['Bash']), /check/);
+  await set(['web_search']);
+  const closed = await world();
+  await db.query("UPDATE bots SET guest_tools = '{web_search}', no_web = true WHERE id = $1", [closed.botId]);
+  await closed.say('weather?');
+  await closed.go();
+  assert.deepEqual([closed.asked.at(-1)[2].bot.tools, closed.said.length], [[], 1], 'searching is off for the bot: for others too, whatever was allowed');
 });
 
 test('Linear for others: only with the relay on, and what is handed over is bound to that one message', async () => {

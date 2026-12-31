@@ -235,7 +235,7 @@ test('a person connects, signs in to Claude and makes a bot; nothing they typed,
 
   assert.equal((await w.post('/api/bots', { name: 'notes', template: 'notes' }, me)).status, 200);
   s = await w.state(me);
-  assert.deepEqual(s.bots, [{ id: s.bots[0].id, name: 'notes', job: TEMPLATES.notes.job, displayName: null, icon: null, personality: null, greeting: null, avatar: true, avatarId: s.bots[0].avatarId, drawing: { figure: 'page', background: 'lilac' }, instructions: TEMPLATES.notes.job, guestTools: [], readChannels: false, handsOff: false, guestReminders: false, ready: true }]);
+  assert.deepEqual(s.bots, [{ id: s.bots[0].id, name: 'notes', job: TEMPLATES.notes.job, displayName: null, icon: null, personality: null, greeting: null, avatar: true, avatarId: s.bots[0].avatarId, drawing: { figure: 'page', background: 'lilac' }, instructions: TEMPLATES.notes.job, guestTools: [], noWeb: false, readChannels: false, handsOff: false, guestReminders: false, ready: true }]);
   assert.deepEqual(s.chats, [{ surface: 'slack', workspaceId: 'T1', id: 'U1', name: 'Sam' }]);
   // Two chat accounts from the same moment: the page opens the one a new bot's messages go to.
   const { rows: [twin] } = await db.query(`INSERT INTO identities (id, user_id, surface, external_user_id, created_at)
@@ -1131,7 +1131,7 @@ test('bots: at most three, names are checked, and one that broke off is finished
   w.archil.putFile = async () => { throw new Error('storage is down'); };
   assert.equal(await make({ name: 'a', job: 'first' }), 'failed');
   const [half, ...none] = (await w.state(me)).bots;
-  assert.deepEqual([half, ...none], [{ id: half.id, name: 'a', job: 'first', displayName: null, icon: null, personality: null, greeting: null, avatar: true, avatarId: half.avatarId, drawing: { figure: 'page', background: 'lilac' }, instructions: 'first', guestTools: [], readChannels: false, handsOff: false, guestReminders: false, ready: false }]);
+  assert.deepEqual([half, ...none], [{ id: half.id, name: 'a', job: 'first', displayName: null, icon: null, personality: null, greeting: null, avatar: true, avatarId: half.avatarId, drawing: { figure: 'page', background: 'lilac' }, instructions: 'first', guestTools: [], noWeb: false, readChannels: false, handsOff: false, guestReminders: false, ready: false }]);
   w.archil.putFile = putFile;
   assert.equal(await make({ name: 'a', job: 'second' }), 'ok');
   assert.equal(await make({ name: 'a', job: 'third' }), 'name_taken');
@@ -1274,6 +1274,51 @@ test('bots: reading other channels is off until its owner turns it on, for that 
   db.transaction = async (...a) => { db.transaction = transaction; await w.post('/api/logout', {}, me); return transaction.apply(db, a); };
   try { assert.equal(await set({ id, on: true }), 401); } finally { db.transaction = transaction; }
   assert.deepEqual((await db.query('SELECT read_channels FROM bots WHERE id = $1', [id])).rows, [{ read_channels: false }]);
+});
+
+test('bots: searching the web is on until its owner turns it off, for that bot only; an answer to others that may be searching ends', async (t) => {
+  const w = await start(t);
+  const me = await w.signIn();
+  await w.machine(me);
+  for (const name of ['a', 'b']) assert.equal((await w.post('/api/bots', { name, job: 'Keep lists.' }, me)).status, 200);
+  const now = async () => (await w.state(me)).bots.map((b) => b.noWeb);
+  const set = async (body, who = me) => (await w.post('/api/bots/web-search', body, who)).status;
+  const [{ id }] = (await w.state(me)).bots;
+  const rev = async () => Number((await db.query('SELECT guest_tools_rev AS rev FROM bots WHERE id = $1', [id])).rows[0].rev);
+  assert.deepEqual([await now(), (await w.state(me)).webChoice], [[false, false], true]);
+  const stranger = await w.signIn();
+  for (const [body, who] of [[{ id, on: false }, stranger], [{ id: 'a', on: false }], [{ id: [id], on: false }], [{ on: false }]]) {
+    const status = await set(body, who);
+    assert.ok(status >= 400 && status < 500, `${JSON.stringify(body)}: ${status}`);
+  }
+  assert.deepEqual(await now(), [false, false]);
+  const first = await rev();
+  assert.equal(await set({ id, on: false }), 200);
+  assert.deepEqual([await now(), await rev()], [[true, false], first], 'nobody else may search with it: nothing to end');
+  assert.equal(await set({ id, on: 'yes' }), 200);
+  assert.deepEqual(await now(), [true, false], 'only a true turns it on');
+  assert.equal(await set({ id, on: true }), 200);
+  assert.deepEqual(await now(), [false, false]);
+  await db.query("UPDATE bots SET guest_tools = '{web_search}' WHERE id = $1", [id]);
+  assert.equal(await set({ id, on: false }), 200);
+  assert.equal(await set({ id, on: false }), 200);
+  assert.equal(await rev(), first + 1);
+  assert.equal(await set({ id, on: true }), 200);
+  assert.equal(await rev(), first + 1);
+});
+
+test('bots: while the approved machine can\'t keep a bot from the web, turning it off is refused and not offered; turning it on works', async (t) => {
+  const w = await start(t);
+  const me = await w.signIn();
+  await w.machine(me);
+  assert.equal((await w.post('/api/bots', { name: 'a', job: 'Keep lists.' }, me)).status, 200);
+  const [{ id }] = (await w.state(me)).bots;
+  w.provisioner.closesWeb = false;
+  const refused = await w.post('/api/bots/web-search', { id, on: false }, me);
+  assert.deepEqual([refused.status >= 400, (await refused.json()).error, (await w.state(me)).webChoice, (await w.state(me)).bots[0].noWeb], [true, 'web_stays', false, false]);
+  await db.query('UPDATE bots SET no_web = true WHERE id = $1', [id]);
+  assert.equal((await w.post('/api/bots/web-search', { id, on: true }, me)).status, 200);
+  assert.equal((await w.state(me)).bots[0].noWeb, false);
 });
 
 test('the morning digest is off until its person turns it on, with their own bots and chats only', async (t) => {
@@ -1599,7 +1644,7 @@ test('bots: the page changes a persona, checks every field, and rewrites AGENTS.
   assert.equal(await edit({ displayName: 'Fox', personality: 'Dry.', greeting: 'Hi!', instructions: 'Keep my lists.' }), 'ok');
   assert.match(agents(), /^# Fox\n\n## Personality\n\n.*\n\n> Dry\.\n\n## Greeting\n\n.*\n\n> Hi!\n\n## Instructions\n\nKeep my lists\.\n$/);
   const saved = (await w.state(me)).bots.find((x) => x.name === 'a');
-  assert.deepEqual(saved, { id: saved.id, name: 'a', job: 'Keep my lists.', instructions: 'Keep my lists.', displayName: 'Fox', icon: null, personality: 'Dry.', greeting: 'Hi!', avatar: true, avatarId: saved.avatarId, drawing: { figure: 'page', background: 'lilac' }, guestTools: [], readChannels: false, handsOff: false, guestReminders: false, ready: true });
+  assert.deepEqual(saved, { id: saved.id, name: 'a', job: 'Keep my lists.', instructions: 'Keep my lists.', displayName: 'Fox', icon: null, personality: 'Dry.', greeting: 'Hi!', avatar: true, avatarId: saved.avatarId, drawing: { figure: 'page', background: 'lilac' }, guestTools: [], noWeb: false, readChannels: false, handsOff: false, guestReminders: false, ready: true });
   // A write that fails leaves what was saved, and saying it again ends the same.
   const { putFile } = w.archil;
   w.archil.putFile = async () => { throw new Error('storage is down'); };

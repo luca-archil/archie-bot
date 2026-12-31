@@ -11,6 +11,7 @@
 //                 [--tools-dir DIR]    this bot's outside tools, mounted by sandbox/mount-tools
 //                 [--tools-down a,b]   the ones of them that don't work now
 //                 [--tools-ask]        each call to one waits for the person's OK
+//                 [--no-web]           no searching the web, nor opening pages by itself; tools stay
 //                 [--channel-dir DIR]  other people can read the reply: work in this folder, without the bot's notes
 //                 [--files-dir DIR]    a folder of this bot's on no disk, where files people sent are while it works; closed to every other run
 //                 [--files]            they come on stdin (../src/files.js)
@@ -33,6 +34,7 @@ const { values } = parseArgs({
     'tools-dir': { type: 'string' },
     'tools-down': { type: 'string', default: '' },
     'tools-ask': { type: 'boolean', default: false },
+    'no-web': { type: 'boolean', default: false },
     'channel-dir': { type: 'string' },
     'files-dir': { type: 'string' },
     files: { type: 'boolean', default: false },
@@ -53,6 +55,7 @@ try {
     toolsDir: values['tools-dir'] ?? null,
     toolsDown: values['tools-down'].split(',').filter(Boolean),
     toolsAsk: values['tools-ask'],
+    noWeb: values['no-web'],
     channelDir: values['channel-dir'] ?? null,
     filesDir: values['files-dir'] ?? null,
     files: values.files ? process.stdin : null,

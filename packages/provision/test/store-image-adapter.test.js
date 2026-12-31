@@ -30,6 +30,19 @@ test('pg store: records disk and sandbox ids on users and bots, lists bot disks 
     await store.updateBot(b1, { diskId: 'dsk-b1' });
     assert.deepEqual(await store.listBotDisks(u), [{ id: b1, diskId: 'dsk-b1' }, { id: b2, diskId: 'dsk-b2' }]);
     assert.deepEqual(await store.getBot(b1), { id: b1, userId: u, diskId: 'dsk-b1', deleted: false });
+    await db.query('UPDATE bots SET no_web = true WHERE id = $1', [b1]);
+    assert.deepEqual([(await store.getBot(b1)).noWeb, (await store.getBot(b2)).noWeb], [true, undefined]);
+    // A release from before that choice (0078) doesn't know it: its start is refused for that bot, and for no other. Nor can the choice be lost by undoing 0078.
+    const olderStart = (bot) => db.query("INSERT INTO run_launches (handle, user_id, bot_id, sandbox_id, run_id, lease_id) VALUES ($1, $2, $3, 'sbx-1', 'old', NULL)", [randomUUID(), u, bot]);
+    await assert.rejects(olderStart(b1), /can't keep a bot from the web/);
+    await olderStart(b2);
+    await olderStart(null);
+    assert.equal((await store.listLaunches(u)).length, 2, 'only the one was refused');
+    await db.query('DELETE FROM run_launches');
+    const since78 = (await appliedVersions(db)).filter((v) => Number(v) >= 78).length;
+    await assert.rejects(migrateDown(db, { steps: since78 }), /some bots are kept from the web/);
+    assert.equal((await store.getBot(b1)).noWeb, true);
+    await migrateUp(db);
     const launch = { handle: randomUUID(), userId: u, botId: b1, sandboxId: 'sbx-1', runId: 'r1', leaseId: randomUUID() };
     await store.addLaunch(launch);
     assert.deepEqual(await store.listLaunches(u), [launch]);
@@ -38,6 +51,7 @@ test('pg store: records disk and sandbox ids on users and bots, lists bot disks 
     await assert.rejects(store.addLaunch({ ...launch, handle: randomUUID(), botId: randomUUID() }), /foreign key/i);
     await store.removeLaunch(launch.handle);
     await store.removeLaunch(launch.handle);
+    await db.query('UPDATE bots SET no_web = false'); // migration 0078 isn't undone while there is one
     const signIn = { handle: randomUUID(), userId: u, botId: null, sandboxId: 'sbx-1', runId: 'sign-in', leaseId: null };
     await store.addLaunch(signIn);
     assert.deepEqual(await store.listLaunches(u), [signIn]);
@@ -212,4 +226,29 @@ test('listAllSandboxIds: every page, and no answer that could be missing some', 
   assert.deepEqual(asked, [undefined, 'p2', 'p3'].map((cursor) => ['/api/sandboxes', { label: ['app=x', 'env=y'], limit: 100, cursor }]));
   for (const bad of [[page(['a'], 'p2'), page(['b'], 'p2')], [page(['a'], 'p2'), page(['b'], 'p3'), page(['c'], 'p2')], [page(['a'], '')], [page(['a'], null)], [page([], null)], [page(['a'], 7)], [page([1])], [{ data: { success: true, data: {} } }],
     [{ data: { success: false, data: { sandboxes: [] } } }], [{ error: { error: 'busy' } }], [page(['a'], 'p2'), { error: {} }]]) await assert.rejects(list(...bad), /incomplete|no clear end/);
+});
+
+test('undoing 0078 waits for a choice being saved at that moment, and then leaves it and the guard alone', { skip: !process.env.TEST_DATABASE_URL && 'needs two connections' }, async () => {
+  const db = await openTestDb();
+  try {
+    await migrateUp(db);
+    const u = randomUUID();
+    const b = randomUUID();
+    await db.query('INSERT INTO users (id) VALUES ($1)', [u]);
+    await db.query("INSERT INTO bots (id, user_id, name) VALUES ($1, $2, 'b')", [b, u]);
+    const steps = (await appliedVersions(db)).filter((v) => Number(v) >= 78).length;
+    let undone;
+    await db.transaction(async (tx) => {
+      await tx.query('UPDATE bots SET no_web = true WHERE id = $1', [b]);
+      undone = migrateDown(db, { steps }).then(() => 'undone', (err) => err.message);
+      const waits = async () => (await tx.query("SELECT 1 FROM pg_locks WHERE NOT granted AND relation = 'bots'::regclass")).rows.length > 0;
+      for (const until = Date.now() + 10_000; !await waits();) {
+        assert.ok(Date.now() < until, 'it never waited for the save');
+        await new Promise((r) => { setTimeout(r, 20); });
+      }
+    });
+    assert.match(await undone, /some bots are kept from the web/);
+    assert.equal((await createPgStore(db).getBot(b)).noWeb, true);
+    await assert.rejects(db.query("INSERT INTO run_launches (handle, user_id, bot_id, sandbox_id, run_id) VALUES ($1, $2, $3, 'sbx-1', 'old')", [randomUUID(), u, b]), /can't keep a bot from the web/);
+  } finally { await db.close(); }
 });

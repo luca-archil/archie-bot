@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { userInfo } from 'node:os';
 import {
-  createProvisioner, createMemoryStore, OwnershipError, UnresolvedRunError, gateVerdict, channelVerdict, CHANNEL_DENIED, CHANNEL_PROBES, toolsVerdict, TOOLS_CHECKS, AFTER_PAUSE, HOLDING, hasOldTool, withOldTool, pauseVerdict, GATE_ALLOWED, GATE_DENIED, GATE_PROBES, GUEST, RUN_USER, DEFAULT_NETWORK, namesFor, shellQuote,
+  createProvisioner, createMemoryStore, OwnershipError, UnresolvedRunError, gateVerdict, channelVerdict, CHANNEL_DENIED, CHANNEL_PROBES, toolsVerdict, TOOLS_CHECKS, AFTER_PAUSE, HOLDING, hasOldTool, withOldTool, pauseVerdict, GATE_ALLOWED, GATE_DENIED, GATE_PROBES, GUEST, RUN_USER, DEFAULT_NETWORK, IMAGES_WITHOUT_NO_WEB, namesFor, shellQuote,
 } from '../src/index.js';
 import { sending } from '../src/locks.js';
 import { createFakeArchil } from '../src/fake-archil.js';
@@ -112,6 +112,56 @@ test('runBot: wakes the sandbox, execs archie-cc-run as the run user with quoted
   assert.equal(opts.user, 'root');
   assert.equal(opts.cwd, '/');
   assert.equal(opts.timeoutSeconds, 660);
+});
+
+test('runBot: a bot kept from the web is started that way, as it is once the machine is awake, and never on an image that can\'t do it', async () => {
+  const seen = [];
+  const { api, store, userId, botIds, prov } = await setup({ onRun: async ({ argv }) => { if (argv.includes('archie-cc-run')) seen.push(argv); return { stdout: lines({ type: 'result', status: 'succeeded', reply: 'ok', sessionId: 's1' }) }; } });
+  await prov.provisionUser(userId);
+  for (const id of botIds.slice(0, 2)) await prov.addBot(userId, id);
+  const run = (id) => prov.runBot(userId, id, { event: { kind: 'message', text: '--no-web' }, runId: 'r1' });
+  await run(botIds[0]);
+  assert.ok(!seen.at(-1).includes('--no-web'));
+  const { sandboxId, sandboxImageId } = await store.getUser(userId);
+  api.forceStatus(sandboxId, 'paused');
+  const { resumeSandbox } = api;
+  api.resumeSandbox = (...a) => { store.bots.get(botIds[0]).noWeb = true; return resumeSandbox.apply(api, a); };
+  await run(botIds[0]);
+  assert.ok(seen.at(-1).includes('--no-web'), 'turned off while the machine was waking');
+  await run(botIds[1]);
+  assert.ok(!seen.at(-1).includes('--no-web'), 'for that bot only');
+  for (const old of IMAGES_WITHOUT_NO_WEB) {
+    await store.updateUser(userId, { sandboxImageId: old });
+    await assert.rejects(run(botIds[0]), /can’t keep a bot from the web/);
+  }
+  assert.equal(seen.length, 3);
+  await store.updateUser(userId, { sandboxImageId });
+});
+
+test('runBot: searching the web turned off as late as the caller\'s last question: nothing starts with it, nor when a request is sent again; the next try goes without', async () => {
+  const started = [];
+  const { store, userId, botIds: [a], prov } = await setup({ onRun: async ({ argv }) => {
+    if (argv[1] !== 'start') return { exitCode: 0 };
+    for (let i = 0; i < 2; i++) await sending.getStore().check(); // as archil.js does right before each request: the first got a clear no here
+    started.push(argv);
+    return { stdout: lines({ type: 'result', status: 'succeeded' }) };
+  } });
+  await prov.provisionUser(userId);
+  await prov.addBot(userId, a);
+  const run = (o) => prov.runBot(userId, a, { event: { kind: 'message', text: 'hi' }, ...o });
+  for (const inChannel of [false, true]) {
+    for (const last of [1, 2, 3]) { // before the first request is prepared, right before it, and before it is sent again
+      store.bots.get(a).noWeb = false;
+      let asked = 0;
+      await assert.rejects(run({ inChannel, ready: async () => { asked += 1; await null; if (asked === last) store.bots.get(a).noWeb = true; } }), (err) => err instanceof UnresolvedRunError && !err.started);
+      assert.deepEqual([asked, started.length, await store.listLaunches(userId)], [last, 0, []]);
+    }
+    assert.equal((await run({ inChannel })).result.status, 'succeeded');
+    assert.ok(started.pop().includes('--no-web'));
+  }
+  // Turned on meanwhile: this one goes on without.
+  assert.equal((await run({ ready: async () => { store.bots.get(a).noWeb = false; } })).result.status, 'succeeded');
+  assert.ok(started.pop().includes('--no-web'));
 });
 
 test('runBot: files go to the input of the run, never into its arguments', async () => {
