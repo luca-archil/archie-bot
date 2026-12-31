@@ -2532,7 +2532,7 @@ function renderPlans() {
       const li = add(rows, 'li', '', '');
       const words = add(li, 'div', t.kind === 'rule' ? 'plan rule' : 'plan', '');
       add(words, 'p', 'name', t.prompt || t.what);
-      const facts = [t.prompt && t.what, (t.kind === 'hook' && !state.links) || (t.kind === 'event' && !state.events) ? 'Switched off here for now' : t.paused ? 'Paused' : t.follows && !slackHears ? 'Can’t hear channels right now: it needs its own Slack app with channels on' : t.kind === 'rule' && !hears ? 'Can’t hear channels right now: it needs its own Discord app, or its own Slack app with channels on' : state.paused ? 'Paused with all your bots' : t.next, t.looks, t.follows ? 'Its Slack app has to be sent every message: what to add is under “On Slack, it joins in unasked”, which can stay off' : '', t.missed, t.where].filter(Boolean);
+      const facts = [t.prompt && t.what, (t.kind === 'hook' && !state.links) || (t.kind === 'event' && !state.events) ? 'Switched off here for now' : t.paused ? 'Paused' : t.follows && !slackHears ? 'Can’t hear channels right now: it needs its own Slack app with channels on' : t.kind === 'rule' && !hears ? 'Can’t hear channels right now: it needs its own Discord app, or its own Slack app with channels on' : state.paused ? 'Paused with all your bots' : t.next, t.looks, t.follows && slackHears ? 'Its Slack app has to be sent every message: what to add is in What to know under “On Slack, it joins in unasked”, which can stay off' : '', t.missed, t.where].filter(Boolean);
       for (const text of facts) add(words, 'p', 'status', text);
       const button = (to, className, textContent, key, onclick) => {
         const made = add(to, 'button', className, textContent, { onclick });
