@@ -547,9 +547,11 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       // Asked again right before every request, a second try as well: sending can have to wait.
       const still = async (x) => {
         if (shown && !news.own && !await readsThere(run.user_id, news.to)) throw Object.assign(new Error('not in that channel any more'), { refused: true });
-        if (!await hearsThere(news.to)) throw Object.assign(new Error('no longer heard there'), { refused: true });
         await claim.last?.(x);
         await claim.check();
+        // Last of all, as channels can be switched off at any moment, and a claim that was just checked is held for a while. Nothing is waited for after it.
+        if (!await hearsThere(news.to)) throw Object.assign(new Error('no longer heard there'), { refused: true });
+        claim.signal.throwIfAborted();
       };
       const delivery = await tell(ruleMessage({ spec, news, last }, { shown, link }), { ...claim, last: still });
       await end(run, claim, delivery ? { status: 'failed', reason: delivery } : { status: 'succeeded', reason: null, kept: { place, text: forTalk(ruleKept({ spec })), era } });
