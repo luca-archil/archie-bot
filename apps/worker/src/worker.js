@@ -236,6 +236,13 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       return !!surface && await surface.inChannels?.() !== false && await surface.ownerThere?.(there) !== false;
     } catch (err) { log('channel not checked', dbError(err)); return false; }
   }
+  /** Does the bot still hear channels through the app a message came in by: that installation is there, and channels are on. What can't be told is a no. */
+  async function hearsThere(to) {
+    try {
+      const surface = await surfaceOf(to);
+      return !!surface && await surface.inChannels?.() !== false;
+    } catch (err) { log('channel not checked', dbError(err)); return false; }
+  }
   /** Can that person read the channel or thread a message was written in, with any account of theirs there? Only a clear yes is one, for an account that is still theirs once it comes. */
   async function readsThere(userId, { surface: name, workspaceId, react, ...to }) {
     try {
@@ -531,6 +538,8 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       // What somebody wrote goes to the owner alone, and the bot's own conversation only gets that it happened. A link is good to have, no more.
       if (place !== PRIVATE) { await end(run, claim, { status: 'failed', reason: 'no direct message' }); return; }
       const { spec, news, last } = run.event;
+      // Switched off or changed since it was heard: nothing of it is told, not even that somebody wrote.
+      if (!await hearsThere(news.to)) { await end(run, claim, { status: 'failed', reason: 'no longer heard there' }); return; }
       // Being the bot's owner lets nobody read a channel they aren't in. What they wrote there themselves they know.
       const shown = news.own === true || await readsThere(run.user_id, news.to);
       const link = shown ? await (async () => await (await surfaceOf(news.to))?.linkTo?.(news.to) ?? null)().catch((err) => { log('no link for a rule', { run: run.id, ...dbError(err) }); return null; }) : null;
@@ -538,6 +547,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       // Asked again right before every request, a second try as well: sending can have to wait.
       const still = async (x) => {
         if (shown && !news.own && !await readsThere(run.user_id, news.to)) throw Object.assign(new Error('not in that channel any more'), { refused: true });
+        if (!await hearsThere(news.to)) throw Object.assign(new Error('no longer heard there'), { refused: true });
         await claim.last?.(x);
         await claim.check();
       };

@@ -20,7 +20,7 @@ export function createRules({ db, log }) {
       let failed = null;
       for (const { id, spec } of rows) {
         try {
-          if (!ruleHolds(spec, { text: m.text, own, surface: m.surface, overheard })) continue;
+          if (!ruleHolds(spec, { text: m.text, own, surface: m.surface, overheard, shared: m.shared === true })) continue;
           const { rows: [{ came }] } = await db.query('SELECT rule_fire($1, $2, $3, $4, $5, $6, $7) AS came',
             [id, m.surface, row.version, `${m.surface}:${m.react.channelId}:${m.react.messageId}`, JSON.stringify(to), m.text ?? '', own]);
           if (came === 'held') log('rule held back', { rule: id });

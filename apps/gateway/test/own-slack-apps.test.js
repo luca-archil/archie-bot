@@ -327,9 +327,16 @@ test('own Slack app: a rule on every message is set off once by each, also when 
   await deliver(w.slack.event({ type: 'app_mention', channel: 'C1', user: 'UOTHER', user_team: 'T1', text: '<@UOWN> refund', ts }));
   await deliver(say('UOTHER', '<@UOWN> refund', { ts }));
   assert.deepEqual((await runs()).slice(3).map((r) => r.trigger_id).sort(), [mention, every].sort(), 'each rule once');
+  // In a channel shared with another company neither way of hearing it sets this one off; the rule on what is written to the bot is as before.
+  const [shared, before] = [w.slack.ts(), (await runs()).length];
+  const inShared = (e) => w.slack.event({ channel: 'C1', user: 'UOTHER', user_team: 'T1', text: '<@UOWN> refund', ts: shared, ...e }, { is_ext_shared_channel: true });
+  await deliver(inShared({ type: 'message', channel_type: 'channel', text: 'refund' }));
+  assert.equal((await runs()).length, before);
+  await deliver(inShared({ type: 'app_mention' }));
+  assert.deepEqual((await runs()).slice(before).map((r) => r.trigger_id), [mention]);
   assert.equal(w.heard.length + w.dms.length + w.slack.messages.length, 0, 'nobody is let in or answered');
   assert.equal((await db.query('SELECT 1 FROM guest_messages WHERE bot_id = $1', [w.bot.id])).rows.length, 0);
   await switchOn(w, false); // before the next look
   await deliver(say('UOTHER', 'refund'));
-  assert.equal((await runs()).length, 5, 'with channels off no rule reads one');
+  assert.equal((await runs()).length, 6, 'with channels off no rule reads one');
 });

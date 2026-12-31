@@ -614,7 +614,7 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
     const said = String(e.text ?? '').replace(self ? new RegExp(`^\\s*<@${String(self).replace(/\W/g, '')}(\\|[^>]*)?>[\\s,:]*`) : /^\s*<@[A-Z0-9]+(\|[^>]*)?>[\s,:]*/, dm && !self ? '$&' : '');
     const files = filesOf(e);
     return {
-      kind: 'message', dedupeKey: `${own ? via : 'slack'}:event:${body.event_id}`, surface: 'slack', workspaceId: teamId, externalUserId: e.user, ...(own ? { botId: own.botId, userId: own.userId, gen: own.gen, via } : {}), ...(guest ? { guest } : {}),
+      kind: 'message', dedupeKey: `${own ? via : 'slack'}:event:${body.event_id}`, surface: 'slack', workspaceId: teamId, externalUserId: e.user, ...(own ? { botId: own.botId, userId: own.userId, gen: own.gen, via } : {}), ...(guest ? { guest } : {}), ...(own && body.is_ext_shared_channel === true ? { shared: true } : {}),
       channelId: e.channel, threadId: e.thread_ts ?? e.ts, ...(e.thread_ts && e.thread_ts !== e.ts ? { inReply: true } : {}), private: dm, text: unescape(guest ? await withNames(said) : said).trim().slice(0, TEXT_IN),
       react: { channelId: e.channel, messageId: e.ts }, ...(files.length ? { files } : {}),
     };

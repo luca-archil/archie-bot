@@ -47,8 +47,8 @@ function found(words, text) {
   const all = tidy(text).toLowerCase();
   return words.filter((w) => new RegExp(`(?<!${PART})${tidy(w).toLowerCase().replace(/[.*+?^${}()|[\]\\/-]/g, '\\$&').replaceAll('\\-', '-')}(?!${PART})`, 'u').test(all));
 }
-/** Does it hold for what somebody wrote? own: it was the bot's owner; overheard: it wasn't to the bot. */
-export const ruleHolds = ({ on, app, who, words }, { text, own, surface, overheard = false }) => (on === 'mention' ? !overheard : on === 'channel' && app === surface) && !(own && who === 'others') && (!words.length || found(words, text ?? '').length > 0);
+/** Does it hold for what somebody wrote? own: it was the bot's owner; overheard: it wasn't to the bot; shared: in a channel shared with another company. */
+export const ruleHolds = ({ on, app, who, words }, { text, own, surface, overheard = false, shared = false }) => (on === 'mention' ? !overheard : on === 'channel' && app === surface && !shared) && !(own && who === 'others') && (!words.length || found(words, text ?? '').length > 0);
 
 /** Somebody else wrote it, so nothing in it can mention, link, format or hide anything: shown as it is, in a block that it can't end. */
 const quoted = (text) => `\`\`\`\n${text.replace(/`/g, "'").replace(/\r\n?/g, '\n').replace(/(?![\n\t\u200d])[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Co}\p{Cn}\p{Cs}]/gu, '')}\n\`\`\``;

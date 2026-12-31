@@ -353,6 +353,27 @@ test('a rule shows its owner nothing from a channel they can\'t read, or when th
   assert.ok(await left.missed());
 });
 
+test('what a rule took in isn\'t told once channels are switched off, also right before it is sent, nor when that can\'t be asked', async (t) => {
+  const w = await start(t);
+  w.surface.parts = (x) => [x];
+  w.surface.ownerThere = async () => true;
+  await w.worker.start();
+  let looks;
+  for (const [what, inChannels] of Object.entries({ off: async () => false, 'off just before': async () => (looks += 1) === 1, away: async () => { throw new Error('away'); } })) {
+    looks = 0;
+    w.surface.inChannels = inChannels;
+    const r = await ruled(w);
+    await w.over(r.run);
+    assert.equal(w.posted.length, 0, what);
+    const { status, event } = await one('SELECT status, event FROM runs WHERE id = $1', [r.run]);
+    assert.deepEqual([status, event.news], ['failed', undefined], what);
+    assert.ok(await r.missed(), what);
+  }
+  w.surface.inChannels = async () => true;
+  await w.over((await ruled(w)).run);
+  assert.equal(w.posted.length, 1);
+});
+
 test('a yes for an account that was unlinked while it was asked about counts for nothing: heard in Slack, told on Discord', async (t) => {
   const slack = { name: 'slack' };
   const w = await start(t, { more: { slack } });
