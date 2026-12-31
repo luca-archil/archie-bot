@@ -717,7 +717,7 @@ function render() {
     want = bots.length ? 'account' : null;
   }
   const now = screen();
-  if (goal && !working && !(now === 'tools' && (opened === 'new' || (goal.window && opened === goal.window)))) goal = null; // that form was left: what is connected later isn't for that bot
+  if (goal && !working && !(now === 'tools' && opened === 'new')) goal = null; // that form was left: what is connected later isn't for that bot
   const inside = bots.length > 0 && !['adding', 'step-ready'].includes(now);
   // Before there are bots, what is under Leaving in Settings is around the page
   show('logout', !inside);
@@ -2966,78 +2966,88 @@ const CONTACT = (t) => `Turning it on for a bot lets archie contact this address
 /** The same in a few words, on its row. */
 const SHORT = { off: 'Off for now', address: 'Can’t be used: its address has a ? in it', sign_in_again: 'Needs you to sign in again', failed: 'Connecting it didn’t finish', removing: 'Not fully off yet' };
 const shownState = (t) => (t.state === 'ready' && t.off ? 'off' : t.state);
-/** The connected tools: a row for each, and what its window shows. New ones only when something changed: that keeps the place of someone tabbing through them. */
+/** What is in that list for this key, if what it shows is still the same: it keeps the place of someone in it, and a question they have open there. */
+function sameOr(id, key, shows, draw) {
+  const now = JSON.stringify(shows);
+  const had = [...$(id).children].find((el) => el.dataset.key === key && el.dataset.drawn === now);
+  if (had) return had;
+  const el = draw();
+  Object.assign(el.dataset, { key, drawn: now });
+  return el;
+}
+/** Puts these in that list without touching the ones already in their place. */
+function inPlace(id, all) {
+  for (const el of [...$(id).children]) if (!all.includes(el)) el.remove();
+  all.forEach((el, i) => { if ($(id).children[i] !== el) $(id).insertBefore(el, $(id).children[i] ?? null); });
+}
+/** The connected tools: a row for each, and what its window shows. */
 function drawTools() {
   const { open = false, list = [] } = tools ?? {};
   const bots = state?.bots ?? [];
   const called = (name) => state?.bots.find((b) => b.name === name)?.displayName || name;
-  const now = JSON.stringify([open, bots.map((b) => [b.id, b.name, b.displayName, b.avatarId]), list.map((t) => [t.name, t.url, t.auth, t.state, t.bots, t.everyday])]);
-  if ($('tool-list').dataset.drawn !== now) {
-    $('tool-list').dataset.drawn = now;
-    const make = (tag, textContent, more = {}) => Object.assign(document.createElement(tag), { textContent, ...more });
-    $('tool-list').replaceChildren(...list.map((t) => {
-      const li = line(nameOf(t), '', () => { notice(); openWindow(`tool:${t.name}`); });
-      li.dataset.key = `tool:${t.name}`; // what its window is remembered by
-      li.children[0].ariaHasPopup = 'dialog';
-      return li;
-    }));
-    $('tool-parts').replaceChildren(...list.map((t) => {
-      const page = make('section', '');
-      page.append(make('p', t.everyday ? 'Looked up by archie itself' : t.url, { className: 'at' }), make('p', '', { className: 'how' }));
-      const users = bots.filter((b) => t.bots.includes(b.name));
-      page.append(make('h3', users.length ? 'Used by' : 'No bot uses it yet'));
-      if (users.length) {
-        const its = make('ul', '', { className: 'lines' });
-        its.append(...users.map((b) => {
-          const li = make('li', '', { className: 'offered' });
-          const off = make('button', 'Remove', { type: 'button', className: 'quiet small', onclick: () => takeTool(b.id, t.name, inItsWindow(t.name)) });
-          off.ariaLabel = `Remove: ${called(b.name)}`;
-          off.dataset.off = 'yes';
-          li.append(smallFace(b, bots.indexOf(b)), make('span', called(b.name), { className: 'words' }), off);
-          return li;
-        }));
-        page.append(its);
-      }
-      const others = bots.filter((b) => !users.includes(b));
-      if (open && others.length && !['removing', 'address'].includes(t.state)) { // with such an address it can't be turned on
-        const add = dropdown('Add it to a bot', others.map((b) => [b.id, called(b.name)]), '');
-        add.onchange = () => { const id = add.value; add.value = ''; return giveTool(id, `have:${t.name}`, inItsWindow(t.name)); };
-        page.append(make('h3', 'Add it to a bot'), add);
-      }
-      if (t.everyday) page.append(make('p', `archie looks this up itself, ${t.name === 'pages' ? 'mostly without asking you' : 'without asking you each time'}. ${t.everyday}`, { className: 'hint' }));
-      const row = make('div', '', { className: 'row' });
-      const button = (label, onclick, className = 'quiet small') => { const b = make('button', label, { className, onclick }); b.ariaLabel = `${label}: ${t.name}`; row.append(b); return b; };
-      if (open && !['removing', 'address'].includes(t.state)) {
-        if (t.auth === 'key') button('Use a new key', () => newKey(t));
-        else if (t.state !== 'ready') button(t.auth === 'sign_in' ? 'Sign in again' : 'Connect again', () => connectTool({ name: t.name, url: t.url }), 'small');
-        if (appFor(t.url)) button('Use a new client ID or secret', () => newKey(t));
-      }
-      const remove = () => changeTool('remove', { name: t.name });
-      const sure = make('div', '', { tabIndex: -1, hidden: true });
-      const ask = make('p', `Disconnect ${nameOf(t)}? Your bots don’t get it any more${['key', 'sign_in'].includes(t.auth) ? `, and archie forgets your ${t.auth === 'key' ? 'key' : 'sign-in'} for it` : ''}. One that’s already running may still use it until it next starts. You can connect it again later.`, { className: 'job' });
-      const first = button(t.state === 'removing' ? 'Finish now' : 'Disconnect', t.state === 'removing' ? remove : () => {
-        first.hidden = true;
-        sure.hidden = false;
-        sure.focus({ preventScroll: true }); // the question, not its button: a key held down would answer it
-      });
-      const answered = () => { sure.hidden = true; first.hidden = false; first.focus({ preventScroll: true }); };
-      const yes = make('button', 'Yes, disconnect it', { className: 'small', onclick: () => { answered(); return remove(); } });
-      const no = make('button', 'Keep it', { className: 'quiet small', onclick: answered });
-      for (const b of [first, yes, no]) b.dataset.off = 'yes';
-      const answers = make('div', '', { className: 'row' });
-      answers.append(yes, no);
-      sure.append(ask, answers);
-      page.append(row, sure);
-      return page;
-    }));
-  }
+  const make = (tag, textContent, more = {}) => Object.assign(document.createElement(tag), { textContent, ...more });
+  const rows = list.map((t) => sameOr('tool-list', `tool:${t.name}`, [nameOf(t)], () => {
+    const li = line(nameOf(t), '', () => { notice(); openWindow(`tool:${t.name}`); });
+    li.children[0].ariaHasPopup = 'dialog';
+    return li;
+  }));
+  const pages = list.map((t) => sameOr('tool-parts', `tool:${t.name}`, [open, bots.map((b) => [b.id, b.name, b.displayName, b.avatarId]), nameOf(t), t.url, t.auth, t.state, t.bots, t.everyday, !!appFor(t.url)], () => {
+    const page = make('section', '');
+    page.append(make('p', t.everyday ? 'Looked up by archie itself' : t.url, { className: 'at' }), make('p', '', { className: 'how' }));
+    const users = bots.filter((b) => t.bots.includes(b.name));
+    page.append(make('h3', users.length ? 'Used by' : 'No bot uses it yet'));
+    if (users.length) {
+      const its = make('ul', '', { className: 'lines' });
+      its.append(...users.map((b) => {
+        const li = make('li', '', { className: 'offered' });
+        const off = make('button', 'Remove', { type: 'button', className: 'quiet small', onclick: () => takeTool(b.id, t.name, inItsWindow(t.name)) });
+        off.ariaLabel = `Remove: ${called(b.name)}`;
+        off.dataset.off = 'yes';
+        li.append(smallFace(b, bots.indexOf(b)), make('span', called(b.name), { className: 'words' }), off);
+        return li;
+      }));
+      page.append(its);
+    }
+    const others = bots.filter((b) => !users.includes(b));
+    if (open && others.length && !['removing', 'address'].includes(t.state)) { // with such an address it can't be turned on
+      const add = dropdown('Add it to a bot', others.map((b) => [b.id, called(b.name)]), '');
+      add.onchange = () => { const id = add.value; add.value = ''; return giveTool(id, `have:${t.name}`, inItsWindow(t.name)); };
+      page.append(make('h3', 'Add it to a bot'), add);
+    }
+    if (t.everyday) page.append(make('p', `archie looks this up itself, ${t.name === 'pages' ? 'mostly without asking you' : 'without asking you each time'}. ${t.everyday}`, { className: 'hint' }));
+    const row = make('div', '', { className: 'row' });
+    const button = (label, onclick, className = 'quiet small') => { const b = make('button', label, { className, onclick }); b.ariaLabel = `${label}: ${t.name}`; row.append(b); return b; };
+    if (open && !['removing', 'address'].includes(t.state)) {
+      if (t.auth === 'key') button('Use a new key', () => newKey(t));
+      else if (t.state !== 'ready') button(t.auth === 'sign_in' ? 'Sign in again' : 'Connect again', () => connectTool({ name: t.name, url: t.url }), 'small');
+      if (appFor(t.url)) button('Use a new client ID or secret', () => newKey(t));
+    }
+    const remove = () => changeTool('remove', { name: t.name });
+    const sure = make('div', '', { tabIndex: -1, hidden: true });
+    const ask = make('p', `Disconnect ${nameOf(t)}? Your bots don’t get it any more${['key', 'sign_in'].includes(t.auth) ? `, and archie forgets your ${t.auth === 'key' ? 'key' : 'sign-in'} for it` : ''}. One that’s already running may still use it until it next starts. You can connect it again later.`, { className: 'job' });
+    const first = button(t.state === 'removing' ? 'Finish now' : 'Disconnect', t.state === 'removing' ? remove : () => {
+      first.hidden = true;
+      sure.hidden = false;
+      sure.focus({ preventScroll: true }); // the question, not its button: a key held down would answer it
+    });
+    const answered = () => { sure.hidden = true; first.hidden = false; first.focus({ preventScroll: true }); };
+    const yes = make('button', 'Yes, disconnect it', { className: 'small', onclick: () => { answered(); return remove(); } });
+    const no = make('button', 'Keep it', { className: 'quiet small', onclick: answered });
+    for (const b of [first, yes, no]) b.dataset.off = 'yes';
+    const answers = make('div', '', { className: 'row' });
+    answers.append(yes, no);
+    sure.append(ask, answers);
+    page.append(row, sure);
+    return page;
+  }));
+  inPlace('tool-list', rows);
+  inPlace('tool-parts', pages);
   list.forEach((t, i) => {
     const saving = working && slow === t.name;
     const page = $('tool-parts').children[i];
     page.hidden = opened !== `tool:${t.name}`;
     page.children[1].textContent = saving ? SAVING : STATES[shownState(t)] ?? HOW[t.auth] ?? 'Connected.';
     $('tool-list').children[i].children[0].children[0].children[1].textContent = saving ? 'Saving your change' : SHORT[shownState(t)] ?? (!open ? 'Can’t be used now' : t.bots.length ? `Used by ${all(t.bots.map(called))}` : 'No bot uses it yet');
-    $('tool-list').children[i].hidden = !!t.everyday && shownState(t) === 'ready'; // it needs no account: it is on the page of each bot that has it
   });
 }
 /** Giving a tool to a bot, or taking it away, from that tool's window: where that is, where the keyboard goes and how it is told. */
@@ -3122,12 +3132,12 @@ function renderTools() {
   show('available', !!open);
   drawTools();
   drawNew();
-  const some = [...$('tool-list').children].some((li) => !li.hidden);
+  const some = $('tool-list').children.length > 0;
   show('connected', some);
   show('tool-none', !!open && !some);
   show('tool-about', !connecting);
   const b = botFor(goal);
-  $('tool-for').textContent = b ? `Once it’s connected, ${b.displayName || b.name} may use it.${tools?.list?.some((one) => one.name === goal.tool) ? '' : ' Your other bots can’t until you add it to them.'}` : '';
+  $('tool-for').textContent = b ? `Once it’s connected, ${b.displayName || b.name} may use it. ${goal.page ? 'Your other bots can’t until you add it to them.' : 'If you had this tool already, bots that use it now keep it.'}` : '';
   show('tool-for', !!b);
   if (opened) $('sheet-title').textContent = opened !== 'new' ? (t ? nameOf(t) : opened.slice(5)) : connecting ? `Connect ${connecting}` : 'Connect your own';
   return 'sun';
@@ -3237,7 +3247,7 @@ const connectedText = (name, key) => (tools?.list?.some((t) => t.name === name &
   : `${name} is connected. Now add it to a bot.${key ? ' We haven’t tried your key.' : ''}`);
 const AT_TOOL = 'at-tool'; // which tool this tab went to sign in at: its name, with ' known' after it if that was a well-known one at its own address
 const FOR_CHAT = 'for-chat'; // what a link from the chat asked for, while this tab is away to sign in: { tool, was, bot, surface }, and the state of a sign-in to archie
-let goal = null; // the same, while it is being done here. tool, was, url: that very one, or whichever is connected next. bot: an id, so it is one person's. page: asked on that bot's page. Only while its form is open, or window: the tool's own, after a sign-in that didn't work
+let goal = null; // the same, while it is being done here. tool, was, url: that very one, or whichever is connected next. bot: an id, so it is one person's. page: asked on that bot's page. Only while its form is open, where it says so
 const botFor = (asked) => state?.bots.find((b) => b.id === asked?.bot);
 /** It is connected. If the chat asked for that, the server has let the bot use it in the same step: the list says so, and the way back is shown. */
 async function connected(name, key, asked) {
@@ -3719,7 +3729,7 @@ if (token && bot && !await here()) {
       if (kept && still()) goal = kept;
       const had = list.find((t) => t.name === atTool);
       if (still() && open && had && toolCode(came) === 'tool_app_refused' && appFor(had.url)) askKey(had); // signing in again would only send the same ones
-      else if (still() && had) { if (goal && !goal.page) goal.window = `tool:${atTool}`; openWindow(`tool:${atTool}`); }
+      else if (still() && had) openWindow(`tool:${atTool}`); // tried again there it is for no bot yet: that window doesn't name one
       else if (still() && open) { pickPreset(wellKnown && presets.find((p) => p.name === atTool)); openWindow('new'); } // one of their own can have a well-known one's name: its address is typed again
     }
     if (still()) { if (state) problem(atTool ? toolCode(came) : came); else stopped(came); }

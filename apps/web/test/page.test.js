@@ -869,20 +869,45 @@ test('a preset fills in the form and says how it connects, and one already conne
   assert.deepEqual([page.$('tool-name').value, page.$('tool-url').value], ['', ''], 'one to type in starts empty');
 });
 
-test('an everyday look-up is not on Tools while it works: it needs no account, and is on the page of each bot that has it', async () => {
+test('an everyday look-up is not among what can be connected, but one that was added can be disconnected from all its bots at once', async () => {
   const everyday = [{ name: 'books', label: 'Books', url: 'https://openlibrary.org/', about: 'Find books.', sends: 'It goes to Open Library.' }];
-  const books = { name: 'books', url: everyday[0].url, auth: 'none', state: 'ready', bots: ['notes'], everyday: everyday[0].sends };
-  for (const [more, hidden] of [[{}, true], [{ state: 'failed' }, false], [{ state: 'removing' }, false], [{ off: true }, false]]) {
+  for (const bots of [['notes', 'other'], []]) {
     const answers = {};
     const { page, find } = await openTools({ tools: [] }, answers);
-    answers.tools = () => ({ body: structuredClone({ open: true, tools: [{ ...books, ...more }], everyday }) });
+    answers.tools = () => ({ body: structuredClone({ open: true, tools: [{ name: 'books', url: everyday[0].url, auth: 'none', state: 'ready', bots, everyday: everyday[0].sends }], everyday }) });
     page.$('tools-retry').onclick();
     await settle();
-    assert.deepEqual([page.$('tool-list').children[0].hidden, page.$('connected').hidden, page.$('tool-none').hidden], [hidden, hidden, !hidden]);
-    assert.deepEqual(newTools(page).choices.map(([value]) => value), ['own'], 'nor is it offered');
+    assert.deepEqual([page.$('connected').hidden, page.$('tool-none').hidden, newTools(page).choices.map(([value]) => value)], [false, true, ['own']]);
+    openTool(page, 'Books');
     assert.equal(find((e) => e.className === 'at').textContent, 'Looked up by archie itself');
     assert.match(find((e) => e.className === 'hint').textContent, /without asking you each time\. It goes to Open Library/);
+    let asked;
+    answers.change = (path, body) => { asked = [path, body]; return {}; };
+    find((e) => e.textContent === 'Disconnect').onclick();
+    assert.equal(asked, undefined, 'asked first');
+    find((e) => e.textContent === 'Yes, disconnect it').onclick();
+    await settle();
+    assert.deepEqual(asked, ['/api/connections/remove', { name: 'books' }]);
   }
+});
+
+test('a look by the clock leaves the row and the window of a tool that stayed the same, with a question that is open there', async () => {
+  const mine = (over) => [{ ...structuredClone(docs), name: 'aa', bots: [] }, { ...structuredClone(docs), bots: [], ...over }];
+  const answers = {};
+  const { page } = await openTools({ tools: mine() }, answers);
+  openTool(page, 'aa');
+  const [row, part] = [page.$('tool-list').children[0], page.$('tool-parts').children[0]];
+  within(part).find((e) => e.textContent === 'Disconnect').onclick();
+  const other = page.$('tool-parts').children[1];
+  for (const tools of [mine({ bots: ['notes'] }), [...mine().slice(0, 1)], [{ ...docs, name: 'a' }, ...mine()]]) {
+    answers.tools = () => ({ body: structuredClone({ open: true, tools }) });
+    await page.$('tools-retry').onclick();
+    await settle();
+    assert.deepEqual(page.$('tool-parts').children.map((el) => el.dataset.key), tools.map((x) => `tool:${x.name}`));
+    assert.ok(page.$('tool-list').children.includes(row) && page.$('tool-parts').children.includes(part));
+  }
+  assert.ok(!page.$('tool-parts').children.includes(other), 'the one that changed is drawn anew');
+  assert.equal(within(part).find((e) => e.textContent === 'Yes, disconnect it') && within(part).find((e) => e.textContent === 'Disconnect').hidden, true, 'the question is still open');
 });
 
 test('a tool no bot can use here yet is not called connected and ready, and what was said about a key goes once it is connected', async () => {
@@ -948,7 +973,7 @@ test('a form from the chat is for its bot only while it is open: what is connect
   const own = '#connect=tok&tool=&was=&bot=b-notes';
   const w = await fromChat({ connect }, { hash: own });
   assert.deepEqual([w.page.$('sheet').open, w.page.$('tool-for').hidden], [true, false]);
-  assert.match(w.page.$('tool-for').textContent, /^Once it’s connected, notes may use it\. Your other bots can’t/);
+  assert.match(w.page.$('tool-for').textContent, /^Once it’s connected, notes may use it\. If you had this tool already, bots that use it now keep it\.$/);
   assert.equal((await submit(w, 'wiki')).bot, 'b-notes', 'the form itself still does what the chat asked');
 
   for (const hash of [own, '#connect=tok&tool=github&was=&bot=b-notes']) {
@@ -978,23 +1003,14 @@ test('a tool picked in the chat that turns out to need a key is still for that b
   assert.deepEqual(sent.map((b) => b.bot), ['b-notes', 'b-notes']);
 });
 
-test('after a sign-in for the chat that failed, trying again in that tool’s window is for its bot, and nothing after it is', async () => {
+test('after a sign-in for the chat that failed, trying again in that tool’s window gives it to no bot: that window names none', async () => {
   const kept = { 'at-tool': 'wiki', 'for-chat': JSON.stringify({ tool: '', was: '', bot: 'b-notes', surface: 'slack' }) };
-  const wiki = { name: 'wiki', url: 'https://wiki.example/mcp', auth: 'sign_in', state: 'sign_in_again', bots: [] };
-  const back = () => fromChat({ tools: [wiki] }, { search: '?problem=tool_failed', kept });
-  const again = (w) => within(w.page.$('tool-parts')).find((e) => e.textContent === 'Sign in again');
-  const w = await back();
-  assert.equal(w.page.$('sheet-title').textContent, 'wiki');
-  again(w).onclick();
+  const w = await fromChat({ tools: [{ name: 'wiki', url: 'https://wiki.example/mcp', auth: 'sign_in', state: 'sign_in_again', bots: [] }] }, { search: '?problem=tool_failed', kept });
+  assert.deepEqual([w.page.$('sheet-title').textContent, w.page.$('sheet').open], ['wiki', true]);
+  within(w.page.$('tool-parts')).find((e) => e.textContent === 'Sign in again').onclick();
   await settle();
-  assert.equal(w.changes().at(-1)[1].bot, 'b-notes');
-  const left = await back();
-  left.page.$('sheet-close').onclick();
-  await settle();
-  openTool(left.page, 'wiki');
-  again(left).onclick();
-  await settle();
-  assert.equal('bot' in left.changes().at(-1)[1], false);
+  assert.deepEqual(w.changes().at(-1), ['/api/connections', { name: 'wiki', url: 'https://wiki.example/mcp' }]);
+  assert.match(w.said(), /Now add it to a bot/);
 });
 
 test('from the chat straight to a tool\'s own sign-in, and back: what the server says of it, with the way back to the chat', async () => {
