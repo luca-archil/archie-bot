@@ -45,6 +45,7 @@ function fits(is, v) {
   if (kind === 'number') return typeof v === 'number' && Number.isFinite(v);
   if (kind === 'boolean') return typeof v === 'boolean';
   if (kind === 'array') return Array.isArray(v) || typeof v === 'string';
+  if (is === 'none or full') return v === 'none' || v === 'full';
   if (is.startsWith('[')) return Array.isArray(v);
   if (is.startsWith('{') || is.startsWith('object')) return plainObject(v);
   return true;

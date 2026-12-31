@@ -77,7 +77,7 @@ const unsaid = [];
     if (!id || !scopes || Object.keys(slack.LEFT_OUT).some((p) => id.startsWith(p))) continue;
     if (!(id in slack.CHANGES) && !slack.READS.includes(id)) { unsaid.push(id); continue; }
     const [needed, more = ''] = (/^## Arguments[\s\S]*?(?=^## )/m.exec(page)?.[0] ?? '').split('### Optional');
-    const fields = (text, mark) => [...text.matchAll(/^\*\*`(\w+)`\*\*(?:`(\w+)`)?/gm)].filter(([, k]) => k !== 'token' && !(k in slack.NO_FIELDS)).map(([, k, is]) => [`${k}${mark}`, is ?? 'any']);
+    const fields = (text, mark) => [...text.matchAll(/^\*\*`(\w+)`\*\*(?:`(\w+)`)?/gm)].filter(([, k]) => k !== 'token' && !(k in slack.NO_FIELDS)).map(([, k, is]) => [`${k}${mark}`, slack.TYPES[k] ?? is ?? 'string']);
     rows.push([id, { scopes, body: Object.fromEntries([...fields(needed, ''), ...fields(more, '?')]) }]);
   }
   out('slack', "Slack's pages of its methods", rows);

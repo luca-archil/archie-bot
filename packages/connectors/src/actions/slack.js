@@ -131,3 +131,8 @@ export const NO_FIELDS = Object.freeze({
   metadata: 'nobody sees it in the message', preview_image: "a card can't show a picture", current_draft_last_updated_ts: 'only for a person', file_ids: "a card can't show files",
   mcp_servers: 'which tools Slackbot has is for a person to say',
 });
+
+/** What some fields are, where Slack's pages don't say it or say too little. Any other field without a type is text. What decides who is notified takes one form only, so the card can't miss another. */
+export const TYPES = Object.freeze({
+  link_names: 'boolean', reply_broadcast: 'boolean', parse: 'none or full', page: 'integer', count: 'integer', document_content: 'object', criteria: 'object',
+});

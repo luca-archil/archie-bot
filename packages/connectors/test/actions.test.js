@@ -125,7 +125,16 @@ test('a message notifies nobody unless it was asked for, and the card says who',
   assert.deepEqual(notes({ thread_ts: '1.2', reply_broadcast: true }), ['Everybody in the channel sees it too, not only those in the thread.']);
   for (const more of [{ link_names: true }, { parse: 'full' }]) assert.deepEqual(notes(more), ['It can notify anybody, and any group, whose name stands in it after an @.']);
   assert.deepEqual(describe('slack', 'canvases.edit', { canvas_id: 'F1', changes: [{ document_content: { markdown: '![](@U1)' } }] }).notes, ['It can notify `U1`.']);
-  for (const more of [{ parse: null }, { reply_broadcast: 'true' }]) assert.match(problem('slack', 'chat.postMessage', { channel: 'C1', text: 'hi', ...more }), /isn't right/);
+  for (const [id, more] of [['chat.postMessage', {}], ['chat.update', { ts: '1.2' }], ['chat.postEphemeral', { user: 'U1' }], ['chat.scheduleMessage', { post_at: 1 }]]) {
+    const args = { channel: 'C1', text: 'hi', ...more };
+    for (const odd of [{ link_names: 1 }, { link_names: '1' }, { link_names: 'true' }, { parse: null }, { parse: 'Full' }, { parse: true }]) assert.match(problem('slack', id, { ...args, ...odd }), /isn't right/, `${id} ${JSON.stringify(odd)}`);
+    for (const loud of [{ link_names: true }, { parse: 'full' }]) {
+      assert.equal(problem('slack', id, { ...args, ...loud }), undefined);
+      assert.match(describe('slack', id, { ...args, ...loud }).notes.join(), /anybody, and any group/);
+    }
+  }
+  for (const [id, more] of [['chat.postMessage', {}], ['chat.update', { ts: '1.2' }], ['chat.scheduleMessage', { post_at: 1 }]]) assert.match(problem('slack', id, { channel: 'C1', text: 'hi', ...more, reply_broadcast: 1 }), /isn't right/);
+  assert.doesNotMatch(JSON.stringify(SLACK), /"any"/, 'every field in Slack has a type');
   assert.deepEqual(requestOf('slack', 'chat.postMessage', { channel: 'C1', text: 'hi' }).request.body, [['parse', 'none'], ['link_names', 'false'], ['reply_broadcast', 'false'], ['channel', 'C1'], ['text', 'hi']]);
 });
 
