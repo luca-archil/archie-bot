@@ -3,7 +3,7 @@
 // to send a signed event into a surface and how to look at what the surface posted.
 import { describe, test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { assertImplements, SURFACE_METHODS, NotFromSurface, ACTION_MAX, REACTIONS, botIdentity } from '@archie/core';
+import { assertImplements, SURFACE_METHODS, NotFromSurface, ACTION_MAX, botIdentity } from '@archie/core';
 
 const BUTTONS = [{ action: 'x:ok', label: 'Yes', style: 'primary' }, { action: 'x:no', label: 'No', style: 'danger' }];
 const long = (n) => Array.from({ length: n }, (_, i) => `line ${i} of a long text`).join('\n');
@@ -600,9 +600,9 @@ export function contract(label, make) {
           await assert.rejects(s.react(incoming.react, bad), (e) => e.refused === true, JSON.stringify(bad));
         }
         assert.deepEqual(h.reactionsOn(incoming.react), ['thumbsup']);
-        const names = Object.keys(REACTIONS);
+        const names = ['thumbsup', 'heart', 'owl', '100', 'flag-no', 'pirate_flag', 'female-technologist'];
         for (const name of names.filter((x) => x !== 'thumbsup')) await s.react(incoming.react, name);
-        assert.deepEqual([...h.reactionsOn(incoming.react)].sort(), [...names].sort(), 'every name of REACTIONS, each as itself');
+        assert.deepEqual([...h.reactionsOn(incoming.react)].sort(), [...names].sort(), 'any standard emoji, each as itself');
         assert.deepEqual(h.reactionsOn(other.react), []);
       });
 

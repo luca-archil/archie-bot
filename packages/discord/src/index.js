@@ -5,7 +5,7 @@
 // a thread on that message, and Discord gives the thread the message's id. A person is the same on every server, so
 // workspaceId is always ''.
 import { createPublicKey, verify as verifySignature } from 'node:crypto';
-import { ACTION_MAX, bytesOf, FILE_LIMITS, fileMarks, GONE, noFile, NotFromSurface, REACTIONS, repeating, sentFiles, split, TOO_LARGE } from '@archie/core';
+import { ACTION_MAX, bytesOf, emojiOf, FILE_LIMITS, fileMarks, GONE, noFile, NotFromSurface, repeating, sentFiles, split, TOO_LARGE } from '@archie/core';
 import { openLive } from './live.js';
 
 const API = 'https://discord.com/api/v10';
@@ -591,10 +591,10 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
       await o?.check?.();
       return send(to.channelId, body(words), o);
     },
-    /** Put an emoji on a message (name: one of REACTIONS). No new setting is needed, but the bot must be allowed to add reactions where it is. */
+    /** Put an emoji on a message (name: a short name, as for Slack). No new setting is needed, but the bot must be allowed to add reactions where it is. */
     async react({ channelId, messageId }, name, o) {
-      if (!Object.hasOwn(REACTIONS, name)) throw Object.assign(new TypeError('not an allowed reaction'), { refused: true });
-      await call('PUT', `/channels/${id(channelId)}/messages/${id(messageId)}/reactions/${encodeURIComponent(REACTIONS[name])}/@me`, null, o);
+      if (!emojiOf(name)) throw Object.assign(new TypeError('not a standard emoji'), { refused: true });
+      await call('PUT', `/channels/${id(channelId)}/messages/${id(messageId)}/reactions/${encodeURIComponent(emojiOf(name))}/@me`, null, o);
     },
 
     async card({ channelId, threadId, externalUserId, react }, text, buttons, o) {

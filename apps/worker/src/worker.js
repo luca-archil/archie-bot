@@ -8,7 +8,7 @@ import { createApprovals } from '@archie/connectors';
 // person: it may have done half its work, so it isn't simply run again. Until then the bot's next message waits.
 // Making or deleting a bot is safe to repeat, so that is.
 import { randomUUID } from 'node:crypto';
-import { botIdentity, FILE_LIMITS, previewText, previewWithoutRequests, reactionNote, REACTIONS, renderAgents, SIGN_IN_SURFACES, takeReactions } from '@archie/core';
+import { botIdentity, emojiOf, FILE_LIMITS, previewText, previewWithoutRequests, reactionNote, renderAgents, SIGN_IN_SURFACES, takeReactions } from '@archie/core';
 import { noteMail } from '@archie/connectors';
 import { ImageNotApprovedError, MachineLimitError, UnresolvedRunError } from '@archie/provision';
 import { fitsReminder, reminderButtons, reminderText, ruleKept, ruleMessage, saysNothing } from '@archie/triggers';
@@ -792,7 +792,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     const empty = ['watch', 'event'].includes(run.trigger_kind) && ok && saysNothing(taken.text);
     const quiet = empty && !handed;
     const spoken = [empty ? '' : taken.text, handed, changed].filter(Boolean).join('\n\n') || (mayAsk && wakes.learn && ok ? SAY.heard : '');
-    const words = [spoken, recalled?.says].filter(Boolean).join('\n\n') || (reactable && result?.status === 'succeeded' && taken.names.length ? taken.names.map((n) => REACTIONS[n]).join(' ') : '');
+    const words = [spoken, recalled?.says].filter(Boolean).join('\n\n') || (reactable && result?.status === 'succeeded' && taken.names.length ? taken.names.map(emojiOf).join(' ') : '');
     // For the morning digest: kept here instead of sent, and sent by steps/digest.js. What came from other channels goes by itself: whether they may still be read is asked as it is sent.
     const nothing = reader && ok && result.reply ? SAY.no_answer : SAY.failed;
     const told = await withSent(run, quiet ? '' : short ? (asked ? short : '') : words || nothing);

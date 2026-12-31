@@ -345,7 +345,7 @@ test('slack: a reaction is put on one message with an allowed name, and only the
   const before = fake.reactions.length;
   await slack.react({ channelId: 'C1', messageId: '9.9' }, 'tada');
   assert.deepEqual(fake.reactions.slice(before), [{ channel: 'C1', ts: '9.9', name: 'tada' }]);
-  await assert.rejects(slack.react({ channelId: 'C1', messageId: '9.9' }, 'skull'), (e) => e.refused === true);
+  await assert.rejects(slack.react({ channelId: 'C1', messageId: '9.9' }, 'skully'), (e) => e.refused === true);
   await assert.rejects(slack.react({ channelId: 'C1', messageId: '9.9' }, 'x:y'), (e) => e.refused === true);
   assert.equal(fake.reactions.length, before + 1);
   const bare = createFakeSlack({ scopes: ['chat:write'] });
