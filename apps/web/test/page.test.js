@@ -1193,6 +1193,40 @@ test('a question about opening a bot up is answered by its button only, and a pa
   }
 });
 
+test('a yes only counts for what the question said: when the settings behind it change meanwhile, it asks again', async () => {
+  const app = { id: 'a1', version: 3, name: 'Owl', status: 'ok', permissions: { channels: true, guests: false, joins: false }, levels: { guests: 'normal', joins: 'normal' } };
+  const asked = [];
+  const page = await open({ state: () => { const s = stateOf('Sam'); s.body.bots = [{ id: 'b1', name: 'owl', job: 'x', ready: true, guestTools: [], ...(app.gone ? {} : { slackApp: structuredClone(app) }) }]; return s; },
+    other: (path, body) => { if (path.startsWith('/api/bots/slack-app/')) asked.push([body.version, body.permission, body.on ?? body.level]); return {}; } });
+  await settle();
+  openSettings(page);
+  const text = () => textOf(page.$('ask-text'));
+  const start = () => { const el = choiceOf(page, 'talk-slack'); el.value = 'normal'; return el.onchange(); };
+  let done = start();
+  assert.doesNotMatch(text(), /could then read its answers/);
+  app.permissions.channels = false; // in another tab
+  await refresh(page);
+  page.$('ask-yes').onclick();
+  await settle();
+  assert.deepEqual([asked, page.$('ask').open], [[], true], 'nothing is saved on that yes');
+  assert.match(text(), /changed while this was open[^]*could then read its answers/, 'now it says what channels mean too');
+  app.version = 4; // and a new token
+  await refresh(page);
+  page.$('ask-yes').onclick();
+  await settle();
+  assert.deepEqual([asked, page.$('ask').open], [[], true]);
+  await refresh(page); // nothing new
+  page.$('ask-yes').onclick();
+  await done;
+  assert.deepEqual(asked.splice(0), [[4, 'channels', true], [4, 'guests', true]]);
+  done = start();
+  app.gone = true;
+  await refresh(page);
+  page.$('ask-yes').onclick();
+  await done;
+  assert.deepEqual([asked, page.$('ask').open], [[], false], 'the app is gone: nothing to save');
+});
+
 test('Slack: channels go on before others are let in, one change closes them all, and waiting reminders are only deleted after a yes', async () => {
   const app = { id: 'a1', version: 3, name: 'Owl', status: 'ok', permissions: { channels: false, guests: false, joins: false }, levels: { guests: 'normal', joins: 'normal' } };
   const bot = { id: 'b1', name: 'owl', job: 'x', ready: true, guestTools: [], guestReminders: true };
@@ -1309,6 +1343,13 @@ test('the sentence at the top of a bot’s page tells who it answers, its tools 
   await refresh(page);
   await settle();
   assert.equal(said(), 'Owl answers you, and others on Slack. It searches the web and uses notion. It may message you once a day.');
+  const also = async (tools, open = true) => { list = () => ({ body: { open, tools } }); await refresh(page); await settle(); return said(); };
+  assert.match(await also([tool('notion', ['owl']), tool('github', ['owl'], 'sign_in_again')]), /uses notion, but not github right now\./);
+  assert.match(await also([{ ...tool('notion', ['owl']), off: true }]), /uses no tools right now\./, 'told again when only that changed');
+  assert.match(await also([tool('notion', ['owl'])]), /uses notion\./);
+  assert.match(await also([tool('notion', ['owl'])], false), /uses no tools right now\./, 'tools aren’t open to this person');
+  bot.slackApp.status = 'broken';
+  assert.match(await also([]), /^Owl answers only you\. Its Slack app has stopped working\. It searches the web and uses no tools yet\./);
 });
 
 test('one list says everything a bot may do, for its owner and for others, and calls on only what works', async () => {

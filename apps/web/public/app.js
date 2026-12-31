@@ -1580,12 +1580,22 @@ async function changeTo(id, key, to, back = false) {
   const again = () => { stale(); render(); focusOn(key); }; // the page as it is saved
   saved();
   if (from === undefined) return again();
-  const question = find().ask(to);
-  if (question && !await sure(question)) { stale(); if (state && shown === 'settings') again(); return; }
+  /** A yes counts for what the question said: when something it rests on changed in the meantime, it is asked again as it is now. */
+  let row = find();
+  for (let question = row.ask(to), told = ''; question; question = row.ask(to)) {
+    const rests = (one) => JSON.stringify([one.now, one.ask(to), one.save(to)]);
+    const before = rests(row);
+    if (!await sure({ ...question, texts: [...told ? [told] : [], ...question.texts] })) { stale(); if (state && shown === 'settings') again(); return; }
+    row = find();
+    if (!row) return again();
+    if (rests(row) === before) break;
+    told = 'Its settings changed while this was open. This is what it means now.';
+  }
+  const calls = row.save(to);
   let done = false;
   await act(async () => {
     try {
-      for (const [path, body] of find()?.save(to) ?? []) await call(path, body, AbortSignal.timeout(ANSWER_MS));
+      for (const [path, body] of calls) await call(path, body, AbortSignal.timeout(ANSWER_MS));
       done = true;
     } finally { stale(); }
   });
@@ -1595,6 +1605,8 @@ async function changeTo(id, key, to, back = false) {
   if (done && now?.now === to) saved(back ? 'Put back.' : 'Saved.', !back && !now.ask(from) && (() => changeTo(id, key, from, true)));
 }
 const SERVICE = { discord: 'Discord', slack: 'Slack' };
+/** Can a bot that has this tool use it now? */
+const toolWorks = (t) => t.state === 'ready' && !t.off && !!tools?.open;
 let tellTools = () => {}; // brings the tools in that list up to date: they are looked up apart from the bot
 /**
  * Everything a bot may do, for its owner and for others, in one list. It only tells: each choice stays in its own place, and goTo leads there. On is what works.
@@ -1641,7 +1653,7 @@ function mayBox(card, b, goTo) {
   tellTools = () => {
     const its = tools?.list?.filter((t) => t.bots.includes(b.name)) ?? [];
     const named = (fits) => its.filter(fits).map((t) => t.name);
-    const works = named((t) => t.state === 'ready' && !t.off && tools.open);
+    const works = named(toolWorks);
     const off = named((t) => tools.open && (t.state === 'off' || (t.state === 'ready' && t.off)));
     const again = named((t) => tools.open && !['ready', 'removing', 'off'].includes(t.state));
     const shut = tools?.open ? [] : named((t) => t.state !== 'removing'); // they may not use tools any more, and what they had stays saved
@@ -2802,16 +2814,21 @@ function renderSettings() {
   const tellSum = () => {
     const link = (text, onclick) => Object.assign(document.createElement('button'), { type: 'button', textContent: text, ariaLabel: `${text}. Change it`, onclick });
     const to = (key, text) => link(text, () => { focusOn(key); drawn.find((p) => p.key === key).button.click(); });
-    const open = ['slack', 'discord'].filter((service) => choices.some((c) => c.key === `talk-${service}` && !['dm', 'channels'].includes(c.now)));
-    const its = tools?.list?.filter((t) => t.state !== 'removing' && t.bots.includes(b.name)).map((t) => t.name);
+    const apps = ['slack', 'discord'].filter((service) => b[`${service}App`]);
+    const works = (service) => b[`${service}App`].status === 'ok';
+    const open = apps.filter((service) => works(service) && choices.some((c) => c.key === `talk-${service}` && !['dm', 'channels'].includes(c.now)));
+    const its = tools?.list?.filter((t) => t.state !== 'removing' && t.bots.includes(b.name)) ?? [];
+    const [use, not] = [true, false].map((yes) => its.filter((t) => toolWorks(t) === yes).map((t) => t.name));
     const own = b.checkIns;
-    sum.replaceChildren(`${b.displayName || b.name} answers `, to(`talk-${open[0] ?? (b.discordApp && !b.slackApp ? 'discord' : 'slack')}`, open.length ? `you, and others on ${all(open.map((service) => SERVICE[service]))}` : 'only you'), '. It searches the web',
-      ...tools?.list ? [' and uses ', link(its.length ? all(its) : 'no tools yet', toPage('tools'))] : [], '. It ', to('first', own?.on ? `may message you ${['', 'once', 'twice', 'three times'][own.perDay]} a day` : 'never messages you first'), '.');
+    sum.replaceChildren(`${b.displayName || b.name} answers `, to(`talk-${open[0] ?? apps[0] ?? 'slack'}`, open.length ? `you, and others on ${all(open.map((service) => SERVICE[service]))}` : 'only you'), '. ',
+      ...apps.filter((service) => !works(service)).flatMap((service) => [link(`Its ${SERVICE[service]} app has stopped working`, () => drawn.find((p) => p.key === service).open()), '. ']), 'It searches the web',
+      ...tools?.list ? [' and uses ', link(use.length ? all(use) : not.length ? 'no tools right now' : 'no tools yet', toPage('tools')), ...use.length && not.length ? [`, but not ${all(not)} right now`] : []] : [],
+      '. It ', to('first', own?.on ? `may message you ${['', 'once', 'twice', 'three times'][own.perDay]} a day` : 'never messages you first'), '.');
     for (const el of sum.children) if (typeof el !== 'string') el.disabled = working;
   };
   const tellList = tellTools;
-  let told;
-  tellTools = () => { tellList(); const now = JSON.stringify(tools?.list?.map((t) => [t.name, t.state, t.bots]) ?? null); if (now !== told) { told = now; tellSum(); } }; // keeps the place of someone who is tabbing
+  let told = null;
+  tellTools = () => { tellList(); const now = JSON.stringify([tools?.open, tools?.list?.map((t) => [t.name, t.state, t.off, t.bots])]); if (now !== told) { told = now; tellSum(); } }; // keeps the place of someone who is tabbing
   tellTools();
   focusOn = (key) => {
     const its = drawn.find((p) => p.key === key) ?? drawn[0];
