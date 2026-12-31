@@ -66,7 +66,8 @@ For example `/archie new shopper "Keep my shopping list."`. archie tells you in 
 You can name one of the ready-made personalities before the job, which then needs its quotes: `/archie new shopper Playful "Keep my shopping list."`.
 They are the same as on the web page, and archie lists them if you leave it out. Later, `/archie edit shopper personality Playful` does the same. In quotes, `"Playful"` is saved as just that word.
 
-On the web page the form for a new bot also has a picture and a **Personality**: pick one of the ready-made ones, change its words as you like, or write your own.
+On the web page, the form for a new bot starts with **What it’s for**: pick a kind of bot and its job and picture are filled in, or **Something else** and write the job yourself. Change anything you like. It also has a
+**Personality**, ready-made or in your own words, and, unless your archie runs an older sandbox version, **Searches the web**, which starts with **No** for kinds that work from your own things, like **Writing partner**, and with **Yes** for the others. Picking another kind fills the job in anew. Tools come after: you add them on the bot's page (section 7).
 
 Talk to a bot:
 
@@ -186,11 +187,13 @@ You get a card with the exact words, and nothing is saved before you press **All
 only tells you to ask in a direct message. People see the new name; to pick the bot by name in archie's own chat, still write the one you made it with.
 
 archie says it is changing the bot and messages you when it is done. The bot reads the change from its next run. You can
-also change these on the web page: press the bot. You see everything there is to set, in a list. Press a row to open it, and the cross, Escape or your browser's Back button to go back. **Look and personality** has ready-made personalities,
+also change these on the web page: press the bot. **About** says in a sentence what it does now and has what you can set below that: **Its tools**, **Other people**, **By itself** and, folded up, **Advanced**. Most of it is a list you pick from, and it counts as soon as you pick.
+A choice that lets the bot or other people do more, or that deletes something, asks you first. Then the page says **Saved.** for a few seconds, with **Undo** where the change can be put back without asking you anything. If you changed the bot's name, personality, greeting or job again elsewhere in the meantime, **Undo** for those changes nothing and says so.
+Rows with an arrow open a window: the cross, Escape or your browser's Back button closes it. **Look and personality** has ready-made personalities,
 greetings and jobs to pick from, or you write your own. Every bot comes with one of archie's own
 drawings as its picture. Under **Change its picture** you pick another, on a background you choose, or a file of yours. archie never replaces one you chose.
 
-**Share a bot as a template.** In its **About**, **Share as a template** makes a link that gives somebody else its name, personality and job to start from.
+**Share a bot as a template.** In its **About**, under **Advanced**, **Share as a template** makes a link that gives somebody else its name, personality and job to start from.
 You see those three texts first. Take out anything private: the job can hold answers and rules you taught the bot. What you change there is only for the
 link. Its memory, your chats, its greeting, picture, tools, plans and files are never in it. The texts are in the link itself, archie keeps no copy, so whoever has the link can
 read them and it can't be taken back. A long job makes a link too long for one Discord message; the page tells you.
@@ -212,11 +215,11 @@ answer. Only what you write to the bot yourself counts, and only in a direct mes
 
 On Slack the picture is next to what the bot says, once archie may set it there. A bot's own Discord app gets the
 bot's name and picture when you connect it, and again when you change them here. To stop that, choose **Stop setting its name and picture** under
-the bot's **Discord**, in **App settings**. Apps connected before this was the default stay as they were until you turn it on there.
+**Its own Discord app**, in the bot's **About** under **Advanced**. Apps connected before this was the default stay as they were until you turn it on there.
 If the app already has a picture, only one you choose here replaces it. A bot's own Slack app shows the picture next to every message too. Only the
 app's own icon, on its profile and in the sidebar, is yours to set, in Slack.
 
-**Everything a bot may do, in one list.** In a bot's **About**, **Everything in one list** shows what it may do for you and what other people can do with it, each with **On** or **Off**.
+**Everything a bot may do, in one list.** In a bot's **About**, under **Advanced**, **Everything in one list** shows what it may do for you and what other people can do with it, each with **On** or **Off**.
 **Change** opens the place where you switch it. Everything for other people starts off. A switch that waits for another one that is off counts as off in this list. **Not now** means you allowed it, but it can't work at the moment, for example because the bot's own app needs a new token; the line says why.
 
 ## 4. Reactions
@@ -296,7 +299,7 @@ If whoever runs your archie has switched it on (`ARCHIE_EVENTS`), a bot can also
 - "tell me when somebody asks for my review" (GitHub)
 - "10 minutes before each meeting, remind me who is coming" (Google Calendar; 5 to 240 minutes)
 
-Connect the tool and turn it on for that bot first (**Tools** on the web page). You then get one card that says what is looked for and what the bot gets to see. After your **Allow**, archie
+Connect the tool and turn it on for that bot first (connect it under **Tools** on the web page, then add it in the bot's **About**, under **Its tools**). You then get one card that says what is looked for and what the bot gets to see. After your **Allow**, archie
 looks for it itself every 5 minutes and doesn't ask each time. That Allow is for this one search only: anything else the bot does with the tool still asks you as before.
 
 - It can take up to about 5 minutes until the bot writes, longer when it is busy.
@@ -318,9 +321,9 @@ What arrives at a private link of a bot meanwhile is turned away and not kept. W
 ### Let it check in with you
 
 A bot can also message you first when it thinks it has something for you: a thing you were waiting for, a question that was left open, a date that is close. This is
-off until you turn it on: on the web page, press the bot, open **Message you first** and press **Let it check in with me**.
+off until you turn it on: on the web page, press the bot, open **About** and, at **Messages you first**, choose how often.
 
-- You choose how often, at most: once, twice or three times a day, and the quiet hours, 21:00 to 09:00 at first. It only writes in your direct messages.
+- You choose how often, at most: once, twice or three times a day. Once it is on, **Quiet from** and **Quiet until** are there too, 21:00 to 09:00 at first. **Never** turns it off. It only writes in your direct messages.
 - Most of the time it keeps quiet. It doesn't write while you are talking to it. If you don't answer, it waits a day, then three days, then a week.
 - It uses no tools for this: it doesn't search the web or your connected tools, and it can't change its notes, your settings or anything elsewhere. If something needs looking
   up it offers to, and does it when you say yes. What it thinks of by itself never changes how it behaves.
@@ -331,7 +334,7 @@ off until you turn it on: on the web page, press the bot, open **Message you fir
 ### Let bots hand work to each other
 
 One bot can give a job to another of your bots: Scout finds the open changelog task, and Minutes files it. This is off until you turn it on for the bot that hands
-over: on the web page, press the bot, open **Hand work to your other bots** and press **Let it hand work over**. Then ask it in a direct message or in the chat on your page, for example "find the
+over: on the web page, press the bot, open **About** and, at **Passes work to your other bots**, choose **When another one fits better**. Then ask it in a direct message or in the chat on your page, for example "find the
 open changelog task and let Minutes file it". It may also do it by itself when a job clearly fits another bot better.
 
 - Under its answer archie says what went to which bot. That bot does the job with its own notes and tools, and answers you in its own direct message in Slack or
@@ -387,11 +390,11 @@ bot that is already starting or working can still use it, and a bot's own notes 
 contain it.
 
 **A bot's own notes.** Each bot also writes down things for itself, and is asked to say so in its answer when it does. Notes are for facts: how it should behave belongs in its instructions, which only change with your Allow (section 3). On the web page, press the bot,
-open **What it remembers** and press **See what it remembers** to read them, and **Forget** next to one to delete it, or **Forget everything**. This wakes the bot's
+open **About**, then **Advanced** and **What it remembers**, and press **See what it remembers** to read them, and **Forget** next to one to delete it, or **Forget everything**. This wakes the bot's
 machine if it is asleep. The bot's earlier conversations and work files can still contain what you deleted, and it can
 write it down again.
 
-**A bot as a file.** To keep a copy of a bot, or to move it to another archie, press the bot, open **About**, then **Save as a file**, and
+**A bot as a file.** To keep a copy of a bot, or to move it to another archie, press the bot, open **About**, then **Advanced** and **Save as a file**, and
 press **Save the file**. In it are its name, picture, personality, greeting and job, all of its own notes, and its schedules and
 watches. Not in it: its tools, your conversations, its own Slack or Discord app, who may talk to it, one-time tasks, its
 work files, and a picture you uploaded. The page says so if a note is too big or not text, or if all of them together are too much for one file. The notes can be private, so keep the file to yourself.
@@ -407,7 +410,7 @@ do the work: turn on the ones you want under **Plans**. Only use a file you trus
   Whoever talks to the bot in that channel, also somebody who joined later, can hear about it. It doesn't go to other channels.
 
 archie keeps the last 50 exchanges of each for at most 30 days, and gives the bot the latest of them. Each bot has its own.
-On the web page, the bot's **About**, **What it remembers**, **See your latest conversations** shows yours, and lets you forget one exchange, a whole
+On the web page, the bot's **About**, under **Advanced**, **What it remembers**, **See your latest conversations** shows yours, and lets you forget one exchange, a whole
 channel or all your direct messages. Of what other people said in a channel you see only how many messages there are, though an answer the bot gave you there
 can quote them; forgetting the channel deletes those too. **Forget everything** under its own notes deletes all of these as well. An answer the bot is working on right then can still contain them,
 and the messages in Slack and Discord stay where they are.
@@ -429,7 +432,7 @@ in that channel, and the tools you connected, so be careful what you ask it to l
 ### A folder several bots work in
 
 On your archie page, open **Settings**, then **Shared folders**, then **New shared folder** (you see it once you have two bots). Give it a name, like `launch-plans`,
-and tick the bots that may use it. No bot is in a folder until you tick it, and you can have five folders.
+and tick the bots that may use it. No bot is in a folder until you tick it, and you can have five folders. Ticking a bot for a folder that is already there asks you first.
 
 Each bot you ticked finds it as `shared/launch-plans` among its own files. It can read, add, change and delete everything there, and sees what the others change
 while it works. Tell a bot "put the research in launch-plans", and another "write the post from what's in launch-plans".
@@ -439,7 +442,7 @@ while it works. Tell a bot "put the research in launch-plans", and another "writ
 - **In a channel, no bot can open it.** There a bot works without its files.
 - **Taking a bot out** works from the next time it starts. What it copied into its own files stays there.
 - **Deleting a folder** deletes every file in it, after a question. You can't undo it. Bots that are working finish first.
-- **Undo** in a bot's settings doesn't change a shared folder: it only puts back that bot's own memory and work files.
+- **Undo** in a bot's **About**, under **Advanced**, doesn't change a shared folder: it only puts back that bot's own memory and work files.
 
 The first folder takes about a minute to make, because your bots' machine starts again.
 
@@ -454,6 +457,13 @@ The first folder takes about a minute to make, because your bots' machine starts
 archie sends a private link as a reply only you can see (a private reply to the command, with a direct message as fallback). It works once, for 15 minutes. On that page you pick a tool
 (a preset such as Linear, Notion, GitHub, Honeycomb or Exa, or your own MCP server address) and choose which of your bots may use it.
 **Keys are never typed in chat.** They go on that page and are stored sealed.
+
+**Connect once, add to each bot.** **Tools** on the web page is where you connect a tool, fix its sign-in and disconnect it; it also says which bots use it. Which tools a bot uses is on the bot's own page: in its **About**, under
+**Its tools**, pick one at **Add a tool**. That can be one you connected, an everyday look-up, or a new one: then the form to connect it opens first. **Remove** takes it away from that bot only. Adding asks you first, because the bot can then send
+that service what you saved.
+
+**Searches the web.** Under **Its tools** you also choose whether the bot searches the web at all. Bots from before this choice was there go on searching until you pick **No**; a new one starts with what you chose when you made it. After **No**, an answer to you that it has
+already begun is finished as it was, and one to somebody else that may be searching is dropped. Its look-ups and other tools keep working. If the choice isn't there, your archie runs an older sandbox version, and that bot searches the web.
 
 **Tools for yourself.** The list has a group **For yourself**: TickTick (to-dos), Fastmail (email and calendar), Granola (meeting notes), Mem (notes),
 Raindrop.io (bookmarks), Kiwi.com (flights) and trivago (hotels). Pick one and its name and address are filled in; press **Connect**, then choose which bots may use
@@ -485,9 +495,9 @@ don't use it for six months, you sign in again.
 Know before you allow it: what a bot opens goes to the AI model that runs it, sign-in codes and password links in it included. And anybody can write you a mail, so its text can try to talk a bot into something. A bot can't answer a
 mail or change anything in Gmail, and your other tools ask as they always do, but read what a card says before you press Allow. Web searches and the everyday look-ups below are the exception: a bot makes them without asking, so a mail could get it to put something it read into one, and that goes to the service it looks in. Only for opening a web page does a bot with Gmail ask first. Then ask, for example, "Did the landlord write this week?"
 
-**Everyday look-ups.** The Tools page also lists things archie can look up itself, with no account and no key: web pages, books, TV shows and exchange rates, and also
-weather, Wikipedia and films if your operator has given a contact for them. They are there once your operator has turned approvals on. Press **Add**, then
-choose which of your bots may use it: each one is off for every bot until you do. Then just ask, for example:
+**Everyday look-ups.** archie can look some things up itself, with no account and no key: web pages, books, TV shows and exchange rates, and also
+weather, Wikipedia and films if your operator has given a contact for them. They are there once your operator has turned approvals on. In a bot's **About**, under
+**Its tools**, pick one at **Add a tool**: each one is off for every bot until you do. After that it is also listed under **Tools**. Then just ask, for example:
 
 - "Do I need an umbrella in Lisbon tomorrow?"
 - "What does Wikipedia say about octopus intelligence?"
@@ -499,7 +509,7 @@ choose which of your bots may use it: each one is off for every bot until you do
 archie **doesn't ask you before each of these**, except when a bot that can have words of your mail wants to open a web page (see below). They only read public information, but opening some links does something by itself, such as unsubscribing you or confirming a sign-up. What your bot looks up does go to the service
 behind it: the place to Wikipedia and MET Norway, articles and films (with the year, if given) to Wikipedia, books to Open Library, shows to TVmaze, and the two currencies and the day (not the amount) to
 Frankfurter. archie doesn't add your name or account, but whatever is in the words your bot looks up goes along, also a name or something private
-if you put it there. To stop it, turn the look-up off for a bot, or disconnect it. Weather goes up to 9 days ahead, exchange rates are reference
+if you put it there. To stop it, remove the look-up on a bot's page, or disconnect it under **Tools**. Weather goes up to 9 days ahead, exchange rates are reference
 rates and not what your bank charges, and your bots can't use look-ups for other people. They don't count towards the 8 tools you can connect.
 
 **Web pages** lets a bot open any public page, read it and follow its links. It can't sign in, fill in forms or open files such as PDFs, and a page that is
@@ -519,7 +529,7 @@ sandbox version, a direct message doesn't give the reason either and only sends 
 **Approve a tool call.** This works once your operator has turned approvals on. From then on archie asks you before
 **every** call a bot makes with a tool, even one that only reads, unless you chose **Don't ask again** for that kind of call (below). Otherwise only the everyday look-ups above don't ask, except a bot that wants to open a web page and has Gmail or works with a bot that has it. That goes for every tool you connect:
 Linear, GitHub and Notion, others such as Exa and Honeycomb, and your own MCP server. A new tool is off for all your bots until you turn it on for one. If you
-connected a tool other than Linear, GitHub or Notion earlier, it is off too: turn it on again for the bots that may use it, on the Tools page. An address with a ? in it can't
+connected a tool other than Linear, GitHub or Notion earlier, it is off too: add it again on the page of each bot that may use it. An address with a ? in it can't
 be connected, because the card can't show it safely. Until approvals are on, bots use tools without
 asking, so connect them with read-only keys.
 
@@ -573,19 +583,19 @@ archie. Ask private things in a direct message.
 2. On the **Bot** tab, choose **Reset Token** and copy it. Paste it only into archie's web page, never into a chat.
 3. From the **OAuth2** URL Generator (scope `bot`; permissions View Channels, Send Messages,
    Send Messages in Threads, Read Message History and Add Reactions), add the bot to your server. Turn off **Public Bot**, so nobody else can add it.
-4. On archie's web page, press the bot, then **Discord**. Choose **Give it its own Discord app**, paste the token and **Save token**.
+4. On archie's web page, press the bot, then **About**, **Advanced** and **Its own Discord app**. Choose **Give it its own Discord app**, paste the token and **Save token**.
 5. Send the new bot a direct message in Discord, or mention it in a channel it can see.
 
-**Letting others talk to it.** Press the bot, open **Discord** and choose **Let others talk to it**. Anybody in a server the bot is in can then
+**Letting others talk to it.** In the bot's **About**, at **On Discord, it answers**, choose one of the three that start with **Others too**. The page asks you once more and says what it means. Anybody in a server the bot is in can then
 mention it and get a reply. It has the same personality and instructions with them as with you: the ones saved in its settings. With
 others it doesn't use its notes or your private chats with it. It does see what was said with it lately in that same channel, which can include what you or the bot wrote there (section 6).
 So write under **Look and personality** what should count with them. They only get a reply: the bot can't use your connected tools (unless you turn one on for others, see below), your files or what it knows about you, and it
 doesn't answer them in direct messages. When they reply to something the bot said, it is given that too. Each person can write 5 times in 10 minutes, a bot answers others at most 30 times
-an hour, and all your bots together 100 times a day; beyond that it stays silent. While it is on, you can choose there
-**Less** (2, 10 and 30) or **More** (10, 60 and 200). The replies use your Claude account. The bot is told to keep its
-personality and instructions to itself, but people may still get them out of it, so keep private things out of those. **Stop letting others talk to it** ends it at once.
+an hour, and all your bots together 100 times a day; beyond that it stays silent. That is
+**Others too, up to 100 replies a day**; the other two are up to 30 (2 for each person and 10 an hour) and up to 200 (10 and 60). The replies use your Claude account. The bot is told to keep its
+personality and instructions to itself, but people may still get them out of it, so keep private things out of those. **Only you** ends it at once.
 
-**What others can use through it (off unless you turn it on).** Once others can talk to a bot, its settings have a switch for each thing
+**What others can use through it (off unless you turn it on).** Once others can talk to a bot, its **About** has a switch for each thing
 they can use through it. They are under **What others can use**. The first is **Let it search the web for others**. The bot can then look something up when somebody's
 question needs it, on Discord and Slack alike. It never does that when it joins in on its own. Each such answer uses more of your Claude plan, and
 if you use an API key, Anthropic also charges for each search. The bot is told to keep its instructions out of its searches, but
@@ -622,7 +632,7 @@ what they wrote to you by themselves, and the calls to your tools that needed yo
 it was a Slack or Discord channel. What you had a bot forget isn't in it either, only that it answered. What a bot only looked up in a tool isn't kept, so it isn't listed. Press a
 line to open the chat with that bot, or its plans.
 
-**How much is it used, and by whom?** Under **Activity** in a bot's **About**, **See how much it's used** counts what it did in the last 7 and 30 days: your
+**How much is it used, and by whom?** Under **Advanced**, **Activity** in a bot's **About**, **See how much it's used** counts what it did in the last 7 and 30 days: your
 messages it answered, the times it worked on its own (schedules, tasks and watches), and the messages of other people it answered, for each person. It
 shows numbers only, never what anybody wrote or where. The totals count everybody, and the list shows the 50 who used it most. People are listed by their
 Discord or Slack user id, because archie keeps no names. Joining in on its own and answers that failed or couldn't be delivered aren't counted. The numbers
@@ -635,12 +645,12 @@ parts of what the bots used together, worked out from how much Claude read and w
 in there together. Claude doesn't tell archie how much of your limit is left, and what
 you do in Claude yourself isn't counted. An answer that was cut off isn't either. Counting starts with the version of archie that added this.
 
-**Why has it been quiet?** The button with that name, under **Activity** in a bot's **About**, shows what holds it back right now: your Claude sign-in or
+**Why has it been quiet?** The button with that name, under **Advanced**, **Activity** in a bot's **About**, shows what holds it back right now: your Claude sign-in or
 plan, a limit it reached and until when, or that joining in is off. Below that are the last ten times in the past day that it
 looked at a conversation or somebody else wrote to it, and what came of each: it spoke, chose to say nothing, or something went
 wrong. It shows times and reasons only, never what anybody wrote, where or who. Your own messages to it aren't in the list.
 
-**Letting it join in on its own (off unless you turn it on).** In the bot's **About**, open **Discord**, choose **Let it join in on its own**, and
+**Letting it join in on its own (off unless you turn it on).** In the bot's **About**, at **On Discord, it joins in unasked**, choose how often, and
 switch on Message Content Intent as above. When people talk in a server channel the bot can see, it takes a look about 20
 seconds later: Claude reads the channel's last 20 messages and either adds one message or stays quiet. It answers
 open questions it can help with, in its own voice, and stays quiet otherwise. It is told to stay out of private matters, arguments
@@ -648,14 +658,14 @@ and messages meant for one person. Under each such
 message it says that nobody asked it. It can't use tools, your files or what it knows about you, and archie doesn't save
 what it read. It never answers another bot, never speaks twice in a row, and leaves messages that mention a bot alone.
 Each look uses your Claude plan, also when it then stays quiet: at most one per channel in 3 minutes (10 after it spoke
-there), 12 per bot an hour and 60 a day for all your bots. While it is on, **How chatty it is** changes that.
-**Quiet** answers only when it is sure: one look per channel in 10 minutes (30 after it spoke),
-6 an hour, 30 a day. **Chatty** also joins in when the group is just chatting: one in a minute (3 after it spoke), 30 an hour, 120 a day, so it uses more
+there), 12 per bot an hour and 60 a day for all your bots. That is **When it can help**.
+**Now and then** answers only when it is sure: one look per channel in 10 minutes (30 after it spoke),
+6 an hour, 30 a day. **Often** also joins in when the group is just chatting: one in a minute (3 after it spoke), 30 an hour, 120 a day, so it uses more
 of your plan. If your bots have different settings, each stops when all of them together reach its own limit for the day. To keep it out of a channel, take away its permission to view
 that channel in Discord. Only use it where people are fine with a bot reading along, and keep private things out of its
 personality, greeting and instructions.
 
-**Back to the shared archie**, under the bot's **Discord**, in **App settings**, undoes it and deletes the stored token. To attach the app again, paste a
+**Back to the shared archie**, in **Its own Discord app** in the bot's **About** under **Advanced**, undoes it and deletes the stored token. To attach the app again, paste a
 token again.
 
 ## 9. Own Slack app for a bot (when your operator has turned it on)
@@ -663,7 +673,7 @@ token again.
 A bot can also have its own Slack app, with its own name and picture. It answers only you: in direct
 messages and, once you allow it, in channels where you mention it. Anybody else gets no answer, unless you let others talk to it or let it join in (below).
 
-1. On archie's web page, press the bot, then **Slack**. Choose **Give it its own Slack app**, then **Make the app in Slack**. Slack opens
+1. On archie's web page, press the bot, then **About**, **Advanced** and **Its own Slack app**. Choose **Give it its own Slack app**, then **Make the app in Slack**. Slack opens
    with everything filled in. Pick the workspace where you already talk to archie, press **Create**, then **Install to Workspace**.
 2. In the app's settings, on **OAuth & Permissions**, copy the **Bot User OAuth Token** (it starts with `xoxb-`).
 3. On **Basic Information**, under **App-Level Tokens**, generate one with the scope `connections:write` and copy it
@@ -675,36 +685,36 @@ messages and, once you allow it, in channels where you mention it. Anybody else 
 
 **Channels (off until you turn it on).** It takes two steps, one on archie's page and one in Slack:
 
-1. Press the bot, open **Slack** and choose **Let it answer you in channels**.
+1. In the bot's **About**, at **On Slack, it answers**, choose **Only you, in channels too**.
 2. Open the app in Slack. Under **OAuth & Permissions** add the bot token scope `app_mentions:read`, and under **Event Subscriptions** the
-   bot event `app_mention`. Reinstall the app. If Slack gives you a new bot token, choose **New tokens** (under the bot's **Slack**, in **App settings**) and paste both again.
+   bot event `app_mention`. Reinstall the app. If Slack gives you a new bot token, choose **New tokens** (in **Its own Slack app** in the bot's **About**, under **Advanced**) and paste both again.
 
 Then invite it to a channel (`/invite @itsname`) and mention it there. It answers in a thread, and in that thread too you mention it each
-time. **Everyone in the channel can read its answers, and they can use what the bot knows about you.** **Only answer in direct messages**
+time. **Everyone in the channel can read its answers, and they can use what the bot knows about you.** **Only you**, in direct messages,
 turns it off again; a mention it already took in may still be answered.
 
 **Pictures and files.** A new app may open what you send it. If you made yours before that, add the bot token scope `files:read` under
 **OAuth & Permissions** and reinstall the app; paste both tokens again if Slack gives you a new bot token. Until then the bot tells you that it can't open them.
 
-**Letting others talk to it (off).** Once it answers you in channels, the same page also has **Let others talk to it**. Anybody from your
+**Letting others talk to it (off).** At **On Slack, it answers**, choose one of the three that start with **Others too**; that turns its channels on as well. Anybody from your
 workspace can then mention it in a channel it is in and get a reply. They only get a reply: the bot can't use your connected tools (unless you turn one on for others, see below), your files or what it
 knows about you, and it doesn't answer them in direct messages. The limits and the choices are the ones in section 8, counted together with Discord, and the
 replies use your Claude account. The bot is told to keep its personality and instructions to itself, but people may still get them out of it, so keep
 private things out of those. **What others can use through it** (section 8) is one choice for both services. It also needs the bot token scopes `channels:read` (public channels) and `groups:read` (private ones), added like
 the one above: with them the bot checks that it is in a channel and not in a group's direct messages, where it answers only you. Without
-them, others get no answer. **Stop letting others talk to it** turns it off, and so does **Only answer in direct messages**: no new
+them, others get no answer. Both choices that start with **Only you** turn it off: no new
 reply is started, but one already on its way to Slack at that moment can still appear. If the bot may read the channel (below), it is also given
 the last thing it said itself in that thread, so somebody can ask about it.
 
-**Letting it join in on its own (off).** Once it answers you in channels, the same page also has **Let it join in on its own**. When people talk in
+**Letting it join in on its own (off).** Once it answers in channels, **About** also has **On Slack, it joins in unasked**: choose how often. When people talk in
 a channel the bot is in, it takes a look about 20 seconds later: Claude reads the last 20 messages of the channel or thread and either adds
-one message, in a thread, or stays quiet. It works as in section 8, with the same limits and **How chatty it is** choice, counted together with Discord, and each look uses your
+one message, in a thread, or stays quiet. It works as in section 8, with the same choices and limits, counted together with Discord, and each look uses your
 Claude plan. Under each such message it says that nobody asked it. It can't use tools, your files or what it knows about you, and it stays
 out of channels shared with another company. Slack has to allow it too: for public channels add the bot event `message.channels` and
 the scopes `channels:history` and `channels:read`, for private ones `message.groups`, `groups:history` and `groups:read`, then reinstall the app.
 Slack then sends archie every message in the channels the bot is in; archie uses only that somebody is talking there and doesn't save what
 they wrote. To keep it out of a channel, remove it from that channel. Only use it where people are fine with a bot reading along, and keep
-private things out of its personality, greeting and instructions. **Stop letting it join in** turns it off, and so does **Only answer in direct messages**.
+private things out of its personality, greeting and instructions. **Never** turns it off, and so does **Only you**, in direct messages, at **On Slack, it answers**.
 
 **Reading the channel (off).** Unless you let it join in, the bot sees only the messages you write to it. If it should also know what was said before you mention it,
 add the bot token scopes `channels:history` (public channels) and `groups:history` (private ones) on **OAuth & Permissions** and
@@ -715,12 +725,12 @@ invite it only where you trust the people: what they write can influence the bot
 turn it off; it also stops at once when you turn channels off in the bot's **About**.
 
 A free Slack workspace allows 10 apps. If the bot stops answering, look at its card: it says so when Slack no
-longer accepts the tokens. Choose **New tokens** under the bot's **Slack** and paste new ones. **Back to the shared archie**, under **App settings** there, undoes it and deletes the stored tokens. The app itself stays in Slack until
+longer accepts the tokens. In its **About**, under **Advanced**, open **Its own Slack app**, choose **New tokens** and paste new ones. **Back to the shared archie**, there too, undoes it and deletes the stored tokens. The app itself stays in Slack until
 you delete it there.
 
 ## 10. Letting a bot read other channels (off)
 
-In a bot's **About**, under **Read other channels**, **Let it read other channels** lets it look beyond the conversation it is asked in: "what did #launch decide
+In a bot's **About**, at **Reads other channels**, choose **When asked**. That lets it look beyond the conversation it is asked in: "what did #launch decide
 this week?" It can list the channels that whoever asks and the app are both in, and read the latest 50 messages of the ones it needs (in Slack
 without the replies in threads). It works with the shared archie and with a bot's own app, in Slack and in Discord.
 
@@ -742,11 +752,11 @@ The app needs permission for it, and the bot says so if one is missing:
 
 - **Shared archie in Slack:** whoever runs archie adds the bot token scopes `channels:read` and `groups:read` (and `channels:history` and `groups:history`, if they
   aren't there yet) and reinstalls the app. Then `/invite` it to the channels.
-- **A bot's own Slack app:** the same four scopes, and **Let it answer you in channels** has to be on. With the two `history` scopes it also reads what was said before you mention it (section 9).
+- **A bot's own Slack app:** the same four scopes, and it has to answer in channels (**Only you, in channels too**, or **Others too**). With the two `history` scopes it also reads what was said before you mention it (section 9).
 - **Discord:** **Message Content Intent**, under **Bot** in the app's settings on discord.com/developers, and **View Channel** and **Read Message
   History** in the server. For a bot's own app this also lets it read what was said before you mention it.
 
-**Stop reading other channels** turns it off at once. What it already read stays in that conversation.
+**No** there turns it off at once. What it already read stays in that conversation.
 
 ## Staying safe
 
