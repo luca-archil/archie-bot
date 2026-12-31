@@ -13,6 +13,12 @@ export const TOKEN = /^[A-Za-z0-9_-]{43}$/;
 export const GOING = `(CASE WHEN g.run_id IS NULL THEN guest_grant_live(g.id) ELSE EXISTS (SELECT 1 FROM runs r
             WHERE r.id = g.run_id AND r.user_id = g.user_id AND r.bot_id = g.bot_id AND r.status = 'running' AND r.claim_id = g.claim_id AND r.lease_until > now() AND r.stop_asked_at IS NULL) END)`;
 
+/** The card went to, and a press or use comes from, the person's recorded DM still: same owner, identity, app (surface and workspace), recipient and channel. */
+export const RECIPIENT = (a) => `EXISTS (SELECT 1 FROM owner_dms d WHERE d.user_id = ${a}.user_id AND d.surface = ${a}.card_surface AND d.workspace_id = ${a}.card_workspace
+    AND d.external_user_id = ${a}.card_actor AND d.channel_id = ${a}.card_ref->>'channelId' AND d.verif = ${a}.card_dm)`;
+/** Where a bot's own app is, by service. */
+const APPS = Object.freeze({ discord: 'bot_discord_apps', slack: 'bot_slack_apps' });
+
 /** Does the owner alone read what this grant's run answers: a direct message (placeOf in the worker's talk.js)? False for somebody else's message and whenever it isn't known. */
 const ALONE = `coalesce((SELECT r.reply_to->'private' = 'true'::jsonb OR (coalesce(r.reply_to->>'externalUserId', '') <> '' AND coalesce(r.reply_to->>'channelId', '') = '')
             FROM runs r WHERE r.id = g.run_id), false)`;
@@ -115,6 +121,28 @@ export function createGrants({ db, ttlMs = GRANT_MS, eligible = async () => true
       if (!r || !await eligible(r.user_id)) return null;
       return { grantId: r.grant_id, userId: r.user_id, botId: r.bot_id, runId: r.run_id, guestId: r.guest_id, alone: r.alone === true, accessGen: r.access_gen,
         connection: { id: r.id, conn_gen: r.conn_gen, name: r.name, url: r.url, host: r.host, auth: r.auth, secret_ref: r.secret_ref, expires_at: r.expires_at } };
+    },
+
+    /**
+     * The very last look before something goes out with a bot's own app (platform.js): the run and its grant, the app as it was, who reads the answer, and the yes, if one was
+     * needed. One statement that waits for nothing, so that none of them can end while another is looked at.
+     * @param {{ token: string, userId: string, service: 'discord'|'slack', gen: number, approval?: string|null }} o   approval: already marked as going out
+     * @returns {Promise<{ alone: boolean }|null>} null: it must not go
+     */
+    async goes({ token, userId, service, gen, approval = null }) {
+      if (typeof token !== 'string' || !TOKEN.test(token) || !Object.hasOwn(APPS, service) || !await eligible(userId)) return null;
+      const { rows: [r] } = await db.query(`SELECT ${ALONE} AS alone
+        FROM relay_grants g
+          JOIN bots b ON b.id = g.bot_id AND b.user_id = g.user_id AND b.deleted_at IS NULL
+          JOIN users u ON u.id = g.user_id AND u.deleting_at IS NULL
+          JOIN bot_connections bc ON bc.bot_id = g.bot_id AND bc.connection_id = g.connection_id AND bc.user_id = g.user_id AND bc.access_gen = g.access_gen
+          JOIN connections c ON c.id = g.connection_id AND c.user_id = g.user_id AND c.status = 'active' AND c.taken_off_at IS NULL
+            AND c.secret_ref IS NOT DISTINCT FROM g.secret_ref AND c.url = g.url AND c.conn_gen = g.conn_gen
+          JOIN ${APPS[service]} app ON app.bot_id = g.bot_id AND app.user_id = g.user_id AND app.version = $3 AND app.status = 'ok'
+        WHERE g.token_hash = $1 AND g.user_id = $2 AND g.revoked_at IS NULL AND g.expires_at > now() AND ${GOING}
+          AND ($4::uuid IS NULL OR EXISTS (SELECT 1 FROM tool_approvals a WHERE a.id = $4 AND a.grant_id = g.id AND a.status = 'consumed' AND a.outcome IS NULL
+            AND a.dispatched_at IS NOT NULL AND a.expires_at > now() AND ${RECIPIENT('a')}))`, [hash(token), userId, gen, approval]);
+      return r ? { alone: r.alone === true } : null;
     },
 
     /**

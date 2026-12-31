@@ -20,7 +20,7 @@ function start({ answer = () => undefined, own = true, yes = true, alone = true,
   const w = { sent: [], cards: [], done: [], order: [], fence: null, ended: false, alone, token: TOKEN, now: 0, go: true, use: (call) => call };
   const platform = createPlatform({
     now: () => w.now,
-    app: async (s, who) => { w.asked = [s, who]; return own ? { botUserId: ME, fence: async () => { w.order.push('fence'); if (w.fence) throw w.fence; }, token: async () => { w.order.push('token'); return w.token; } } : null; },
+    app: async (s, who) => { w.asked = [s, who]; return own ? { botUserId: ME, gen: 7, fence: async () => { w.order.push('fence'); if (w.fence) throw w.fence; }, token: async () => { w.order.push('token'); return w.token; } } : null; },
     fetch: async (url, o) => {
       const what = `${o.method} ${new URL(url).pathname.replace(/^\/api(\/v10)?/, '')}`;
       w.order.push('sent');
@@ -31,8 +31,9 @@ function start({ answer = () => undefined, own = true, yes = true, alone = true,
     },
   });
   w.do = (name, args) => platform.call({ service, userId: 'u', botId: 'b', name, args, alone,
-    live: async () => { w.order.push('live'); if (w.ended) throw Object.assign(new Error('ended'), { ended: true }); return { alone: w.alone }; }, ownWord: async () => ownWord,
-    ask: async (call) => { w.cards.push(call); const c = w.use(call); return yes ? { ok: true, tool: c.tool, args: c.args, go: async () => { w.order.push('go'); return w.go; }, done: async (how) => { w.done.push(how); } } : { ok: false, message: 'The person declined. Nothing was sent.' }; } });
+    live: async () => { w.order.push('live'); if (w.ended) throw Object.assign(new Error('ended'), { ended: true }); return { alone: w.alone }; },
+    last: async (of) => { w.order.push('last'); w.before?.(w); w.last = of; return w.ended || w.fence || w.over ? null : { alone: w.alone }; }, ownWord: async () => ownWord,
+    ask: async (call) => { w.cards.push(call); const c = w.use(call); return yes ? { ok: true, tool: c.tool, args: c.args, approval: 'the-yes', go: async () => { w.order.push('go'); return w.go; }, done: async (how) => { w.done.push(how); } } : { ok: false, message: 'The person declined. Nothing was sent.' }; } });
   w.act = (action, fields) => w.do('act', { action, fields });
   w.changes = () => w.sent.filter((s) => (service === 'discord' ? s.method !== 'GET' : !/\.info$|history$|replies$|list$/.test(s.what)));
   return w;
@@ -49,7 +50,7 @@ test('a role is given: the card says who, what and where by names archie looked 
   for (const name of ['Helper', 'Kim', 'Garden']) assert.match(`${does.says} ${does.notes.join(' ')}`, new RegExp(name));
   assert.deepEqual(w.changes().map((s) => s.what), [`PUT /guilds/${G}/members/${U}/roles/${R}`]);
   assert.equal(w.changes()[0].headers.authorization, `Bot ${TOKEN}`);
-  assert.deepEqual(w.order.slice(-6), ['token', 'live', 'go', 'fence', 'sent', 'live'], 'the last looks come right before it goes, and the app is looked at last');
+  assert.deepEqual([w.order.slice(-5), w.last], [['token', 'go', 'last', 'sent', 'live'], { gen: 7, approval: 'the-yes' }], 'everything is looked at once more right before it goes');
   assert.deepEqual(w.asked, ['discord', { userId: 'u', botId: 'b' }]);
 });
 
@@ -123,17 +124,21 @@ test('an app that was changed, a run that ended or a yes that ran out stops it b
     assert.match((await w.act(...PIN)).text, text);
     assert.deepEqual([w.changes(), w.done], [[], ['not_sent']]);
   }
-  // Unlinked while the yes was being used, or while the run was looked at: for a change, for a look, and for the names on a card.
-  const during = start();
-  during.use = (c) => { Object.defineProperty(during, 'go', { get: () => { during.fence = fenced(); return true; } }); return c; };
-  assert.match((await during.act(...PIN)).text, /changed or removed meanwhile\. Nothing was sent/);
-  assert.deepEqual([during.changes(), during.done], [[], ['not_sent']]);
+  // The last look says no: for a change, for a look, and for the names on a card. The words say what ended.
   for (const [name, action, fields] of [['look', 'get_channel', { channel_id: C }], ['act', ...PIN]]) {
-    const w = start();
-    Object.defineProperty(w, 'alone', { get: () => { w.fence = fenced(); return true; } });
-    assert.match((await w.do(name, { action, fields })).text, /changed or removed meanwhile\. Nothing was sent/);
-    assert.deepEqual([w.sent, w.cards], [[], []]);
+    for (const [why, text] of [[(w) => { w.fence = fenced(); }, /changed or removed meanwhile\. Nothing was sent/], [(w) => { w.over = true; }, /Nothing was sent/], [(w) => { w.alone = false; }, /Others can read this|Nothing was sent/]]) {
+      const w = start();
+      w.use = (c) => { w.before = why; return c; };
+      if (name === 'look') w.before = why;
+      if (name === 'act' && /alone/.test(why)) continue; // it asks anyway
+      assert.match((await w.do(name, { action, fields })).text, text);
+      assert.deepEqual([w.changes(), name === 'look' ? w.sent : [], w.done], [[], [], name === 'look' ? [] : ['not_sent']]);
+    }
   }
+  const names = start();
+  names.before = (x) => { x.fence = fenced(); };
+  assert.match((await names.act(...PIN)).text, /changed or removed meanwhile/);
+  assert.deepEqual([names.sent, names.cards], [[], []]);
   const w = start();
   w.use = (c) => { w.ended = true; return c; };
   await assert.rejects(w.act(...PIN), (err) => err.ended);

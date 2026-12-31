@@ -17,6 +17,7 @@ export const platformApps = ({ db, vault }) => async (service, { userId, botId }
   if (!app) return null;
   return {
     botUserId: app.bot_user_id,
+    gen: app.version,
     fence: appFence(db, { surface: service, botId, gen: app.version }),
     // Read each time, and kept nowhere.
     token: async () => { const secret = await vault.get(kind.ref({ userId, botId, appId: app.app_id, gen: app.version })).catch(() => null); return secret ? kind.token(secret) : null; },

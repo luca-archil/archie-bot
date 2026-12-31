@@ -126,7 +126,7 @@ const slim = (v) => (Array.isArray(v) ? v.map(slim) : v === null || typeof v !==
 
 /**
  * @param {object} o
- * @param {(service: string, of: { userId: string, botId: string }) => Promise<{ botUserId: string, fence: () => Promise<void>, token: () => Promise<string|null> }|null>} o.app
+ * @param {(service: string, of: { userId: string, botId: string }) => Promise<{ botUserId: string, gen: number, fence: () => Promise<void>, token: () => Promise<string|null> }|null>} o.app
  *   the bot's own app there, or null. fence throws once it was changed or removed. Never the shared one
  * @param {typeof safeFetch} [o.fetch]
  */
@@ -141,17 +141,18 @@ export function createPlatform({ app, fetch = safeFetch, now = Date.now }) {
     return true;
   }
 
-  /** One request. go: is the yes still good? leaves: called when it goes out. data comes back without tokens and secret addresses. @returns {Promise<{ ok: boolean, refused: boolean, slow?: number, data: any }>} */
-  async function send(service, own, request, live, go = async () => true, leaves = () => {}) {
+  /** One request. go: uses the yes, if there is one: its id, or false when it is no longer good. last: the last look, at everything at once (goes in grants.js); null and nothing leaves. leaves: called when it goes out. data comes back without tokens and secret addresses. @returns {Promise<{ ok: boolean, refused: boolean, slow?: number, data: any }>} */
+  async function send(service, own, request, { live, last, go = async () => null, leaves = () => {} }) {
     const token = await own.token();
     if (!token) throw new Say(`The sign-in of this bot's own ${LABEL[service]} app can't be read. The person can link the app again in the bot's settings.`);
     const discord = service === 'discord';
     const q = new URLSearchParams(request.query).toString();
     const body = request.body === undefined ? undefined : discord ? JSON.stringify(request.body) : new URLSearchParams(request.body).toString();
-    await live();
-    if (!await go()) throw new Say('It was not sent: the request ended or ran out of time.');
-    await own.fence(); // last of all: the others may have waited, and the app can be unlinked meanwhile
-    leaves();
+    const late = () => new Say('It was not sent: the request ended or ran out of time.');
+    const approval = await go();
+    if (approval === false) throw late();
+    if (!await last({ gen: own.gen, approval })) { await live(); await own.fence(); throw late(); } // these two only say why
+    leaves(); // nothing is waited for between that last look and the request
     const res = await fetch(`${BASE[service]}${request.path}${q && `?${q}`}`, { method: request.method, timeoutMs: 15_000, maxBytes: 2 * 1024 * 1024, ...(body !== undefined && { body }),
       headers: { accept: 'application/json', authorization: `${discord ? 'Bot' : 'Bearer'} ${token}`, 'user-agent': discord ? 'DiscordBot (archie, 1)' : 'archie/1', ...(body !== undefined && { 'content-type': discord ? 'application/json' : 'application/x-www-form-urlencoded' }) } });
     let data = null;
@@ -166,7 +167,7 @@ export function createPlatform({ app, fetch = safeFetch, now = Date.now }) {
   }
 
   /** Looks things up for a card, or for what the bot lacks: each once, not too many, and none of it is anybody's answer. */
-  function reader(service, own, live) {
+  function reader(service, own, at) {
     const have = new Map();
     let n = 0;
     return (...what) => {
@@ -175,7 +176,7 @@ export function createPlatform({ app, fetch = safeFetch, now = Date.now }) {
         have.set(k, (async () => {
           if ((n += 1) > MOST_NAMES) return null;
           const request = service === 'discord' ? { method: 'GET', path: what[0], query: [] } : { method: 'POST', path: `/${what[0]}`, query: [], body: Object.entries(what[1]).map(([f, v]) => [f, String(v)]) };
-          return send(service, own, request, live).then((a) => (a.ok ? a.data : null), (err) => { if (err.ended || err.fenced) throw err; return null; }); // anything else only leaves out a name
+          return send(service, own, request, at).then((a) => (a.ok ? a.data : null), (err) => { if (err.ended || err.fenced) throw err; return null; }); // anything else only leaves out a name
         })());
       }
       return have.get(k);
@@ -210,10 +211,10 @@ export function createPlatform({ app, fetch = safeFetch, now = Date.now }) {
     } catch (err) { if (err.ended || err.fenced) throw err; return null; }
   }
 
-  async function why(service, own, action, fields, a, live) {
+  async function why(service, own, action, fields, a, at) {
     if (a.slow !== undefined) return `${LABEL[service]} asks to wait ${Math.ceil(a.slow)} seconds first.`;
     const about = service === 'discord' && [50001, 50013].includes(a.data?.code);
-    const lacks = actions.missing(service, action, fields, a.data, about ? await haveThere(own, fields, reader(service, own, live)) : null);
+    const lacks = actions.missing(service, action, fields, a.data, about ? await haveThere(own, fields, reader(service, own, at)) : null);
     if (lacks) return lacks;
     const { data } = a;
     return clip(service === 'discord' ? `Discord said no: ${data.message ?? 'no reason'} (${data.code})${data.errors ? ` ${JSON.stringify(data.errors)}` : ''}`
@@ -234,11 +235,12 @@ export function createPlatform({ app, fetch = safeFetch, now = Date.now }) {
      * @param {'discord'|'slack'} o.service
      * @param {boolean} o.alone   does the owner alone read what this run answers?
      * @param {() => Promise<{ alone: boolean }>} o.live   throws once the run or the tool is over
+     * @param {(of: { gen: number, approval: string|null }) => Promise<{ alone: boolean }|null>} o.last   the same, the app and the yes, all at once; null once any is over
      * @param {() => Promise<boolean>} o.ownWord   did this run begin with the owner's own message or schedule?
      * @param {(call: { tool: string, args: object, does: object }) => Promise<object>} o.ask   relay.js: approve
      * @returns {Promise<{ text: string, wrong?: boolean }>}
      */
-    async call({ service, userId, botId, name, args, alone, live, ownWord, ask }) {
+    async call({ service, userId, botId, name, args, alone, live, last, ownWord, ask }) {
       const no = (words) => ({ text: words, wrong: true });
       if (!callsOf(service).some((c) => c.name === name)) return no('There is no such call here, only: find, look, act.');
       if (name === 'find') {
@@ -261,10 +263,12 @@ export function createPlatform({ app, fetch = safeFetch, now = Date.now }) {
       let ok = null;
       let left = false; // only from here on can the service have got it
       let how = 'not_sent';
-      const still = async () => { const at = await live(); if (free && at.alone !== true) throw new Say('Others can read this answer now, so nothing was looked up.'); };
+      const mine = (at) => { if (free && at && at.alone !== true) throw new Say('Others can read this answer now, so nothing was looked up.'); return at; };
+      const still = async () => mine(await live());
+      const at = { live: still, last: async (of) => mine(await last(of)) };
       try {
         if (!free) {
-          const does = await shown(service, action, fields, reader(service, own, still));
+          const does = await shown(service, action, fields, reader(service, own, at));
           if (!alone) does.notes.push('Others may be able to read what comes back.');
           ok = await ask({ tool: does.forGood ? FOR_GOOD : name, args: { action, fields }, does });
           if (!ok.ok) { await live(); return no(ok.message ?? 'Nothing was sent.'); }
@@ -273,12 +277,12 @@ export function createPlatform({ app, fetch = safeFetch, now = Date.now }) {
         const sent = ok ? ok.args : { action, fields };
         const made = actions.requestOf(service, sent.action, sent.fields);
         if (made.problem || (ok && ok.tool !== (actions.forGood(service, sent.action, sent.fields) ? FOR_GOOD : name))) return no('That can\'t be sent as it was allowed. Nothing was sent.');
-        const a = await send(service, own, made.request, still, async () => !ok || ok.go(), () => { left = true; });
+        const a = await send(service, own, made.request, { ...at, go: async () => (ok ? await ok.go() && ok.approval : null), leaves: () => { left = true; } });
         how = a.ok ? 'sent' : a.refused ? 'failed' : 'unknown';
         await still(); // it may have ended, or others may have come, while we waited
         if (a.ok) return { text: answer(service, a) };
         if (!a.refused) return no(`${LABEL[service]} gave no clear answer. ${name === 'act' ? NOT_KNOWN : ''}`.trim());
-        return no(`${await why(service, own, sent.action, sent.fields, a, still)} It was not done.`);
+        return no(`${await why(service, own, sent.action, sent.fields, a, at)} It was not done.`);
       } catch (err) {
         if (left && how === 'not_sent') how = 'unknown';
         if (err.ended) throw err;

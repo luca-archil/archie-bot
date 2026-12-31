@@ -10,7 +10,7 @@
 import { createHash } from 'node:crypto';
 import { dmFits, DM_ORDER, mayStand, ruleStands } from '@archie/db';
 import { editable } from './edit.js';
-import { GOING, listedSql, listParams } from './grants.js';
+import { GOING, listedSql, listParams, RECIPIENT } from './grants.js';
 
 /** The same things the relay's own grant check needs, so a card is only sent while the approval could still be used. */
 const LIVE = (a) => `EXISTS (SELECT 1 FROM relay_grants g
@@ -18,9 +18,6 @@ const LIVE = (a) => `EXISTS (SELECT 1 FROM relay_grants g
     JOIN bot_connections bc ON bc.bot_id = g.bot_id AND bc.connection_id = g.connection_id AND bc.user_id = g.user_id AND bc.access_gen = g.access_gen
     JOIN connections c ON c.id = g.connection_id AND c.user_id = g.user_id AND c.status = 'active' AND c.taken_off_at IS NULL AND c.secret_ref IS NOT DISTINCT FROM g.secret_ref AND c.url = g.url AND c.conn_gen = g.conn_gen
     WHERE g.id = ${a}.grant_id AND g.run_id IS NOT DISTINCT FROM ${a}.run_id AND g.guest_id IS NOT DISTINCT FROM ${a}.guest_id AND g.revoked_at IS NULL AND g.expires_at > now() AND ${GOING})`;
-/** The card went to, and a press or use comes from, the person's recorded DM still: same owner, identity, app (surface and workspace), recipient and channel. */
-const RECIPIENT = (a) => `EXISTS (SELECT 1 FROM owner_dms d WHERE d.user_id = ${a}.user_id AND d.surface = ${a}.card_surface AND d.workspace_id = ${a}.card_workspace
-    AND d.external_user_id = ${a}.card_actor AND d.channel_id = ${a}.card_ref->>'channelId' AND d.verif = ${a}.card_dm)`;
 /** Allowed on its card, or by a rule that still stands now: one that was stopped stops this call too. */
 const ALLOWED = (a) => `(${RECIPIENT(a)} OR ${ruleStands(a)})`;
 export const WAIT_MS = 10 * 60_000;
