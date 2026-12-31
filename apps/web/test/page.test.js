@@ -4776,7 +4776,7 @@ async function withTools({ tools = [], bots = [{ id: 'b1', name: 'owl', displayN
   return { page, now, calls, answers, its, pick, offered };
 }
 const WEATHER = { name: 'weather', label: 'Weather', url: 'https://weather.test/mcp', about: 'Forecasts for a place.', sends: 'The place goes to a weather service.' };
-const DOCS = { name: 'docs', url: 'https://docs.example/mcp', auth: 'key', state: 'ready', asks: true, bots: [] };
+const DOCS = { name: 'docs', url: 'https://docs.example/mcp', auth: 'key', state: 'ready', asks: true, bots: [], mark: 'c1.1' };
 
 test('a connected tool is added on a bot’s own page after a question that says what it means, and removed there without one', async () => {
   const { page, calls, its, pick, offered } = await withTools({ tools: [DOCS] });
@@ -4785,7 +4785,7 @@ test('a connected tool is added on a bot’s own page after a question that says
   assert.deepEqual(calls, [], 'no is no');
   await pick('have:docs', true);
   assert.match(textOf(page.$('ask-text')), /with your key without asking you each time/);
-  assert.deepEqual(calls, [['enable', { name: 'docs', bot: 'owl' }]]);
+  assert.deepEqual(calls, [['enable', { name: 'docs', bot: 'owl', id: 'b1', mark: 'c1.1' }]]);
   assert.match(textOf(page.$('saved')), /Owl can use docs from its next message/);
   assert.ok(!offered().includes('have:docs'), 'it has that one now');
   calls.length = 0;
@@ -4803,7 +4803,7 @@ test('an everyday look-up is added to that one bot in one step, after saying whe
   await pick('look:weather', false);
   assert.deepEqual(calls, []);
   await pick('look:weather', true);
-  assert.deepEqual(calls, [['connections', { name: 'weather', url: WEATHER.url, bot: 'b1' }]]);
+  assert.deepEqual(calls, [['connections', { name: 'weather', url: WEATHER.url, bot: 'b1', onlyNew: true }]]);
   assert.match(textOf(page.$('saved')), /Owl can use Weather/);
 });
 
@@ -4823,7 +4823,7 @@ test('a yes for a tool that changed while the question was open adds nothing', a
 
 test('a tool that was changed in another tab, unseen here, is not added by a yes for the old one', async () => {
   const { page, now, calls, pick } = await withTools({ tools: [DOCS] });
-  now.tools[0].url = 'https://elsewhere.example/mcp';
+  now.tools[0].mark = 'c1.2'; // signed in again: it looks the same
   await pick('have:docs', true);
   assert.deepEqual(calls, []);
   assert.match(textOf(page.$('saved')), /Nothing was saved: your tools changed/);
@@ -4861,7 +4861,7 @@ test('a tool connected from a bot’s page is for that bot only, and only while 
   assert.match(textOf(page.$('saved')), /renamed is connected, and Owl can use it/);
   await pick('own');
   await submit({ 'tool-name': 'ours', 'tool-url': 'https://ours.example/mcp', 'tool-key': 'k' });
-  assert.equal(calls.at(-1)[1].bot, 'b1');
+  assert.deepEqual([calls.at(-1)[1].bot, calls.at(-1)[1].onlyNew], ['b1', true]);
   assert.equal(page.$('settings').hidden, false, 'and it comes back to the bot');
   assert.match(textOf(page.$('saved')), /ours is connected, and Owl can use it from its next message/);
 });

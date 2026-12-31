@@ -43,8 +43,9 @@ test('a key tool and a sign-in tool work for the bot they are on for, and not fo
     bots: { [w.sam.bots.scout]: [{ name: 'keyed', url: KEYED.url }], [w.sam.bots.writer]: [{ name: 'notes', url: NOTES.url }] },
     failed: {}, idle: [{ name: 'keyed', bots: [w.sam.bots.scout], why: null }, { name: 'notes', bots: [w.sam.bots.writer], why: null }], may: true, gone: [], taken: [],
   });
+  const marks = Object.fromEntries((await w.db.query("SELECT name, id::text || '.' || conn_gen AS mark FROM connections")).rows.map((r) => [r.name, r.mark]));
   assert.deepEqual(await w.c.list(w.sam.id), [
-    { name: 'keyed', url: KEYED.url, auth: 'key', bots: ['scout'], state: 'ready' }, { name: 'notes', url: NOTES.url, auth: 'sign_in', bots: ['writer'], state: 'ready' }]);
+    { name: 'keyed', url: KEYED.url, auth: 'key', bots: ['scout'], mark: marks.keyed, state: 'ready' }, { name: 'notes', url: NOTES.url, auth: 'sign_in', bots: ['writer'], mark: marks.notes, state: 'ready' }]);
   // Nothing of it in the database.
   const all = JSON.stringify((await w.db.query('SELECT * FROM connections')).rows);
   assert.ok(!/key-of-sam|access-|refresh-/.test(all));
@@ -79,6 +80,51 @@ test('connected for one bot: on for it in the same step, by its id, and never fo
   assert.deepEqual((await on()).at(-1), ['notes', 'ready']);
 });
 
+test('a yes on the page is for that very connection and bot: signed in again, or another by the same name, needs a new one', async (t) => {
+  const w = await setup(t);
+  const { scout, writer } = w.sam.bots;
+  const seen = async () => (await w.c.list(w.sam.id))[0];
+  const yes = (mark, botId = scout) => w.c.allow(w.sam.id, 'keyed', 'scout', true, { mark, botId });
+  await w.c.add(w.sam.id, KEYED, back);
+  const first = await seen();
+  await w.c.add(w.sam.id, { ...KEYED, key: 'another-key-of-sam' }, back);
+  const second = await seen();
+  assert.deepEqual({ ...second, mark: null }, { ...first, mark: null }, 'it looks the same');
+  await assert.rejects(yes(first.mark), refused('changed'));
+  await w.c.remove(w.sam.id, 'keyed');
+  await w.db.query('DELETE FROM connections');
+  await w.c.add(w.sam.id, KEYED, back);
+  await assert.rejects(yes(second.mark), refused('changed'));
+  const { mark } = await seen();
+  await assert.rejects(yes(mark, writer), refused('changed'), 'the bot of that name is another one');
+  assert.deepEqual((await seen()).bots, []);
+  await yes(mark);
+  assert.deepEqual((await seen()).bots, ['scout']);
+});
+
+test('connected as a new one, it never changes the key or sign-in that other bots use, also when that one came while they were away to sign in', async (t) => {
+  const w = await setup(t);
+  const { scout, writer } = w.sam.bots;
+  const keys = () => [...w.sealed.values()].map((v) => JSON.parse(v).access);
+  const begun = w.tool.signIn((await w.c.add(w.sam.id, { ...NOTES, bot: scout, onlyNew: true }, back)).signIn);
+  await w.c.add(w.sam.id, { ...KEYED, bot: writer, onlyNew: true }, back);
+  await assert.rejects(w.c.add(w.sam.id, { ...KEYED, key: 'another-key-of-sam', bot: scout, onlyNew: true }, back), refused('name_taken'));
+  assert.deepEqual(keys(), ['key-of-sam']);
+  await w.c.add(w.sam.id, { ...NOTES, key: 'notes-key-of-sam', bot: writer }, back);
+  await assert.rejects(w.c.finish(w.sam.id, begun), refused('changed'));
+  assert.deepEqual((await w.c.list(w.sam.id)).map((r) => [r.name, r.auth, ...r.bots]), [['keyed', 'key', 'writer'], ['notes', 'key', 'writer']]);
+  assert.deepEqual(keys().sort(), ['key-of-sam', 'notes-key-of-sam']);
+});
+
+test('two that connect the same new tool at once: one is saved, and the other changes nothing', { skip: !process.env.TEST_DATABASE_URL && 'needs two connections' }, async (t) => {
+  const w = await setup(t);
+  const { scout, writer } = w.sam.bots;
+  const r = await Promise.allSettled([w.c.add(w.sam.id, { ...KEYED, bot: scout, onlyNew: true }, back), w.c.add(w.sam.id, { ...KEYED, key: 'another-key-of-sam', bot: writer, onlyNew: true }, back)]);
+  assert.deepEqual(r.map((x) => x.status).sort(), ['fulfilled', 'rejected']);
+  const won = r[0].status === 'fulfilled' ? ['scout', 'key-of-sam'] : ['writer', 'another-key-of-sam'];
+  assert.deepEqual([(await w.c.list(w.sam.id))[0].bots, [...w.sealed.values()].map((v) => JSON.parse(v).access)], [[won[0]], [won[1]]]);
+});
+
 test('picked in the chat: only that very tool, as it was then, before a key is asked for and again when it is saved', async (t) => {
   const w = await setup(t);
   const { scout } = w.sam.bots;
@@ -104,7 +150,7 @@ test('picked in the chat: only that very tool, as it was then, before a key is a
   await w.c.add(w.sam.id, { ...NOTES, key: 'a-newer-key' }, back);
   const newer = await mark('notes');
   await assert.rejects(w.c.finish(w.sam.id, late), refused('changed'));
-  assert.deepEqual([await mark('notes'), (await w.c.list(w.sam.id)).find((r) => r.name === 'notes')], [newer, { name: 'notes', url: NOTES.url, auth: 'key', bots: [], state: 'ready' }], 'the newer key stays, and the bot gets nothing');
+  assert.deepEqual([await mark('notes'), (await w.c.list(w.sam.id)).find((r) => r.name === 'notes')], [newer, { name: 'notes', url: NOTES.url, auth: 'key', bots: [], mark: newer, state: 'ready' }], 'the newer key stays, and the bot gets nothing');
   await assert.rejects(ask('notes', was), refused('changed'));
   // Disconnected while they were away: it doesn't come back.
   await fail('notes');

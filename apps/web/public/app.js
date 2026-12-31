@@ -3192,7 +3192,7 @@ async function giveTool(id, pick) {
     const b = state?.bots.find((one) => one.id === id);
     const name = pick.slice(5);
     const t = pick.startsWith('have:') ? tools?.list?.find((one) => one.name === name && !['removing', 'address'].includes(one.state)) : tools?.everyday?.find((one) => one.name === name);
-    return b && t && { b, t, rests: JSON.stringify([b.name, t.name, t.url, t.auth, t.state, t.asks, t.everyday ?? t.sends]) };
+    return b && t && { b, t, rests: JSON.stringify([b.name, t.mark, t.name, t.url, t.auth, t.state, t.asks, t.everyday ?? t.sends]) };
   };
   saved();
   if (pick === 'own' || pick.startsWith('new:')) {
@@ -3217,8 +3217,8 @@ async function giveTool(id, pick) {
   await loadTools(); // it may have been changed elsewhere
   if (!still() || !onPageOf(id)) return;
   if (find()?.rests !== has.rests) { focusOn('add-tool'); return saved('Nothing was saved: your tools changed in the meantime. This is how they are now.'); }
-  if (pick.startsWith('have:')) await changeTool('enable', { name: t.name, bot: b.name });
-  else await act(async () => { try { await askTools('/api/connections', { name: t.name, url: t.url, bot: id }); } finally { await loadTools(); } });
+  if (pick.startsWith('have:')) await changeTool('enable', { name: t.name, bot: b.name, id, mark: t.mark }); // the server checks it is still that very one
+  else await act(async () => { try { await askTools('/api/connections', { name: t.name, url: t.url, bot: id, onlyNew: true }); } finally { await loadTools(); } });
   const now = tools?.list?.find((one) => one.name === t.name && one.url === t.url);
   if (!onPageOf(id)) return;
   focusOn('add-tool');
@@ -3312,7 +3312,7 @@ async function connectTool(tool) {
   const still = samePersonStill();
   await act(async () => {
     const asked = goal && (!goal.tool || (goal.tool === tool.name && goal.url === tool.url)) ? goal : null;
-    const r = await askTools('/api/connections', asked ? { ...tool, bot: asked.bot, ...(asked.tool && { was: asked.was }) } : tool).catch((err) => { key = /_(needs_app|bad_app_id|needs_key|bad_key|no_issuer|no_sign_in|not_accepted)$/.test(err.code); code = err.code; throw err; });
+    const r = await askTools('/api/connections', asked ? { ...tool, bot: asked.bot, ...(asked.tool && { was: asked.was }), ...(asked.page && { onlyNew: true }) } : tool).catch((err) => { key = /_(needs_app|bad_app_id|needs_key|bad_key|no_issuer|no_sign_in|not_accepted)$/.test(err.code); code = err.code; throw err; });
     if (!still()) return; // someone else is signed in here by now
     if (r.signIn) {
       const to = URL.canParse(r.signIn) ? new URL(r.signIn) : null;
