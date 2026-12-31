@@ -7,8 +7,10 @@ import { TriggerError } from './details.js';
 export const RULES_PER_BOT = 10;
 const WORDS_MAX = 5;
 const WORD_MAX = 60;
-/** Of what somebody wrote, in the message to the owner: it fits one message in every chat app, and there is a link to the rest. */
+/** Of what somebody wrote, in the message to the owner; there is a link to the rest. */
 export const RULE_TEXT = 1200;
+/** All of that message: one message in every chat app, also with the bot's name before it (Discord takes 2000), as a block cut in two isn't one any more. */
+export const RULE_MESSAGE = 1850;
 
 const tidy = (text) => text.normalize('NFC').replace(/[‘’]/g, "'").replace(/\s+/g, ' ').trim();
 /** A letter, a number, or what belongs to one: next to a word, it makes it another word. */
@@ -47,17 +49,29 @@ const SERVICES = { slack: 'Slack', discord: 'Discord' };
 /** Somebody else wrote it, so nothing in it can mention, link, format or hide anything: shown as it is, in a block that it can't end. */
 const quoted = (text) => `\`\`\`\n${text.replace(/`/g, "'").replace(/\r\n?/g, '\n').replace(/(?![\n\t\u200d])[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Co}\p{Cn}\p{Cs}]/gu, '')}\n\`\`\``;
 
-/** The message to the owner. news: what the gateway took in; link: to where it was written, if there is one; last: more of these are held back for now. */
-export function ruleMessage({ spec, news, last = false }, link = null) {
+/** How long it is once it is sent: Discord's `](` gets a character more, so that it can't hide a link. */
+export const sentLength = (text) => text.length + text.split('](').length - 1;
+
+/**
+ * The message to the owner. news: what the gateway took in; last: more of these are held back for now.
+ * shown: they can read it where it was written. Without that they only learn that somebody wrote: neither what nor a link.
+ * link: to where it was written, if there is one.
+ */
+export function ruleMessage({ spec, news, last = false }, { shown = false, link = null } = {}) {
   const text = String(news.text ?? '').trim();
   const hit = found(spec.words, text);
-  const cut = [...text].slice(0, RULE_TEXT).join('');
-  return [
-    `${news.own ? 'You' : 'Someone'} wrote to me in a ${SERVICES[news.to?.surface] ?? 'chat'} channel${hit.length ? `, with ${named(hit)} in it` : ''}:`,
-    text ? quoted(cut.length < text.length ? `${cut}…` : cut) : '(no words, only a file or a mention)',
-    ...(/^https:\/\/[^\s<>|]+$/.test(link ?? '') ? [link] : []),
+  const first = [...text].slice(0, RULE_TEXT);
+  const all = (what) => [
+    `${news.own ? 'You' : 'Someone'} wrote to me in a ${SERVICES[news.to?.surface] ?? 'chat'} channel${hit.length ? `, with ${named(hit)} in it` : ''}${shown ? ':' : '.'}`,
+    ...(shown ? [text ? quoted(what) : '(no words, only a file or a mention)']
+      : [`I can't show you what they wrote, as I can't make sure that you can read that channel${news.to?.surface === 'slack' ? '. My Slack app needs channels:read for that, or groups:read if it is private' : ''}.`]),
+    ...(shown && /^https:\/\/[^\s<>|]+$/.test(link ?? '') ? [link] : []),
     ...(last ? ['That is a lot in a short time, so I hold back more of these for now. You can see on my page when that happened.'] : []),
   ].join('\n');
+  let kept = first.length;
+  const cut = () => all(`${first.slice(0, kept).join('')}${kept < first.length || first.join('').length < text.length ? '…' : ''}`);
+  while (shown && kept && sentLength(cut()) > RULE_MESSAGE) kept -= 1;
+  return cut();
 }
 /** What stays of it in the bot's own conversation with its owner: that it happened, and never what somebody else wrote. */
 export const ruleKept = ({ spec }) => `I told you about a message to me in a channel, by the rule you set: ${ruleWords(spec)}. What it said isn't kept here.`;

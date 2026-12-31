@@ -313,18 +313,44 @@ test('a rule sends its owner what was written, without Claude, and the bot\'s co
   const w = await start(t, { steps: [() => ({ name: 's', beforeRun: async () => ({ notBefore: new Date(Date.now() + 1e6) }) })] });
   w.surface.parts = (x) => [x];
   w.surface.linkTo = async ({ react }) => { if (react.messageId === 'bad') throw new Error('away'); return `https://discord.com/channels/1/${react.channelId}/${react.messageId}`; };
+  const asked = [];
+  w.surface.ownerThere = async (to) => { asked.push([to.channelId, to.externalUserId]); return true; };
   await db.query('UPDATE users SET claude_signed_in = false WHERE id = $1', [w.user]);
   const [a, b] = [await ruled(w), await ruled(w, { to: { react: { channelId: 'c9', messageId: 'bad' } } })];
   await w.worker.start();
   for (const r of [a, b]) await w.over(r.run);
   const words = 'Someone wrote to me in a Discord channel, with “refund” in it:\n```\na refund, @everyone\n```';
   assert.deepEqual(w.posted, [{ how: 'dm', to: w.who, text: `${words}\nhttps://discord.com/channels/1/c9/5` }, { how: 'dm', to: w.who, text: words }], 'once each, to its owner only, and without a link rather than not');
+  assert.deepEqual(asked, Array(4).fill(['c9', w.who]), 'before the words are put together, and again right before they are sent');
   assert.deepEqual(w.ran, []);
   const kept = await placesOf(w);
   assert.equal(kept.length, 2);
   for (const k of kept) { assert.equal(k.place, 'private'); assert.match(k.answer, /by the rule you set: when anyone writes to me/); assert.doesNotMatch(k.answer, /everyone/); }
   assert.equal((await one('SELECT event FROM runs WHERE id = $1', [a.run])).event.news, undefined);
   assert.equal(await a.missed(), null);
+});
+
+test('a rule shows its owner nothing from a channel they can\'t read, or when that can\'t be told', async (t) => {
+  const w = await start(t);
+  w.surface.parts = (x) => [x];
+  w.surface.linkTo = async () => 'https://discord.com/channels/1/c9/5';
+  const there = { no: async () => false, away: async () => { throw new Error('away'); }, thread: async ({ channelId }) => channelId === 'c9', none: undefined };
+  await w.worker.start();
+  for (const [what, ownerThere] of Object.entries(there)) {
+    w.surface.ownerThere = ownerThere;
+    const r = await ruled(w, what === 'thread' ? { to: { threadId: 't1', react: { channelId: 't1', messageId: '5' } } } : {});
+    await w.over(r.run);
+    assert.match(w.posted.at(-1).text, /^Someone wrote to me in a Discord channel, with “refund” in it\.\nI can't show you/, what);
+    assert.doesNotMatch(w.posted.at(-1).text, /everyone|https/, what);
+    assert.equal((await one('SELECT event FROM runs WHERE id = $1', [r.run])).event.news, undefined, what);
+  }
+  assert.equal(w.posted.length, 4);
+  let asked = 0;
+  w.surface.ownerThere = async () => (asked += 1) === 1;
+  const left = await ruled(w);
+  await w.over(left.run);
+  assert.equal(w.posted.length, 4, 'taken out of it just before it was sent');
+  assert.ok(await left.missed());
 });
 
 test('a rule whose message can\'t be sent says so on record, and nothing of it goes to a channel', async (t) => {

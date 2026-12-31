@@ -30,7 +30,7 @@ $f$;
 REVOKE ALL ON FUNCTION rule_failed() FROM PUBLIC;
 CREATE TRIGGER rule_failed AFTER UPDATE ON runs FOR EACH ROW WHEN (NEW.trigger_kind = 'rule' AND NEW.status = 'failed' AND OLD.status <> 'failed' AND NEW.trigger_id IS NOT NULL) EXECUTE FUNCTION rule_failed();
 
--- A message fits a rule. p_gen: the installation it was heard by. p_key: which message, the same however often it comes in. 'sent', or why not.
+-- A message fits a rule. p_gen: the installation it was heard by, which p_to, where it was written, has to name as well, with the rule's own bot. p_key: which message, the same however often it comes in. 'sent', or why not.
 -- The owner's row is locked, so what comes up at the same moment is counted one by one, and then the rule: pausing it takes back what is waiting.
 CREATE FUNCTION rule_fire(p_rule uuid, p_surface text, p_gen integer, p_key text, p_to jsonb, p_text text, p_own boolean) RETURNS text
 LANGUAGE plpgsql SECURITY DEFINER AS $f$
@@ -38,7 +38,7 @@ DECLARE r record; n integer; d integer;
 BEGIN
   PERFORM 1 FROM users u JOIN bots b ON b.user_id = u.id JOIN triggers t ON t.bot_id = b.id WHERE t.id = p_rule FOR NO KEY UPDATE OF u;
   SELECT t.id, t.spec, t.bot_id, b.user_id INTO r FROM triggers t JOIN bots b ON b.id = t.bot_id JOIN users u ON u.id = b.user_id
-   WHERE t.id = p_rule AND t.kind = 'rule' AND t.enabled AND b.deleted_at IS NULL AND b.ready_at IS NOT NULL AND b.home_channel IS NOT NULL AND u.deleting_at IS NULL AND u.paused_at IS NULL
+   WHERE t.id = p_rule AND p_to->>'surface' = p_surface AND p_to->>'botId' = b.id::text AND p_to->>'gen' = p_gen::text AND t.kind = 'rule' AND t.enabled AND b.deleted_at IS NULL AND b.ready_at IS NOT NULL AND b.home_channel IS NOT NULL AND u.deleting_at IS NULL AND u.paused_at IS NULL
      AND (p_surface = 'slack' AND EXISTS (SELECT 1 FROM bot_slack_apps a WHERE a.bot_id = b.id AND a.user_id = u.id AND a.version = p_gen AND a.status = 'ok' AND a.channels)
        OR p_surface = 'discord' AND EXISTS (SELECT 1 FROM bot_discord_apps a WHERE a.bot_id = b.id AND a.user_id = u.id AND a.version = p_gen AND a.status = 'ok'))
    FOR UPDATE OF t;

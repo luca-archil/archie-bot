@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { ruleHolds, ruleKept, ruleMessage, ruleSpec, ruleWords, TriggerError, wakeDetails } from '@archie/triggers';
-import { RULE_TEXT } from '../src/rules.js';
+import { RULE_MESSAGE, RULE_TEXT, sentLength } from '../src/rules.js';
+import { createDiscord } from '@archie/discord';
 
 const make = (words = [], who) => ruleSpec({ on: 'mention', do: 'message', words, who });
 const holds = (words, text, o = {}) => ruleHolds(make(words, o.who), { text, own: !!o.own });
@@ -29,13 +30,36 @@ test('it holds for whole words, in capitals or not, and for nothing else', () =>
 
 test('its owner gets what was written as it is, and nothing in it can act, end the block or hide', () => {
   const news = { to: { surface: 'slack' }, text: 'refund ``` <!channel>\u202e now', own: false };
-  assert.equal(ruleMessage({ spec: make(['refund', 'price']), news }, 'https://x.slack.com/archives/C1/p1'),
+  assert.equal(ruleMessage({ spec: make(['refund', 'price']), news }, { shown: true, link: 'https://x.slack.com/archives/C1/p1' }),
     'Someone wrote to me in a Slack channel, with “refund” in it:\n```\nrefund \'\'\' <!channel> now\n```\nhttps://x.slack.com/archives/C1/p1');
-  assert.equal(ruleMessage({ spec: make(), news: { to: { surface: 'discord' }, text: ' ', own: true } }, 'javascript:x'), 'You wrote to me in a Discord channel:\n(no words, only a file or a mention)');
+  assert.equal(ruleMessage({ spec: make(), news: { to: { surface: 'discord' }, text: ' ', own: true } }, { shown: true, link: 'javascript:x' }), 'You wrote to me in a Discord channel:\n(no words, only a file or a mention)');
   assert.match(ruleMessage({ spec: make(), news, last: true }), /I hold back more of these for now/);
-  const long = ruleMessage({ spec: make(), news: { ...news, text: '😀'.repeat(RULE_TEXT + 1) } });
-  assert.ok(long.includes(`${'😀'.repeat(RULE_TEXT)}…`));
-  assert.doesNotMatch(ruleMessage({ spec: make(), news: { ...news, text: '😀'.repeat(RULE_TEXT) } }), /…/, 'all of it is there');
+  assert.ok(ruleMessage({ spec: make(), news: { ...news, text: 'é'.repeat(RULE_TEXT + 1) } }, { shown: true }).includes(`${'é'.repeat(RULE_TEXT)}…`));
+  assert.doesNotMatch(ruleMessage({ spec: make(), news: { ...news, text: 'é'.repeat(RULE_TEXT) } }, { shown: true }), /…/, 'all of it is there');
+});
+
+test('it is one message, however long what was written gets when it is sent, so its block is never cut in two', () => {
+  const discord = createDiscord({ appId: '1', publicKey: '00'.repeat(32), botToken: 'x', isAllowed: () => true });
+  const words = Array.from({ length: 5 }, (_, i) => `${i}${'w'.repeat(59)}`);
+  const link = `https://discord.com/channels/${'1'.repeat(20)}/${'2'.repeat(20)}/${'3'.repeat(20)}`;
+  for (const each of ['😀', '](', 'a b ', '漢', '\n', '🇫🇷', '`', '&<']) {
+    const text = `${words.join(' ')} ${each.repeat(2000)}end`;
+    for (const spec of [make(), make(words)]) {
+      const said = ruleMessage({ spec, news: { to: { surface: 'discord' }, text, own: false }, last: true }, { shown: true, link });
+      assert.ok(sentLength(said) <= RULE_MESSAGE, each);
+      const sent = discord.parts(`**${'\\_'.repeat(40)}:** ${said}`);
+      assert.equal(sent.length, 1, each);
+      assert.equal(sent[0].split('```').length, 3, 'opened and closed');
+      assert.match(said, /…\n```\nhttps:/);
+    }
+  }
+});
+
+test('an owner who may not read there learns that somebody wrote, and neither what nor where', () => {
+  const said = (surface) => ruleMessage({ spec: make(['refund']), news: { to: { surface }, text: 'refund for Bob', own: false } }, { link: 'https://x.example/1' });
+  assert.equal(said('discord'), "Someone wrote to me in a Discord channel, with “refund” in it.\nI can't show you what they wrote, as I can't make sure that you can read that channel.");
+  assert.match(said('slack'), /channels:read for that, or groups:read if it is private\.$/);
+  for (const s of ['slack', 'discord']) assert.doesNotMatch(said(s), /Bob|https/);
 });
 
 test('it is said from what is saved, and what stays in the conversation has nothing of what was written', () => {

@@ -17,8 +17,8 @@ async function world(at = db) {
   await at.query("INSERT INTO bot_slack_apps (bot_id, user_id, app_id, team_id, bot_user_id, app_name, version, channels) VALUES ($1, $2, $3, 'T1', 'U1', 'App', 3, true)", [botId, userId, `A${n}`]);
   const rule = async (spec = SPEC) => (await at.query("INSERT INTO triggers (bot_id, kind, spec) VALUES ($1, 'rule', $2) RETURNING id", [botId, JSON.stringify(spec)])).rows[0].id;
   const id = await rule();
-  const fire = async (key = 'slack:C1:1', { rule: r = id, surface = 'slack', gen = 3, text = 'a refund', by = asService(at, 'gateway') } = {}) =>
-    (await by.query('SELECT rule_fire($1, $2, $3, $4, $5, $6, $7) AS came', [r, surface, gen, key, '{"surface":"slack"}', text, false])).rows[0].came;
+  const fire = async (key = 'slack:C1:1', { rule: r = id, surface = 'slack', gen = 3, text = 'a refund', by = asService(at, 'gateway'), to = {} } = {}) =>
+    (await by.query('SELECT rule_fire($1, $2, $3, $4, $5, $6, $7) AS came', [r, surface, gen, key, JSON.stringify({ surface, botId, gen, ...to }), text, false])).rows[0].came;
   const runs = async () => (await at.query('SELECT * FROM runs WHERE user_id = $1 ORDER BY created_at', [userId])).rows;
   const missed = async (r = id) => (await at.query('SELECT missed_at FROM triggers WHERE id = $1', [r])).rows[0].missed_at;
   const fill = (count, age, r = id) => at.query("INSERT INTO runs (user_id, bot_id, trigger_id, trigger_kind, event, status, created_at) SELECT $1, $2, $3, 'rule', '{}', 'succeeded', now() - $5::interval FROM generate_series(1, $4::int)", [userId, botId, r, count, age]);
@@ -40,7 +40,7 @@ test('a message sets a rule off once, however often it comes in, and each rule b
   assert.equal(await w.fire('slack:C1:2'), 'sent');
   const runs = await w.runs();
   assert.equal(runs.length, 3);
-  assert.deepEqual(runs[0].event, { kind: 'rule', spec: SPEC, last: false, news: { to: { surface: 'slack' }, text: 'a refund', own: false } });
+  assert.deepEqual(runs[0].event, { kind: 'rule', spec: SPEC, last: false, news: { to: { surface: 'slack', botId: w.botId, gen: 3 }, text: 'a refund', own: false } });
   assert.equal((await db.query('SELECT next_run_at FROM triggers WHERE id = $1', [w.id])).rows[0].next_run_at, null, 'it never comes due by the clock');
   await w.fire('slack:C1:3', { text: 'x'.repeat(9000) });
   assert.equal((await w.runs()).at(-1).event.news.text.length, RULE_LIMITS.text);
@@ -61,6 +61,8 @@ test('nothing comes of it once the rule, the bot or its app is not there as it w
   const w = await world();
   assert.equal(await w.fire('discord:1:1', { surface: 'discord' }), 'off', 'it has no app there');
   assert.equal(await w.fire('web:1:1', { surface: 'web' }), 'off');
+  const other = await world();
+  for (const to of [{ botId: other.botId }, { gen: 2 }, { surface: 'discord' }, { botId: undefined }]) assert.equal(await w.fire('slack:C1:9', { to }), 'off', `not where that was heard: ${JSON.stringify(to)}`);
 });
 
 test('beyond the limits nothing is sent, the last one says so, and the page can tell when it was', async () => {

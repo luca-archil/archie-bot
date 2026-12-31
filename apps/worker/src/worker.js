@@ -236,6 +236,15 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       return !!surface && await surface.inChannels?.() !== false && await surface.ownerThere?.(there) !== false;
     } catch (err) { log('channel not checked', dbError(err)); return false; }
   }
+  /** Can that person read the channel or thread a message was written in, with any account of theirs there? Only a clear yes is one. */
+  async function readsThere(userId, { surface: name, workspaceId, react, ...to }) {
+    try {
+      const surface = await surfaceOf({ surface: name, workspaceId, ...to });
+      const who = await rows('SELECT external_user_id AS id FROM identities WHERE user_id = $1 AND surface = $2 AND workspace_id = $3', [userId, name, name === 'discord' ? '' : workspaceId]);
+      for (const { id } of who) if (await surface?.ownerThere?.({ ...to, channelId: react.channelId, externalUserId: id }) === true) return true;
+    } catch (err) { log('channel not checked', dbError(err)); }
+    return false;
+  }
   const post = async (to, text, claim) => (await surfaceOf(to))[to.threadId ? 'reply' : to.channelId ? 'post' : 'dm'](to, text, claim);
 
   async function takeRun() {
@@ -522,9 +531,17 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       // What somebody wrote goes to the owner alone, and the bot's own conversation only gets that it happened. A link is good to have, no more.
       if (place !== PRIVATE) { await end(run, claim, { status: 'failed', reason: 'no direct message' }); return; }
       const { spec, news, last } = run.event;
-      const link = await (async () => await (await surfaceOf(news.to))?.linkTo?.(news.to) ?? null)().catch((err) => { log('no link for a rule', { run: run.id, ...dbError(err) }); return null; });
+      // Being the bot's owner lets nobody read a channel they aren't in. What they wrote there themselves they know.
+      const shown = news.own === true || await readsThere(run.user_id, news.to);
+      const link = shown ? await (async () => await (await surfaceOf(news.to))?.linkTo?.(news.to) ?? null)().catch((err) => { log('no link for a rule', { run: run.id, ...dbError(err) }); return null; }) : null;
       await dispatch(); // from here on it isn't sent again
-      const delivery = await tell(ruleMessage({ spec, news, last }, link));
+      // Asked again right before every request, a second try as well: sending can have to wait.
+      const still = async (x) => {
+        if (shown && !news.own && !await readsThere(run.user_id, news.to)) throw Object.assign(new Error('not in that channel any more'), { refused: true });
+        await claim.last?.(x);
+        await claim.check();
+      };
+      const delivery = await tell(ruleMessage({ spec, news, last }, { shown, link }), { ...claim, last: still });
       await end(run, claim, delivery ? { status: 'failed', reason: delivery } : { status: 'succeeded', reason: null, kept: { place, text: forTalk(ruleKept({ spec })), era } });
       return;
     }
