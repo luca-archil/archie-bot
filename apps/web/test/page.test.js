@@ -2324,7 +2324,7 @@ test('the kind of bot sets its picture, its job and whether it searches, until t
   web().value = 'yes';
   web().onchange();
   const [again] = await make();
-  assert.deepEqual([again.searches, again.wasOff], [true, true], 'a yes over the no that was shown');
+  assert.deepEqual([again.searches, again.yesFor], [true, 'b-owl'], 'a yes picked for this very bot');
   webChoice = false;
   const old = await open({ state, bots: (body) => { sent.push(body); return {}; } });
   await settle();
@@ -4643,8 +4643,52 @@ test('a choice about the web stays through files, and the page says so when an e
   next = { ok: true, keptOff: true };
   page.$('bot-form').onsubmit({ preventDefault() {} });
   await settle();
-  assert.deepEqual([sent[0].searches, sent[0].wasOff], [true, false]);
+  assert.deepEqual([sent[0].searches, sent[0].yesFor], [true, undefined]);
   assert.match(page.$('notice').textContent, /is made, but it doesn’t search the web: that was chosen for it before\. You can change it in About/);
+});
+
+test('only a yes that was picked on the form of an unfinished bot is sent as one for it', async () => {
+  const sent = [];
+  let bots = [{ id: 'b-notes', name: 'notes', job: 'x', ready: true }];
+  let fails = null; // what is saved when it breaks off
+  const answer = (body) => { sent.push([body.name, body.searches, body.yesFor]); if (!fails) return { body: { ok: true, shown: null } }; bots = [...bots, ...fails]; return { status: 500, body: { error: 'failed' } }; };
+  const page = await open({
+    state: () => { const s = stateOf('Sam'); Object.assign(s.body, { bots, webChoice: true, templates: [{ id: 'mail', title: 'Mail', about: 'Sort', job: 'Sort', searches: false }, { id: 'study', title: 'Study', about: 'Learn', job: 'Teach', searches: true }] }); return s; },
+    bots: answer, other: (path, body) => (path === '/api/bots/import' ? answer(body) : {}),
+  });
+  await settle();
+  const web = () => within(page.$('bot-web')).find((el) => el.choices);
+  const pick = (value) => { web().value = value; web().onchange(); };
+  const kind = (id) => { kindOf(page).value = id; kindOf(page).onchange(); };
+  const add = async () => { page.$('bot-form').onsubmit({ preventDefault() {} }); await settle(); return sent.splice(0)[0]; };
+  // Refused before anything is saved: neither another kind nor another name makes its yes one for some other bot.
+  page.$('ready-more').onclick();
+  assert.equal(web().value, 'no', 'as its kind has it');
+  fails = [];
+  page.$('bot-name').value = 'owl';
+  assert.deepEqual(await add(), ['owl', false, undefined]);
+  kind('study');
+  assert.deepEqual(await add(), ['owl', true, undefined]);
+  pick('no');
+  pick('yes');
+  page.$('bot-name').value = 'crow';
+  assert.deepEqual(await add(), ['crow', true, undefined]);
+  // An import that broke off with its no saved goes on from that no, and a yes picked there is for that bot.
+  page.$('ready-more').onclick();
+  const input = within(page.$('bot-file')).find((el) => el.type === 'file');
+  input.files = [{ name: 'owl.archie.json', size: 9, text: async () => JSON.stringify(OWL) }];
+  await input.onchange();
+  await settle();
+  fails = [{ id: 'b-owl', name: 'owl', job: 'x', ready: false, noWeb: true }];
+  assert.deepEqual(await add(), ['owl', true, undefined]);
+  assert.deepEqual([page.$('bot-title').textContent, web().value], ['Finish owl', 'no']);
+  fails = [];
+  assert.deepEqual(await add(), ['owl', false, undefined]);
+  pick('yes');
+  assert.deepEqual(await add(), ['owl', true, 'b-owl']);
+  pick('yes');
+  pick('no');
+  assert.deepEqual(await add(), ['owl', false, undefined]);
 });
 
 test('an import that fails halfway stays at that bot with the file, also when it is the first bot', async () => {

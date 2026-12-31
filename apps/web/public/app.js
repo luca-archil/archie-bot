@@ -967,11 +967,11 @@ function renderBot() {
     if (brought || shared) { voice.text = field.value; grow(field); }
   }
   if (!newWeb) {
-    const web = newWeb = { touched: again >= 0, wasOff: !!bots[again]?.noWeb }; // what an unfinished one was given doesn't follow its kind
+    const web = newWeb = { touched: again >= 0 }; // what an unfinished one was given doesn't follow its kind
     $('bot-web').replaceChildren();
     if (state.webChoice) {
       web.pick = dropdown('Searches the web', [['yes', 'Yes', 'Without asking you each time'], ['no', 'No', 'It answers from what it knows and what you give it']], again >= 0 ? (bots[again].noWeb ? 'no' : 'yes') : kindSearches());
-      web.pick.onchange = () => { web.touched = true; };
+      web.pick.onchange = () => { web.touched = true; web.yesFor = web.pick.value === 'yes' ? formFor ?? undefined : undefined; };
       $('bot-web').append(Object.assign(document.createElement('p'), { className: 'label', textContent: 'Searches the web' }), web.pick);
     }
   }
@@ -1093,7 +1093,7 @@ const kindSearches = () => (kindNow()?.searches === false ? 'no' : 'yes');
 /** The drawn pictures to pick from, and what goes behind them. figure: the one picked to begin with, if any. */
 let newPicture = null; // the one on the form for a new bot
 let newVoice = null; // and its personality: text is there once the owner picked or typed one, so an untouched form never replaces what was saved
-let newWeb = null; // and whether it searches the web: pick is its dropdown, while there is that choice; touched once the person picked; wasOff: the form knows of a no that was saved, so a yes there is meant
+let newWeb = null; // and whether it searches the web: pick is its dropdown, while there is that choice; touched once the person picked; yesFor: the id of the unfinished bot they picked yes for, which alone undoes a no it was given before
 let pickers = 0;
 function picturePicker(to, { figure = null, colour = 'lilac', onpick, onbehind } = {}) {
   const make = (tag, more = {}) => Object.assign(document.createElement(tag), more);
@@ -3496,8 +3496,7 @@ $('bot-job').oninvalid = () => { $('bot-work').open = true; }; // the browser ca
 $('bot-cancel').onclick = () => { fileReads++; newWeb = null; if (brought) startAfresh(); dropShared(); if (state.bots.length) home(); else toClaude(); };
 $('bot-form').onsubmit = async (e) => {
   e.preventDefault();
-  const bot = { name: $('bot-name').value, template: startFrom?.value ?? '', job: $('bot-job').value, personality: newVoice?.text, ...(newWeb?.pick && { searches: newWeb.pick.value === 'yes', wasOff: newWeb.wasOff }) };
-  if (bot.searches === false) newWeb.wasOff = true; // should it break off now
+  const bot = { name: $('bot-name').value, template: startFrom?.value ?? '', job: $('bot-job').value, personality: newVoice?.text, ...(newWeb?.pick && { searches: newWeb.pick.value === 'yes', yesFor: newWeb.yesFor }) };
   const picture = newPicture;
   const file = brought;
   const says = []; // what isn't as the form had it
@@ -3506,7 +3505,7 @@ $('bot-form').onsubmit = async (e) => {
     let off;
     if (file) {
       const { greeting, displayName, notes, plans } = file;
-      const { shown, keptOff } = await call('/api/bots/import', { name: bot.name, job: bot.job, personality: bot.personality, searches: bot.searches, wasOff: bot.wasOff, greeting, displayName, notes, plans });
+      const { shown, keptOff } = await call('/api/bots/import', { name: bot.name, job: bot.job, personality: bot.personality, searches: bot.searches, yesFor: bot.yesFor, greeting, displayName, notes, plans });
       if (displayName && !shown) says.push(`${bot.name} is made. It doesn’t show the name in its file, ${visible(displayName)}: another of your bots goes by that name, or it can’t be used. Give it one in About, under Look and personality.`);
       off = keptOff;
     } else off = (await call('/api/bots', bot))?.keptOff;
@@ -3533,6 +3532,7 @@ $('bot-form').onsubmit = async (e) => {
   want = 'bot';
   finishing = half.name;
   formFor = half.id;
+  if (half.noWeb) newWeb = null; // shown as it was saved
   render();
   $('bot-title').focus({ preventScroll: true });
 };

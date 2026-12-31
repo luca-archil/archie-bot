@@ -682,9 +682,9 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, relay
 
     /** Make a bot from a template or a described job. Calling it again with the name finishes one that broke off; without a personality that one keeps its own.
      *  searches: may it search the web? Left out, a new one may and one that broke off keeps what was chosen. Only a true lets it,
-     *  and one that broke off with a no needs wasOff too: the form showed that no, so this isn't one from before it. keptOff: it asked to, and may not. */
+     *  and one that broke off with a no keeps that, unless yesFor is its id: the person picked yes on the form for that very bot. keptOff: it asked to, and may not. */
     /** home: where it posts when it runs unasked; without it, a private message to the account the person has had longest. */
-    createBot: (userId, { name, template, job, personality, searches, wasOff, from = null }, { claim, home = null } = {}) => only(userId, 'bot', async () => {
+    createBot: (userId, { name, template, job, personality, searches, yesFor, from = null }, { claim, home = null } = {}) => only(userId, 'bot', async () => {
       await claim?.();
       await needMachine(userId);
       if (typeof name !== 'string' || !NAME_RE.test(name)) throw new Refused('bad_name');
@@ -709,7 +709,7 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, relay
         await own(tx);
         bot = await known(tx);
         const again = !!bot;
-        keptOff = searches === true && !!bot?.no_web && wasOff !== true;
+        keptOff = searches === true && !!bot?.no_web && yesFor !== bot.id;
         const voice = personality === undefined ? bot?.personality ?? null : personaValue(personality);
         if (bot) await tx.query('UPDATE bots SET job = $2, personality = $3 WHERE id = $1', [bot.id, text, voice]);
         else {
