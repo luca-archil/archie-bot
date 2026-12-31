@@ -1494,6 +1494,8 @@ function choicesOf(b) {
     const open = !slack || !!may.channels;
     const now = !open ? 'dm' : may.guests ? levels.guests : 'channels';
     const reach = (value) => ['dm', 'channels'].indexOf(value) + 1 || 3;
+    /** The same thing, more often: that is asked too, with what it comes to. */
+    const raise = (permission, from, to, title, text) => (LEVELS[permission][to]?.[1] > LEVELS[permission][from]?.[1] ? { title, yes: 'Yes, more often', texts: [text(LEVELS[permission][to][1], LEVELS[permission][from][1]), LEVEL_NOTE] } : null);
     rows.push({
       key: `talk-${service}`, title: `On ${SERVICE[service]}, it answers`, now,
       choices: [...slack ? [['dm', 'Only you', may.joins && open ? 'In direct messages. It stops joining in too' : 'In direct messages'], ['channels', 'Only you, in channels too', 'When you mention it there']] : [['channels', 'Only you', 'In direct messages, and when you mention it']],
@@ -1503,7 +1505,8 @@ function choicesOf(b) {
       save: (to) => [...reach(to) === 3 ? limit('guests', to) : [], ...slack && (reach(to) > 1) !== open ? [permit('channels', !open)] : [],
         ...reach(to) > 1 && (reach(to) === 3) !== (now !== 'channels' && open) ? [permit('guests', reach(to) === 3)] : []],
       ask: (to) => (reach(to) > reach(now) ? { title: reach(to) === 3 ? `Let others on ${SERVICE[service]} talk to it?` : 'Let it answer you in channels?', yes: reach(to) === 3 ? 'Let them' : 'Let it', texts: [...open ? [] : know.channels(false), ...reach(to) === 3 ? know.guests(false) : []] }
-        : reach(now) === 3 && reach(to) < 3 && b.guestReminders ? { title: 'Delete the reminders too?', yes: 'Yes, and delete them', texts: [`Others can no longer talk to it on ${SERVICE[service]} then. That also deletes every reminder they asked it for there that is still waiting, for good. They aren’t told.`] } : null),
+        : reach(now) === 3 && reach(to) < 3 && b.guestReminders ? { title: 'Delete the reminders too?', yes: 'Yes, and delete them', texts: [`Others can no longer talk to it on ${SERVICE[service]} then. That also deletes every reminder they asked it for there that is still waiting, for good. They aren’t told.`] }
+        : raise('guests', now, to, `Let others on ${SERVICE[service]} get more replies?`, (most, was) => `It could then answer others up to ${most} times a day instead of ${was}, and one person up to ${EACH[to]} times in 10 minutes. Each reply uses your Claude plan.`)),
     });
     if (!open) continue;
     rows.push({
@@ -1511,7 +1514,8 @@ function choicesOf(b) {
       choices: [['never', 'Never', 'It waits to be mentioned'], ...numbers('joins').map(([level, hour, day]) => [level, { quiet: 'Now and then', normal: 'When it can help', chatty: 'Often' }[level], `${{ quiet: 'Only when it is sure', normal: 'It answers open questions', chatty: 'Joins the chat too' }[level]}. Reads along up to ${hour} times an hour, ${day} a day`])],
       know: [...know.joins(!!may.joins), ...may.joins ? [LEVEL_NOTE] : []],
       save: (to) => [...to === 'never' ? [] : limit('joins', to), ...(to !== 'never') === !!may.joins ? [] : [permit('joins', to !== 'never')]],
-      ask: (to) => (!may.joins && to !== 'never' ? { title: `Let it join in on ${SERVICE[service]}?`, yes: 'Let it join in', texts: know.joins(false) } : null),
+      ask: (to) => (!may.joins && to !== 'never' ? { title: `Let it join in on ${SERVICE[service]}?`, yes: 'Let it join in', texts: know.joins(false) }
+        : may.joins && raise('joins', levels.joins, to, `Let it join in more often on ${SERVICE[service]}?`, (most, was) => `It could then read along up to ${most} times a day instead of ${was}, and uses your Claude plan each time. ${JOINING}`)) || null,
     });
   }
   const flag = (path) => (to) => [[path, { id: b.id, on: to === 'yes' }]];
@@ -1525,15 +1529,16 @@ function choicesOf(b) {
     key: 'first', group: 'itself', title: 'Messages you first', now: own.on ? String(own.perDay) : '0', know: KNOW.first,
     choices: [['0', 'Never', 'Only for schedules, tasks and watches you set'], ['1', 'At most once a day'], ['2', 'At most twice a day'], ['3', 'At most three times a day']],
     save: (to) => checkIns(to === '0' ? { on: false } : { on: true, perDay: Number(to) }),
-    ask: (to) => (!own.on && to !== '0' ? { title: 'Let it message you first?', yes: 'Let it', texts: KNOW.first } : null),
+    ask: (to) => (!own.on && to !== '0' ? { title: 'Let it message you first?', yes: 'Let it', texts: KNOW.first }
+      : own.on && Number(to) > own.perDay ? { title: 'Let it message you more often?', yes: 'Yes, more often', texts: [`It could then message you up to ${to} times a day instead of ${own.perDay}. Each time a day you allow costs one full answer from your Claude plan, also when it finds nothing worth sending.`] } : null),
   });
   const hours = (not) => Array.from({ length: 24 }, (_, h) => [String(h), clock(h)]).filter(([h]) => h !== String(not));
   if (own.on) for (const [key, title, end, other] of [['from', 'Quiet from', 'from', 'to'], ['until', 'Quiet until', 'to', 'from']]) {
-    rows.push({ key, group: 'itself', title, note: `In ${own.zone ?? zoneHere()} time`, now: String(own[end]), choices: hours(own[other]), save: (to) => checkIns({ [end]: Number(to) }), ask: () => null });
+    rows.push({ key, group: 'itself', title, note: `In ${own.zone ?? zoneHere()} time`, now: String(own[end]), choices: hours(own[other]), save: (to) => checkIns({ [end]: Number(to) }), ask: () => null /* when, not how often */ });
   }
   rows.push({
     key: 'hands', group: 'itself', title: 'Passes work to your other bots', now: b.handsOff ? 'yes' : 'no', know: KNOW.hands, choices: [['no', 'No', 'It keeps its work to itself'], ['yes', 'When another one fits better', 'Each job uses your Claude plan']],
-    save: flag('/api/bots/hand-offs'), ask: () => null,
+    save: flag('/api/bots/hand-offs'), ask: (to) => (to === 'yes' ? { title: 'Let it pass work on?', yes: 'Let it', texts: KNOW.hands } : null),
   });
   return rows;
 }

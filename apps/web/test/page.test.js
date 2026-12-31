@@ -1483,11 +1483,16 @@ test('handing work over is one choice on the bot\'s page, off at first, with its
   openSettings(page);
   assert.equal(choiceOf(page, 'hands').value, 'no');
   assert.match(textOf(page.$('part-list')), new RegExp(`at most ${HAND_OFFS.perAnswer} jobs, a job is handed on at most ${HAND_OFFS.deep} times in a row, and at most ${HAND_OFFS.perStart} come from one message`));
-  await choose(page, 'hands', 'yes');
+  await choose(page, 'hands', 'yes', false);
+  assert.deepEqual(asked, []);
+  await choose(page, 'hands', 'yes', true);
+  assert.match(textOf(page.$('ask-text')), /Each uses your Claude plan/);
   assert.equal(choiceOf(page, 'hands').value, 'yes');
   await undoOf(page).onclick();
   assert.deepEqual(asked, [{ id: 'b1', on: true }, { id: 'b1', on: false }]);
-  await choose(page, 'hands', 'yes');
+  await choose(page, 'hands', 'yes', true);
+  await choose(page, 'hands', 'no');
+  assert.equal(undoOf(page), undefined, 'going back would open it up again');
   page.$('to-account').onclick();
   assert.equal(textOf(page.$('saved')).trim(), '', 'what was saved is not told on another page');
 });
@@ -1566,7 +1571,8 @@ test('messaging first says what it costs before it goes on, then takes how often
   assert.deepEqual(asked, [{ id: 'b1', on: true, perDay: 1, from: 21, to: 9, zone }]);
   assert.deepEqual(['first', 'from', 'until'].map((key) => choiceOf(page, key).value), ['1', '21', '9']);
   assert.deepEqual([choiceOf(page, 'from').choices.length, choiceOf(page, 'until').choices.length], [23, 23], 'the two hours can\'t be the same');
-  await choose(page, 'first', '3');
+  await choose(page, 'first', '3', true);
+  assert.match(textOf(page.$('ask-text')), /up to 3 times a day instead of 1/);
   assert.deepEqual([asked.at(-1).perDay, choiceOf(page, 'first').value], [3, '3']);
   fail = true;
   await choose(page, 'from', '23');
@@ -2174,11 +2180,17 @@ test('how chatty a bot is and how much others can talk to it are chosen on its p
     assert.deepEqual([pick().value, choiceOf(page, talk).value], ['normal', 'channels']);
     assert.deepEqual(pick().choices.map(([value]) => value), ['never', ...Object.keys(JOIN_LEVELS)]);
     for (const [value, , note] of pick().choices.slice(1)) { const l = JOIN_LEVELS[value]; assert.ok(note.endsWith(`up to ${l.perBotHour} times an hour, ${l.perOwnerDay} a day`), note); }
-    await choose(page, joins, 'chatty');
+    await choose(page, joins, 'chatty', false);
+    assert.deepEqual(asked, []);
+    await choose(page, joins, 'chatty', true);
+    assert.match(textOf(page.$('ask-text')), new RegExp(`up to ${JOIN_LEVELS.chatty.perOwnerDay} times a day instead of ${JOIN_LEVELS.normal.perOwnerDay}`));
     assert.deepEqual(asked, [[`/api/bots/${service}-app/level`, { id: 'b1', version: 7, permission: 'joins', level: 'chatty' }]]);
     assert.equal(pick().value, 'chatty');
     await undoOf(page).onclick();
     assert.equal(pick().value, 'normal');
+    await choose(page, joins, 'quiet');
+    assert.equal(undoOf(page), undefined, 'less often is saved at once, and more often again asks');
+    await choose(page, joins, 'normal', true);
     fail = { status: 409, body: { error: 'changed' } };
     await choose(page, joins, 'quiet');
     assert.equal(pick().value, 'normal', 'not saved, so not shown');
@@ -2199,6 +2211,8 @@ test('how chatty a bot is and how much others can talk to it are chosen on its p
     const guests = choiceOf(others, talk);
     assert.deepEqual([guests.value, choiceOf(others, joins).value, guests.choices.map(([value]) => value)], ['normal', 'never', [...service === 'slack' ? ['dm'] : [], 'channels', ...Object.keys(GUEST_LEVELS)]]);
     for (const [value, text, note] of guests.choices.slice(-3)) { const l = GUEST_LEVELS[value]; assert.deepEqual([text, note], [`Others too, up to ${l.perOwnerDay} replies a day`, `When they mention it. Up to ${l.perBotHour} an hour`]); }
+    await choose(others, talk, 'more', false);
+    assert.match(textOf(others.$('ask-text')), new RegExp(`up to ${GUEST_LEVELS.more.perOwnerDay} times a day instead of ${GUEST_LEVELS.normal.perOwnerDay}, and one person up to ${GUEST_LEVELS.more.perPerson} times in ${GUEST_LEVELS.more.perPersonMinutes} minutes`));
     for (const level of Object.keys(GUEST_LEVELS)) {
       app.levels.guests = level;
       await refresh(others);
