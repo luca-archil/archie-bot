@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { crc32 } from 'node:zlib';
 import { PNG } from 'pngjs';
 import jpeg from 'jpeg-js';
+import * as figures from '../public/figures.js';
 import { fork } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
@@ -233,9 +234,9 @@ test('a person connects, signs in to Claude and makes a bot; nothing they typed,
   let s = await w.state(me);
   assert.deepEqual([s.claude.auth, s.claude.signedIn, typeof s.claude.checkedAt], ['plan', true, 'string']);
 
-  assert.equal((await w.post('/api/bots', { name: 'notes', template: 'notes' }, me)).status, 200);
+  assert.equal((await w.post('/api/bots', { name: 'notes', template: 'helper' }, me)).status, 200);
   s = await w.state(me);
-  assert.deepEqual(s.bots, [{ id: s.bots[0].id, name: 'notes', job: TEMPLATES.notes.job, displayName: null, icon: null, personality: null, greeting: null, avatar: true, avatarId: s.bots[0].avatarId, drawing: { figure: 'page', background: 'lilac' }, instructions: TEMPLATES.notes.job, guestTools: [], noWeb: false, readChannels: false, handsOff: false, guestReminders: false, ready: true }]);
+  assert.deepEqual(s.bots, [{ id: s.bots[0].id, name: 'notes', job: TEMPLATES.helper.job, displayName: null, icon: null, personality: null, greeting: null, avatar: true, avatarId: s.bots[0].avatarId, drawing: { figure: 'page', background: 'lilac' }, instructions: TEMPLATES.helper.job, guestTools: [], noWeb: false, readChannels: false, handsOff: false, guestReminders: false, ready: true }]);
   assert.deepEqual(s.chats, [{ surface: 'slack', workspaceId: 'T1', id: 'U1', name: 'Sam' }]);
   // Two chat accounts from the same moment: the page opens the one a new bot's messages go to.
   const { rows: [twin] } = await db.query(`INSERT INTO identities (id, user_id, surface, external_user_id, created_at)
@@ -243,7 +244,7 @@ test('a person connects, signs in to Claude and makes a bot; nothing they typed,
   assert.equal((await w.state(me)).chats[0].surface, 'slack');
   await db.query('DELETE FROM identities WHERE id = $1', [twin.id]);
   const disk = [...w.archil.disks.values()].find((d) => d.files?.get('AGENTS.md'));
-  assert.match(disk.files.get('AGENTS.md'), /^# notes\n\nKeep track of/);
+  assert.match(disk.files.get('AGENTS.md'), /^# notes\n\nHelp me with everyday things: /);
 
   // And the other way in: an API key.
   const key = await w.post('/api/claude/key', { key: API_KEY }, me);
@@ -1305,6 +1306,34 @@ test('bots: searching the web is on until its owner turns it off, for that bot o
   assert.equal(await rev(), first + 1);
   assert.equal(await set({ id, on: true }), 200);
   assert.equal(await rev(), first + 1);
+});
+
+test('bots: a new one can be kept from the web from the start, and one that broke off keeps that until it is chosen again', async (t) => {
+  const w = await start(t);
+  const me = await w.signIn();
+  await w.machine(me);
+  const make = async (body) => { const r = await w.post('/api/bots', { job: 'Keep lists.', ...body }, me); return r.status === 200 ? 'ok' : (await r.json()).error; };
+  const now = async () => Object.fromEntries((await w.state(me)).bots.map((b) => [b.name, [b.ready, b.noWeb]]));
+  const { putFile } = w.archil;
+  w.archil.putFile = async () => { throw new Error('storage is down'); };
+  assert.equal(await make({ name: 'a', searches: false }), 'failed');
+  assert.deepEqual(await now(), { a: [false, true] }, 'kept before it can answer anything');
+  w.archil.putFile = putFile;
+  assert.equal(await make({ name: 'a' }), 'ok');
+  assert.equal(await make({ name: 'b', searches: 'yes' }), 'ok');
+  assert.equal(await make({ name: 'a', searches: true }), 'name_taken');
+  assert.deepEqual(await now(), { a: [true, true], b: [true, true] }, 'only a true lets it');
+  w.provisioner.closesWeb = false;
+  assert.equal(await make({ name: 'c', searches: false }), 'web_stays');
+  assert.equal(await make({ name: 'c', searches: true }), 'ok');
+  assert.deepEqual((await now()).c, [true, false]);
+  // Every kind has all that the form shows, with a picture there is.
+  const { templates } = await w.state(me);
+  for (const { id, title, about, picture, searches, job } of templates) {
+    assert.ok(title && about && job, id);
+    assert.equal(typeof searches, 'boolean', id);
+    assert.ok(Object.hasOwn(figures.avatars, picture.figure) && Object.hasOwn(figures.backgrounds, picture.background), id);
+  }
 });
 
 test('bots: while the approved machine can\'t keep a bot from the web, turning it off is refused and not offered; turning it on works', async (t) => {

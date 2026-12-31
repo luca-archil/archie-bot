@@ -6,10 +6,10 @@ export const setup = {
     onboarding.startMachine(user.id, { claim }).catch(() => {}); // logged there; the page sees it in the state
     return { ok: true };
   },
-  'POST /api/bots': async (user, { name, template, job, personality }, { onboarding, claim }) => { await onboarding.createBot(user.id, { name, template, job, personality }, { claim }); return { ok: true }; },
+  'POST /api/bots': async (user, { name, template, job, personality, searches }, { onboarding, claim }) => { await onboarding.createBot(user.id, { name, template, job, personality, searches }, { claim }); return { ok: true }; },
   'POST /api/bots/export': async (user, { id }, { onboarding, claim }) => onboarding.exportBot(user.id, id, { claim }),
-  'POST /api/bots/import': async (user, { name, job, personality, greeting, displayName, notes, plans }, { onboarding, claim }) => {
-    const { shown } = await onboarding.createBot(user.id, { name, job, personality, from: { greeting, displayName, notes, plans } }, { claim });
+  'POST /api/bots/import': async (user, { name, job, personality, searches, greeting, displayName, notes, plans }, { onboarding, claim }) => {
+    const { shown } = await onboarding.createBot(user.id, { name, job, personality, searches, from: { greeting, displayName, notes, plans } }, { claim });
     return { ok: true, shown };
   },
   // The bot is its name. Fields left out stay as they are; "" clears personality and greeting.

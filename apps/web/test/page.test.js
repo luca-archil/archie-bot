@@ -86,6 +86,8 @@ const within = (el) => (typeof el === 'string' ? [] : [el, ...el.children.flatMa
 const openCard = (page) => within(page.$('bots')).find((el) => el.className === 'open').onclick();
 const openSettings = openCard;
 const rowOf = (page, name) => within(page.$('part-list')).find((el) => el.onclick && textOf(el).includes(name));
+/** What a new bot is for, on its form. */
+const kindOf = (page) => within(page.$('bot-templates')).find((el) => el.choices);
 /** A choice on a bot's page, by its key, and picking another one there. A question that opens is answered with yes, or not at all. */
 const choiceOf = (page, key) => within(page.$('part-list')).find((el) => el.dataset.key === key);
 async function choose(page, key, value, yes = null) {
@@ -334,23 +336,28 @@ test('a new bot starts from a ready-made personality that can be changed, and an
   await settle();
   page.$('bot-first').onclick();
   const parts = () => within(page.$('bot-voice'));
-  const picked = () => parts().filter((el) => el.checked).map((el) => el.value);
+  const drop = () => parts().find((el) => el.choices);
+  const picked = () => drop().choices.find(([value]) => value === drop().value)[1];
   const field = () => parts().find((el) => el.id === 'bot-personality');
-  const choose = (name) => parts().find((el) => el.children?.[1] === name).children[0].onchange();
+  const choose = (name) => { drop().value = drop().choices.find(([, text]) => text === name)[0]; drop().onchange(); };
   const heard = () => (page.$('bot-sample').hidden ? '' : page.$('bot-sample').textContent);
   assert.deepEqual(Object.keys(SAMPLES), PERSONALITIES.map(([name]) => name), 'each has a line of its own');
-  assert.deepEqual([field().value, field().hidden], ['', false]);
+  assert.deepEqual([field().value, field().hidden, picked()], ['', true, 'Nothing special']);
   assert.equal(heard(), '');
   choose('Playful');
   assert.equal(heard(), SAMPLES.Playful);
   assert.match(field().value, /^Playful and a little funny/);
+  assert.equal(field().hidden, true);
+  choose('Write my own');
+  assert.equal(field().hidden, false);
+  assert.match(field().value, /^Playful and a little funny/, 'a ready-made one can be changed');
   field().value += ' Loves owls.';
   field().oninput();
-  assert.deepEqual(picked(), ['own'], 'no longer the ready-made one');
+  assert.equal(picked(), 'Write my own');
   assert.equal(heard(), '', 'and none of our lines for it');
   choose('Dry wit');
   assert.match(field().value, /^Dry and deadpan/);
-  choose('Its own text');
+  choose('Write my own');
   assert.match(field().value, /^Playful.* Loves owls\.$/, 'what was changed is not lost');
   page.$('bot-form').onsubmit({ preventDefault() {} });
   await settle();
@@ -374,7 +381,7 @@ test('a new bot starts from a ready-made personality that can be changed, and an
   await settle();
   page.$('to-home').onclick();
   openCard(page);
-  assert.deepEqual([field().value, ...picked()], ['Hoots.', 'own']);
+  assert.deepEqual([field().value, field().hidden, picked()], ['Hoots.', false, 'Write my own']);
   page.$('bot-form').onsubmit({ preventDefault() {} });
   await settle();
   assert.equal(sent[3], undefined, 'nor does what it was filled in with');
@@ -2247,7 +2254,7 @@ test('the starting point fills in a new bot, and its picture is sent after it is
   const page = await open({ state, bots: () => { asked.push('made'); return {}; }, other: (path, body) => { asked.push([path, body]); return path === '/api/bots/avatar' ? { status: 500, body: { error: 'failed' } } : {}; } });
   await settle();
   const fields = () => [page.$('bot-name').value, page.$('bot-job').value];
-  const pick = (value) => within(page.$('bot-templates')).find((el) => el.type === 'radio' && el.value === value).onchange();
+  const pick = (value) => { const el = kindOf(page); assert.ok(el.choices.some(([one]) => one === value)); el.value = value; el.onchange(); };
   assert.deepEqual(fields(), ['notes', 'Keep notes']);
   pick('cooking');
   assert.deepEqual(fields(), ['cooking', 'Cook']);
@@ -2261,6 +2268,57 @@ test('the starting point fills in a new bot, and its picture is sent after it is
   assert.deepEqual(asked.find(([path]) => path === '/api/bots/avatar')[1], { bot: 'chef', figure: 'cat', background: 'sun' });
   assert.match(page.$('ready-title').textContent, /chef/, 'a picture that fails doesn’t undo the bot');
   assert.equal(page.$('notice').textContent, 'chef is made, but its picture wasn’t saved. Pick it again in About, under Look and personality.');
+});
+
+test('the kind of bot sets its picture, its job and whether it searches, until the person picks their own', async () => {
+  const kind = (id, figure, background, searches, more) => ({ id, title: id.toUpperCase(), about: `About ${id}`, job: `Do ${id}`, picture: { figure, background }, searches, ...more });
+  const sent = [];
+  let bots = [];
+  let webChoice = true;
+  const state = () => { const s = stateOf('Sam'); Object.assign(s.body, { bots, webChoice, templates: [kind('helper', 'mug', 'sun', true), kind('mail', 'cat', 'lilac', false, { needs: 'It needs your mail first.' }), kind('study', 'mug', 'sky', true)] }); return s; };
+  const page = await open({ state, bots: (body) => { sent.push(body); return {}; }, other: (path, body) => { if (path === '/api/bots/avatar') sent.push(body); return {}; } });
+  await settle();
+  const pick = (value) => { kindOf(page).value = value; kindOf(page).onchange(); };
+  const picture = () => within(page.$('bot-pictures')).filter((el) => el.type === 'radio' && el.checked).map((el) => el.value);
+  const web = () => within(page.$('bot-web')).find((el) => el.choices);
+  const make = async () => { page.$('bot-form').onsubmit({ preventDefault() {} }); await settle(); return sent.splice(0); };
+  assert.deepEqual(kindOf(page).choices.map(([, title, about]) => [title, about]), [['HELPER', 'About helper'], ['MAIL', 'About mail'], ['STUDY', 'About study'], ['Something else', 'You write its job yourself']]);
+  assert.deepEqual([picture(), web().value, page.$('kind-hint').textContent, page.$('bot-work').open], [['mug', 'sun'], 'yes', 'About helper.', false]);
+  pick('mail');
+  assert.deepEqual([picture(), web().value, page.$('kind-hint').textContent, page.$('bot-job').value], [['cat', 'lilac'], 'no', 'About mail. It needs your mail first.', 'Do mail']);
+  const [made, drawn] = await make();
+  assert.deepEqual([made.template, made.job, made.searches, drawn.figure, drawn.background], ['mail', 'Do mail', false, 'cat', 'lilac']);
+  assert.deepEqual([page.$('ready-needs').hidden, page.$('ready-needs').textContent], [false, 'It needs your mail first.']);
+
+  page.$('ready-more').onclick();
+  const cat = within(page.$('bot-pictures')).find((el) => el.value === 'cat');
+  for (const el of within(page.$('bot-pictures'))) if (el.type === 'radio' && el.name === cat.name) el.checked = el === cat;
+  cat.onchange();
+  web().value = 'no';
+  web().onchange();
+  pick('study');
+  assert.deepEqual([picture()[0], web().value, page.$('bot-job').value], ['cat', 'no', 'Do study'], 'what the person picked stays');
+  pick('');
+  assert.deepEqual([page.$('bot-job').value, page.$('bot-work').open, page.$('kind-hint').textContent], ['', true, ''], 'their own job is theirs to write');
+  page.$('bot-job').value = 'Watch the birds';
+  assert.equal((await make())[0].searches, false);
+  assert.equal(page.$('ready-needs').hidden, true);
+
+  bots = [{ id: 'b-owl', name: 'owl', job: 'x', ready: false, noWeb: true }];
+  page.clock();
+  await settle();
+  page.$('to-home').onclick();
+  openCard(page);
+  pick('study');
+  assert.equal(web().value, 'no', 'an unfinished one keeps what was chosen');
+  webChoice = false;
+  const old = await open({ state, bots: (body) => { sent.push(body); return {}; } });
+  await settle();
+  openCard(old);
+  assert.equal(within(old.$('bot-web')).some((el) => el.choices), false, 'no choice where it can’t be kept');
+  old.$('bot-form').onsubmit({ preventDefault() {} });
+  await settle();
+  assert.equal('searches' in sent[0], false);
 });
 
 test('all bots are paused with one press in the side list, and the page says so until they are back on', async () => {
@@ -4585,7 +4643,6 @@ test('a bot’s file is saved with what it couldn’t hold said, and not after s
   assert.equal(saved.length, 1);
 });
 
-const radios = (page) => within(page.$('bot-templates')).filter((el) => el.type === 'radio');
 const hashOf = (bot) => shareLink('https://archie.test', bot).slice('https://archie.test/'.length);
 
 test('a link holds a bot’s name, personality and job, and nothing nobody can see', () => {
@@ -4614,7 +4671,8 @@ test('a shared bot fills in the form for a new one, and is only made when the pe
   assert.equal(page.been.at(-1).url, '/', 'what it says doesn’t stay in the address');
   const fields = () => [page.$('bot-name').value, within(page.$('bot-voice')).find((el) => el.id === 'bot-personality').value, page.$('bot-job').value];
   assert.deepEqual(fields(), ['chef', 'Very dry.', 'Cook for me']);
-  assert.equal(radios(page)[0].checked, true);
+  assert.deepEqual([kindOf(page).choices[0].slice(0, 2), kindOf(page).value], [['shared-bot', 'Shared with you'], 'shared-bot']);
+  assert.equal(page.$('bot-work').open, true, 'its job is in sight');
   assert.deepEqual(asked, []);
   page.$('bot-form').onsubmit({ preventDefault() {} });
   await settle();
