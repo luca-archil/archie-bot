@@ -1142,6 +1142,26 @@ test('bots: at most three, names are checked, and one that broke off is finished
   assert.deepEqual([await make({ name: 'b', template: 'writing' }), await make({ name: 'c', job: 'x' }), await make({ name: 'd', job: 'x' })], ['ok', 'ok', 'too_many_bots']);
 });
 
+test('bots: the owner of this archie has as many as they like, and everybody else three', async (t) => {
+  const w = await start(t);
+  const [owner, other] = [`U${randomBytes(4).toString('hex').toUpperCase()}`, `U${randomBytes(4).toString('hex').toUpperCase()}`];
+  t.after(() => db.query('DELETE FROM people_policy'));
+  await startPeople(db, { owner: `slack:${owner}`, workspaceId: 'T1', app: 'A1', generation: 'g1', first: { people: [`slack:${other}`], tools: [] } });
+  const [me, them] = [await w.signIn({ surface: 'slack', workspaceId: 'T1', externalUserId: owner }), await w.signIn({ surface: 'slack', workspaceId: 'T1', externalUserId: other })];
+  for (const who of [me, them]) await w.machine(who);
+  const five = async (who) => {
+    const said = [];
+    for (const name of ['a', 'b', 'c', 'd', 'e']) { const r = await w.post('/api/bots', { name, job: 'x' }, who); said.push(r.status === 200 ? 'ok' : (await r.json()).error); }
+    const { bots, maxBots } = await w.state(who);
+    return [said, bots.length, maxBots];
+  };
+  assert.deepEqual(await five(me), [Array(5).fill('ok'), 5, null]);
+  assert.deepEqual(await five(them), [['ok', 'ok', 'ok', 'too_many_bots', 'too_many_bots'], 3, 3]);
+  await db.query('DELETE FROM people_policy');
+  assert.deepEqual([(await w.state(me)).bots.length, (await w.state(me)).maxBots], [5, 3], 'who is no longer the owner keeps their bots');
+  assert.equal((await (await w.post('/api/bots', { name: 'f', job: 'x' }, me)).json()).error, 'too_many_bots');
+});
+
 test('bots: a new one can start with a personality, checked as in its settings, and one that broke off keeps it', async (t) => {
   const w = await start(t);
   const me = await w.signIn();
