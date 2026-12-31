@@ -16,16 +16,17 @@ function attach(fs, spawnSync, bot, disk, want, owner) {
   const { O_RDONLY, O_DIRECTORY, O_NOFOLLOW } = fs.constants;
   const open = (p) => fs.openSync(p, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
   const at = (fd, name) => `/proc/self/fd/${fd}/${name}`;
-  const made = (fd, name) => {
+  const made = (fd, name, place) => {
     let fresh = true;
     try { fs.mkdirSync(at(fd, name), 0o700); } catch (err) { if (err.code !== 'EEXIST') throw err; fresh = false; }
     const inner = open(at(fd, name));
-    if (fresh) fs.fchownSync(inner, owner.uid, owner.gid);
+    // A place to attach one on is root's and read-only, which is how it is known later: a cold start leaves the places, and nothing attached.
+    if (fresh && place) fs.fchmodSync(inner, 0o555);
+    else if (fresh) fs.fchownSync(inner, owner.uid, owner.gid);
     return inner;
   };
   const here = () => fs.readFileSync('/proc/self/mounts', 'utf8').split('\n').map((l) => l.split(' ')[1]).filter((p) => p?.startsWith(`${bot}/`));
-  const before = here();
-  for (const p of before.toReversed()) spawnSync('umount', ['-l', '--no-canonicalize', p]);
+  for (const p of here().toReversed()) spawnSync('umount', ['-l', '--no-canonicalize', p]);
   // Nothing may stay that it may not use any more: then this bot doesn't start.
   if (here().length) throw new Error('still attached');
   const top = open(bot);
@@ -35,15 +36,18 @@ function attach(fs, spawnSync, bot, disk, want, owner) {
   for (const { id, name } of want) {
     try {
       const from = made(open(disk), id);
-      const to = made(shared, name);
+      const to = made(shared, name, true);
       const r = spawnSync('mount', ['--no-canonicalize', '--bind', '/proc/self/fd/3', '/proc/self/fd/4'], { stdio: ['ignore', 'ignore', 'ignore', from, to] });
       if (r.status !== 0) throw new Error('mount');
     } catch { failed.push(name); }
   }
-  // The empty places of the folders just taken away, and of no others: an empty directory of the bot's own stays.
+  // The places of folders it may not use any more, and nothing else: an empty directory of the bot's own stays.
   try {
     const left = shared ?? open(at(top, 'shared'));
-    for (const name of new Set(before.filter((p) => p.startsWith(`${bot}/shared/`)).map((p) => p.slice(`${bot}/shared/`.length)))) if (!name.includes('/') && !want.some((w) => w.name === name)) try { fs.rmdirSync(at(left, name)); } catch { /* gone, or the bot put something there */ }
+    for (const name of fs.readdirSync(at(left, '.'))) {
+      const is = fs.lstatSync(at(left, name));
+      if (is.isDirectory() && is.uid === 0 && (is.mode & 0o777) === 0o555 && !want.some((w) => w.name === name)) try { fs.rmdirSync(at(left, name)); } catch { /* something is in it */ }
+    }
   } catch { /* it has none */ }
   return { failed };
 }
