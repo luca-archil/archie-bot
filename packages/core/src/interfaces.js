@@ -115,7 +115,7 @@ export const SURFACE_METHODS = Object.freeze(['receive', 'answer', 'parts', 'rep
  * @typedef {object} CardLook   what a card asks, in parts: together they say all that its text says. Every value is as it may be shown, to the letter: nothing in it is read as formatting
  * @property {string} title
  * @property {string} [before]
- * @property {{ name?: string, value: string, deep?: number }[]} box   exactly what a yes sends or saves. deep: how far inside the ones above it, 1 to 3
+ * @property {{ name?: string, value: string, deep?: number }[]} box   exactly what a yes sends or saves. deep: how far inside the ones above it, 1 to 6
  * @property {string[]} after   what a yes means
  *
  * @typedef {object} Button

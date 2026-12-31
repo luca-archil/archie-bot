@@ -135,6 +135,13 @@ export function createGrants({ db, ttlMs = GRANT_MS, eligible = async () => true
       return r.yes === true;
     },
 
+    /** Did this run begin with its owner's own message, or a schedule of theirs? Not with mail, news, a link, a rule, another bot or somebody else. The kinds are listed, so a new one counts as no. */
+    async ownWord({ userId, botId, runId }) {
+      if (!runId) return false;
+      const { rows } = await db.query("SELECT 1 FROM runs WHERE id = $1 AND user_id = $2 AND bot_id = $3 AND trigger_kind IN ('message', 'schedule') AND handed_from IS NULL", [runId, userId, botId]);
+      return rows.length === 1;
+    },
+
     /** Of these grants, the ones that would still pass check: for the relay to let go of sessions whose run has ended. */
     async liveIds(ids) {
       if (!ids.length) return [];

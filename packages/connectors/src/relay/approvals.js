@@ -28,6 +28,7 @@ export const GUEST_WAIT_MS = 4 * 60_000; // somebody waits in a channel, and the
 export const MAX_PENDING = 5;          // per person
 export const MAX_PENDING_BOT = 3;      // per bot
 export const MAX_STRING = 600;
+const MAX_DEEP = 6;
 const MAX_TEXT = 1200;
 const MAX_CARD = 1800; // the whole card, with the buttons on the same message: within both Slack's and Discord's limit
 const HIDDEN = /pass(word)?|secret|token|api[-_]?key|authorization|credential|cookie|private[-_]?key/i;
@@ -62,7 +63,7 @@ export function walked(args) {
   const all = [];
   const walk = (v, deep, path) => {
     if (v === null || typeof v !== 'object') return;
-    if (deep > 3) throw new Cant();
+    if (deep > MAX_DEEP) throw new Cant();
     const keys = Object.keys(v);
     if (keys.length > 20) throw new Cant();
     for (const k of keys) {
@@ -96,8 +97,8 @@ export const bare = (s) => {
 const inTime = (where, leftMs) => { const n = Math.ceil(Math.min(where ? GUEST_WAIT_MS : WAIT_MS, leftMs ?? Infinity) / 60_000); return n > 1 ? `in the next ${n} minutes` : 'in the next minute'; };
 
 /** archie opens the page itself, at the address on the card: its own name for that look-up would tell nobody anything. */
-const goesTo = ({ host }) => (host === 'pages.archie-look-up' ? 'the website at this address' : null);
-const unless = (connection, where, leftMs) => (goesTo(connection) ? `This is not opened unless you press Allow, ${inTime(where, leftMs)}. The bot may then open this same address again until it has finished answering.`
+const goesTo = ({ host, does }) => (does ? `${does.service}, through this bot's own app there` : host === 'pages.archie-look-up' ? 'the website at this address' : null);
+const unless = (connection, where, leftMs) => (connection.host === 'pages.archie-look-up' ? `This is not opened unless you press Allow, ${inTime(where, leftMs)}. The bot may then open this same address again until it has finished answering.`
   : `This is not sent unless you press Allow, and then only once, ${inTime(where, leftMs)}.`);
 
 /** @param {{ tool: string, args: object, bot?: string, connection: { name: string, host: string, about?: string }, where?: string|null, leftMs?: number }} o   where: for somebody else's question, the link to it. The arguments are in a code block, so nothing in them is formatted (quote writes every ` as an escape) */
@@ -106,15 +107,23 @@ export function cardText({ tool, args, bot, connection, where = null, leftMs }) 
   if (body === null) return null;
   let name;
   try { name = quote(tool); } catch { return null; }
-  const text = `${where ? `Somebody else asked this bot something in a channel: ${where}\n` : ''}${plain(bot ?? 'One of your bots')} wants to use \`${name}\` on ${plain(connection.name)} (${goesTo(connection) ?? plain(connection.url ?? connection.host)}). It will send:\n\`\`\`\n${body}\n\`\`\`\n${connection.about ? `${OPENS}: \`${plain(connection.about)}\`\n` : ''}${where ? 'If you press Allow, it can tell everybody in that channel what comes back. ' : ''}${unless(connection, where, leftMs)}`;
+  const { does } = connection;
+  const opening = does ? `${plain(bot ?? 'One of your bots')} wants to do this in ${does.service}, with its own app there.\n${doesText(does, true).join('\n')}\nExactly this, as \`${name}\`:`
+    : `${plain(bot ?? 'One of your bots')} wants to use \`${name}\` on ${plain(connection.name)} (${goesTo(connection) ?? plain(connection.url ?? connection.host)}). It will send:`;
+  const text = `${where ? `Somebody else asked this bot something in a channel: ${where}\n` : ''}${opening}\n\`\`\`\n${body}\n\`\`\`\n${connection.about ? `${OPENS}: \`${plain(connection.about)}\`\n` : ''}${where ? 'If you press Allow, it can tell everybody in that channel what comes back. ' : ''}${unless(connection, where, leftMs)}`;
   return text.replaceAll('](', ']\\(').length <= MAX_CARD ? text : null; // as the chat service writes it
 }
 /** Said before the words of `about`: they are from a search, and more can have come since. */
 const OPENS = 'This opens the whole conversation as it is now, also mail that came later. The search last showed';
+/** What can't be put right is said first, and there is no "don't ask again" for it. */
+const FINAL = "This can't be undone.";
+/** Something in Discord or Slack (platform.js): in words first, with the names archie looked up. They are ready to show: actions/index.js describe(). */
+const doesText = ({ says, notes, forGood }, code) => [says, ...(forGood ? [code ? `**${FINAL}**` : FINAL] : []), ...notes];
 /** The same card in parts (CardLook in @archie/core), for a place that draws one itself. Only of what cardText() shows whole. */
 export function cardLook({ tool, args, bot, connection, where = null, leftMs }) {
   return {
     title: `Can ${plain(bot ?? 'one of your bots')} use ${bare(tool)} on ${plain(connection.name)}?`,
+    ...(connection.does && { title: `Can ${plain(bot ?? 'one of your bots')} do this in ${connection.does.service}?`, before: doesText(connection.does).join(' ') }),
     ...(where && { before: `Somebody else asked this bot something in a channel: ${where}` }),
     box: walked(args).map(({ deep, key, at, value, inside }) => ({ name: key === undefined ? `${at + 1}.` : bare(key), value: inside ?? (typeof value === 'string' ? bare(value) : String(value)), ...(deep && { deep }) })),
     after: [...(connection.about ? [`${OPENS}: ${connection.about}`] : []),
@@ -139,19 +148,20 @@ export function createApprovals({ db, eligible = async () => true, lists = [], s
     /**
      * Put a call to the owner. Refused (with plain words) when it can't be shown whole, or too many are waiting.
      * about: what is behind an id in the arguments, in words (limits.js: finds). It goes on the card, and goes with the arguments once it is over.
+     * does: what a call in Discord or Slack does, in words (platform.js). The same goes for it.
      * guestId instead of runId: for a message from somebody else, which the card then says.
      * @returns {Promise<{ id: string }|{ refused: string }>}
      */
-    async request({ userId, botId, runId = null, guestId = null, connectionId, grantId, tool, args, connection, about }) {
+    async request({ userId, botId, runId = null, guestId = null, connectionId, grantId, tool, args, connection, about, does }) {
       const argsJson = JSON.stringify(args);
       // The endpoint as approved: where it goes, whole (no address that carries a password or a query, which can't be shown safely).
       let url;
       try { const u = new URL(connection?.url); url = u.username || u.password || u.search || u.hash || !/^https:$/.test(u.protocol) ? null : `${u.origin}${u.pathname}`; } catch { url = null; }
       if (!url) return { refused: 'That tool\'s address can\'t be shown in full, so the call was not asked. Nothing was sent.' };
-      connection = { ...connection, url, ...(about && { about }) };
+      connection = { ...connection, url, ...(about && { about }), ...(does && { does }) };
       if (!fitsCard({ tool, args: JSON.parse(argsJson), connection, guest: Boolean(guestId) })) return { refused: "That call is too long, too complicated or too sensitive to show the person in full, so it was not asked. Nothing was sent." };
       const digest = hashOf(tool, argsJson);
-      const shown = JSON.stringify({ name: String(connection?.name ?? '?'), host: String(connection?.host ?? '?'), url, ...(about && { about }) });
+      const shown = JSON.stringify({ name: String(connection?.name ?? '?'), host: String(connection?.host ?? '?'), url, ...(about && { about }), ...(does && { does }) });
       // Its owner said not to ask about this one: the database looks for the rule, and counts it.
       if (runId && !guestId) {
         const [ruled] = await rows('SELECT use_standing_approval($1, $2, $3, $4, $5, $6, $7, $8, $9) AS id', [userId, botId, runId, connectionId, grantId, tool, argsJson, digest, shown]);
@@ -201,7 +211,7 @@ export function createApprovals({ db, eligible = async () => true, lists = [], s
 
     /** The call was sent (or not). Until this is written an approval that was used counts as unknown. */
     // The text of the call is dropped with it: what stays is only what is needed to say what happened.
-    finish: (id, outcome) => rows("UPDATE tool_approvals SET outcome = $2, args_json = '', shown = shown - 'about' WHERE id = $1 AND status = 'consumed' AND outcome IS NULL", [id, outcome]),
+    finish: (id, outcome) => rows("UPDATE tool_approvals SET outcome = $2, args_json = '', shown = shown - 'about' - 'does' WHERE id = $1 AND status = 'consumed' AND outcome IS NULL", [id, outcome]),
     /** The last gate before the call is sent: the owner is not being deleted and is still on the lists, as of now. Still consumed, still in time, and only once. False: do not send. */
     async dispatch(id) {
       const [owner] = await rows('SELECT a.user_id FROM tool_approvals a JOIN users u ON u.id = a.user_id AND u.deleting_at IS NULL WHERE a.id = $1', [id]);
@@ -279,7 +289,7 @@ export function createApprovals({ db, eligible = async () => true, lists = [], s
     /** Old rows go. */
     async sweep() {
       // What was asked is not kept once it is over; the rest, who and what happened, goes after a week.
-      await rows("UPDATE tool_approvals SET args_json = '', shown = shown - 'about' WHERE args_json <> '' AND (status IN ('declined', 'expired', 'cancelled') OR (status = 'consumed' AND outcome IS NOT NULL))");
+      await rows("UPDATE tool_approvals SET args_json = '', shown = shown - 'about' - 'does' WHERE args_json <> '' AND (status IN ('declined', 'expired', 'cancelled') OR (status = 'consumed' AND outcome IS NOT NULL))");
       await rows("DELETE FROM tool_approvals WHERE created_at < now() - interval '7 days'");
       await rows('SELECT sweep_standing_approvals()');
     },
@@ -311,8 +321,8 @@ export const closedText = ({ status, outcome, changed }) => ENDED[changed ? 'cha
  */
 export function approveHook({ approvals, log = () => {} }) {
   const SAID = { declined: 'The person declined. Nothing was sent.', expired: 'The person did not answer in time. Nothing was sent.', cancelled: 'The request ended before it was answered. Nothing was sent.' };
-  return async ({ userId, botId, runId, guestId, grantId, connection, tool, args, about, live }) => {
-    const asked = await approvals.request({ userId, botId, runId, guestId, grantId, connectionId: connection.id, tool, args, connection, about });
+  return async ({ userId, botId, runId, guestId, grantId, connection, tool, args, about, does, live }) => {
+    const asked = await approvals.request({ userId, botId, runId, guestId, grantId, connectionId: connection.id, tool, args, connection, about, does });
     if (asked.refused) return { ok: false, message: asked.refused };
     let { id } = asked;
     const status = await approvals.wait(id, live, (next) => { id = next; });

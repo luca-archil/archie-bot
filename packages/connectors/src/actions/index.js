@@ -150,6 +150,9 @@ function inWords(field, v, named) {
   return name === undefined ? said(v) : name === null ? `${said(v)} (its name wasn't found)` : said(name);
 }
 
+/** A field and its name, for a card, as describe() writes them. */
+export const called = inWords;
+
 /** Which permissions a number stands for. */
 export function permissionsIn(bits) {
   let left = BigInt(bits);

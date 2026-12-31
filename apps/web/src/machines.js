@@ -1,6 +1,6 @@
 // The parts that work on people's machines, put together from the settings. archie web and the worker share them.
 import { allowList, ownAppsOn } from '@archie/core';
-import { approveHook, createApprovals, createConnections, createEveryday, createGrants, createLook, createRelay, IN_DATABASE } from '@archie/connectors';
+import { approveHook, createApprovals, createConnections, createEveryday, createGrants, createLook, createPlatform, createRelay, IN_DATABASE } from '@archie/connectors';
 import { keepUse } from '@archie/db';
 import { inspectToken } from '@archie/discord';
 import { inspectTokens } from '@archie/slack';
@@ -9,6 +9,7 @@ import { createPageFetcher } from '@archie/triggers';
 import { isInvited } from './access.js';
 import { createDiscordApps } from './discord-apps.js';
 import { claudeKeyFrom, createOnboarding } from './onboarding.js';
+import { platformApps } from './platform-apps.js';
 import { createSlackApps } from './slack-apps.js';
 import { everydayOf, relayOf } from './tools-here.js';
 import { openVault } from './vault.js';
@@ -52,7 +53,7 @@ export async function createMachines({ config, env, db, log, serves = false, peo
   const grants = createGrants({ db, eligible, lists });
   // Nothing is waiting after a restart: what was pending or approved but unused ends, and presses on those cards fail closed.
   const approvals = createApprovals({ db, eligible, lists }); // the last gate before a call is sent asks again
-  const relay = vault && relayOn ? createRelay({ grants, key: (row, options) => connections.key(row, options), approve: approveHook({ approvals, log }), names: provisioner?.closesNotes === true, everyday: createEveryday({ contact: env.ARCHIE_CONTACT || null, openPage: createPageFetcher({ reading: true, notHosts: config.web.origin ? [new URL(config.web.origin).hostname] : [] }) }), log }) : null;
+  const relay = vault && relayOn ? createRelay({ grants, key: (row, options) => connections.key(row, options), approve: approveHook({ approvals, log }), names: provisioner?.closesNotes === true, platform: discordVault && createPlatform({ app: platformApps({ db, vault: discordVault }) }), everyday: createEveryday({ contact: env.ARCHIE_CONTACT || null, openPage: createPageFetcher({ reading: true, notHosts: config.web.origin ? [new URL(config.web.origin).hostname] : [] }) }), log }) : null;
   // The looks for new mail, reviews and meetings that wake a bot (ARCHIE_EVENTS): made by the worker, with the same key and for the same people as the relay.
   const events = relay && relayUrl && config.events ? createLook({ db, eligible, key: (row, options) => connections.key(row, options) }) : null;
   // Only the process that serves the relay ends what was waiting on it: the worker starting again must not end approvals the web process is still holding.
