@@ -2311,6 +2311,10 @@ test('the kind of bot sets its picture, its job and whether it searches, until t
   openCard(page);
   pick('study');
   assert.equal(web().value, 'no', 'an unfinished one keeps what was chosen');
+  web().value = 'yes';
+  web().onchange();
+  const [again] = await make();
+  assert.deepEqual([again.searches, again.wasOff], [true, true], 'a yes over the no that was shown');
   webChoice = false;
   const old = await open({ state, bots: (body) => { sent.push(body); return {}; } });
   await settle();
@@ -4582,6 +4586,55 @@ test('a file picked over a shared bot takes its place on the form, and the next 
   assert.deepEqual([sent.length, sent[0].name, sent[0].job, sent[0].personality], [1, 'owl', 'Watch the pond.', 'Dry.']);
   page.$('ready-more').onclick();
   assert.doesNotMatch(`${page.$('bot-job').value} ${personality()} ${textOf(box)}`, /soup|Salty|pond|Dry|Ducks/);
+});
+
+test('a choice about the web stays through files, and the page says so when an earlier no was kept', async () => {
+  const sent = [];
+  let next = { ok: true };
+  const answers = {
+    state: () => { const s = stateOf('Sam'); Object.assign(s.body, { webChoice: true, templates: [{ id: 'study', title: 'Study', about: 'Learn', job: 'Teach', searches: true, picture: { figure: 'mug', background: 'sky' } }] }); return s; },
+    bots: (body) => { sent.push(body); return { body: next }; },
+    other: (path, body) => { if (path !== '/api/bots/import') return {}; sent.push(body); return { body: { ...next, shown: 'Night Owl' } }; },
+  };
+  for (const hash of ['', hashOf({ name: 'chef', personality: 'Salty.', job: 'Cook soup.' })]) {
+    const page = await open({ ...answers, hash });
+    await settle();
+    if (!hash) page.$('ready-more').onclick();
+    const web = () => within(page.$('bot-web')).find((el) => el.choices);
+    const pick = async (bot) => { const input = within(page.$('bot-file')).find((el) => el.type === 'file'); input.files = [{ name: 'owl.archie.json', size: 9, text: async () => JSON.stringify(bot) }]; await input.onchange(); await settle(); };
+    const drop = () => within(page.$('bot-file')).find((el) => el.textContent === 'Don’t use this file').onclick();
+    const add = async () => { page.$('bot-form').onsubmit({ preventDefault() {} }); await settle(); return sent.splice(0)[0]; };
+    assert.equal(web().value, 'yes');
+    web().value = 'no';
+    web().onchange();
+    await pick(OWL);
+    assert.equal(web().value, 'no', 'loading a file');
+    drop();
+    await pick({ ...OWL, job: 'Watch the lake.' });
+    assert.equal(web().value, 'no', 'another file');
+    const { job, searches } = await add();
+    assert.deepEqual([job, searches], ['Watch the lake.', false]);
+    page.$('ready-more').onclick();
+    assert.equal(web().value, 'yes', 'the next bot starts afresh');
+    web().value = 'no';
+    web().onchange();
+    await pick(OWL);
+    drop();
+    assert.equal(web().value, 'no', 'without the file');
+    await pick(OWL);
+    kindOf(page).value = 'study';
+    kindOf(page).onchange();
+    assert.equal(web().value, 'no', 'a kind instead of the file');
+    assert.equal((await add()).searches, false);
+  }
+  const page = await open(answers);
+  await settle();
+  page.$('ready-more').onclick();
+  next = { ok: true, keptOff: true };
+  page.$('bot-form').onsubmit({ preventDefault() {} });
+  await settle();
+  assert.deepEqual([sent[0].searches, sent[0].wasOff], [true, false]);
+  assert.match(page.$('notice').textContent, /is made, but it doesn’t search the web: that was chosen for it before\. You can change it in About/);
 });
 
 test('an import that fails halfway stays at that bot with the file, also when it is the first bot', async () => {

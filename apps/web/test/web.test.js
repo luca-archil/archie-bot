@@ -1320,6 +1320,21 @@ test('bots: a new one can be kept from the web from the start, and one that brok
   assert.deepEqual(await now(), { a: [false, true] }, 'kept before it can answer anything');
   w.archil.putFile = putFile;
   assert.equal(await make({ name: 'a' }), 'ok');
+  // A form from before that no, by either way in, doesn't undo it. One that showed it does.
+  const finish = async (path, body) => {
+    w.archil.putFile = async () => { throw new Error('storage is down'); };
+    assert.equal(await make({ name: 'b', searches: false }), 'failed');
+    w.archil.putFile = putFile;
+    const { keptOff } = await (await w.post(path, { name: 'b', job: 'Keep lists.', searches: true, ...body }, me)).json();
+    const [bot] = (await w.state(me)).bots.filter((b) => b.name === 'b');
+    assert.equal(bot.ready, true);
+    await db.query('UPDATE bots SET deleted_at = now() WHERE id = $1', [bot.id]);
+    return [!!keptOff, bot.noWeb];
+  };
+  for (const path of ['/api/bots', '/api/bots/import']) {
+    assert.deepEqual(await finish(path, path.endsWith('import') ? { notes: [], plans: [] } : {}), [true, true], path);
+    assert.deepEqual(await finish(path, { wasOff: true, ...(path.endsWith('import') && { notes: [], plans: [] }) }), [false, false], path);
+  }
   assert.equal(await make({ name: 'b', searches: 'yes' }), 'ok');
   assert.equal(await make({ name: 'a', searches: true }), 'name_taken');
   assert.deepEqual(await now(), { a: [true, true], b: [true, true] }, 'only a true lets it');

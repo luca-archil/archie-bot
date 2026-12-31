@@ -943,10 +943,9 @@ function renderBot() {
     startFrom = dropdown('What it’s for', [...(shared ? [[SHARED, 'Shared with you', 'As the person who shared it wrote it']] : []), ...templates.map((t) => [t.id, t.title, t.about]), ['', 'Something else', 'You write its job yourself']]);
     startFrom.onchange = () => {
       fileReads++;
-      if (brought) { dropFile(); newPicture = newVoice = newWeb = null; }
+      if (brought) { dropFile(); newPicture = newVoice = null; }
       fillBot(startFrom.value);
       if (newPicture && !newPicture.touched()) newPicture.set(kindPicture());
-      if (newWeb?.pick && !newWeb.touched) newWeb.pick.value = kindSearches();
       render();
     };
     $('bot-templates').append(Object.assign(document.createElement('p'), { className: 'label', textContent: 'What it’s for' }), startFrom);
@@ -969,14 +968,14 @@ function renderBot() {
     if (brought || shared) { voice.text = field.value; grow(field); }
   }
   if (!newWeb) {
-    const web = newWeb = { touched: again >= 0 }; // what an unfinished one was given doesn't follow its kind
+    const web = newWeb = { touched: again >= 0, wasOff: !!bots[again]?.noWeb }; // what an unfinished one was given doesn't follow its kind
     $('bot-web').replaceChildren();
     if (state.webChoice) {
       web.pick = dropdown('Searches the web', [['yes', 'Yes', 'Without asking you each time'], ['no', 'No', 'It answers from what it knows and what you give it']], again >= 0 ? (bots[again].noWeb ? 'no' : 'yes') : kindSearches());
       web.pick.onchange = () => { web.touched = true; };
       $('bot-web').append(Object.assign(document.createElement('p'), { className: 'label', textContent: 'Searches the web' }), web.pick);
     }
-  }
+  } else if (newWeb.pick && !newWeb.touched) newWeb.pick.value = kindSearches();
   $('bot-tag').textContent = $('bot-name').value || 'No name yet';
   sample();
   draw('bot-figure', figures.avatars[newPicture.picked()]?.[1] ?? figure);
@@ -1024,10 +1023,10 @@ function drawFile() {
     return fold;
   }), make('button', { type: 'button', className: 'quiet small', textContent: 'Don’t use this file', onclick: () => { startAfresh(); $('bot-title').focus(); } }));
 }
-/** The form as it is before anything is on it. An unfinished bot keeps its name. */
+/** The form as it is before anything is on it. An unfinished bot keeps its name, and a choice about the web stays. */
 function startAfresh() {
   dropFile();
-  newPicture = newVoice = newWeb = null;
+  newPicture = newVoice = null;
   if (!$('bot-name').readOnly) $('bot-name').value = '';
   $('bot-templates').replaceChildren();
   render();
@@ -1039,11 +1038,12 @@ async function pickFile(file) {
   const found = file.size <= FILE_MAX ? readBotFile(await file.text().catch(() => '')) : null;
   if (mine !== fileReads) return;
   if (!found) { problem('bad_file'); return; }
-  if (shared) { dropShared(); render(); } // the form holds one of the two
+  const web = newWeb; // no file has a say in that
+  if (shared) { dropShared(); newWeb = web; render(); } // the form holds one of the two
   dropFile(); // after that: the box is drawn anew, with what this file brings
   const name = $('bot-name');
   brought = { ...found, file: file.name, taken: !name.readOnly && state.bots.some((b) => b.name === found.name) };
-  newPicture = newVoice = newWeb = null;
+  newPicture = newVoice = null;
   startFrom.value = 'file'; // none of them
   if (!name.readOnly) name.value = brought.taken ? '' : found.name;
   $('bot-job').value = found.job;
@@ -1093,7 +1093,7 @@ const kindSearches = () => (kindNow()?.searches === false ? 'no' : 'yes');
 /** The drawn pictures to pick from, and what goes behind them. figure: the one picked to begin with, if any. */
 let newPicture = null; // the one on the form for a new bot
 let newVoice = null; // and its personality: text is there once the owner picked or typed one, so an untouched form never replaces what was saved
-let newWeb = null; // and whether it searches the web: pick is its dropdown, while there is that choice; touched once the person picked
+let newWeb = null; // and whether it searches the web: pick is its dropdown, while there is that choice; touched once the person picked; wasOff: the form knows of a no that was saved, so a yes there is meant
 let pickers = 0;
 function picturePicker(to, { figure = null, colour = 'lilac', onpick, onbehind } = {}) {
   const make = (tag, more = {}) => Object.assign(document.createElement(tag), more);
@@ -3487,24 +3487,31 @@ $('bot-name').oninput = typed;
 $('bot-job').oninput = typed;
 $('bot-work').ontoggle = () => grow($('bot-job'));
 $('bot-job').oninvalid = () => { $('bot-work').open = true; }; // the browser can only say so where it is in sight
-$('bot-cancel').onclick = () => { fileReads++; if (brought) startAfresh(); dropShared(); if (state.bots.length) home(); else toClaude(); };
+$('bot-cancel').onclick = () => { fileReads++; newWeb = null; if (brought) startAfresh(); dropShared(); if (state.bots.length) home(); else toClaude(); };
 $('bot-form').onsubmit = async (e) => {
   e.preventDefault();
-  const bot = { name: $('bot-name').value, template: startFrom?.value ?? '', job: $('bot-job').value, personality: newVoice?.text, ...(newWeb?.pick && { searches: newWeb.pick.value === 'yes' }) };
+  const bot = { name: $('bot-name').value, template: startFrom?.value ?? '', job: $('bot-job').value, personality: newVoice?.text, ...(newWeb?.pick && { searches: newWeb.pick.value === 'yes', wasOff: newWeb.wasOff }) };
+  if (bot.searches === false) newWeb.wasOff = true; // should it break off now
   const picture = newPicture;
   const file = brought;
+  const says = []; // what isn't as the form had it
   fileReads++;
   await act(async () => {
+    let off;
     if (file) {
       const { greeting, displayName, notes, plans } = file;
-      const { shown } = await call('/api/bots/import', { name: bot.name, job: bot.job, personality: bot.personality, searches: bot.searches, greeting, displayName, notes, plans });
-      if (displayName && !shown) notice(`${bot.name} is made. It doesn’t show the name in its file, ${visible(displayName)}: another of your bots goes by that name, or it can’t be used. Give it one in About, under Look and personality.`);
-    } else await call('/api/bots', bot);
+      const { shown, keptOff } = await call('/api/bots/import', { name: bot.name, job: bot.job, personality: bot.personality, searches: bot.searches, wasOff: bot.wasOff, greeting, displayName, notes, plans });
+      if (displayName && !shown) says.push(`${bot.name} is made. It doesn’t show the name in its file, ${visible(displayName)}: another of your bots goes by that name, or it can’t be used. Give it one in About, under Look and personality.`);
+      off = keptOff;
+    } else off = (await call('/api/bots', bot))?.keptOff;
+    if (off) says.push(`${bot.name} is made, but it doesn’t search the web: that was chosen for it before. You can change it in About, under Its tools.`);
+    if (says.length) notice(says.join(' '));
     // The bot is made. Without its picture it still has its figure, and the picture can be set again in About.
     if (picture?.picked()) {
       try { await call('/api/bots/avatar', { bot: bot.name, ...picture.choice() }); } catch (err) {
         if (err.code === 'signed_out') throw err;
-        notice(`${bot.name} is made, but its picture wasn’t saved. Pick it again in About, under Look and personality.`);
+        says.push(`${bot.name} is made, but its picture wasn’t saved. Pick it again in About, under Look and personality.`);
+        notice(says.join(' '));
       }
     }
     made = bot;

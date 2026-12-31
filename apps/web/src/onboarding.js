@@ -681,9 +681,10 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, relay
     }),
 
     /** Make a bot from a template or a described job. Calling it again with the name finishes one that broke off; without a personality that one keeps its own.
-     *  searches: may it search the web? Left out, a new one may and one that broke off keeps what was chosen. Only a true lets it. */
+     *  searches: may it search the web? Left out, a new one may and one that broke off keeps what was chosen. Only a true lets it,
+     *  and one that broke off with a no needs wasOff too: the form showed that no, so this isn't one from before it. keptOff: it asked to, and may not. */
     /** home: where it posts when it runs unasked; without it, a private message to the account the person has had longest. */
-    createBot: (userId, { name, template, job, personality, searches, from = null }, { claim, home = null } = {}) => only(userId, 'bot', async () => {
+    createBot: (userId, { name, template, job, personality, searches, wasOff, from = null }, { claim, home = null } = {}) => only(userId, 'bot', async () => {
       await claim?.();
       await needMachine(userId);
       if (typeof name !== 'string' || !NAME_RE.test(name)) throw new Refused('bad_name');
@@ -696,17 +697,19 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, relay
       const brings = from && broughtBy(from, zone, Date.now());
       if (typeof brings === 'string') throw new Refused(brings);
       const known = async (on) => {
-        const [bot] = (await on.query('SELECT id, ready_at, personality FROM bots WHERE user_id = $1 AND name = $2 AND deleted_at IS NULL', [userId, name])).rows;
+        const [bot] = (await on.query('SELECT id, ready_at, personality, no_web FROM bots WHERE user_id = $1 AND name = $2 AND deleted_at IS NULL', [userId, name])).rows;
         if (bot?.ready_at) throw new Refused('name_taken');
         return bot;
       };
       await known(db); // said at once; what is asked under the lock below is what counts
       let bot;
+      let keptOff = false;
       let shown = null; // the name it shows in its file, unless another bot here has it, or one like it
       const draft = (own) => db.transaction(async (tx) => {
         await own(tx);
         bot = await known(tx);
         const again = !!bot;
+        keptOff = searches === true && !!bot?.no_web && wasOff !== true;
         const voice = personality === undefined ? bot?.personality ?? null : personaValue(personality);
         if (bot) await tx.query('UPDATE bots SET job = $2, personality = $3 WHERE id = $1', [bot.id, text, voice]);
         else {
@@ -718,7 +721,7 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, relay
             WHERE (SELECT count(*) FROM bots WHERE user_id = $1 AND deleted_at IS NULL) < $4 RETURNING id`, [userId, name, text, MAX_BOTS, home && JSON.stringify(home), drawnAvatar(figure, background), defaultPictureId(), voice, figure, background])).rows;
           if (!bot) throw new Refused('too_many_bots');
         }
-        if (searches !== undefined) await tx.query('UPDATE bots SET no_web = $2 WHERE id = $1', [bot.id, searches !== true]);
+        if (searches !== undefined) await tx.query('UPDATE bots SET no_web = $2 WHERE id = $1', [bot.id, searches !== true || keptOff]);
         const greeting = brings ? personaValue(brings.greeting) : null;
         await tx.query(`SELECT ${botNamesLock('$1')}`, [userId]);
         const others = (await tx.query('SELECT name, display_name FROM bots WHERE user_id = $1 AND id <> $2 AND deleted_at IS NULL', [userId, bot.id])).rows.flatMap((b) => [b.name, b.display_name].filter(Boolean));
@@ -741,7 +744,7 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, relay
         await tx.query('UPDATE bots SET ready_at = now() WHERE id = $1', [bot.id]);
       });
       await provisioner.makeBot(userId, { draft, publish, claim });
-      return { shown };
+      return { shown, ...(keptOff && { keptOff }) };
     }),
   };
 }
