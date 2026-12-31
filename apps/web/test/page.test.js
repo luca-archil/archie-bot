@@ -1196,8 +1196,9 @@ test('a question about opening a bot up is answered by its button only, and a pa
 test('a yes only counts for what the question said: when the settings behind it change meanwhile, it asks again', async () => {
   const app = { id: 'a1', version: 3, name: 'Owl', status: 'ok', permissions: { channels: true, guests: false, joins: false }, levels: { guests: 'normal', joins: 'normal' } };
   const asked = [];
+  let onSave = () => {};
   const page = await open({ state: () => { const s = stateOf('Sam'); s.body.bots = [{ id: 'b1', name: 'owl', job: 'x', ready: true, guestTools: [], ...(app.gone ? {} : { slackApp: structuredClone(app) }) }]; return s; },
-    other: (path, body) => { if (path.startsWith('/api/bots/slack-app/')) asked.push([body.version, body.permission, body.on ?? body.level]); return {}; } });
+    other: (path, body) => { if (path.startsWith('/api/bots/slack-app/')) { asked.push([body.version, body.permission, body.on ?? body.level]); onSave(body.permission, body.on); } return {}; } });
   await settle();
   openSettings(page);
   const text = () => textOf(page.$('ask-text'));
@@ -1219,6 +1220,47 @@ test('a yes only counts for what the question said: when the settings behind it 
   page.$('ask-yes').onclick();
   await done;
   assert.deepEqual(asked.splice(0), [[4, 'channels', true], [4, 'guests', true]]);
+
+  // the app is replaced by one that already answers others more often: this would now be a limit going down, which needs no question
+  Object.assign(app, { permissions: { channels: true, guests: false, joins: false } });
+  await refresh(page);
+  done = start();
+  Object.assign(app, { id: 'a2', version: 1, permissions: { channels: true, guests: true, joins: false }, levels: { guests: 'more', joins: 'normal' } });
+  await refresh(page);
+  page.$('ask-yes').onclick();
+  await done;
+  assert.deepEqual([asked, page.$('ask').open, choiceOf(page, 'talk-slack').value], [[], false, 'more'], 'that yes was for another app');
+  assert.match(textOf(page.$('saved')), /Nothing was saved: its settings changed/);
+
+  // another tab turns channels on while the question is open: Undo goes back to that, not to before it
+  Object.assign(app, { permissions: { channels: false, guests: false, joins: false }, levels: { guests: 'normal', joins: 'normal' } });
+  await refresh(page);
+  const saves = (permission, on) => { if (on !== undefined) app.permissions[permission] = on; };
+  done = start();
+  app.permissions.channels = true;
+  await refresh(page);
+  page.$('ask-yes').onclick();
+  await settle();
+  assert.equal(page.$('ask').open, true);
+  onSave = saves;
+  page.$('ask-yes').onclick();
+  await done;
+  assert.deepEqual(asked.splice(0), [[1, 'guests', true]]);
+  await undoOf(page).onclick();
+  assert.deepEqual(asked.splice(0), [[1, 'guests', false]], 'channels stay as the other tab left them');
+
+  // and Undo saves nothing once what it was offered for has changed
+  await choose(page, 'talk-slack', 'normal', true);
+  asked.length = 0;
+  const undo = undoOf(page);
+  app.levels.guests = 'less';
+  await refresh(page);
+  await undo.onclick();
+  assert.deepEqual([asked, choiceOf(page, 'talk-slack').value], [[], 'less']);
+  assert.match(textOf(page.$('saved')), /Nothing was saved/);
+
+  app.permissions.guests = false;
+  await refresh(page);
   done = start();
   app.gone = true;
   await refresh(page);

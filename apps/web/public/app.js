@@ -1578,25 +1578,28 @@ function saved(text, undo) {
   const go = () => { if ($('saved').contains(document.activeElement)) savedTimer = setTimeout(go, 12_000); else saved(); };
   savedTimer = setTimeout(go, 12_000);
 }
-/** Saves one of those choices. What opens the bot up asks first, and Undo is only offered where going back needs no question. back: this is that Undo. */
-async function changeTo(id, key, to, back = false) {
+/** Saves one of those choices. What opens the bot up asks first, and Undo is only offered where going back needs no question. back: this is that Undo, with what it rested on when it was offered. */
+async function changeTo(id, key, to, back = '') {
   const find = () => { const b = state?.bots.find((one) => one.id === id); return b && choicesOf(b).find((row) => row.key === key); };
-  const from = find()?.now;
+  const rests = (one, value) => JSON.stringify([one.now, one.ask(value), one.save(value)]);
   const again = () => { stale(); render(); focusOn(key); }; // the page as it is saved
+  const moved = () => { again(); saved('Nothing was saved: its settings changed in the meantime. This is how they are now.'); };
   saved();
-  if (from === undefined) return again();
-  /** A yes counts for what the question said: when something it rests on changed in the meantime, it is asked again as it is now. */
   let row = find();
+  if (!row) return again();
+  if (back && rests(row, to) !== back) return moved();
+  /** A yes counts for what the question said: when something it rests on changed in the meantime, it is asked again as it is now. */
   for (let question = row.ask(to), told = ''; question; question = row.ask(to)) {
-    const rests = (one) => JSON.stringify([one.now, one.ask(to), one.save(to)]);
-    const before = rests(row);
+    const before = rests(row, to);
     if (!await sure({ ...question, texts: [...told ? [told] : [], ...question.texts] })) { stale(); if (state && shown === 'settings') again(); return; }
     row = find();
     if (!row) return again();
-    if (rests(row) === before) break;
+    if (rests(row, to) === before) break;
+    if (!row.ask(to)) return moved(); // that yes was for something else
     told = 'Its settings changed while this was open. This is what it means now.';
   }
   const calls = row.save(to);
+  const from = row.now; // what this change replaces, so what Undo goes back to
   let done = false;
   await act(async () => {
     try {
@@ -1607,7 +1610,7 @@ async function changeTo(id, key, to, back = false) {
   if (!state || shown !== 'settings' || state.bots.find((b) => b.id === id)?.name !== setting) return;
   focusOn(key);
   const now = find();
-  if (done && now?.now === to) saved(back ? 'Put back.' : 'Saved.', !back && !now.ask(from) && (() => changeTo(id, key, from, true)));
+  if (done && now?.now === to) saved(back ? 'Put back.' : 'Saved.', !back && !now.ask(from) && (() => changeTo(id, key, from, rests(now, from))));
 }
 const SERVICE = { discord: 'Discord', slack: 'Slack' };
 /** Can a bot that has this tool use it now? */
