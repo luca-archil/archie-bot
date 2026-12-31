@@ -371,6 +371,8 @@ The revision goes up with each release that changes the file. The operator reads
 
 Going back to a sandbox image in `IMAGES_WITHOUT_CHANNELS` (`packages/provision/src/image.js`) stops bots from answering their owners in channels: they ask for a direct message instead. Answers to other people and direct messages go on. That takes a service image with this check (from PR #260 on). If the service goes back to one from before it too, bots answer in channels again and can read the logs of direct messages there, so don't combine the two.
 
+Going back to a sandbox image in `IMAGES_WITHOUT_NO_WEB` (same file), or to a service release from before migration 0078, leaves each bot whose owner turned **Searches the web** off without answers until the newer one is back: it isn't started, so that it can't search after all. Other bots go on. The choice itself only shows on the page once a sandbox image that can do it is approved. Undoing 0078 is refused while there is such a bot.
+
 Rollback floor: a live plan refuses every host image from before the loader (`PRE_LOADER_HOST_IMAGES` in `deploy/archil-plan.js`), because such an image reads the environment alone and could bring back a revoked setting. An older image is reachable only through a reviewed change to that list. Once a release with the loader is recorded, an update is also refused if the image it would roll back to is on that list (the first loader release may still roll back to today's image: nothing has been revoked yet).
 
 **A test service made before the rehearsal marker** has no `ARCHIE_SETTINGS=env`. An image-only update is refused before any write (RELEASE_SETTINGS): recreate such a service with the current code first.
