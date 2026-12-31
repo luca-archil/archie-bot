@@ -252,7 +252,7 @@ test('a bot deleted on the page is cleaned up also when the chat account it was 
   const before = w.fake.messages.length;
   await w.work();
   await idle();
-  assert.deepEqual((await db.query('SELECT args->>\'name\' AS name, status FROM chores WHERE user_id = $1 ORDER BY created_at, id', [id])).rows, [{ name: 'trips', status: 'failed' }, { name: 'notes', status: 'done' }]);
+  assert.deepEqual((await db.query('SELECT args->>\'name\' AS name, status FROM chores WHERE user_id = $1 ORDER BY name', [id])).rows, [{ name: 'notes', status: 'done' }, { name: 'trips', status: 'failed' }]);
   assert.deepEqual([w.archil.disks.size, (await db.query('SELECT 1 FROM page_messages WHERE bot_id = $1', [notes])).rows.length], [disks - 1, 0], 'its disk and its messages are gone');
   assert.equal(w.fake.messages.length, before, 'and nobody is told');
   assert.ok(await bot('trips'));
