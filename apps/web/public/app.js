@@ -945,7 +945,6 @@ function renderBot() {
       fileReads++;
       if (brought) { dropFile(); newPicture = newVoice = null; }
       fillBot(startFrom.value);
-      if (newPicture && !newPicture.touched()) newPicture.set(kindPicture());
       render();
     };
     $('bot-templates').append(Object.assign(document.createElement('p'), { className: 'label', textContent: 'What it’s for' }), startFrom);
@@ -975,7 +974,7 @@ function renderBot() {
       web.pick.onchange = () => { web.touched = true; };
       $('bot-web').append(Object.assign(document.createElement('p'), { className: 'label', textContent: 'Searches the web' }), web.pick);
     }
-  } else if (newWeb.pick && !newWeb.touched) newWeb.pick.value = kindSearches();
+  }
   $('bot-tag').textContent = $('bot-name').value || 'No name yet';
   sample();
   draw('bot-figure', figures.avatars[newPicture.picked()]?.[1] ?? figure);
@@ -1048,6 +1047,7 @@ async function pickFile(file) {
   if (!name.readOnly) name.value = brought.taken ? '' : found.name;
   $('bot-job').value = found.job;
   $('bot-work').open = true;
+  followKind();
   kindSaid();
   render();
   typed();
@@ -1140,8 +1140,13 @@ function fillBot(id, bot = null) {
   else if (!name.readOnly && (!name.value || state.templates.some((t) => t.id === name.value))) name.value = state.bots.some((b) => b.name === id) ? '' : id;
   $('bot-job').value = bot?.job ?? (id === SHARED ? shared.job : null) ?? state.templates.find((t) => t.id === id)?.job ?? '';
   $('bot-work').open = !!bot || !state.templates.some((t) => t.id === id); // a job of our own can be read there; one of theirs or of somebody else is in sight
+  if (newPicture && !newPicture.touched()) newPicture.set(kindPicture());
+  followKind();
   kindSaid();
   typed();
+}
+function followKind() {
+  if (newWeb?.pick && !newWeb.touched) newWeb.pick.value = kindSearches();
 }
 /** What the kind that is picked is, under its name. */
 function kindSaid() {
@@ -2183,6 +2188,7 @@ function makeBot(bot = null) {
   $('bot-name').value = '';
   render();
   fillBot(bot ? '' : (state.templates.find((t) => !state.bots.some((b) => b.name === t.id)) ?? { id: '' }).id, bot);
+  render(); // with the picture of that kind
 }
 
 function renderReady() {

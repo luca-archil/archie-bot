@@ -2290,6 +2290,16 @@ test('the kind of bot sets its picture, its job and whether it searches, until t
   assert.deepEqual([made.template, made.job, made.searches, drawn.figure, drawn.background], ['mail', 'Do mail', false, 'cat', 'lilac']);
   assert.deepEqual([page.$('ready-needs').hidden, page.$('ready-needs').textContent], [false, 'It needs your mail first.']);
 
+  // The next one starts from the first kind that has no bot yet, with all that goes with it.
+  for (const [taken, id, drawing, searches] of [[['helper'], 'mail', ['cat', 'lilac'], 'no'], [['helper', 'mail'], 'study', ['mug', 'sky'], 'yes'], [[], 'helper', ['mug', 'sun'], 'yes']]) {
+    bots = taken.map((name) => ({ id: `b-${name}`, name, job: 'x', ready: true }));
+    page.clock();
+    await settle();
+    page.$('ready-more').onclick();
+    assert.deepEqual([kindOf(page).value, picture(), web().value], [id, drawing, searches]);
+    const [next, itsPicture] = await make();
+    assert.deepEqual([next.template, next.searches, itsPicture.figure, itsPicture.background], [id, searches === 'yes', ...drawing]);
+  }
   page.$('ready-more').onclick();
   const cat = within(page.$('bot-pictures')).find((el) => el.value === 'cat');
   for (const el of within(page.$('bot-pictures'))) if (el.type === 'radio' && el.name === cat.name) el.checked = el === cat;
