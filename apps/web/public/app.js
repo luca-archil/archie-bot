@@ -701,7 +701,7 @@ function screen() {
   if (want === 'ready' && made) return 'step-ready';
   if (want === 'tools' && bots.length) return 'tools';
   if (want === 'claude') return 'step-claude';
-  if (want === 'bot' && machine === 'ready' && (finishing || bots.length < state.maxBots)) return 'step-bot';
+  if (want === 'bot' && machine === 'ready' && (finishing || roomForMore())) return 'step-bot';
   if (want === 'settings' && bots.some((b) => b.ready && b.name === setting)) return 'settings';
   if (want === 'chat' && state.chat && bots.some((b) => b.ready && b.name === setting)) return 'chat';
   if (want === 'plans' && bots.some((b) => b.ready && b.name === setting)) return 'plans';
@@ -764,12 +764,15 @@ function render() {
   if (inside || (!bots.length && !['adding', 'step-ready'].includes(now))) place(now);
 }
 
+/** May they make another one? The owner of this archie always may: maxBots is null then. */
+const roomForMore = () => state.maxBots === null || state.bots.length < state.maxBots;
+
 /** The person's bots at the side of every page, one press away. On a phone they are behind the button at the top. */
 function renderRail(inside, now) {
-  const { bots, machine, maxBots } = state;
+  const { bots, machine } = state;
   show('rail-open', inside);
   if (!inside) { railOpen(false); $('rail').classList.toggle('slides', false); }
-  show('to-make', bots.length < maxBots && machine === 'ready');
+  show('to-make', roomForMore() && machine === 'ready');
   show('to-pause', !!state.paused || bots.some((b) => b.ready));
   $('pause-text').textContent = state.paused ? 'Turn bots back on' : 'Pause all bots';
   $('pause-mark').setAttribute('d', state.paused ? 'M8 5l11 7-11 7z' : 'M8 5v14M16 5v14');
@@ -1082,7 +1085,7 @@ function dropShared() {
 }
 /** Puts the shared bot on the form. Nothing is made until the person has read it and presses the button there. */
 function openShared() {
-  const full = state.bots.length >= state.maxBots;
+  const full = !roomForMore();
   if (!shared || full) {
     notice(shared ? `Somebody shared a bot with you, but you already have ${state.maxBots}. Delete one first, then open the link again.` : 'The link to that bot isn’t complete. Ask for it again, and copy all of it.');
     dropShared();
@@ -2250,7 +2253,7 @@ function renderReady() {
   show('ready-needs', !!needs);
   show('ready-open', can && !!url);
   if (url) { $('ready-open').href = url(chat.workspaceId); $('ready-open').textContent = `Open ${title}`; }
-  show('ready-more', bots.length < state.maxBots);
+  show('ready-more', roomForMore());
   const i = Math.max(0, bots.findIndex((b) => b.name === made.name));
   const { colour } = look(i);
   draw('ready-figure', face(bots[i], i));
@@ -2349,9 +2352,9 @@ function renderHome() {
     add(card, 'div', 'who', '').innerHTML = b.ready ? character(b, i) : figures.asleep;
     return card;
   }));
-  if (bots.length < state.maxBots && machine === 'ready') {
+  if (roomForMore() && machine === 'ready') {
     const card = Object.assign(document.createElement('article'), { className: 'bot new' });
-    add(card, 'h2', '', state.maxBots - bots.length > 1 ? `Room for ${state.maxBots - bots.length} more` : 'Room for one more');
+    add(card, 'h2', '', state.maxBots === null ? 'Room for more' : state.maxBots - bots.length > 1 ? `Room for ${state.maxBots - bots.length} more` : 'Room for one more');
     add(card, 'p', '', 'Pick a face, a name and a way of talking.');
     add(card, 'button', 'open small quiet', 'Make another bot').onclick = () => makeBot();
     $('bots').append(card);

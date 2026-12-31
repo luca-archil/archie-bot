@@ -7,7 +7,7 @@ import { once } from 'node:events';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { loadConfig, defaultIcon } from '@archie/core';
 import pg from 'pg';
-import { migrateUp } from '@archie/db';
+import { migrateUp, startPeople } from '@archie/db';
 import { createGateway, listener } from '@archie/gateway';
 import { createRouter } from '@archie/gateway/router';
 import { createMemoryStore } from '@archie/memory';
@@ -521,6 +521,17 @@ test('strangers and signed-out people get a private link, never in the channel',
   await w.send(w.fake.dmFrom(out, 'hi'));
   await until(() => w.fake.texts(`D${out}`).some((x) => /sign in to Claude \(again\)[\s\S]*#connect=/.test(x)));
   assert.equal((await db.query('SELECT 1 FROM runs WHERE user_id = $1', [id])).rows.length, 0);
+});
+
+test('/archie new has no limit of bots for the owner of this archie', async (t) => {
+  const w = await start(t);
+  const { who } = await w.person('one', 'two', 'three');
+  await w.work();
+  t.after(() => db.query('DELETE FROM people_policy'));
+  assert.match(await w.command(who, 'new four "x"'), /3 bots/);
+  await startPeople(db, { owner: `slack:${who}`, workspaceId: 'T1', app: 'A1', generation: 'g1', first: { people: [], tools: [] } });
+  assert.match(await w.command(who, 'new four "x"'), /Making four/);
+  await until(() => w.fake.texts(`D${who}`).find((x) => /four is ready/.test(x)), 'four is ready');
 });
 
 test('/archie new, list and delete', async (t) => {
