@@ -4874,3 +4874,25 @@ test('the box of tools says when they are looked up, can’t be, or aren’t ope
   await settle();
   assert.equal(its().hidden, true);
 });
+
+test('a tool’s own sign-in, asked for on a bot’s page, leads back there; one that was refused opens its form for that bot again', async () => {
+  const p = PICKS[0];
+  const first = await withTools({ change: (path, body) => { first.calls.push([path, body]); return { body: { signIn: LINEAR } }; } });
+  await first.pick(`new:${p.name}`);
+  await first.page.$('tool-form').onsubmit({ preventDefault() {} });
+  await settle();
+  assert.deepEqual([first.calls.at(-1)[1].bot, first.page.went], ['b1', [LINEAR]]);
+  const kept = Object.fromEntries(first.page.kept);
+  assert.ok(kept['at-tool'] && kept['for-chat']);
+
+  const bots = [{ id: 'b1', name: 'owl', displayName: 'Owl', job: 'x', ready: true }];
+  const back = (tools, more) => open({ hash: '#tools', kept, state: () => { const s = stateOf('Sam'); s.body.bots = structuredClone(bots); return s; }, tools: () => ({ body: { open: true, tools: structuredClone(tools), presets: PICKS, everyday: [] } }), ...more });
+  const page = await back([{ name: p.name, url: p.url, auth: 'sign_in', state: 'ready', bots: ['owl'] }]);
+  await settle();
+  assert.deepEqual([page.$('settings').hidden, page.$('sheet').open], [false, false]);
+  assert.match(textOf(page.$('saved')), /Linear is connected, and Owl can use it from its next message/);
+
+  const refused = await back([], { search: '?problem=tool_denied' });
+  await settle();
+  assert.deepEqual([refused.$('sheet').open, refused.$('tool-for').hidden, refused.$('notice').hidden], [true, false, false]);
+});
