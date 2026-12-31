@@ -237,6 +237,27 @@ test('a tool that was turned off is taken out of the sandbox also when whoever d
   assert.deepEqual([done, w.fake.messages.length], [[id], before]);
 });
 
+test('a bot deleted on the page is cleaned up also when the chat account it was asked for was unlinked since; one deleted in chat asks who that is again', async (t) => {
+  const w = await start(t);
+  const { id, who } = await w.person('notes', 'trips');
+  const bot = async (name) => (await db.query('SELECT id FROM bots WHERE user_id = $1 AND name = $2', [id, name])).rows[0].id;
+  const [notes, trips] = [await bot('notes'), await bot('trips')];
+  const disks = w.archil.disks.size;
+  await db.query("UPDATE bots SET deleted_at = now() WHERE id = $1", [notes]);
+  await db.query("INSERT INTO page_messages (user_id, bot_id, mine, text) VALUES ($1, $2, true, 'hello')", [id, notes]);
+  for (const [botId, name, more] of [[trips, 'trips', {}], [notes, 'notes', { decided: true }]]) {
+    await db.query("INSERT INTO chores (user_id, kind, args, tell) VALUES ($1, 'delete_bot', $2, $3)", [id, { botId, name, ...more }, { surface: 'slack', workspaceId: 'T1', externalUserId: who }]);
+  }
+  await db.query('DELETE FROM identities WHERE user_id = $1', [id]);
+  const before = w.fake.messages.length;
+  await w.work();
+  await idle();
+  assert.deepEqual((await db.query('SELECT args->>\'name\' AS name, status FROM chores WHERE user_id = $1 ORDER BY created_at, id', [id])).rows, [{ name: 'trips', status: 'failed' }, { name: 'notes', status: 'done' }]);
+  assert.deepEqual([w.archil.disks.size, (await db.query('SELECT 1 FROM page_messages WHERE bot_id = $1', [notes])).rows.length], [disks - 1, 0], 'its disk and its messages are gone');
+  assert.equal(w.fake.messages.length, before, 'and nobody is told');
+  assert.ok(await bot('trips'));
+});
+
 // Slack's "is thinking…" and Discord's typing show while the bot works, and go however the run ends.
 for (const [how, bot, said] of [
   ['an answer', async () => {}, /^did: x$/],

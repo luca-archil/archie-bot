@@ -1274,7 +1274,7 @@ test('a bot is deleted from its page: it asks first, then the page is back at th
   const press = async (answer) => {
     const done = within(page.$('bot-parts')).find((el) => el.onclick && el.textContent === 'Delete Night Owl…').onclick();
     assert.equal(page.$('ask').open, true, 'it asks first');
-    assert.match(textOf(page.$('ask-text')), /everything it remembers and all its files\. That can’t be undone/);
+    assert.match(textOf(page.$('ask-text')), /its memory and all its files\. That can’t be undone/);
     page.$(answer).onclick();
     await done;
     await settle();
@@ -1300,6 +1300,26 @@ test('a bot is deleted from its page: it asks first, then the page is back at th
   assert.deepEqual([asked.at(-1), page.$('home').hidden], [{ id: 'b3' }, false]);
   page.$('to-make').onclick();
   assert.equal(page.$('bot-delete').hidden, true, 'a new one has nothing to delete');
+});
+
+test('the form of an unfinished bot deletes that very bot only: not one that took its name since, nor one that was finished elsewhere', async () => {
+  const draft = { id: 'b1', name: 'elk', job: 'x', ready: false };
+  const asked = [];
+  for (const since of [{ ...draft, id: 'b2' }, { ...draft, ready: true }]) {
+    let bots = [draft];
+    const page = await open({ state: () => { const s = stateOf('Sam'); s.body.bots = [...bots]; return s; }, other: (path, body) => { if (path === '/api/bots/delete') asked.push(body); return { body: { ok: true } }; } });
+    await settle();
+    within(page.$('bots')).find((el) => el.ariaLabel === 'Finish elk').onclick();
+    assert.equal(page.$('bot-delete').hidden, false);
+    bots = [since];
+    page.show(false);
+    page.show(true);
+    await settle();
+    assert.equal(page.$('bot-delete').hidden, true);
+    page.$('bot-delete').onclick();
+    assert.equal(!!page.$('ask').open, false);
+  }
+  assert.deepEqual(asked, []);
 });
 
 test('a question about opening a bot up is answered by its button only, and a page that is left or a session that ends is a no', async () => {

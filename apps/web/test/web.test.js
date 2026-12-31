@@ -1183,7 +1183,7 @@ test('bots: deleting one from the page frees its place and name at once, and lea
   assert.deepEqual(await jobs(), []);
   const both = await Promise.all([remove({ id }), remove({ id })]);
   assert.deepEqual(both.sort(), ['no_such_bot', 'ok'], 'pressed twice, it is deleted once');
-  assert.deepEqual(await jobs(), [{ args: { botId: id, name: 'a' }, tell: { surface: 'slack', workspaceId: 'T1', externalUserId: 'UDELETES' }, status: 'queued' }]);
+  assert.deepEqual(await jobs(), [{ args: { botId: id, name: 'a', decided: true }, tell: { surface: 'slack', workspaceId: 'T1', externalUserId: 'UDELETES' }, status: 'queued' }]);
   assert.deepEqual((await bots()).map((b) => b.name), ['b', 'c']);
   assert.equal(await make('a'), 'ok', 'its place and its name are free');
   await db.query('UPDATE bots SET ready_at = NULL WHERE id = $1', [second]);

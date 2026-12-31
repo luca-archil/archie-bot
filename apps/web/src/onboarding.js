@@ -486,12 +486,12 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, relay
         const { rows: [bot] } = await tx.query(`UPDATE bots SET deleted_at = now() WHERE id::text = $1 AND user_id = $2 AND deleted_at IS NULL
           AND EXISTS (SELECT 1 FROM users WHERE id = $2 AND deleting_at IS NULL) RETURNING id, name`, [botId, userId]);
         if (!bot) throw new Refused('no_such_bot');
-        // The worker drops a job whose asker may not use archie, so it is asked for in the name of an account that may.
+        // decided: it is done here already, so the worker finishes it whatever becomes of the account it tells. That is one that may use archie.
         const { rows } = await tx.query(`SELECT surface, workspace_id AS "workspaceId", external_user_id AS "externalUserId" FROM identities WHERE user_id = $1 AND surface <> 'web' ORDER BY created_at, id`, [userId]);
         let tell = null;
         for (const to of rows) if (!tell && (!allowed || await allowed(to, tx))) tell = to;
         if (!tell) throw new Refused('not_invited');
-        await tx.query("INSERT INTO chores (user_id, kind, args, tell) VALUES ($1, 'delete_bot', $2::jsonb, $3::jsonb)", [userId, JSON.stringify({ botId: bot.id, name: bot.name }), JSON.stringify(tell)]);
+        await tx.query("INSERT INTO chores (user_id, kind, args, tell) VALUES ($1, 'delete_bot', $2::jsonb, $3::jsonb)", [userId, JSON.stringify({ botId: bot.id, name: bot.name, decided: true }), JSON.stringify(tell)]);
         await claim?.(tx);
       });
     },

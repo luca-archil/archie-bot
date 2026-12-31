@@ -920,8 +920,8 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     return taken[0] ?? null;
   }
 
-  /** Decided and saved already, and it only takes away: it is finished also for somebody who was taken off the list since. */
-  const goesOn = (c) => c.kind === 'delete_user' || (c.kind === 'edit_bot' && !!c.args.tools);
+  /** Decided and saved already, and it only takes away: it is finished also for somebody who was taken off the list since, or whose chat account was unlinked. */
+  const goesOn = (c) => c.kind === 'delete_user' || (c.kind === 'edit_bot' && !!c.args.tools) || (c.kind === 'delete_bot' && c.args.decided === true); // decided: on archie's page, which hid the bot already
   const askerInvited = async (c, tx) => await reaches(c.user_id, c.tell, tx) && await isInvited(tx ?? db, c.user_id, allowed);
   const tellAsker = (c, text) => sayWhile(() => askerInvited(c), (o) => surfaces[c.tell.surface].dm(c.tell, text, o)).catch((err) => log('could not tell', { chore: c.id, ...dbError(err) }));
   async function doChore(c, claim) {

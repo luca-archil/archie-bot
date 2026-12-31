@@ -941,8 +941,9 @@ function renderBot() {
   $('bot-title').textContent = again >= 0 ? `Finish ${finishing}` : bots.length ? 'Make another bot' : 'Make your first bot';
   $('bot-unfinished').textContent = again >= 0 ? `${finishing} isn’t finished yet. Check its job and create it again.${brought ? '' : ' If you were making it from a file, import that again first: nothing else in it was kept.'}` : '';
   show('bot-unfinished', again >= 0);
-  show('bot-delete', again >= 0);
-  $('bot-delete').onclick = () => { const b = state.bots.find((one) => one.name === finishing); if (b) deleteBot(b); };
+  const draft = () => state.bots.find((b) => b.id === formFor && !b.ready); // the very bot the form was opened for: another may have its name by now
+  show('bot-delete', !!draft());
+  $('bot-delete').onclick = () => { const b = draft(); if (b) deleteBot(b); };
   show('bot-shared', !!shared);
   $('bot-name').readOnly = again >= 0;
   $('bot-cancel').textContent = bots.length ? 'Cancel' : 'Back to Claude account';
@@ -2784,14 +2785,14 @@ function renderAccount() {
 
 /** A bot as a file for its owner. Its notes are only on its machine, so making one wakes that. */
 function deleteBox(to, b) {
-  const box = panel(to, 'What goes', undefined, 'Its job and personality, everything it remembers, all its files, its schedules and watches, and what you said with it here. Messages in your chats stay there.');
+  const box = panel(to, 'What goes', undefined, 'Its memory, all its files, its picture and what you said with it here are deleted, and its schedules and watches stop. Messages in your chats stay there. archie’s own copy of what was said there goes after 30 days, and its name, job and a list of what it did stay in archie’s records.');
   box.append(Object.assign(document.createElement('button'), { type: 'button', className: 'small', textContent: `Delete ${b.displayName || b.name}…`, onclick: () => deleteBot(b) }));
 }
 /** Deletes a bot, once they said yes. The page goes back to the others, and there is room for a new one. */
 async function deleteBot(b) {
   const name = b.displayName || b.name;
   const still = samePersonStill();
-  if (!await sure({ title: `Delete ${name}?`, yes: 'Delete it', texts: [`This deletes ${name} with everything it remembers and all its files. That can’t be undone.`] }) || !still()) return;
+  if (!await sure({ title: `Delete ${name}?`, yes: 'Delete it', texts: [`This deletes ${name} with its memory and all its files. That can’t be undone.`] }) || !still()) return;
   let gone = false;
   saved();
   await act(async () => {
