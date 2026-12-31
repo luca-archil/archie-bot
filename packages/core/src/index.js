@@ -12,5 +12,6 @@ export { STEPS } from './steps.js';
 export { botIdentity, defaultIcon, ICON, senderName, SENDER_PREFIX } from './identity.js';
 
 export { JOB_MAX, AGENTS_MAX_BYTES, PERSONA_LIMITS, PERSONA_FIELDS, CHAT_FIELDS, personaProblem, personaValue, nameProblem, nameSkeleton, renderAgents } from './persona.js';
-export { REACTIONS, REACTIONS_MAX, reactionNote, takeReactions, previewText } from './reactions.js';
+export { emojiOf } from './emoji.js';
+export { REACTIONS_MAX, reactionNote, takeReactions, previewText } from './reactions.js';
 export { READS_MAX, channelsNote, takeChannelRequests, previewWithoutRequests } from './channel-requests.js';

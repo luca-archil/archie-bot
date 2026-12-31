@@ -1,5 +1,5 @@
 // A bot reacts to the message it answers, like a person (PR 107): by starting its reply with [react: name] lines. The
-// directive lines are taken out of what is posted, at most two are played, only the listed emoji, and a missing permission
+// directive lines are taken out of what is posted, at most two are played, only emoji that exist, and a missing permission
 // loses the emoji and never the answer. The fake Claude gives a reply exactly as asked: "reply raw: <text>" (\n = new line).
 import assert from 'node:assert/strict';
 import { after, before } from 'node:test';
@@ -39,8 +39,8 @@ scenario('RX1 a bot reacts to the message it answers, and the directive is not p
   assert.equal(said.text, 'Got it');
 });
 
-scenario('RX2 at most two, each once, and only emoji from the list', {}, async () => {
-  const { ts, said } = await ask('reply raw: [react: fire]\\n[react: fire]\\n[react: skull]\\n[react: tada]\\n[react: rocket]\\nDone');
+scenario('RX2 at most two, each once, and only emoji that exist', {}, async () => {
+  const { ts, said } = await ask('reply raw: [react: fire]\\n[react: fire]\\n[react: skully]\\n[react: tada]\\n[react: rocket]\\nDone');
   await until(() => reactedTo(ts).length >= 2, 'the reactions');
   await new Promise((r) => { setTimeout(r, 1500); });
   assert.deepEqual(reactedTo(ts), ['fire', 'tada'], 'the repeat and the unknown one do not count, and a third is dropped');
@@ -106,8 +106,8 @@ scenario('RX7 Discord: the reaction goes on the person\'s message in the direct 
   assert.equal(r.channel, `9${DIS}`);
 });
 
-scenario('RX8 an emoji not on the list and the bot\'s correction of it: neither is in the answer', {}, async () => {
-  const { ts, said } = await ask('reply raw: [react: wave]\\nNot in list. Use smile\\n[react: smile]\\nHey!');
+scenario('RX8 an emoji that does not exist and the bot\'s correction of it: neither is in the answer', {}, async () => {
+  const { ts, said } = await ask('reply raw: [react: wavy_hand]\\nNot in list. Use smile\\n[react: smile]\\nHey!');
   await until(() => reactedTo(ts).length, 'the reaction');
   assert.deepEqual(reactedTo(ts), ['smile']);
   assert.equal(said.text, 'Hey!');

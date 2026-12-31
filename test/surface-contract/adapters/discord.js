@@ -3,7 +3,7 @@
 import { createDiscord } from '../../../packages/discord/src/index.js';
 import { createFakeDiscord } from '../../../packages/discord/src/fake-discord.js';
 import { generateKeyPairSync } from 'node:crypto';
-import { REACTIONS } from '@archie/core';
+import { takeReactions } from '@archie/core';
 
 const pause = (ms) => new Promise((r) => { setTimeout(r, ms); });
 const until = async (ok, what) => { for (let i = 0; i < 500; i++) { if (await ok()) return; await pause(10); } throw new Error(`never happened: ${what}`); };
@@ -80,7 +80,7 @@ export async function make() {
     inConversation: (ref, incoming) => { const m = find(ref); return m?.channel === incoming.threadId || (m?.channel === incoming.channelId && (m.answers === incoming.threadId || incoming.threadId === incoming.channelId)); },
     topLevel: (ref) => find(ref)?.answers === undefined,
     audiences: (text) => fake.messages.filter((m) => m.text.includes(text)).map((m) => (m.channel.startsWith('77') ? `dm:${m.channel.slice(2)}` : 'room')),
-    reactionsOn: (at) => fake.reactions.filter((r) => r.channel === at.channelId && r.message === at.messageId).map((r) => Object.entries(REACTIONS).find(([, e]) => e === r.emoji)?.[0] ?? r.emoji),
+    reactionsOn: (at) => fake.reactions.filter((r) => r.channel === at.channelId && r.message === at.messageId).map((r) => takeReactions(`[react: ${r.emoji}]\nx`).names[0] ?? r.emoji),
     count: () => fake.messages.length,
     slowDown: (times) => fake.slowDown(times),
     ghost: (room) => ({ channelId: room.channelId, messageId: '999999' }),
