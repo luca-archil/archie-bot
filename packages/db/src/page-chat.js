@@ -163,8 +163,11 @@ ALTER TABLE page_messages DROP COLUMN page;
 export const dmFits = (asked) => `(d.surface = 'web' OR NOT EXISTS (SELECT 1 FROM runs r WHERE r.id = ${asked}.run_id AND r.reply_to->>'surface' = 'web'))`;
 /** And of those the first: the chat they wrote to last, the page only without one. */
 export const DM_ORDER = "d.surface = 'web', d.verified_at DESC";
-/** For the first card, the only one that makes a sound: where the run was asked first of all, that service and then that workspace. asked: as for dmFits. */
-export const firstDm = (asked) => `(SELECT (r.reply_to->>'surface' = d.surface)::int + (r.reply_to->>'surface' = d.surface AND r.reply_to->>'workspaceId' IS NOT DISTINCT FROM d.workspace_id)::int FROM runs r WHERE r.id = ${asked}.run_id) DESC NULLS LAST, ${DM_ORDER}`;
+/**
+ * For the first card, the only one that makes a sound: where the run was asked, that service and then that workspace. Before that only where they wrote since the card was wanted:
+ * it didn't go out then. asked: as for dmFits, with its created_at.
+ */
+export const firstDm = (asked) => `(d.surface <> 'web' AND d.verified_at > ${asked}.created_at) DESC, (SELECT (r.reply_to->>'surface' = d.surface)::int + (r.reply_to->>'surface' = d.surface AND r.reply_to->>'workspaceId' IS NOT DISTINCT FROM d.workspace_id)::int FROM runs r WHERE r.id = ${asked}.run_id) DESC NULLS LAST, ${DM_ORDER}`;
 /**
  * The same card elsewhere may go out now: at once where a card can come without a sound (quiet: the SQL of those services, a text[], or null for all), and elsewhere only when nobody
  * has answered for a while, as the phone rings once more then. asked: as above, with created_at and expires_at; d: that direct message.

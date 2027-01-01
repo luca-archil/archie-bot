@@ -803,7 +803,7 @@ test('the worker posts the note under its own rights, says nothing of the reques
   const room = [];
   const logged = [];
   let fails = null;
-  const plain = (name) => ({ appId: { slack: 'A1', discord: 'A2', web: 'page' }[name], card: async (to, text, buttons, { check }) => { await check(); return w.at[name].message; }, edit: async () => {} });
+  const plain = (name) => ({ quiet: true, appId: { slack: 'A1', discord: 'A2', web: 'page' }[name], card: async (to, text, buttons, { check }) => { await check(); return w.at[name].message; }, edit: async () => {} });
   const surfaces = { slack: plain('slack'), discord: plain('discord'), web: plain('web'), 'discord:321': { aside() {},
     async card(to, text, buttons, { check }) { await check(); await hold; if (fails) throw fails; room.push(['card', to, text, buttons]); return NOTE_REF; },
     async edit(ref, text) { if (fails) throw fails; room.push(['edit', ref, text]); } } };
@@ -1008,7 +1008,7 @@ test('what changes while the list of people is asked about still stops another c
     const w = await everywhere(t);
     const shown = [];
     let sending = false;
-    const surfaces = Object.fromEntries(Object.entries({ slack: 'A1', discord: 'A2', web: 'page' }).map(([name, appId]) => [name, { appId,
+    const surfaces = Object.fromEntries(Object.entries({ slack: 'A1', discord: 'A2', web: 'page' }).map(([name, appId]) => [name, { appId, quiet: true,
       async card(to, text, buttons, { check }) { sending = true; try { await check(); } finally { sending = false; } shown.push(name); return w.at[name].message; },
       async edit() {} }]));
     const done = callOf(w);
@@ -1061,7 +1061,7 @@ test('the worker sends the card to each place under its own rights, also when on
   const shown = {};
   const logged = [];
   let broken = null;
-  const surfaces = Object.fromEntries(Object.entries({ slack: 'A1', discord: 'A2', web: 'page' }).map(([name, appId]) => [name, { appId,
+  const surfaces = Object.fromEntries(Object.entries({ slack: 'A1', discord: 'A2', web: 'page' }).map(([name, appId]) => [name, { appId, quiet: true,
     async card(to, text, buttons, { check }) { await check(); if (broken === name) throw new Error('down'); shown[name] = { to: to.channelId, text, buttons }; return w.at[name].message; },
     async edit(ref, text) { assert.deepEqual(ref, w.at[name].message); shown[name].text = text; } }]));
   const tick = async (refused) => {
@@ -1165,7 +1165,7 @@ test('a card nobody can be sure is gone is kept for the undo, also after a week,
   const showing = async () => Object.fromEntries((await w.db.query('SELECT surface, showing FROM tool_cards')).rows.map((r) => [r.surface, r.showing.length]));
   const on = {}; // what each service does: with a card, and with taking it off
   const off = [];
-  const surfaces = Object.fromEntries(Object.entries({ slack: 'A1', discord: 'A2', web: 'page' }).map(([name, appId]) => [name, { appId,
+  const surfaces = Object.fromEntries(Object.entries({ slack: 'A1', discord: 'A2', web: 'page' }).map(([name, appId]) => [name, { appId, quiet: true,
     async card(to, text, buttons, { check }) { if (on[name] === 'early') throw new Error('not even asked'); await check(); if (on[name]) throw Object.assign(new Error('no answer'), on[name]); return w.at[name].message; },
     async edit() { if (on[`${name} off`]) throw Object.assign(new Error('no'), on[`${name} off`]); off.push(name); } }]));
   const tick = (there = surfaces) => new Promise((resolve, reject) => {
@@ -1329,10 +1329,40 @@ test('another card that was answered is taken off also when the request went wit
   await undo();
 });
 
+test('the first card goes where it was asked and makes the one sound; the others come without one, or only when nobody answers for a while', async (t) => {
+  for (const [asked, first] of [['slack', 'slack'], ['discord', 'discord'], ['web', 'web'], [null, 'slack']]) {
+    const w = await everywhere(t);
+    await w.db.query("UPDATE owner_dms SET verified_at = now() - CASE surface WHEN 'slack' THEN interval '1 hour' ELSE interval '2 hours' END"); // wrote to Slack last
+    const done = callOf(w);
+    const { id } = await w.waitFor();
+    await w.db.query('UPDATE runs SET reply_to = $2 WHERE id = (SELECT run_id FROM tool_approvals WHERE id = $1)', [id, asked && JSON.stringify({ surface: asked, workspaceId: 'any', channelId: 'C1' })]);
+    const went = [];
+    const surfaces = Object.fromEntries(Object.entries({ slack: 'A1', discord: 'A2', web: 'page' }).map(([name, appId]) => [name, { appId, quiet: name !== 'slack',
+      async card(to, text, buttons, { check, quiet }) { await check(); went.push([name, quiet]); return w.at[name].message; }, async edit() {} }]));
+    const tick = () => new Promise((resolve, reject) => {
+      const late = setTimeout(() => reject(new Error('the step is not through')), 20_000);
+      createToolCards({ surfaces, allowed: async () => true, log: (event, more) => reject(new Error(`${event} ${JSON.stringify(more)}`)),
+        db: { transaction: (fn) => w.db.transaction(fn), query: async (sql, params) => { const r = await w.db.query(sql, params); if (sql.startsWith('DELETE FROM tool_cards')) { clearTimeout(late); resolve(); } return r; } } }).tick();
+    });
+    await tick();
+    assert.deepEqual(went[0], [first, false], `asked in ${asked}`);
+    assert.deepEqual(went.slice(1).sort(), ['discord', 'web'].filter((x) => x !== first).map((x) => [x, true]), 'not in Slack, which can\'t do it without a sound');
+    const sent = went.length;
+    await w.db.query("UPDATE tool_approvals SET created_at = now() - interval '170 seconds', expires_at = now() + interval '7 minutes' WHERE id = $1", [id]);
+    await tick();
+    assert.equal(went.length, sent, 'not yet');
+    await w.db.query("UPDATE tool_approvals SET created_at = now() - interval '181 seconds' WHERE id = $1", [id]);
+    await tick();
+    assert.deepEqual(went.slice(sent).map(([name]) => name), first === 'slack' ? [] : ['slack'], 'nobody answered');
+    assert.equal(await w.press('web', id, false), 'declined');
+    await done;
+  }
+});
+
 test('another card whose place can not be written down is taken off at once', async (t) => {
   const w = await everywhere(t);
   const cards = [];
-  const surfaces = Object.fromEntries(Object.entries({ slack: 'A1', discord: 'A2', web: 'page' }).map(([name, appId]) => [name, { appId,
+  const surfaces = Object.fromEntries(Object.entries({ slack: 'A1', discord: 'A2', web: 'page' }).map(([name, appId]) => [name, { appId, quiet: true,
     async card(to, text, buttons, { check }) { await check(); cards.push(`${name} out`); return w.at[name].message; },
     async edit() { cards.push(`${name} off`); } }]));
   const done = callOf(w);
