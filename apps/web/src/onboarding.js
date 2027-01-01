@@ -486,6 +486,7 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, relay
         const { rows: [bot] } = await tx.query(`UPDATE bots SET deleted_at = now() WHERE id::text = $1 AND user_id = $2 AND deleted_at IS NULL
           AND EXISTS (SELECT 1 FROM users WHERE id = $2 AND deleting_at IS NULL) RETURNING id, name`, [botId, userId]);
         if (!bot) throw new Refused('no_such_bot');
+        await tx.query('DELETE FROM quiet_channels WHERE bot_id = $1', [bot.id]); // the names of channels
         // decided: it is done here already, so the worker finishes it whatever becomes of the account it tells. That is one that may use archie.
         const { rows } = await tx.query(`SELECT surface, workspace_id AS "workspaceId", external_user_id AS "externalUserId" FROM identities WHERE user_id = $1 AND surface <> 'web' ORDER BY created_at, id`, [userId]);
         let tell = null;

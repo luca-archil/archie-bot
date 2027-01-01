@@ -26,7 +26,7 @@ const GRANTS = {
     usage_events: 'I', bots: 'IU', runs: 'IU', threads: 'U', surface_events: 'D', connect_links: 'ID',
     relay_grants: 'IUD', connection_secrets: 'UD', machine_slots: 'IUD', run_launches: 'ID',
     user_locks: 'IU', triggers: 'U', background_run_days: 'IU', profile_facts: 'IUD', profiles: 'IU', tool_approvals: 'IUD',
-    owner_dms: 'ID', connections: 'UD', guest_messages: 'UD', join_looks: 'UD', talk: 'ID', asked_changes: 'UD', guest_reminders: 'UD', guest_days: 'IUD', page_messages: 'ID', push_notices: 'ID', reminder_cards: 'I', digest_answers: 'ID', tool_cards: 'IUD', tool_notes: 'IUD', quiet_channels: 'D',
+    owner_dms: 'ID', connections: 'UD', guest_messages: 'UD', join_looks: 'UD', talk: 'ID', asked_changes: 'UD', guest_reminders: 'UD', guest_days: 'IUD', page_messages: 'ID', push_notices: 'ID', reminder_cards: 'I', digest_answers: 'ID', tool_cards: 'IUD', tool_notes: 'IUD',
   },
 };
 // What the gateway, the program that listens to the outside, can read: these tables, and of most only the columns its own statements name.
@@ -59,7 +59,7 @@ const READS = {
 // The other two read everything but these: tables whose rows they have no business seeing. (Secrets tables only hold vault names, never tokens.)
 const NO_READ = {
   web: ['tool_notes', 'push_notices', 'reminder_cards', 'digest_answers', 'guest_messages', 'join_looks', 'page_files', 'talk', 'people', 'people_changes', 'people_policy', 'people_proposals'],
-  worker: ['web_sessions', 'push_devices', 'hooks', 'standing_approvals', 'oauth_states', 'page_inbox', 'people', 'people_changes', 'people_policy', 'people_proposals'],
+  worker: ['web_sessions', 'push_devices', 'hooks', 'standing_approvals', 'oauth_states', 'page_inbox', 'people', 'people_changes', 'people_policy', 'people_proposals', 'quiet_channels'],
 };
 // UPDATE on named columns only. The gateway locks the owner row (FOR NO KEY UPDATE, FOR SHARE) to serialise admissions and keep the
 // account-deletion fence, and PostgreSQL needs UPDATE on one column for either lock; created_at is the one column that means nothing.
@@ -125,7 +125,7 @@ export const RUNTIME_ROUTINES = Object.freeze({
   'discord_app_sync_profile(uuid, uuid, boolean)': ['web'],
   'discord_app_guests(uuid, uuid, integer, boolean)': ['web'],
   'discord_guest_admit(uuid, integer, integer, text, text, jsonb, text)': ['gateway'], // migration 0030: the gateway's one way to guest_messages
-  'quiet_there(jsonb)': ['gateway', 'web', 'worker'], // migration 0090: is a bot silent in that channel? All the gateway can see of quiet_channels
+  'quiet_there(jsonb)': ['gateway', 'web', 'worker'], // migration 0090: is a bot silent in that channel? All the gateway and the worker can see of quiet_channels
   'rule_fire(uuid, text, integer, text, jsonb, text, boolean)': ['gateway'], // migration 0079: a message that fits a rule, once for each
   'discord_app_joins(uuid, uuid, integer, boolean)': ['web'],
   'discord_join_look(uuid, integer, integer, text, jsonb)': ['gateway'], // migration 0031: and to join_looks

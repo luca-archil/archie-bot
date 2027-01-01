@@ -75,6 +75,5 @@ $grants$;
 DO $grants$
 BEGIN
   EXECUTE format('GRANT SELECT, INSERT, DELETE ON %I.quiet_channels TO archie_web', current_schema());
-  EXECUTE format('GRANT SELECT, DELETE ON %I.quiet_channels TO archie_worker', current_schema());
 END
 $grants$;

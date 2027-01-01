@@ -104,7 +104,7 @@ test('the migrations leave exactly the routines and the layout that runtime.js b
     const rights88 = rights90.filter((r) => r.name !== 'quiet_channels');
     assert.ok(quiet);
     assert.deepEqual([await routines(db), await rights(db)], [at88, rights88], 'undoing 0090 takes its table and its routine, and nothing else');
-    assert.deepEqual(rights90.filter((r) => r.name === 'quiet_channels').map((r) => `${r.rolname} ${r.may}`), ['archie_web DELETE', 'archie_web INSERT', 'archie_web SELECT', 'archie_worker DELETE', 'archie_worker SELECT'], 'the gateway has no right to it');
+    assert.deepEqual(rights90.filter((r) => r.name === 'quiet_channels').map((r) => `${r.rolname} ${r.may}`), ['archie_web DELETE', 'archie_web INSERT', 'archie_web SELECT'], 'the gateway and the worker have no right to it');
     await migrateDown(db, { steps: 1 }); // 0089: only when a run's news is dropped
     await migrateDown(db, { steps: 1 }); // 0088: the same card in Slack, through a bot's own app too: one routine looks at those, with the same rights
     const IN_ROOM = 'tool_note_press(uuid,uuid,boolean,text,text,text,text,text,integer)';

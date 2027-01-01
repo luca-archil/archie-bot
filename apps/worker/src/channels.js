@@ -70,11 +70,11 @@ export async function channelReader({ rows, surface, run, to, claim, log, others
   if (!await on()) return null;
   const sources = await others?.() ?? null;
   // Where its owner made this bot silent it reads nothing either, whichever app could.
-  const quiet = async (name) => new Set((await rows('SELECT channel_id FROM quiet_channels WHERE bot_id = $1 AND surface = $2', [run.bot_id, name])).map((r) => r.channel_id));
+  const quiet = async (name, ids) => new Set((await rows("SELECT id FROM unnest($1::text[]) id WHERE quiet_there(jsonb_build_object('botId', $2::text, 'surface', $3::text, 'channelId', id))", [ids, run.bot_id, name])).map((r) => r.id));
   const unlessQuiet = (at, name) => {
-    const may = async (ids) => { const silent = await quiet(name); if (ids.some((id) => silent.has(id))) throw Object.assign(new Error('silent there'), { refused: true, tell: 'The user made you silent in that channel, so you can\'t read it.' }); };
+    const may = async (ids) => { if ((await quiet(name, ids)).size) throw Object.assign(new Error('silent there'), { refused: true, tell: 'The user made you silent in that channel, so you can\'t read it.' }); };
     return at.channels && at.readChannel && at.stillReads ? {
-      channels: async (...a) => { const got = await at.channels(...a); const silent = await quiet(name); return { ...got, channels: got.channels.filter((c) => !silent.has(c.id)) }; },
+      channels: async (...a) => { const got = await at.channels(...a); const silent = await quiet(name, got.channels.map((c) => c.id)); return { ...got, channels: got.channels.filter((c) => !silent.has(c.id)) }; },
       readChannel: async (to, id, o) => { await may([id]); const got = await at.readChannel(to, id, o); await may([id]); return got; },
       stillReads: async (to, ids, o) => { await at.stillReads(to, ids, o); await may(ids); },
     } : at;

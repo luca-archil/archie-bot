@@ -162,12 +162,13 @@ export function createGrants({ db, ttlMs = GRANT_MS, eligible = async () => true
      * needed. One statement that waits for nothing, so that none of them can end while another is looked at. The lists of people are in it too, and not asked about beforehand (eligible).
      * In the database, reading them takes a lock: it is only tried for, and while somebody is changing them nothing goes.
      * @param {{ token: string, userId: string, service: 'discord'|'slack', gen: number, approval?: string|null }} o   approval: already marked as going out
-     * @returns {Promise<{ alone: boolean, to: object|null }|{ busy: true }|null>} null: it must not go; busy: nor now, the lists are being changed
+     * @returns {Promise<{ alone: boolean, to: object|null, silent: string[] }|{ busy: true }|null>} silent: the channels this bot is silent in; null: it must not go; busy: nor now, the lists are being changed
      */
     async goes({ token, userId, service, gen, approval = null }) {
       if (typeof token !== 'string' || !TOKEN.test(token) || !Object.hasOwn(APPS, service)) return null;
       const { rows: [r] } = await db.query(`WITH k AS MATERIALIZED (SELECT ${lists === IN_DATABASE ? "pg_try_advisory_xact_lock_shared('people_policy'::regclass::oid::bigint)" : 'true'} AS got)
-        SELECT ${ALONE} AS alone, ${TO} AS reply_to, k.got
+        SELECT ${ALONE} AS alone, ${TO} AS reply_to, k.got,
+          ARRAY(SELECT q.channel_id FROM quiet_channels q WHERE q.bot_id = g.bot_id AND q.surface = '${service}' ORDER BY q.channel_id COLLATE "C") AS silent
         FROM k CROSS JOIN relay_grants g
           JOIN bots b ON b.id = g.bot_id AND b.user_id = g.user_id AND b.deleted_at IS NULL
           JOIN users u ON u.id = g.user_id AND u.deleting_at IS NULL
@@ -180,7 +181,7 @@ export function createGrants({ db, ttlMs = GRANT_MS, eligible = async () => true
             AND a.dispatched_at IS NOT NULL AND a.expires_at > now() AND ${RECIPIENT('a')}))
           AND CASE WHEN k.got THEN true${listedSql('g.user_id', 5, lists)} ELSE true END`, [hash(token), userId, gen, approval, ...listParams(lists)]);
       if (r && r.got !== true) return { busy: true };
-      return r ? { alone: r.alone === true, to: r.reply_to } : null;
+      return r ? { alone: r.alone === true, to: r.reply_to, silent: r.silent } : null;
     },
 
     /** Can this bot have words of the person's mail (readsMailSql)? Then the owner is asked before the bot opens a page (relay.js). */

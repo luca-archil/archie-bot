@@ -437,3 +437,19 @@ test('they left a channel right after it was listed: Claude is given no list', a
   await w.go();
   assert.deepEqual([w.said, await w.status(id)], [[], 'failed']);
 });
+
+test('silent there from the moment its channel was looked up, or while Claude thinks: Claude isn\'t asked, or nothing is said', async () => {
+  const hush = (w) => db.query("INSERT INTO quiet_channels (bot_id, surface, channel_id, name) VALUES ($1, 'discord', 'c1', 'general')", [w.botId]);
+  const at = (w) => ({ more: { surface: 'discord', botId: w.botId } });
+  const early = await world({ beforeTyping: () => hush(early) });
+  const id = await early.say('hi', at(early));
+  await early.go();
+  const claim = early.asked[0]?.[2].claim;
+  if (claim) await assert.rejects(claim(), /switched off/, 'what the machine asks right before Claude gets the words');
+  assert.deepEqual([early.said, await early.status(id)], [[], 'failed']);
+  assert.equal(await early.guests.wanted(early.now), false, 'and while Claude works');
+  const late = await world({ reply: async () => { await hush(late); return { ok: true, reply: 'too late' }; } });
+  await late.say('hi', at(late));
+  await late.go();
+  assert.deepEqual([late.asked.length, late.said.length], [1, 0]);
+});

@@ -24,7 +24,8 @@ test('silent is one bot in one channel of one service, its threads too; each ser
     const quiet = async (to) => (await asService(db, service).query('SELECT quiet_there($1) AS q', [to && JSON.stringify(to)])).rows[0].q;
     assert.deepEqual([await quiet(w.to()), await quiet(w.to({ channelId: 'c8' })), await quiet(w.to({ surface: 'slack' })), await quiet(w.to({ botId: w.b })), await quiet(w.to({ channelId: undefined })), await quiet(null)], [true, false, false, false, false, false], service);
   }
-  await assert.rejects(asService(db, 'gateway').query('SELECT name FROM quiet_channels'), /permission denied/);
+  for (const service of ['gateway', 'worker']) await assert.rejects(asService(db, service).query('SELECT channel_id FROM quiet_channels'), /permission denied/);
+  await assert.rejects(asService(db, 'worker').query('DELETE FROM quiet_channels'), /permission denied/);
   await assert.rejects(asService(db, 'worker').query("INSERT INTO quiet_channels (bot_id, surface, channel_id, name) VALUES ($1, 'slack', 'C1', 'x')", [w.a]), /permission denied/);
 });
 
