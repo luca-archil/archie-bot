@@ -164,7 +164,7 @@ if (entry === 'start') {
       throw await stopped('backup', error, 'Pre-migration backup failed');
     }
     try {
-      await migrateOnStart({ databaseUrl: process.env.DATABASE_URL, connect, migrateUp, log });
+      await migrateOnStart({ databaseUrl: process.env.DATABASE_URL, address: process.env.ARCHIE_WEB_URL, connect, migrateUp, log });
     } catch (error) {
       throw await stopped('migrate', error, 'Migration on start failed');
     }

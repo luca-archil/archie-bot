@@ -3,7 +3,8 @@ import { readFile } from 'node:fs/promises';
 import { Readable } from 'node:stream';
 import { test } from 'node:test';
 import { keepStartLines } from '../disk-log.js';
-import { MIGRATION_LIMITS, migrateOnStart } from '../migrate-on-start.js';
+import { MIGRATION_LIMITS, migrateOnStart, serviceMark } from '../migrate-on-start.js';
+import { forApp } from '../start.js';
 
 const URL_WITH_SECRET = 'postgresql://archie:stand-in-secret@db.example.com:443/postgres?sslmode=verify-full';
 
@@ -34,6 +35,22 @@ test('a reachable database is migrated once and the connection closed', async ()
   assert.deepEqual(await migrateOnStart(s.options), ['0001', '0002']);
   assert.deepEqual(s.events, ['connect:60000', 'migrate', 'close']);
   assert.deepEqual(s.lines, ['start: database schema up to date, applied 0001, 0002']);
+});
+
+test('the migrations are told which service they run in, again on each connection, and only when it has an address', async () => {
+  const s = stand();
+  const said = [];
+  const { connect } = s.options;
+  s.options.connect = async (...args) => ({ ...await connect(...args), query: async (sql, params) => { s.events.push('say'); said.push([sql, params]); } });
+  let first = true;
+  const { migrateUp } = s.options;
+  s.options.migrateUp = async (db) => { if (first) { first = false; throw new Error('broke'); } return migrateUp(db); };
+  await migrateOnStart({ ...s.options, address: 'https://archie.example.com' });
+  assert.deepEqual(s.events, ['connect:60000', 'say', 'close', 'wait:7', 'connect:60000', 'say', 'migrate', 'close']);
+  assert.deepEqual(said[1], ["SELECT set_config('archie.service', $1, false)", [serviceMark('https://archie.example.com')]]);
+  assert.ok(!s.lines.join().includes('example.com'));
+  await migrateOnStart(s.options);
+  assert.equal(said.length, 2);
 });
 
 test('what was applied fits the day log however many there are, and a gap still shows', async () => {
@@ -81,6 +98,9 @@ test('the release start command migrates before it starts archie', async () => {
   const migrate = source.indexOf('await migrateOnStart(');
   assert.ok(migrate > 0 && migrate < source.indexOf("import('./start.js')"));
   assert.ok(source.indexOf("entry === 'start'") < migrate);
+  // The step runs on its own with what the worker gets, its address with that.
+  assert.equal(forApp('worker', { ARCHIE_WEB_URL: 'https://archie.example.com' }, [], true).ARCHIE_WEB_URL, 'https://archie.example.com');
+  assert.match(source.slice(migrate, migrate + 200), /address: process\.env\.ARCHIE_WEB_URL/);
 });
 
 test('a connect timeout without a code is logged as a timeout, without its message', async () => {
