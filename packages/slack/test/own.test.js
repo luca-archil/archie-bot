@@ -436,7 +436,7 @@ test('the link opens Slack\'s page for a new app, filled in, with nothing secret
   assert.equal(url.searchParams.get('new_app'), '1');
   const m = JSON.parse(url.searchParams.get('manifest_json'));
   assert.deepEqual(m, ownManifest({ name: 'My "notes" & <bot>' }));
-  assert.deepEqual([m.display_information.name, m.settings.socket_mode_enabled, m.settings.event_subscriptions.request_url, m.oauth_config.scopes.bot], ['My "notes" & <bot>', true, undefined, [...OWN_SCOPES, 'files:read']]);
+  assert.deepEqual([m.display_information.name, m.settings.socket_mode_enabled, m.settings.event_subscriptions.request_url, m.oauth_config.scopes.bot], ['My "notes" & <bot>', true, undefined, [...OWN_SCOPES, 'files:read', 'emoji:read']]);
   const long = ownManifest({ name: '🐳'.repeat(100) });
   assert.deepEqual([[...long.display_information.name].length, [...long.features.bot_user.display_name].length], [35, 80]);
   assert.throws(() => ownManifest({ name: ' ' }), TypeError);

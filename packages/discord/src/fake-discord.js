@@ -164,11 +164,12 @@ export function createFakeDiscord({ appId = '100', self = '200', botToken = rand
         return m && (m.channel_id ?? one[1]) === one[1] ? answer(m) : no(10008, 404);
       }
       if (path.startsWith('/users/@me/guilds?')) return answer([...fake.guilds.values()].filter((g) => g.members[self]).map(({ id, name }) => ({ id, name })));
-      const [, guild, sub, who] = /^\/guilds\/(\d+)(?:\/(channels|members)(?:\/(\d+))?)?$/.exec(path) ?? [];
+      const [, guild, sub, who] = /^\/guilds\/(\d+)(?:\/(channels|members|emojis)(?:\/(\d+))?)?$/.exec(path) ?? [];
       if (guild) {
         const g = fake.guilds.get(guild);
         if (!g?.members[self]) return no(10004, 404);
         if (sub === 'channels') return answer([...channels.values()].filter((c) => c.guild_id === guild));
+        if (sub === 'emojis') return answer(g.emojis ?? []);
         if (sub === 'members') return g.members[who] ? answer({ user: { id: who }, roles: g.members[who] }) : no(10007, 404);
         return answer({ id: g.id, name: g.name, owner_id: g.owner_id, roles: g.roles });
       }
@@ -179,6 +180,8 @@ export function createFakeDiscord({ appId = '100', self = '200', botToken = rand
       const react = /^\/channels\/(\d+)\/messages\/(\d+)\/reactions\/([^/]+)\/@me$/.exec(path);
       if (react) {
         if (!channels.has(react[1])) return no(10003, 404);
+        const [, called] = /^\w+:(\d+)$/.exec(decodeURIComponent(react[3])) ?? [];
+        if (called && ![...fake.guilds.values()].some((g) => g.members[self] && g.emojis?.some((e) => e.id === called))) return no(10014, 404);
         fake.reactions.push({ channel: react[1], message: react[2], emoji: decodeURIComponent(react[3]) });
         return new Response(null, { status: 204 });
       }
