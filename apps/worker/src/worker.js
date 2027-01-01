@@ -583,17 +583,20 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
           WHERE id = $1 AND claim_id = $2 AND status = 'running'`, [run.id, claim.id, new Date(at), held.quotaEpoch ?? null]);
         return false;
       }
-      // A yes or a no tells its owner something of what was written, so it is only asked about what they can read there. What they wrote themselves they know.
-      const reads = async () => await hearsThere(news.to) && (news.own === true || await readsThere(run.user_id, news.to));
+      // A yes or a no tells its owner something of what was written, so it is only asked about what they can read there, and the same for what they wrote themselves: the card says so.
+      const reads = async () => await hearsThere(news.to) && await readsThere(run.user_id, news.to);
+      // Also when it had to wait for something else, as for the bot's run before it, or for the sandbox to wake.
+      if (run.event.news.unjudged && !waits(0)) return failed('no Claude to judge it');
       if (!await reads()) return failed('not heard or read there');
       if (!run.event.news.unjudged) return true; // it was a yes already
       let refused = null; // a no holds for that whole start: what it sends was packed before
       const ready = async () => {
         if (refused) throw refused;
+        if (!waits(0)) { refused = new RuleOver('no Claude to judge it'); throw refused; }
         const look = await reads() && await lastLook(db, { runId: run.id, claimId: claim.id, to: news.to });
         if (look?.stopping) await marked();
         going.signal.throwIfAborted();
-        if (!look?.channels) { refused = new RuleOver(); throw refused; }
+        if (!look?.channels) { refused = new RuleOver('not heard or read there'); throw refused; }
       };
       let said;
       try { said = await isAbout(run, news, { provisioner, claim: going, ready, log }); } catch (err) {
@@ -602,7 +605,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
         await claim.check();
         if (running) { await release(run.id, claim.id, 0); return false; } // lostRun makes sure that it is over, and ends it
         if (stop.aborted) { await stopped(); return false; }
-        if (err instanceof RuleOver) return failed('not heard or read there');
+        if (err instanceof RuleOver) return failed(err.message);
         if (err instanceof MachineLimitError && waits(roomDelay(err, run.waits))) {
           const [{ status }] = await rows('SELECT wait_for_room($1, $2, $3, $4) AS status', [run.id, claim.id, run.trigger_id, roomDelay(err, run.waits)]);
           if (!status) throw new ClaimLost();
@@ -639,6 +642,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
           await claim.check();
           const off = () => Object.assign(new Error('no longer heard there'), { refused: true });
           if (!await hearsThere(news.to)) throw off();
+          if (spec.about && !await readsThere(run.user_id, news.to)) throw Object.assign(new Error('not in that channel any more'), { refused: true });
           const look = await lastLook(db, { runId: run.id, claimId: claim.id, to: news.to });
           if (!look) throw new ClaimLost();
           if (look.stopping) { await marked(); throw new Stopped(); }
@@ -671,13 +675,14 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
         return;
       }
       // Being the bot's owner lets nobody read a channel they aren't in. What they wrote there themselves they know.
-      const shown = news.own === true || await readsThere(run.user_id, news.to);
+      const known = news.own === true && !spec.about; // what it is about is asked of Claude only for what they can read, also of their own
+      const shown = known || await readsThere(run.user_id, news.to);
       if (spec.about && !shown) { await end(run, claim, { status: 'failed', reason: 'not heard or read there' }); return; } // that it fits would tell them what it is about
       const link = shown ? await linkOf(news.to) : null;
       await dispatch(); // from here on it isn't sent again
       // Asked again right before every request, a second try as well: sending can have to wait.
       const still = async (x) => {
-        if (shown && !news.own && !await readsThere(run.user_id, news.to)) throw Object.assign(new Error('not in that channel any more'), { refused: true });
+        if (shown && !known && !await readsThere(run.user_id, news.to)) throw Object.assign(new Error('not in that channel any more'), { refused: true });
         await claim.last?.(x);
         await claim.check();
         // Last of all, as channels can be switched off at any moment, and a claim that was just checked is held for a while. Nothing is waited for after it.

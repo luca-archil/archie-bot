@@ -16,7 +16,12 @@ ${fire(true)}
 `;
 
 /** Undoing it: those rules go, as the version before can't carry them out. */
-export const ruleAboutUndoSql = () => `UPDATE runs SET status = 'cancelled', finished_at = now(), claim_id = NULL, lease_until = NULL
+export const ruleAboutUndoSql = () => `-- Whoever is allowing a card or taking in a message right now is done first, and what they made is seen below; whoever comes later finds no such rule.
+-- In the order in which Allow takes them.
+LOCK TABLE asked_changes, triggers IN ACCESS EXCLUSIVE MODE;
+-- A card that would set one can't be allowed any more.
+UPDATE asked_changes SET status = 'expired' WHERE status = 'pending' AND jsonb_path_exists(changes, '$.add[*].spec.about');
+UPDATE runs SET status = 'cancelled', finished_at = now(), claim_id = NULL, lease_until = NULL
   WHERE trigger_kind = 'rule' AND event->'spec' ? 'about' AND status IN ('queued', 'running');
 DELETE FROM triggers WHERE kind = 'rule' AND spec ? 'about';
 ALTER TABLE triggers DROP CONSTRAINT triggers_about_check;
