@@ -2125,6 +2125,47 @@ test('something new is answered without the bot\'s sandbox or any tool, to the o
   assert.doesNotMatch(JSON.stringify(e.w.runs[0]), /Ana wrote|ana@example/, 'nor is it told of it later, when its notes are open');
 });
 
+const PLAIN = { kind: 'watch', text: 'Claude would be asked this', plain: { what: 'mail' }, news: NEWS };
+test('in fixed words: what came up is told without Claude, once, to the owner alone, and nothing of it stays', async (t) => {
+  const e = await newThing(t);
+  await e.wakes(PLAIN);
+  const [run] = await e.over();
+  assert.deepEqual([run.status, run.error, run.event.news], ['succeeded', null, undefined]);
+  assert.deepEqual([e.asked.length, e.ran], [0, 0]);
+  assert.deepEqual(e.w.fake.texts(`D${e.who}`).filter((x) => /Gmail/.test(x)), ['New mail in your Gmail:\n```\nFrom: ana@example.com\nSubject: Lunch\n```']);
+  assert.ok(e.stood.length >= 2 && e.stood.every(([mine, o]) => mine && o.access === '1.1'), 'asked at the start and right before it is sent');
+  await e.w.send(e.w.fake.dmFrom(e.who, 'and now me', { ts: '62.1' }));
+  await until(() => e.w.runs.length === 1);
+  assert.doesNotMatch(JSON.stringify(e.w.runs[0]), /Lunch|ana@example/);
+});
+
+for (const when of ['before it starts', 'right before it is sent']) test(`in fixed words: a tool that isn't as it was ${when} sends nothing`, async (t) => {
+  let n = 0;
+  const e = await newThing(t, { on: () => { n += 1; return when !== 'before it starts' && n === 1; } });
+  await e.wakes(PLAIN);
+  const [run] = await e.over();
+  assert.deepEqual([run.status, run.error, run.event.news], ['cancelled', 'tool not there any more', undefined]);
+  assert.doesNotMatch(e.w.fake.texts(`D${e.who}`).join(), /Lunch/);
+});
+
+test('in fixed words: a stop right before it is sent keeps it from going out', async (t) => {
+  let n = 0;
+  const e = await newThing(t, { on: async () => { n += 1; if (n === 2) await db.query("UPDATE runs SET stop_asked_at = now() WHERE user_id = $1 AND trigger_kind = 'event'", [e.id]); return true; } });
+  await e.wakes(PLAIN);
+  const [run] = await e.over();
+  assert.equal(run.status, 'cancelled');
+  assert.doesNotMatch(e.w.fake.texts(`D${e.who}`).join(), /Lunch/);
+});
+
+test('a page in fixed words is told without Claude and without asking about any tool', async (t) => {
+  const e = await newThing(t);
+  const event = { kind: 'watch', text: 'x', plain: { page: 'words', url: 'https://example.com/', words: ['sold out'], new: ['Show B sold out'] } };
+  await db.query("INSERT INTO runs (user_id, bot_id, trigger_kind, event) SELECT user_id, id, 'watch', $2 FROM bots WHERE user_id = $1", [e.id, event]);
+  await until(() => /“sold out” is new on that page/.test(e.w.fake.texts(`D${e.who}`).join()));
+  await idle();
+  assert.deepEqual([e.asked.length, e.ran, e.stood.length, e.w.runs.length], [0, 0, 0, 0]);
+});
+
 test('it is a question to Claude alone: the bot isn\'t started for it', async (t) => {
   const w = await start(t, { plan: () => 'Ana wrote' });
   const { who, id } = await w.person('notes');

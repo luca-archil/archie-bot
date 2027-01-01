@@ -11,7 +11,7 @@ import { randomUUID } from 'node:crypto';
 import { botIdentity, customEmoji, emojiOf, FILE_LIMITS, previewText, previewWithoutRequests, reactionNote, renderAgents, SIGN_IN_SURFACES, takeReactions } from '@archie/core';
 import { noteMail } from '@archie/connectors';
 import { ImageNotApprovedError, MachineLimitError, UnresolvedRunError } from '@archie/provision';
-import { fitsReminder, reminderButtons, reminderSource, reminderText, passedOn, passText, ruleKept, ruleMessage, ruleReminder, saysNothing } from '@archie/triggers';
+import { fitsReminder, isPlain, plainKept, plainMessage, reminderButtons, reminderSource, reminderText, passedOn, passText, ruleKept, ruleMessage, ruleReminder, saysNothing } from '@archie/triggers';
 import { Refused } from '@archie/web';
 import { createConnectLink, isInvited, isTheirs } from '@archie/web/access';
 import { createAskedMemory, memoryNote, previewWithoutMemory, takeMemory } from './asked-memory.js';
@@ -383,7 +383,8 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     if (run.trigger_kind === 'hook' && run.event?.passed === true ? run.handed_revoked : run.handed_stopped) { await endOff(); return; } // it was held when that happened, and put back
     const reminder = !asked && run.wake?.say === true && typeof run.event?.text === 'string';
     const rule = run.trigger_kind === 'rule';
-    const decision = reminder || rule || stop.aborted ? null : await each('beforeRun', run); // those are about starting Claude, and a reminder or a rule doesn't
+    const plain = !asked && ['watch', 'event'].includes(run.trigger_kind) && isPlain(run.event); // in fixed words, without Claude
+    const decision = reminder || rule || plain || stop.aborted ? null : await each('beforeRun', run); // those are about starting Claude, and these don't
     if (decision?.notBefore) {
       // Not a try. Never at once again, so that a date that has passed can't keep the worker busy.
       const at = new Date(Math.max(new Date(decision.notBefore).getTime() || 0, Date.now() + pollMs));
@@ -580,6 +581,30 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       if (closed) delivery = await tell(`${words}${reminderSource()}`);
       // Kept like all it says there, so that it knows what an answer to it is about. Not the link, which is only for who may read it then.
       await end(run, claim, delivery ? { status: 'failed', reason: delivery } : { status: 'succeeded', reason: null, kept: { place: saidAt(), text: forTalk(words), era } });
+      return;
+    }
+    if (plain) {
+      const { trigger_kind: kind, event } = run;
+      // What came up in a tool is for its owner alone, and only while the tool is as it was when they allowed it. Asked again right before every request.
+      if (kind === 'event' && place !== PRIVATE) { await onlySay(SAY.no_events); return; }
+      const over = () => end(run, claim, { status: 'cancelled', reason: 'tool not there any more' });
+      if (kind === 'event' && !await eventAnswers.stands(run)) { await over(); return; }
+      await dispatch(); // from here on it isn't sent again
+      const text = plainMessage(event);
+      let gone = false;
+      const still = async (x) => {
+        await claim.last?.(x);
+        if (kind === 'event' && !await eventAnswers.stands(run)) { gone = true; throw Object.assign(new Error('tool not there any more'), { refused: true }); }
+        await marked();
+        await claim.check();
+        stop.throwIfAborted();
+        claim.signal.throwIfAborted();
+      };
+      const sent = async () => (await keepForDigest(rows, run, claim, text) ? null : tell(text, { ...claim, last: still }));
+      const delivery = await orStopped(async () => ({ failed: await sent() }));
+      if (!delivery) return;
+      if (gone) { await over(); return; }
+      await end(run, claim, delivery.failed ? { status: 'failed', reason: delivery.failed } : { status: 'succeeded', reason: null, kept: { place: saidAt(), text: forTalk(plainKept(event)), era } });
       return;
     }
     /** For whatever works in the sandbox: over also when its owner stopped it. */

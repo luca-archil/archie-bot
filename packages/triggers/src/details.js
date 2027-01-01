@@ -8,3 +8,10 @@ export function promptOf(value, optional = false) {
   }
   return prompt;
 }
+
+/** For what archie tells its owner by itself, in the same words each time and without Claude (plain-news.js). There is nothing for the bot to do then. */
+export function plainly(tell, prompt) {
+  if (tell === undefined || tell === false) return {};
+  if (tell !== true || promptOf(prompt, true)) throw new TriggerError('Either I tell you in fixed words, or say what I am to do with it.');
+  return { do: 'message' };
+}

@@ -30,6 +30,20 @@ const HIDDEN = /(?![\u200d])[\p{Cc}\p{Cf}\p{Co}\p{Cn}\p{Cs}]/u;
 /** A letter, a number, or what belongs to one: next to a word, it makes it another word. */
 const PART = '[\\p{L}\\p{M}\\p{N}_]';
 
+/** The words to look for, as they are kept: any of them, each once. */
+export function wordList(words) {
+  const list = words ?? [];
+  if (!Array.isArray(list) || list.length > WORDS_MAX) throw new TriggerError(`Give at most ${WORDS_MAX} words to look for.`);
+  const kept = new Map();
+  for (const word of list) {
+    const text = typeof word === 'string' ? tidy(word) : '';
+    if (!/^[\p{L}\p{N}#$][\p{L}\p{M}\p{N} .@_+'&/#%-]*$/u.test(text) || text.length > WORD_MAX) throw new TriggerError(`Give each word to look for in plain letters and numbers, at most ${WORD_MAX}.`);
+    const same = text.toLowerCase();
+    if (!kept.has(same)) kept.set(same, text);
+  }
+  return [...kept.values()];
+}
+
 /**
  * What is kept of a new one. on: 'mention' is what is written to the bot, 'channel' every message in the channels it is in, in the chat app it names, so
  * that a rule never comes to read more than was allowed. words: any of them; none: every such message. about: what it has to be about as well, if anything. who: 'others' leaves out the owner's own messages.
@@ -51,16 +65,8 @@ export function ruleSpec({ on, app, who, words, about, do: act, reply, later, bo
   const topic = plain(about);
   if (about !== undefined && (!topic || topic.length > ABOUT_MAX || HIDDEN.test(topic))) throw new TriggerError(`Say what it should be about as plain text, at most ${ABOUT_MAX} characters.`);
   if (!['anyone', 'others'].includes(who ?? 'anyone')) throw new TriggerError('A rule is for what anyone writes, or anyone but you.');
-  const list = words ?? [];
-  if (!Array.isArray(list) || list.length > WORDS_MAX) throw new TriggerError(`Give at most ${WORDS_MAX} words to look for.`);
-  const kept = new Map();
-  for (const word of list) {
-    const text = typeof word === 'string' ? tidy(word) : '';
-    if (!/^[\p{L}\p{N}#$][\p{L}\p{M}\p{N} .@_+'&/#%-]*$/u.test(text) || text.length > WORD_MAX) throw new TriggerError(`Give each word to look for in plain letters and numbers, at most ${WORD_MAX}.`);
-    const same = text.toLowerCase();
-    if (!kept.has(same)) kept.set(same, text);
-  }
-  return { on: act === 'pass' ? `${on}-pass` : topic ? `${on}-about` : on, ...(on === 'channel' && { app }), who: who ?? 'anyone', words: [...kept.values()], ...(topic && { about: topic }), do: act, ...(act === 'reply' && { reply: answer }), ...(act === 'remind' && { later }), ...(act === 'pass' && { bot: { id: bot.id, name: plain(bot.name) }, ...(task && { job: task }) }) };
+  const list = wordList(words);
+  return { on: act === 'pass' ? `${on}-pass` : topic ? `${on}-about` : on, ...(on === 'channel' && { app }), who: who ?? 'anyone', words: list, ...(topic && { about: topic }), do: act, ...(act === 'reply' && { reply: answer }), ...(act === 'remind' && { later }), ...(act === 'pass' && { bot: { id: bot.id, name: plain(bot.name) }, ...(task && { job: task }) }) };
 }
 
 /** Is it for every message in the channels the bot is in, and not only for what is written to it? */
@@ -71,16 +77,20 @@ const named = (words) => words.map((w) => `“${w}”`).join(' or ');
 /** All of it in words, from the saved fields: what the card shows is what is kept. */
 export const ruleWords = ({ on, app, who, words, about, do: act, reply, later, bot, job }) => `when ${who === 'others' ? 'anyone but you' : 'anyone'} writes ${ruleHearsAll({ on }) ? `in a ${SERVICES[app]} channel I'm in, to me or not,` : 'to me in a channel'}${words.length ? ` with ${named(words)} in it` : ''}${about ? `${words.length ? ' and' : ''} about “${about}”, as Claude judges it` : ''}, ${act === 'reply' ? `reply there with “${reply}”` : act === 'remind' ? `remind you of it ${LATER[later]}, with a link` : act === 'pass' ? `pass it on to ${bot.name}, which ${job ? `is told: “${job}”, and ` : ''}answers you` : 'message you what they wrote, with a link'}`;
 
-/** Which of its words are in there: whole words, in capitals or not. */
-function found(words, text) {
+/** One of its words, whole, in capitals or not, in a text that is tidied and in small letters. */
+const wordIn = (word, flags = 'u') => new RegExp(`(?<!${PART})${tidy(word).toLowerCase().replace(/[.*+?^${}()|[\]\\/-]/g, '\\$&').replaceAll('\\-', '-')}(?!${PART})`, flags);
+/** Which of its words are in there. */
+export function wordsFound(words, text) {
   const all = tidy(text).toLowerCase();
-  return words.filter((w) => new RegExp(`(?<!${PART})${tidy(w).toLowerCase().replace(/[.*+?^${}()|[\]\\/-]/g, '\\$&').replaceAll('\\-', '-')}(?!${PART})`, 'u').test(all));
+  return words.filter((w) => wordIn(w).test(all));
 }
+/** How often one is in there. */
+export const wordTimes = (word, text) => [...tidy(text).toLowerCase().matchAll(wordIn(word, 'gu'))].length;
 /** Does it hold for what somebody wrote, as far as archie can tell by itself? What it is about is judged after this (about), if it has any words at all. own: it was the bot's owner; overheard: it wasn't to the bot; shared: in a channel shared with another company, where no rule on every message listens and none replies. */
-export const ruleHolds = ({ on, app, who, words, about, do: act }, { text, own, surface, overheard = false, shared = false }) => (ruleHearsAll({ on }) ? app === surface && !shared : ['mention', 'mention-about', 'mention-pass'].includes(on) && !overheard) && !(act === 'reply' && shared) && !(own && who === 'others') && !(about && !text?.trim()) && (!words.length || found(words, text ?? '').length > 0);
+export const ruleHolds = ({ on, app, who, words, about, do: act }, { text, own, surface, overheard = false, shared = false }) => (ruleHearsAll({ on }) ? app === surface && !shared : ['mention', 'mention-about', 'mention-pass'].includes(on) && !overheard) && !(act === 'reply' && shared) && !(own && who === 'others') && !(about && !text?.trim()) && (!words.length || wordsFound(words, text ?? '').length > 0);
 
 /** Somebody else wrote it, so nothing in it can mention, link, format or hide anything: shown as it is, in a block that it can't end. */
-const quoted = (text) => `\`\`\`\n${text.replace(/`/g, "'").replace(/\r\n?/g, '\n').replace(/(?![\n\t\u200d])[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Co}\p{Cn}\p{Cs}]/gu, '')}\n\`\`\``;
+export const quoted = (text) => `\`\`\`\n${text.replace(/`/g, "'").replace(/\r\n?/g, '\n').replace(/(?![\n\t\u200d])[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Co}\p{Cn}\p{Cs}]/gu, '')}\n\`\`\``;
 
 /** How long it is once it is sent: Discord's `](` gets a character more, so that it can't hide a link. */
 export const sentLength = (text) => text.length + text.split('](').length - 1;
@@ -108,7 +118,7 @@ ${JSON.stringify({ message: String(news?.text ?? '') }).replace(/</g, '\\u003c')
  */
 export function ruleMessage({ spec, news, last = false }, { shown = false, link = null } = {}) {
   const text = String(news.text ?? '').trim();
-  const hit = shown ? found(spec.words, text) : []; // which of the words it was is also something they wrote
+  const hit = shown ? wordsFound(spec.words, text) : []; // which of the words it was is also something they wrote
   const first = [...text].slice(0, RULE_TEXT);
   const all = (what) => [
     `${wrote(spec, news, hit)}${shown ? ':' : ', and it fits a rule you set.'}`,

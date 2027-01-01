@@ -11,7 +11,7 @@ export const FILE_BYTES = 3_400_000;
 /** The request with a whole file in it, and what was changed on the form. */
 export const FILE_BODY_MAX = 4 * 1024 * 1024;
 
-const PLAN = { schedule: ['when', 'prompt'], watch: ['url', 'intervalMinutes', 'prompt'] };
+const PLAN = { schedule: ['when', 'prompt'], watch: ['url', 'intervalMinutes', 'prompt', 'tell', 'words'] };
 /** As the page writes it: spread out, for somebody who opens it. */
 const size = (value) => Buffer.byteLength(JSON.stringify(value, null, 2));
 const pick = (from, keys) => Object.fromEntries(keys.filter((k) => from[k] !== undefined && from[k] !== null).map((k) => [k, from[k]]));
@@ -26,7 +26,7 @@ export function botFile(bot, memory, plans) {
     ...pick(bot, ['name', 'displayName', 'personality', 'greeting']), job: bot.job,
     ...(bot.drawing && { picture: bot.drawing }),
     notes,
-    plans: here.slice(0, PLANS_MAX).map((p) => ({ kind: p.kind, ...pick(p.spec, PLAN[p.kind]) })),
+    plans: here.slice(0, PLANS_MAX).map((p) => ({ kind: p.kind, ...pick(p.spec, PLAN[p.kind]), ...(p.kind === 'watch' && p.spec.do === 'message' && { tell: true }) })),
   };
   let room = FILE_BYTES - size(file);
   for (const { path, text } of whole) {

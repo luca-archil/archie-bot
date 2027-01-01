@@ -31,7 +31,7 @@ export const listed = (parts) => (parts.length < 2 ? parts.join('') : `${parts.s
 /** What a file brings besides what the form shows, in words. */
 export const broughtWords = ({ displayName, greeting, notes, plans }) => listed([...(displayName ? [`the name “${visible(displayName)}” on its messages`] : []), ...(greeting ? ['a greeting'] : []), ...some(notes.length, 'note'), ...some(plans.length, 'plan')]);
 /** Without a time of its own a watch looks every 15 minutes (packages/triggers/src/store.js). */
-export const planWords = (p) => `${p.kind === 'schedule' ? p.when : `watch ${p.url} every ${p.intervalMinutes ?? 15} minutes`}${p.prompt ? `: ${p.prompt}` : ''}`;
+export const planWords = (p) => `${p.kind === 'schedule' ? p.when : `watch ${p.url} every ${p.intervalMinutes ?? 15} minutes${Array.isArray(p.words) && p.words.length ? ` for ${p.words.map((w) => `“${w}”`).join(' or ')}` : ''}${p.tell === true ? ', told in fixed words' : ''}`}${p.prompt ? `: ${p.prompt}` : ''}`;
 
 /** What of a bot is not in its file, in words; '' when all of it is. */
 export function leftWords({ notes, more, plans }) {
