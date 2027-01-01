@@ -329,3 +329,76 @@ test('a rule is set off by what anyone writes to the bot in a server, once for e
   await db.query('UPDATE triggers SET enabled = false WHERE bot_id = $1', [w.bot.id]);
   assert.equal(await hears('x1'), false, 'paused, nobody is listened to for it');
 });
+
+test('a rule on every message in Discord: the words are asked for only with one and once Discord allows it, and a no never costs the connection', async (t) => {
+  const w = await world();
+  await db.query(`UPDATE bots SET home_channel = '{"surface":"discord"}' WHERE id = $1`, [w.bot.id]);
+  const self = `66${w.appId}`;
+  const fake = await createFakeDiscord({ appId: w.appId, self }).start();
+  t.after(() => fake.stop());
+  const routed = [];
+  let clock = Date.now();
+  const m = manageOwnApps({ db: w.db, vault: { get: async () => fake.botToken }, surfaces: w.surfaces, route: async (x) => { routed.push(x); return {}; }, log: (...a) => w.logged.push(a), pollMs: 3_600_000, now: () => clock,
+    make: (o) => createDiscord({ ...fake, ...o, publicKey: undefined, fetch: fake.fetch, live: { waitMs: 5, tickMs: 20, ...o.live } }) });
+  t.after(() => m.stop());
+  const until = async (ok, what) => { for (let i = 0; i < 400; i++) { if (await ok()) return; await new Promise((r) => { setTimeout(r, 10); }); } assert.fail(`never ${what}`); };
+  const open = () => [...fake.sessions.values()].filter((s) => s.ws?.readyState === 1).map((s) => !!(s.intents & (1 << 15)));
+  const asks = () => fake.calls.filter(([, path]) => path === '/applications/@me').length;
+  const runs = async () => (await db.query("SELECT event FROM runs WHERE user_id = $1 AND trigger_kind = 'rule' ORDER BY created_at, id", [w.user.id])).rows.map((r) => [r.event.news.text, r.event.news.own]);
+  const look = async (ms = 0) => { clock += ms; await m.tick(); };
+  const connected = (words) => until(() => open().length === 1 && open()[0] === words, `connected ${words}`);
+  const rule = async (app, words) => (await db.query("INSERT INTO triggers (bot_id, kind, spec) VALUES ($1, 'rule', $2) RETURNING id", [w.bot.id, { on: 'channel', app, who: 'anyone', words, do: 'message' }])).rows[0].id;
+
+  fake.flags = 1 << 19;
+  await rule('slack', []); // for the other app: nothing here listens for it
+  await look();
+  await connected(false);
+  assert.equal(asks(), 0);
+
+  fake.flags = 0;
+  const id = await rule('discord', ['refund', 'Sam Lee']);
+  await look();
+  await look();
+  assert.deepEqual([open(), asks()], [[false], 1], 'not switched on at Discord: it stays as it is, and doesn’t ask at every look');
+  fake.chat('77', 'a refund');
+  fake.mention('77', 'a refund for you'); // one to the bot has its words in any case
+  await until(async () => (await runs()).length === 1, 'told of the mention');
+
+  fake.flags = 1 << 19;
+  await look(61_000);
+  await connected(true);
+  const first = fake.chat('77', 'a refund please');
+  fake.again(first);
+  fake.chat('77', 'refunds');
+  fake.chat(`9${n}`, 'ask <@78>', { mentions: [{ id: '78', username: 'sam', global_name: 'Sam Lee' }] });
+  fake.mention(`9${n}`, 'and <@78> too', { mentions: [{ id: self }, { id: '78', username: 'sam', global_name: 'Sam Lee' }] });
+  fake.chat('77', 'a refund by a bot', { author: { id: '79', bot: true } });
+  await until(async () => (await runs()).length === 4, 'told of the three');
+  const [, a, b, c] = await runs();
+  assert.deepEqual(a, ['a refund please', false]);
+  assert.ok(/Sam Lee/.test(b[0]) && /Sam Lee/.test(c[0]) && b[1] && c[1], JSON.stringify([b, c]));
+  await until(() => routed.length === 1, 'the owner was heard');
+  assert.ok(!('whole' in routed[0]) && !/Sam Lee/.test(routed[0].text), 'the bot itself hears the message as before');
+  assert.equal((await db.query('SELECT 1 FROM guest_messages WHERE bot_id = $1', [w.bot.id])).rows.length, 0, 'nobody is let in');
+
+  // Switched off at Discord: it refuses such a connection. The bot goes on without the words, and is not marked broken.
+  fake.flags = 0;
+  fake.forget();
+  fake.cut();
+  await until(async () => { await m.tick(); return open().length === 1 && !open()[0]; }, 'on again without the words');
+  assert.equal((await db.query('SELECT status FROM bot_discord_apps WHERE bot_id = $1', [w.bot.id])).rows[0].status, 'ok');
+  assert.deepEqual(w.dms, []);
+  fake.mention(`9${n}`, 'still there?');
+  await until(() => routed.length === 2, 'heard as before');
+
+  // Without the rule the words aren't looked at, also on a connection that still gets them.
+  fake.flags = 1 << 19;
+  await look(11 * 60_000);
+  await connected(true);
+  await db.query('UPDATE triggers SET enabled = false WHERE id = $1', [id]);
+  await look();
+  fake.chat('77', 'another refund');
+  fake.mention(`9${n}`, 'done');
+  await until(() => routed.length === 3, 'the last one');
+  assert.equal((await runs()).length, 4);
+});

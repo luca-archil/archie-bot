@@ -11,6 +11,8 @@ import { listener } from './server.js';
 const RETRY_MS = 10 * 60_000; // before the name or picture of an app is tried again after Discord said no
 const WAIT_MS = 5_000; // before an app whose token copy is not there yet is tried again
 const BACKOFF_MS = [5_000, 30_000, 120_000, 600_000]; // before an app that would not start is tried again
+const ASK_MS = 60_000; // before Discord is asked again whether an app may have the words of every message
+const NOT_ALLOWED = 4014; // Discord's answer to an app that asks for something its owner hasn't switched on
 const REST_MS = 10_000; // after asking for a look at a conversation, more messages there don't ask again
 const MAX_APPS = 200; // at most this many connections from one gateway
 
@@ -56,7 +58,9 @@ export function manageOwnApps({ db, vault, surfaces, route, log, allowed = () =>
     const told = await db.query('SELECT discord_app_mark_told($1, $2) AS user_id', [row.bot_id, row.version]);
     if (told.rows.length) await tellOwner(rows[0].user_id, row.name).catch((err) => log('could not tell the owner', dbError(err)));
   }
-  const sessionId = (appId, gen) => `discord:${appId}#${gen}`;
+  /** A connection that is sent every message's words is another one to Discord, which goes on with what the first was asked for. */
+  const sessionId = (appId, gen, words = false) => `discord:${appId}#${gen}${words ? '+words' : ''}`;
+  const noWords = new Map(); // bot -> until when Discord isn't asked again whether it may have them
   async function close(botId, { forget = false } = {}) {
     const one = running.get(botId);
     if (!one) return;
@@ -66,7 +70,7 @@ export function manageOwnApps({ db, vault, surfaces, route, log, allowed = () =>
     tried.delete(botId);
     await one.stop().catch(() => {});
     // A saved session belongs to one installation (app and generation): a new token, or an unlink, leaves none to resume.
-    if (forget) await db.query('DELETE FROM live_sessions WHERE id = $1', [sessionId(one.appId, one.version)]).catch(() => {});
+    if (forget) await db.query('DELETE FROM live_sessions WHERE id IN ($1, $2)', [sessionId(one.appId, one.version), sessionId(one.appId, one.version, true)]).catch(() => {});
   }
   const isOwner = async (row, externalUserId) => (await db.query("SELECT 1 FROM identities WHERE user_id = $1 AND surface = 'discord' AND workspace_id = '' AND external_user_id = $2", [row.user_id, externalUserId])).rows.length > 0;
   /** Read each time: switched off means from the next message on. Which time it is on for (guests_rev), or null when it is off. */
@@ -91,25 +95,39 @@ export function manageOwnApps({ db, vault, surfaces, route, log, allowed = () =>
    * The owner is heard: in a direct message, or in a server where they mention the bot. Others only in a server, and only when the owner switched
    * that on. Anybody else is dropped with no answer at all, and so is anything for an installation that is over.
    */
-  const gate = (row, entry) => async (m) => {
+  const gate = (row, entry) => async ({ whole, ...m }) => { // whole is for the rules alone
     if (running.get(row.bot_id) !== entry || m.gen !== row.version || m.botId !== row.bot_id) return null;
     try { await entry.fence(); } catch { return null; }
-    if (m.kind === 'overheard') { await overhear(row, m).catch((err) => log('could not ask for a look at a conversation', { bot: row.bot_id, ...dbError(err) })); return null; }
+    if (m.kind === 'overheard') {
+      if (m.joins) await overhear(row, m).catch((err) => log('could not ask for a look at a conversation', { bot: row.bot_id, ...dbError(err) }));
+      if (m.said) { // for the rules alone: nobody is let in, and nothing of it goes anywhere else
+        const { said: { externalUserId, text }, ...where } = m;
+        await (async () => rules.run(row, { ...where, text, ...(!await isOwner(row, externalUserId) && { guest: { rev: null } }) }))().catch((err) => log('rules not looked at', { bot: row.bot_id, ...dbError(err) }));
+      }
+      return null;
+    }
     const owner = await isOwner(row, m.externalUserId);
     // The bot's rules, for the owner's words in a server and for others'. They never keep anybody from being heard. Not for somebody who stopped being the owner in between, or became it.
-    if (owner === !m.guest) await rules.run(row, m).catch(() => {}); // logged there; Discord doesn't send it again
+    if (owner === !m.guest) await rules.run(row, { ...m, whole }).catch(() => {}); // logged there; Discord doesn't send it again
     if (owner) return hear(m);
     if (m.guest?.rev !== null) await hearGuest(row, m).catch((err) => log('could not take in a message from somebody else', { bot: row.bot_id, ...dbError(err) }));
     return null;
   };
   const joinsOf = (row) => (row.joins ? { rev: row.joins_rev } : null);
+  /** Is it to be sent the words of every message? Only with a rule that needs them, and once its owner switched that on at Discord: asking without it ends the connection. */
+  async function hasWords(row, surface) {
+    if (!row.follows || (noWords.get(row.bot_id) ?? 0) > now()) return false;
+    const may = await surface.mayRead().catch((err) => { log('could not ask Discord for Message Content', { bot: row.bot_id, ...dbError(err) }); return false; });
+    if (may) noWords.delete(row.bot_id); else noWords.set(row.bot_id, now() + ASK_MS);
+    return may;
+  }
   async function open(row) {
     if (running.size >= MAX_APPS) { log('too many discord apps', {}); return; }
     // A copy that is not there, too old or without this app yet is not "no token": the app is tried again later, never marked broken.
     const token = await vault?.get(tokenName({ userId: row.user_id, botId: row.bot_id, appId: row.app_id, gen: row.version })).catch((error) => { if (error?.name === 'ProjectionUnavailable') throw error; return null; });
     if (!token) return broken(row);
     const fence = appFence(db, { botId: row.bot_id, gen: row.version });
-    const entry = { version: row.version, appId: row.app_id, fence, joins: joinsOf(row), asked: new Map(), stop: async () => {} };
+    const entry = { version: row.version, appId: row.app_id, fence, joins: joinsOf(row), follows: row.follows, words: false, asked: new Map(), stop: async () => {} };
     running.set(row.bot_id, entry);
     const mine = () => running.get(row.bot_id) === entry; // a close handler of an older connection must not touch the new one
     const surface = make({
@@ -118,17 +136,22 @@ export function manageOwnApps({ db, vault, surfaces, route, log, allowed = () =>
         if (await isOwner(row, externalUserId)) return 'owner';
         const rev = await guestsRev(row);
         return (rev !== null || await rules.any(row.bot_id)) && { rev }; // no rev: only for the bot's rules, and it isn't let in
-      }, joins: (place) => { // asked for every message in every channel, so without a query: the switch as of the last look, and the database has the last word
+      }, follows: () => entry.follows, joins: (place) => { // asked for every message in every channel, so without a query: the switch as of the last look, and the database has the last word
         if (!entry.joins || (entry.asked.get(place) ?? 0) > now()) return null;
         if (entry.asked.size >= 1000) entry.asked.clear();
         entry.asked.set(place, now() + REST_MS);
         return entry.joins;
       } },
-      live: { onHopeless: () => { if (mine()) broken(row).catch((err) => log('could not mark it broken', dbError(err))); } },
+      live: { onHopeless: (code) => {
+        if (!mine()) return;
+        // Its switch went off in the meantime. That is no reason to stop hearing its owner: on again without the words.
+        if (code === NOT_ALLOWED && entry.words) { noWords.set(row.bot_id, now() + RETRY_MS); close(row.bot_id, { forget: true }).then(() => tick()); return; }
+        broken(row).catch((err) => log('could not mark it broken', dbError(err))); } },
     });
     surfaces[`discord:${row.app_id}`] = surface;
     entry.surface = surface;
-    entry.stop = await surface.listen(gate(row, entry), liveSession(db, sessionId(row.app_id, row.version)));
+    entry.words = await hasWords(row, surface);
+    entry.stop = await surface.listen(gate(row, entry), liveSession(db, sessionId(row.app_id, row.version, entry.words)), { words: entry.words });
     log('discord app connected', { bot: row.bot_id });
   }
 
@@ -164,13 +187,17 @@ export function manageOwnApps({ db, vault, surfaces, route, log, allowed = () =>
   }
 
   async function look() {
-    const { rows } = await db.query(`SELECT a.bot_id, a.user_id, a.app_id, a.bot_user_id, a.version, a.status, a.sync_profile, a.synced_name, a.synced_avatar, a.joins, a.joins_rev, b.name, b.display_name, b.avatar_id, b.avatar_png
+    const { rows } = await db.query(`SELECT a.bot_id, a.user_id, a.app_id, a.bot_user_id, a.version, a.status, a.sync_profile, a.synced_name, a.synced_avatar, a.joins, a.joins_rev,
+        EXISTS (SELECT 1 FROM triggers t WHERE t.bot_id = a.bot_id AND t.kind = 'rule' AND t.enabled AND t.spec->>'on' = 'channel' AND t.spec->>'app' = 'discord') AS follows, b.name, b.display_name, b.avatar_id, b.avatar_png
       FROM bot_discord_apps a JOIN bots b ON b.id = a.bot_id WHERE b.deleted_at IS NULL`);
     const live = new Map(rows.filter((r) => r.status === 'ok').map((r) => [r.bot_id, r]));
     for (const [botId, one] of [...running]) {
       const row = live.get(botId);
       if (!row || row.version !== one.version) await close(botId, { forget: true });
-      else one.joins = joinsOf(row);
+      else {
+        Object.assign(one, { joins: joinsOf(row), follows: row.follows });
+        if (!one.words && one.surface && await hasWords(row, one.surface)) await close(botId); // opened again below, with the words
+      }
     }
     for (const row of live.values()) {
       if (closed) return;

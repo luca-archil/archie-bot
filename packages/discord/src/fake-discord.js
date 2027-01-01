@@ -30,17 +30,20 @@ export function createFakeDiscord({ appId = '100', self = '200', botToken = rand
     'content-type': 'application/json', 'x-signature-timestamp': String(at), 'x-signature-ed25519': signWith(null, Buffer.from(`${at}${body}`), key).toString('hex') } });
   const interaction = (user, more) => sign(JSON.stringify({ application_id: appId, id: next(), token: randomBytes(8).toString('hex'), version: 1, guild_id: '400', channel_id: '300', member: { user: { id: user } }, ...more }));
 
+  const WORDS = 1 << 15;
+  const mayHaveWords = () => !!(fake.flags & ((1 << 18) | (1 << 19)));
+  /** d: what to send, or a function that gives it for a connection with these intents. */
   function dispatch(t, d, only) {
     for (const s of sessions.values()) {
       if (only && !(s.intents & only)) continue;
-      const event = { op: 0, t, s: ++s.seq, d };
+      const event = { op: 0, t, s: ++s.seq, d: typeof d === 'function' ? d(s.intents) : d };
       s.sent.push(event);
       if (s.ws?.readyState === 1 && !silent) s.ws.send(JSON.stringify(event));
     }
   }
   function say(m) {
-    const bare = m.guild_id && !m.mentions.some((u) => u.id === self) && m.author.id !== self; // needs an approval we don't have
-    dispatch('MESSAGE_CREATE', bare ? { ...m, content: '', attachments: [] } : m, m.guild_id ? SERVER_MESSAGES : DIRECT_MESSAGES);
+    const bare = m.guild_id && !m.mentions.some((u) => u.id === self) && m.author.id !== self; // its words need an approval, and a connection that asks for them
+    dispatch('MESSAGE_CREATE', (intents) => (bare && !(intents & WORDS && mayHaveWords()) ? { ...m, content: '', attachments: [] } : m), m.guild_id ? SERVER_MESSAGES : DIRECT_MESSAGES);
     if (m.attachments?.length) sent.set(m.id, m);
     return m;
   }
@@ -99,6 +102,7 @@ export function createFakeDiscord({ appId = '100', self = '200', botToken = rand
           if (op === 1) return tell({ op: 11 });
           if (d.token !== botToken) return ws.close(4004);
           if (held > 0) { held--; return; }
+          if (op === 2 && d.intents & WORDS && !mayHaveWords()) return ws.close(4014);
           if (op === 2) {
             const s = { seq: 1, sent: [], ws, intents: d.intents };
             const id = randomBytes(8).toString('hex');
