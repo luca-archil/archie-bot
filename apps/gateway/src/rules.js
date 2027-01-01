@@ -1,7 +1,7 @@
 // A bot's rules, for what is written to it in a channel through its own app. Whether one holds is worked out here from its saved fields, without any
-// model, and the database takes each message once for each rule (packages/db/src/rules.js). A rule lets nobody in: whoever sets one off gets no answer.
+// model (what a message is about, if the rule goes by that, is judged later: apps/worker/src/rule-about.js), and the database takes each message once for each rule (packages/db/src/rules.js). A rule lets nobody in: whoever sets one off gets no answer.
 import { dbError } from '@archie/db';
-import { ruleHolds } from '@archie/triggers';
+import { ruleHearsAll, ruleHolds } from '@archie/triggers';
 
 export function createRules({ db, log }) {
   return {
@@ -20,7 +20,7 @@ export function createRules({ db, log }) {
       let failed = null;
       for (const { id, spec } of rows) {
         try {
-          const text = spec.on === 'channel' ? m.whole ?? m.text : m.text;
+          const text = ruleHearsAll(spec) ? m.whole ?? m.text : m.text;
           if (!ruleHolds(spec, { text, own, surface: m.surface, overheard, shared: m.shared === true })) continue;
           const { rows: [{ came }] } = await db.query('SELECT rule_fire($1, $2, $3, $4, $5, $6, $7) AS came',
             [id, m.surface, row.version, `${m.surface}:${m.react.channelId}:${m.react.messageId}`, JSON.stringify(to), text ?? '', own]);

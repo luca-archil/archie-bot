@@ -301,6 +301,13 @@ test('own Slack app: a rule on every message is set off once by each, also when 
   await w.m.tick();
   await deliver(say('UOTHER', 'a refund'));
   assert.equal((await runs()).length, 0, 'a rule on what is written to the bot is not for this');
+  // By a topic as well: heard the same, and set apart until that is judged.
+  const topic = await add({ on: 'channel-about', app: 'slack', about: 'late parcels' });
+  await w.m.tick();
+  await deliver(say('UOTHER', 'a refund for my parcel'));
+  assert.deepEqual((await runs()).map((r) => [r.trigger_id, r.event.news.text, r.event.news.unjudged.text]), [[topic, undefined, 'a refund for my parcel']]);
+  await db.query("DELETE FROM runs WHERE user_id = $1 AND trigger_kind = 'rule'", [w.user.id]);
+  await db.query('DELETE FROM triggers WHERE id = $1', [topic]);
   const every = await add({ on: 'channel', app: 'slack' });
   await w.m.tick();
   const one = say('UOTHER', 'a refund, please');

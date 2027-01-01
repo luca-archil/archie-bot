@@ -24,6 +24,7 @@ import { createCleanTools } from './clean-tools.js';
 import { cantOpen, dropGone, fetchFiles, saidWith, tooMany, wordsOf } from './files.js';
 import { keepForDigest } from './digest.js';
 import { createEventAnswers } from './event-answers.js';
+import { isAbout } from './rule-about.js';
 import { createGuests } from './guests.js';
 import { createJoins } from './joins.js';
 import { lastLook, ownSurfaces } from './own-surfaces.js';
@@ -38,6 +39,8 @@ class ClaimLost extends Error {}
 class ChannelsOver extends Error {}
 /** What came up was found with a sign-in that isn't there any more, or not for this bot: nothing of it is told, to Claude or to anybody. */
 class NewsOver extends ChannelsOver {}
+/** Somebody wrote it where the bot isn't, or its owner can't read, any more: Claude doesn't get it. */
+class RuleOver extends Error {}
 /** Whoever it is for was taken off the list meanwhile, or may not have the tools it holds. Handled like a lost claim: what runs is stopped, and nothing more goes out. */
 class NotInvited extends ClaimLost {}
 /** A step no longer wants this run to start. */
@@ -57,6 +60,8 @@ const EMOJI_WAIT_MS = 3000;
 class Stopped extends Error { constructor() { super('stopped'); } }
 
 const MAX_TRIES = 10;
+/** What a message is about, for a rule, waits no longer than this for a full machine or a plan at its limit. */
+const JUDGE_WAIT_MS = 10 * 60_000;
 const WORKING = 'On it…';
 const SAY = {
   interrupted: 'I was interrupted and may have done only part of this. Send it again if you still need it.',
@@ -220,7 +225,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
 
   /** What is needed of a run. `to`: where its answer goes. A run nobody asked for has no reply_to, so to the bot's home, or to the channel its wake was asked for in (wake.to): whereTo.
    * wake.say: its words are only to be said, without Claude. wake.from: for a reminder by a rule, where the message is that it is about. */
-  const RUN = `id, user_id, bot_id, trigger_kind, trigger_id, event, reply_to, attempts, waits, claim_id, wake_unstarted, handed_path, handed_stopped, stop_asked_at IS NOT NULL AS stopping,
+  const RUN = `id, user_id, bot_id, trigger_kind, trigger_id, event, reply_to, attempts, waits, claim_id, created_at, wake_unstarted, handed_path, handed_stopped, stop_asked_at IS NOT NULL AS stopping,
     coalesce(reply_to, (SELECT home_channel FROM bots WHERE bots.id = runs.bot_id)) AS "to",
     (SELECT jsonb_build_object('to', t.spec->'to', 'say', t.spec->'say', 'from', t.spec->'from') FROM triggers t WHERE t.id = runs.trigger_id) AS wake,
     (SELECT jsonb_build_object('name', name, 'displayName', display_name, 'icon', icon, 'avatarId', avatar_id) FROM bots WHERE bots.id = runs.bot_id) AS bot`;
@@ -562,7 +567,69 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       await end(run, claim, delivery ? { status: 'failed', reason: delivery } : { status: 'succeeded', reason: null, kept: { place: saidAt(), text: forTalk(words), era } });
       return;
     }
+    /** For whatever works in the sandbox: over also when its owner stopped it. */
+    const going = { signal: AbortSignal.any([claim.signal, stop]), check: async () => { stop.throwIfAborted(); await claim.check(); } };
+    /** Is the message about what the rule is for? Only then it goes on. Everything else ends the run here, or puts it back for a short while: nothing was done for it yet. */
+    const judged = async () => {
+      const news = run.event.news.unjudged ?? run.event.news;
+      const failed = async (reason) => { await end(run, claim, { status: 'failed', reason }); return false; };
+      const waits = (ms) => Date.now() + ms < +new Date(run.created_at) + JUDGE_WAIT_MS; // after that it is old news: its page says that it didn't work
+      const limits = steps.find((s) => s.name === 'limits');
+      const held = await limits?.beforeRun?.(run).catch((err) => { log('step failed', { step: 'limits', part: 'beforeRun', ...dbError(err) }); return null; }); // as before any other start of Claude. The day's own starts aren't for rules: they have their limits (rule_fire)
+      if (held) {
+        const at = held.notBefore ? Math.max(+new Date(held.notBefore) || 0, Date.now() + pollMs) : Infinity;
+        if (!waits(at - Date.now())) return failed('no Claude to judge it');
+        await rows(`UPDATE runs SET status = 'queued', not_before = $3, quota_hold_epoch = $4, attempts = attempts - 1, started_at = NULL, claim_id = NULL, lease_until = NULL
+          WHERE id = $1 AND claim_id = $2 AND status = 'running'`, [run.id, claim.id, new Date(at), held.quotaEpoch ?? null]);
+        return false;
+      }
+      // A yes or a no tells its owner something of what was written, so it is only asked about what they can read there, and the same for what they wrote themselves: the card says so.
+      const reads = async () => await hearsThere(news.to) && await readsThere(run.user_id, news.to);
+      // Also when it had to wait for something else, as for the bot's run before it, or for the sandbox to wake.
+      if (run.event.news.unjudged && !waits(0)) return failed('no Claude to judge it');
+      if (!await reads()) return failed('not heard or read there');
+      if (!run.event.news.unjudged) return true; // it was a yes already
+      let refused = null; // a no holds for that whole start: what it sends was packed before
+      const ready = async () => {
+        if (refused) throw refused;
+        if (!waits(0)) { refused = new RuleOver('no Claude to judge it'); throw refused; }
+        const look = await reads() && await lastLook(db, { runId: run.id, claimId: claim.id, to: news.to });
+        if (look?.stopping) await marked();
+        going.signal.throwIfAborted();
+        if (!look?.channels) { refused = new RuleOver('not heard or read there'); throw refused; }
+      };
+      let said;
+      try { said = await isAbout(run, news, { provisioner, claim: going, ready, log }); } catch (err) {
+        if (err instanceof ClaimLost) throw err;
+        const running = err instanceof UnresolvedRunError && err.started;
+        await claim.check();
+        if (running) { await release(run.id, claim.id, 0); return false; } // lostRun makes sure that it is over, and ends it
+        if (stop.aborted) { await stopped(); return false; }
+        if (err instanceof RuleOver) return failed(err.message);
+        if (err instanceof MachineLimitError && waits(roomDelay(err, run.waits))) {
+          const [{ status }] = await rows('SELECT wait_for_room($1, $2, $3, $4) AS status', [run.id, claim.id, run.trigger_id, roomDelay(err, run.waits)]);
+          if (!status) throw new ClaimLost();
+          return false;
+        }
+        if (err instanceof UnresolvedRunError && run.attempts < MAX_TRIES && waits(retryMs)) { await finishUnstarted(run, claim, retryMs, false); return false; }
+        log('rule not judged', { run: run.id, ...dbError(err) });
+        return failed('not judged');
+      }
+      const now = new Date();
+      const quota = quotaReset(said.limitHit, now);
+      await rows('SELECT save_claude_outcome(user_id, started_at, $3, $4, $5, $6, $7) FROM runs WHERE id = $1 AND claim_id = $2', [run.id, claim.id, now, !!said.loginExpired, quota?.until ?? null, quota?.known ?? false, said.fits !== null]);
+      if (said.fits === null) return failed('not judged');
+      // Asked once more, for a no as well: who left the channel meanwhile learns neither.
+      if (!await reads()) return failed('not heard or read there');
+      if (!said.fits) { await end(run, claim, { status: 'cancelled', reason: 'not what the rule is about' }); return false; }
+      // From here on it is a run like any other rule's.
+      const { rowCount } = await db.query("UPDATE runs SET event = jsonb_set(event, '{news}', event->'news'->'unjudged') WHERE id = $1 AND claim_id = $2 AND status = 'running' AND event->'news' ? 'unjudged'", [run.id, claim.id]);
+      if (!rowCount) throw new ClaimLost();
+      run.event = { ...run.event, news };
+      return true;
+    };
     if (rule) {
+      if (run.event.spec.about && !await judged()) return;
       if (run.event.spec.do === 'reply') {
         // A text its owner allowed, to the letter, under the message that set it off. What was written there goes nowhere.
         const { spec, news } = run.event;
@@ -575,6 +642,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
           await claim.check();
           const off = () => Object.assign(new Error('no longer heard there'), { refused: true });
           if (!await hearsThere(news.to)) throw off();
+          if (spec.about && !await readsThere(run.user_id, news.to)) throw Object.assign(new Error('not in that channel any more'), { refused: true });
           const look = await lastLook(db, { runId: run.id, claimId: claim.id, to: news.to });
           if (!look) throw new ClaimLost();
           if (look.stopping) { await marked(); throw new Stopped(); }
@@ -599,6 +667,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       if (spec.do === 'remind') {
         // An ordinary reminder of theirs, set by the database in the same step that ends this: once, or not at all. It is sent when it is due, like any other,
         // and only then is asked whether they can read where it was written.
+        if (spec.about && !await readsThere(run.user_id, news.to)) { await end(run, claim, { status: 'failed', reason: 'not heard or read there' }); return; } // last of all: that it fits tells them what it is about
         const [{ status }] = await rows('SELECT status FROM rule_remind($1, $2, $3)', [run.id, claim.id, ruleReminder({ spec, news })]);
         if (status === 'stop') { await marked(); throw new Stopped(); }
         if (status === 'over') throw new ClaimLost();
@@ -607,12 +676,14 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
         return;
       }
       // Being the bot's owner lets nobody read a channel they aren't in. What they wrote there themselves they know.
-      const shown = news.own === true || await readsThere(run.user_id, news.to);
+      const known = news.own === true && !spec.about; // what it is about is asked of Claude only for what they can read, also of their own
+      const shown = known || await readsThere(run.user_id, news.to);
+      if (spec.about && !shown) { await end(run, claim, { status: 'failed', reason: 'not heard or read there' }); return; } // that it fits would tell them what it is about
       const link = shown ? await linkOf(news.to) : null;
       await dispatch(); // from here on it isn't sent again
       // Asked again right before every request, a second try as well: sending can have to wait.
       const still = async (x) => {
-        if (shown && !news.own && !await readsThere(run.user_id, news.to)) throw Object.assign(new Error('not in that channel any more'), { refused: true });
+        if (shown && !known && !await readsThere(run.user_id, news.to)) throw Object.assign(new Error('not in that channel any more'), { refused: true });
         await claim.last?.(x);
         await claim.check();
         // Last of all, as channels can be switched off at any moment, and a claim that was just checked is held for a while. Nothing is waited for after it.
@@ -665,8 +736,6 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       stop.throwIfAborted();
       started = true;
     };
-    /** For whatever works in the sandbox: over also when its owner stopped it. */
-    const going = { signal: AbortSignal.any([claim.signal, stop]), check: async () => { stop.throwIfAborted(); await claim.check(); } };
     // The message that started the run can be reacted to, where the surface can.
     const reactable = !!(asked && to.react && surface.react && run.event?.kind === 'message' && typeof run.event.text === 'string');
     // With a custom emoji of that place too. Nobody waits long for that list: without it there are the standard ones.

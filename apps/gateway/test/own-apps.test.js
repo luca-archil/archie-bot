@@ -326,6 +326,11 @@ test('a rule is set off by what anyone writes to the bot in a server, once for e
   await say('7', { guest: undefined, externalUserId: `9${n}`, text: 'my refund' });
   assert.deepEqual(await runs(), [['a refund?', false], ['a refund?', false], ['my refund', true]]);
   assert.equal((await db.query('SELECT 1 FROM guest_messages WHERE bot_id = $1', [w.bot.id])).rows.length, 0);
+  // One that goes by what it is about as well: the words come first, and a message without any is nothing to judge.
+  await db.query("UPDATE triggers SET spec = $2 WHERE bot_id = $1", [w.bot.id, { on: 'mention-about', who: 'anyone', words: ['refund'], about: 'late parcels', do: 'message' }]);
+  for (const [id, text] of [['8', 'late parcels'], ['9', ''], ['10', 'refund my late parcel'], ['10', 'refund my late parcel']]) await say(id, { text });
+  const { rows: judged } = await db.query("SELECT event->'news' AS news FROM runs WHERE bot_id = $1 AND event->'spec' ? 'about'", [w.bot.id]);
+  assert.deepEqual(judged.map(({ news }) => [Object.keys(news), news.unjudged.text, news.unjudged.own]), [[['unjudged'], 'refund my late parcel', false]]);
   await db.query('UPDATE triggers SET enabled = false WHERE bot_id = $1', [w.bot.id]);
   assert.equal(await hears('x1'), false, 'paused, nobody is listened to for it');
 });
@@ -398,6 +403,7 @@ test('a rule on every message in Discord: the words are asked for only with one 
   await db.query('UPDATE users SET paused_at = now() WHERE id = $1', [w.user.id]); // all their bots: no rule runs then
   await look();
   await connected(false);
+  await db.query(`UPDATE triggers SET spec = spec || '{"on":"channel-about","about":"late parcels"}' WHERE id = $1`, [id]); // one that goes by a topic needs the words as well
   await db.query('UPDATE users SET paused_at = NULL WHERE id = $1', [w.user.id]);
   await look();
   await connected(true);
