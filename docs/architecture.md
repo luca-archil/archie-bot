@@ -183,6 +183,22 @@ Not by asking: picture, connected tools, and letting others use Linear.
 It goes the same way, with one flag for that second Claude: the bot took this for a correction. It writes one short rule for the instructions or personality, or nothing when the message is only about that one answer; then the owner hears nothing about it. The code takes nothing else from it: a plan with a schedule, a time zone, another setting or a rewritten text is dropped whole, and from a channel nothing is proposed.
 So a rule still comes only from the owner's own words and needs their Allow. The bot is told never to write how to behave into `memory/`, and to say what it noted there. That part is an instruction to the bot, not something archie enforces.
 
+### Rules
+
+A rule is a row in `triggers` with `kind = 'rule'` (migration 0079) and a `spec` of fixed fields: where it listens, who, words, topic, one action (`packages/triggers/src/rules.js`). It is made through a card, as above, or on the page (`POST /api/rules/create`, `/change`, `apps/web/src/own-rules.js`);
+both go through `ruleSpec`, and no model is asked once it is saved, except for a topic. A `spec` never changes in place: a changed rule is a new row in the old one's place (`first_id`, migration 0095), which takes over its count and the messages it has had.
+
+- **Setting one off.** The gateway matches the words of what a bot's own app hears. `rule_fire` checks rule, bot, owner and app again, puts the message's id on record, counts the limits (20 an hour, 100 a day for an owner) and queues the run in one step, so a message delivered twice counts once. It lets nobody in: a message that only fits a rule isn't taken in as a guest's.
+- **Every message** (`channel` instead of `mention`). Slack's message events already come for joining in. For Discord the gateway asks for Message Content only while such a rule is on and the app has the intent, as Discord closes the connection otherwise.
+- **Who may see it.** The worker asks the chat service whether the owner can read the channel. What a no, or no answer, does depends on the rule: a message to the owner goes out without words or link (their own message is shown without asking), and a topic or passing on ends the run. A reminder without a topic is set anyway, and its link is looked up when it is due. A set reply without a topic doesn't ask, as it tells the owner nothing; for every set reply Slack must say that the channel isn't shared with another company.
+- **Doing it.** One statement (`sourceLook`) settles the rest right before each request, with nothing waited for after it: claim, Stop, app and generation, channels, linked account, silence. A send that has begun isn't tried again: one can be lost, not doubled, and Rules then says when (`missed_at` or the failed run).
+  What others wrote is in the queue only until the run ends, and in no conversation.
+- **A topic** (`about`, migration 0084). One request to Claude without tools; only exactly `yes` or `no` counts, and nothing it writes is kept. It is asked only about what the owner can read, and given up 10 minutes after the message.
+- **A reminder** (`rule_remind`, migration 0083) ends the rule's run and sets an ordinary task in one step. It keeps where the message is, not its words, and looks up the link when it goes out.
+- **Passing on** (`rule_pass`, migration 0086) ends the rule's run and queues the other bot's in one step, of the kind `hook`: notes, files, tools and the web closed, answered to the owner only. It needs `hands_off`, and counts with that bot's links.
+- **Fixed words for a page or a tool** (`do: 'message'` on a watch or an event, migration 0089): the worker sends what was found itself. Words of others are in a block that they can't end.
+- **An older image** after going back without undoing the migrations leaves alone what it doesn't know: rules with a topic or passing on have names of their own in `on`, and their runs hold the message where an older worker doesn't look.
+
 ### What is remembered, by asking
 
 "What do you remember about me?" and "forget that" work the same way with the line `[memory]` (`apps/worker/src/asked-memory.js`), only for a
@@ -498,6 +514,15 @@ A bot can have its own Discord application, which **answers its owner only** unl
 - **Rollout.** `ARCHIE_DISCORD_KEY` (typed with the other secrets) and `ARCHIE_DISCORD_FILE` (`discord-keys.json` on the data disk) are in the hosting settings and the console secret list. Live's environment has no `ARCHIE_DISCORD_FILE` until that key's step sends it: with separate users the disk step then takes `discord-keys.json` beside the vault (`discordFile`, `deploy/isolate.js`). A practice run has no such name either. The key goes in by a step of its own, only for the start whose isolation pass two people reviewed (`deploy/isolation-pass.js`, `deploy/live-rights.js`; `docs/operator-runbook.md`). Before any release the separate users are proved on Archil with a security run (dummy secrets, root and setuid, and what each program can and cannot read).
 - **One changed secret** (`deploy/secrets-file.js`). Archil only replaces a whole environment and never returns it, so a secret changed later goes into a file on the data disk, sealed with a public key made from ARCHIE_VAULT_KEY: the operator can add a value but open none. The start command names the file's sha256 and the launcher uses exactly that file or does not start, so web and worker, which can write to the disk, can stop a start but not choose a value. What can already read ARCHIE_VAULT_KEY (web and worker) could open the file too.
 - **Backups.** The Discord vault is not in them. After a loss each app is reattached (paste its token again); stale database bindings stay inactive until verified.
+
+### Channels where a bot is silent (`quiet_channels`, migration 0090; `quiet_new`, migration 0093)
+
+For a bot's own Slack and Discord apps. A row in `quiet_channels` is one channel where it is silent. A row in `quiet_new` turns that round for one service: it holds the channels known when it was switched on, and in any other the bot is silent. Only the web program can read or write the two; gateway and worker ask `quiet_there(place)`.
+
+- **Where it is asked.** In the gateway with the fence, before rules, others, joining in and the owner. In the worker before every request to that channel and in a rule's last look. Reading other channels leaves such a channel out, through the shared app too. The trigger `quiet_message` refuses what is let in all the same, also by an older gateway.
+- **The relay** (`packages/connectors/src/relay/silent.js`). Each step of an action is judged before the card, on the stored copy after the yes, and in the last look; what comes back is filtered. What can't be placed counts as silent. If the list changed meanwhile, nothing goes.
+- **Planned in Slack.** `chat.scheduleMessage` is taken back if the bot became silent there while it was being planned, and the page finds and cancels older ones (`planned`, `unplan` in `packages/slack`).
+- **The page** (`apps/web/src/own-channels.js`). Lists the channels that owner and app share, asked of the service each time. A change that lets a bot speak where the owner can't see a name is bound to a mark over what was shown, so it never covers more than they saw. A deleted bot's rows go by a trigger on `bots`.
 
 ### A bot's own Slack app (`bot_slack_apps`, migration 0032)
 

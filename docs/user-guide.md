@@ -275,6 +275,10 @@ hear of every change except things like a clock or an advertisement.
 - **Plans** on the web page shows when it last looked, so you can tell a quiet watch from one that doesn't work. If the page can't be read three times in a row, the bot tells you once.
 - archie keeps the words of the page as they were at the last look, to compare them, until you delete the watch.
 
+**In fixed words, without Claude.** Say that you only want to be told: "just tell me when this page says sold out or restocked: https://…". archie then compares the page and writes to you itself. That uses none of your
+Claude plan, and nothing on the page can give archie instructions: it only quotes the lines it found, always in the same form. The card says so, and which words it looks for: up to 5, as whole words, capitals or not. You hear of it when a line with one of them is new or changed, or when one of them is there more often than before. The first look also tells you if one is there already. Without
+words you hear of every change, also of a clock or a counter. To be told when words disappear, let the bot look instead. Each message counts toward the same 20 a day.
+
 On the web page, press the bot and open **Plans** to see everything set up for that bot and when each schedule runs next. **Cancel** next to one
 deletes it. Work the bot has already started on goes on.
 
@@ -311,6 +315,33 @@ looks for it itself every 5 minutes and doesn't ask each time. That Allow is for
 - **Plans** on the web page shows when it last looked, and you can cancel it there. If you disconnect the tool or turn it off for the bot, it stops and the bot tells you once.
 - If your own Google app is still in "Testing", Google ends the sign-in after 7 days. The bot then tells you once. Sign in again and ask it for this again: a new sign-in can be another account, so it doesn't go on by itself.
 - A bot can have 5 of these. They aren't in a bot's saved file.
+- "Just tell me, without Claude" works here too: archie then sends you the sender and subject, the pull request or the meeting itself, and your Claude plan isn't used.
+
+### Rules: when somebody writes this, do that
+
+A bot with its own Discord app (section 8), or its own Slack app that answers in channels (section 9), can keep rules: "tell me when somebody writes to you in a channel and mentions a refund". On the web page, press the bot, open
+**About** and, under **By itself**, **Rules**. **Add a rule** asks four things, and a sentence above them always says what the rule will do:
+
+- **When:** somebody writes to the bot in a channel, or anything is written in a Slack or Discord channel it is in, to it or not.
+- **Written by:** anyone, or anyone but you.
+- **Which messages:** those with certain words (up to 5, as whole words, capitals or not), those about something, both, or every one.
+- **Then** one of these: **Message you what they wrote**, **Remind you later** (an hour later, the next day or the next Monday), **Reply there with a set text**, or **Pass it to another bot**.
+
+A reply and passing on ask you once more before they start, because others read the one and another bot works on the other. You can also ask for a rule in a direct message to the bot; you then get a card with exactly what will be saved, and it
+starts when you press **Allow**. Each rule can be switched on and off, changed or deleted in **Rules**. Switching and changing have **Undo**.
+
+**What does the work.** archie looks for the words itself and does what the rule says, once for each message. Claude is only used for two things: to judge what a message is about, where it can be wrong, and by a bot that is passed something. Both use your Claude plan;
+a rule that judges uses it for every message that fits the rest, also when the answer is no.
+
+- **Only you make or change rules.** What other people write can set one off, never change one. A rule lets nobody in: somebody the bot doesn't answer still gets no answer, except your set text if the rule replies.
+- **You only see what you could read yourself.** archie asks Slack or Discord about that each time. If you can't read the channel, or that isn't known, a rule that messages you only says that somebody wrote, without the words or a link; what you wrote yourself it always shows. A rule that goes by a topic, or passes the message on, does nothing then. A Slack app needs `channels:read` for it, and `groups:read` for private channels.
+- **Every message, not only those to the bot:** a Discord app needs **Message Content Intent** (section 8). A Slack app needs what joining in needs (section 9); joining in itself can stay off. Channels shared with another company are left out in Slack.
+- **A set reply** is the same text each time, at most 500 characters, and everyone in the channel can read it. If the bot also answers that message itself, they get both. You don't have to be in the channel yourself, unless the rule goes by a topic. In Slack it needs the same two scopes, and nothing is sent in a channel shared with another company, or when archie can't tell whether it is; that goes for mentions too.
+- **A reminder** has a link to the message, not what it says, and is in **Plans** until it comes. It stays when you delete the rule. Rules set at most 10 a day for a bot.
+- **Passing on** is offered once **Passes work to your other bots** is on, and only if your archie asks you before each call to a connected tool. The other bot answers in your direct messages. It works without its notes, files, tools and the web, and takes at most 10 a day, counted together with its private links.
+- **Limits:** a bot can have 10 rules. A rule goes off at most 20 times an hour, and all your rules together 100 times a day. What is held back after that isn't sent later.
+- **If one couldn't run,** its line in **Rules** says when. While all your bots are paused, rules are too, and what is written meanwhile isn't made up for.
+- Rules aren't in a bot's saved file.
 
 ### Pause all your bots
 
@@ -716,7 +747,7 @@ there), 12 per bot an hour and 60 a day for all your bots. That is **When it can
 **Now and then** answers only when it is sure: one look per channel in 10 minutes (30 after it spoke),
 6 an hour, 30 a day. **Often** also joins in when the group is just chatting: one in a minute (3 after it spoke), 30 an hour, 120 a day, so it uses more
 of your plan. If your bots have different settings, each stops when all of them together reach its own limit for the day. To keep it out of a channel, take away its permission to view
-that channel in Discord. Only use it where people are fine with a bot reading along, and keep private things out of its
+that channel in Discord, or make it silent there (section 11). Only use it where people are fine with a bot reading along, and keep private things out of its
 personality, greeting and instructions.
 
 **Back to the shared archie**, in **Its own Discord app** in the bot's **About** under **Advanced**, undoes it and deletes the stored token. To attach the app again, paste a
@@ -768,8 +799,8 @@ one message, in a thread, or stays quiet. It works as in section 8, with the sam
 Claude plan. Under each such message it says that nobody asked it. It can't use tools, your files or what it knows about you, and it stays
 out of channels shared with another company. Slack has to allow it too: for public channels add the bot event `message.channels` and
 the scopes `channels:history` and `channels:read`, for private ones `message.groups`, `groups:history` and `groups:read`, then reinstall the app.
-Slack then sends archie every message in the channels the bot is in; archie uses only that somebody is talking there and doesn't save what
-they wrote. To keep it out of a channel, remove it from that channel. Only use it where people are fine with a bot reading along, and keep
+Slack then sends archie every message in the channels the bot is in; for joining in, archie uses only that somebody is talking there and doesn't save what
+they wrote. If you have a rule for every message (section 5), it also compares them with that. To keep it out of a channel, remove it from that channel or make it silent there (section 11). Only use it where people are fine with a bot reading along, and keep
 private things out of its personality, greeting and instructions. **Never** turns it off, and so does **Only you**, in direct messages, at **On Slack, it answers**.
 
 **Reading the channel (off).** Unless you let it join in, the bot sees only the messages you write to it. If it should also know what was said before you mention it,
@@ -813,6 +844,25 @@ The app needs permission for it, and the bot says so if one is missing:
   History** in the server. For a bot's own app this also lets it read what was said before you mention it.
 
 **No** there turns it off at once. What it already read stays in that conversation.
+
+## 11. Channels: where a bot is, and where it stays silent
+
+For a bot with its own Slack or Discord app. Which channels it is in, you decide there: `/invite` it or remove it in Slack, and **View Channel** in Discord. On the web page, press the bot, open **About**, then **Channels**, to see the
+ones that you and the app are both in. Next to each you choose:
+
+- **As everywhere:** what you chose for the bot counts there too.
+- **Silent:** it reads nothing and says nothing there. Nobody is heard, you neither, and no rule runs. Asked somewhere else, it can't look into that channel. Threads count as their channel; direct messages go on.
+
+Making it silent counts at once. Letting it speak again asks first, as it can then also look back at what was written while it was silent.
+
+**When it's added to a new channel** is one choice for each service. With **Silent** there, the channels on the list stay as they are, and in any other the bot is silent until you let it speak. A new one is on the list as **New** the next time you open it; archie doesn't
+write to you about it. A group's direct messages in Slack count as a new channel too.
+
+- **What it planned in Slack.** A bot can plan a message in Slack itself, and Slack sends it whether or not the bot is silent by then. If there are any, the page asks whether to cancel them. One due within a minute goes out anyway.
+- **Channels you aren't in** are never named. If the bot is silent in some of those, the page says in how many.
+- **Only its own app.** The shared archie in the same channel still works, also with this bot.
+- **Its actions in Slack or Discord** (section 7) keep out of silent channels too. What archie can't place is refused or left out, so a list can come back shorter. Actions on the whole server still work, with their card.
+- To list channels, a Slack app needs `channels:read`, and `groups:read` for private ones. The page says so if one is missing.
 
 ## Staying safe
 
