@@ -3373,12 +3373,40 @@ test('a bot’s rules are turned on and off and deleted on its page; only deleti
   await gone.onchange();
   await settle();
   assert.match(textOf(page.$('saved')), /gone already/);
+  assert.doesNotMatch(textOf(page.$('saved')), /Undo/, 'there is nothing to put back');
   assert.match(line(), /None yet/);
   triggers = null;
   await refresh(page);
   await settle();
   assert.match(textOf(list()), /couldn’t look up its rules/);
   assert.doesNotMatch(line(), /None yet/, 'not known is not none');
+});
+
+test('a rule’s words and the question that repeats them leave the page at once when it goes out of sight, and wait for a fresh answer', async () => {
+  const triggers = [{ id: 'r', botId: 'b-notes', botName: 'notes', kind: 'rule', enabled: true, nextRunAt: null, spec: { on: 'mention', who: 'anyone', words: ['refund'], do: 'message' }, lookedAt: null, failedLooks: 0, missedAt: null }];
+  let wait = null;
+  const asked = [];
+  const page = await open({ state: async () => { await wait; return stateOf('Sam'); }, other: (path) => { asked.push(path); return path === '/api/triggers/list' ? { body: { triggers } } : {}; } });
+  await settle();
+  openSettings(page);
+  const list = () => within(page.$('bot-parts')).find((el) => el.className === 'channel-list');
+  const everywhere = () => [page.$('bot-parts'), page.$('part-list'), page.$('ask-text')].map(textOf).join(' ');
+  const done = within(list()).find((el) => el.textContent === 'Delete').onclick();
+  assert.match(textOf(page.$('ask-text')), /“refund”/);
+  assert.match(textOf(list()), /“refund”/);
+  let go;
+  wait = new Promise((ok) => { go = ok; });
+  page.show(false);
+  assert.doesNotMatch(everywhere(), /refund|1 on/);
+  assert.equal(page.$('ask').open, false);
+  page.show(true);
+  await settle();
+  assert.doesNotMatch(everywhere(), /refund|1 on/, 'not before it is known whose session this is');
+  go();
+  await done;
+  await settle();
+  assert.match(textOf(list()), /“refund”/);
+  assert.ok(!asked.includes('/api/triggers/delete'), 'leaving is a no');
 });
 
 test('looking for mail, reviews and meetings is shown among the plans and in what comes next, and as switched off where archie looks for none', async () => {

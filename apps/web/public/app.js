@@ -1602,8 +1602,8 @@ function choicesOf(b) {
   return rows;
 }
 let asking = null; // the question that is open: called with the answer, it closes it
-/** Asks before something is opened up or deleted. Anything but the button that says so is a no, and so is leaving the page. */
-function sure({ title, texts, yes }) {
+/** Asks before something is opened up or deleted. Anything but the button that says so is a no, and so is leaving the page. typed: it repeats what was typed in a chat, so it goes when that has to leave the page. */
+function sure({ title, texts, yes, typed = false }) {
   asking?.(false);
   return new Promise((answer) => {
     const box = $('ask');
@@ -1611,9 +1611,10 @@ function sure({ title, texts, yes }) {
       if (asking !== end) return;
       asking = null;
       if (box.open) box.close();
+      if (typed) $('ask-text').replaceChildren();
       answer(to);
     };
-    asking = end;
+    asking = Object.assign(end, { typed });
     $('ask-title').textContent = title;
     $('ask-text').replaceChildren(...texts.map((textContent) => Object.assign(document.createElement('p'), { textContent })));
     $('ask-yes').textContent = yes;
@@ -1639,12 +1640,12 @@ function saved(text, undo) {
   savedTimer = setTimeout(go, 12_000);
 }
 /** Does what the person asked and says so at the bottom of the page. What goes wrong is said by itself. text may be a function, for what is only known afterwards. */
-async function savedBy(fn, text, undo, doing = '') {
+async function savedBy(fn, text, undo, doing = '') { // fn gives false when there was nothing to change, and so nothing to undo
   const still = samePersonStill();
   const from = shown;
   let done = false;
   saved();
-  await act(async () => { await fn(); done = true; }, doing);
+  await act(async () => { if (await fn() === false) undo = null; done = true; }, doing);
   if (done && still() && shown === from && $('notice').hidden) saved(typeof text === 'function' ? text() : text, undo);
 }
 /** Takes away what was said about the change before this one. */
@@ -2587,6 +2588,7 @@ function ruleFacts(b, { spec, enabled, missedAt }) {
     missedAt && `Couldn’t ${spec.about ? 'tell what a message is about, or ' : ''}${spec.do === 'remind' ? 'set a reminder' : spec.do === 'reply' ? 'send a reply' : spec.do === 'pass' ? 'pass one on' : 'send you one'}, or held it back, on ${new Date(missedAt).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}`,
     spec.do === 'reply' ? 'Everyone in that channel can read it' : gone ? 'That bot is gone, so nothing can be passed on to it' : spec.do === 'pass' ? 'That bot answers in your direct messages with it' : 'Arrives in your direct messages'].filter(Boolean);
 }
+let tellRules = () => {}; // brings them up to date, and takes them off the page
 /** A bot's rules, each on or off, in a window of its page. Gives back what brings them up to date: they are looked up apart from the bot. It is given the line under Rules on the page itself. Their words were typed in a chat, so they are only ever set as text. */
 function rulesBox(card, b) {
   const list = into(card, 'div', 'channel-list', '');
@@ -2605,20 +2607,21 @@ function rulesBox(card, b) {
         gone = !ok;
         wakes = wakes && (gone || what === 'delete' ? wakes.filter((w) => w.id !== t.id) : wakes.map((w) => (w.id === t.id ? { ...w, enabled: what === 'resume' } : w)));
       } finally { delete list.dataset.drawn; }
+      return !gone;
     }, () => (gone && what !== 'delete' ? 'That rule is gone already.' : text), undo);
     if ([document.body, $('sheet-title')].includes(document.activeElement)) find(then)?.focus({ preventScroll: true }); // it was drawn afresh
   }
   const turn = (t, on, back = false) => change(t, on ? 'resume' : 'pause', back ? 'Put back.' : on ? 'The rule is on.' : 'The rule is off.', back ? null : () => turn(t, !on, true), `on ${t.id}`);
   async function remove(t) {
     const still = samePersonStill();
-    if (await sure({ title: 'Delete this rule?', texts: [`${ruleText(t.spec)}.`], yes: 'Yes, delete it' }) && still()) await change(t, 'delete', 'The rule is deleted.');
+    if (await sure({ title: 'Delete this rule?', texts: [`${ruleText(t.spec)}.`], yes: 'Yes, delete it', typed: true }) && still()) await change(t, 'delete', 'The rule is deleted.');
   }
   return (status) => {
     const its = comingShown && wakes ? wakes.filter((t) => t.kind === 'rule' && t.botId === b.id) : null;
     const on = its?.filter((t) => t.enabled).length;
     status.textContent = !its ? 'When this happens, do that' : !its.length ? 'None yet' : [on && `${on} on`, on < its.length && `${its.length - on} off`].filter(Boolean).join(', ');
     const rows = its?.map((t) => ({ t, title: ruleText(t.spec), facts: ruleFacts(b, t) }));
-    const now = JSON.stringify([comingShown, rows, !!state.chat]);
+    const now = JSON.stringify([comingShown, rows, !!state?.chat]);
     if (list.dataset.drawn === now) return; // keeps the place of someone who is tabbing
     const held = list.contains(document.activeElement) ? document.activeElement.dataset.key : null;
     list.dataset.drawn = now;
@@ -2667,6 +2670,8 @@ function hideComing() {
   $('plans-list').replaceChildren();
   delete $('plans-list').dataset.drawn;
   links.hide();
+  tellRules();
+  if (asking?.typed) asking(false);
   for (const p of [$('plans-wakes'), $('settings-wakes'), ...$('bots').querySelectorAll('.wakes'), ...[...$('rail-bots').children].map((button) => button.children[1].children[1])]) p.textContent = '';
 }
 
@@ -3104,8 +3109,9 @@ function renderSettings() {
 
   const itself = box('By itself');
   const itsRules = add(itself, 'ul', 'lines');
-  let tellRules;
-  const ruleLine = row(itsRules, 'rules', 'Rules', '', (to) => { tellRules = rulesBox(panel(to, 'When this happens, do that', undefined, 'Only you can make or change them.'), b); });
+  let itsBox;
+  const ruleLine = row(itsRules, 'rules', 'Rules', '', (to) => { itsBox = rulesBox(panel(to, 'When this happens, do that', undefined, 'Only you can make or change them.'), b); });
+  tellRules = () => itsBox(ruleLine);
   for (const c of choices) if (c.group === 'itself') choice(itself, c);
   know(itself, choices.filter((c) => c.group === 'itself'));
 
@@ -3179,7 +3185,7 @@ function renderSettings() {
   };
   const tellList = tellTools;
   let told;
-  tellTools = () => { tellRules(ruleLine); tellList(); const now = JSON.stringify(tools); if (now !== told) { told = now; tellIts(); tellSum(); } }; // keeps the place of someone who is tabbing
+  tellTools = () => { tellRules(); tellList(); const now = JSON.stringify(tools); if (now !== told) { told = now; tellIts(); tellSum(); } }; // keeps the place of someone who is tabbing
   focusOn = (key) => {
     const its = drawn.find((p) => p.key === key) ?? drawn[0];
     if (its.folded) its.folded.open = true; // what is folded away can't have the keyboard
