@@ -4,7 +4,7 @@
 export const PLAN_USE_DAYS = 7;
 const TEXT_MAX = 200;
 
-const USED = `SELECT CASE WHEN b.deleted_at IS NULL THEN u.bot_id::text END AS bot, coalesce(u.used_for, r.trigger_kind, 'message') AS kind, t.id::text AS plan,
+const USED = `SELECT CASE WHEN b.deleted_at IS NULL THEN u.bot_id::text END AS bot, coalesce(u.used_for, CASE WHEN r.trigger_kind = 'hook' AND r.event ? 'passed' THEN 'passed' END, r.trigger_kind, 'message') AS kind, t.id::text AS plan,
     left(t.spec->>'prompt', ${TEXT_MAX}) AS text, sum(u.weight)::float8 AS weight, count(DISTINCT u.run_id)::int AS times
   FROM usage_events u LEFT JOIN bots b ON b.id = u.bot_id LEFT JOIN runs r ON r.id = u.run_id LEFT JOIN triggers t ON t.id = r.trigger_id AND b.deleted_at IS NULL
   WHERE u.user_id = $1 AND u.kind = 'model_tokens' AND u.weight > 0 AND u.recorded_at > now() - make_interval(days => $2) GROUP BY 1, 2, 3, 4`;

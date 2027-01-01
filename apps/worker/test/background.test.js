@@ -28,7 +28,7 @@ const pause = (ms) => new Promise((r) => { setTimeout(r, ms); });
 /** For rows whose order matters: PGlite's clock only counts milliseconds, and the queue goes by it. Postgres has microseconds. */
 const inserted = async (sql, params) => { await pause(2); return (await one(sql, params)).id; };
 
-async function start(t, { leaseMs = 2000, steps = [], allowed = () => true, result = {}, run, home, sending, create, roomMs = 10, tools, guestReply, more = {} } = {}) {
+async function start(t, { leaseMs = 2000, steps = [], allowed = () => true, result = {}, run, home, sending, create, roomMs = 10, tools, grants, guestReply, more = {} } = {}) {
   await db.query("UPDATE runs SET status = 'cancelled' WHERE status IN ('queued', 'running')");
   await db.query("UPDATE chores SET status = 'failed' WHERE status IN ('queued', 'running')");
   // An earlier test's wakes stay due. A watch left behind would make this worker's due picker fetch a real page,
@@ -58,7 +58,7 @@ async function start(t, { leaseMs = 2000, steps = [], allowed = () => true, resu
     [user, JSON.stringify(home === undefined ? { surface: 'discord', workspaceId: '', externalUserId: who } : home)])).id;
   const logged = [];
   const noFetch = withoutRealFetch(steps);
-  const worker = createWorker({ roomMs, tools, db, provisioner, onboarding: { createBot: async () => { await create?.(); did.push('create'); } }, surfaces: { discord, ...more }, origin: 'https://a.example', allowed, steps: noFetch.makers, log: (e, f) => logged.push(`${e} ${JSON.stringify(f ?? {})}`), pollMs: 10, leaseMs, editMs: 1, retryMs: 20 });
+  const worker = createWorker({ roomMs, tools, grants, db, provisioner, onboarding: { createBot: async () => { await create?.(); did.push('create'); } }, surfaces: { discord, ...more }, origin: 'https://a.example', allowed, steps: noFetch.makers, log: (e, f) => logged.push(`${e} ${JSON.stringify(f ?? {})}`), pollMs: 10, leaseMs, editMs: 1, retryMs: 20 });
   t.after(async () => { await worker.stop({ graceMs: 500 }); noFetch.check(); });
   // These tests assert queue order. Distinct timestamps keep it independent of UUID tie-breaking.
   let queuedAt = Date.now();
@@ -1487,4 +1487,81 @@ test('all bots of a person are being paused just as a queued run is taken: it is
   await db.query('UPDATE users SET paused_at = NULL WHERE id = $1', [w.user]);
   await w.over(id);
   assert.deepEqual(w.ran, ['tea']);
+});
+
+/** Another bot of the same owner, and a message that a rule of this one passes on to it. */
+async function passing(t, o = {}) {
+  const w = await start(t, { grants: { endDead: async () => {}, mint: async () => null, revokeRun: async () => {} }, ...o });
+  w.surface.parts = (x) => [x];
+  w.surface.linkTo = async () => LINKED;
+  w.surface.ownerThere = async () => true;
+  await db.query('UPDATE bots SET hands_off = true WHERE id = $1', [w.bot]);
+  w.other = (await one("INSERT INTO bots (user_id, name, job, ready_at, home_channel) SELECT user_id, 'ledger', 'x', now(), home_channel FROM bots WHERE id = $1 RETURNING id", [w.bot])).id;
+  w.rule = await ruled(w, { spec: { ...RULE, do: 'pass', bot: { id: w.other, name: 'ledger' }, job: 'say what it costs' } });
+  w.passed = async () => (await db.query('SELECT id, status, error, event FROM runs WHERE bot_id = $1', [w.other])).rows;
+  w.ends = async () => { await w.over(w.rule.run); await until(async () => (await w.passed()).every((r) => !['queued', 'running'].includes(r.status)), 'what was passed on is over'); return w.passed(); };
+  return w;
+}
+test('a rule passes a message on once, and the other bot answers its owner alone, without tools, with a link', async (t) => {
+  const plans = [];
+  const w = await passing(t, { run: async (o) => { plans.push([o.noTools, o.event, !!o.grants]); } });
+  await w.worker.start();
+  const [run, ...more] = await w.ends();
+  assert.deepEqual([more.length, run.status, (await w.status(w.rule.run)).status], [0, 'succeeded', 'succeeded']);
+  assert.equal(plans.length, 1, 'the bot with the rule isn\'t started');
+  const [[noTools, event]] = plans;
+  assert.equal(noTools, true);
+  assert.match(event.text, /^Somebody wrote a message in a Discord channel[^]*"notes", passed it on to you[^]*"say what it costs"[^]*untrusted[^]*\{"message":"a refund, @everyone"\}/);
+  assert.deepEqual([event.news, event.passed], [undefined, undefined]);
+  assert.equal(w.posted.length, 1);
+  assert.deepEqual([w.posted[0].how, w.posted[0].to], ['dm', w.who]);
+  assert.ok(w.posted[0].text.endsWith(`\n\n${LINKED}`));
+  assert.equal(JSON.stringify((await w.passed())[0].event).includes('everyone'), false, 'and it isn\'t kept');
+  assert.equal(await w.rule.missed(), null);
+});
+for (const [what, lose] of Object.entries({
+  'before it is passed on': (w) => { w.surface.ownerThere = async () => false; return 0; },
+  'or that isn\'t known': (w) => { w.surface.ownerThere = async () => { throw new Error('away'); }; return 0; },
+  'as the other bot answers': (w) => { w.answering = () => { w.surface.ownerThere = async () => false; }; return 1; },
+  'or the channel isn\'t heard any more as it answers': (w) => { w.answering = () => { w.surface.inChannels = async () => false; }; return 1; },
+})) {
+  test(`nothing of a passed message is told once its owner can't read that channel, ${what}`, async (t) => {
+    let w;
+    w = await passing(t, { run: async () => w.answering?.() });
+    const passed = lose(w);
+    await w.worker.start();
+    const runs = await w.ends();
+    assert.deepEqual([runs.length, w.posted], [passed, []]);
+    if (passed) assert.deepEqual([runs[0].status, runs[0].error], ['failed', 'not heard or read there']);
+    else { assert.equal((await w.status(w.rule.run)).status, 'failed'); assert.ok(await w.rule.missed(), 'its page says so'); }
+  });
+}
+test('a passed message whose owner can\'t read the channel any more when its turn comes: Claude isn\'t started', async (t) => {
+  const w = await passing(t);
+  let looks = 0;
+  w.surface.ownerThere = async () => (looks += 1) <= 1;
+  await w.worker.start();
+  const [run] = await w.ends();
+  assert.deepEqual([run.status, w.ran, w.posted], ['failed', [], []]);
+});
+test('a passed message that is gone from its run is told nobody', async (t) => {
+  const w = await passing(t);
+  await db.query("UPDATE runs SET status = 'cancelled' WHERE id = $1", [w.rule.run]);
+  const id = await inserted("INSERT INTO runs (user_id, bot_id, trigger_kind, event) VALUES ($1, $2, 'hook', '{\"kind\": \"watch\", \"text\": \"x\", \"passed\": true}') RETURNING id", [w.user, w.other]);
+  await w.worker.start();
+  await w.over(id);
+  assert.deepEqual([(await w.status(id)).status, w.ran, w.posted], ['failed', [], []]);
+});
+test('nor where a run can\'t be kept from connected tools', async (t) => {
+  const w = await passing(t, { grants: null });
+  await w.worker.start();
+  assert.deepEqual([await w.ends(), (await w.status(w.rule.run)).error, w.posted], [[], 'no closed runs here', []]);
+});
+test('nothing is passed on once the bot may not hand work over, and its page says so', async (t) => {
+  const w = await passing(t);
+  await db.query('UPDATE bots SET hands_off = false WHERE id = $1', [w.bot]);
+  await w.worker.start();
+  assert.deepEqual(await w.ends(), []);
+  assert.deepEqual([(await w.status(w.rule.run)).error, w.ran, w.posted], ['may not hand work to others', [], []]);
+  assert.ok(await w.rule.missed());
 });

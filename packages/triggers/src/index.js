@@ -6,7 +6,7 @@ export { createHooks, createHookStore, HOOK_NOTE, HOOK_SECRET } from './hooks.js
 export { createPageFetcher } from './page.js';
 export { fitsReminder, reminderButtons, reminderOver, reminderPress, reminderText } from './reminder-card.js';
 export { triggerRoutes } from './routes.js';
-export { ruleHearsAll, ruleHolds, ruleKept, ruleMessage, ruleReminder, reminderSource, ruleSpec, RULES_PER_BOT, ruleWords } from './rules.js';
+export { passedOn, passText, ruleHearsAll, ruleHolds, ruleKept, ruleMessage, ruleReminder, reminderSource, ruleSpec, RULES_PER_BOT, ruleWords } from './rules.js';
 export { createTriggerStore, TriggerError, wakeDetails } from './store.js';
 export { clockAt, dayAndTime, momentOf, zoneOf } from './time.js';
 export { createWakeStep } from './worker.js';
