@@ -71,6 +71,7 @@ export function createPageChat({ db, log = () => {}, pollMs = 1000 }) {
     receive: async () => null, // nothing is posted to the gateway: listen()
     answer: (text) => (text === null ? {} : { text }),
     parts: (text) => split(text, PAGE_CHAT.part),
+    quiet: true, // a card on the page makes no sound: notifications are the worker's (push.js)
     steps: true, // api/chat.js
     recentIsOutside: true,
     /** The web page that was sent along with the message that is being answered, if any. */

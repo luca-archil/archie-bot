@@ -25,7 +25,7 @@ async function person({ home = { surface: 'slack', workspaceId: 'T1', externalUs
     await db.query('INSERT INTO push_devices (session_hash, user_id, endpoint, p256dh, auth) VALUES ($1, $2, $3, $4, $5)', [id, user, at[i], 'p'.repeat(87), 'a'.repeat(22)]);
   }
   const run = async () => (await one("INSERT INTO runs (user_id, bot_id, trigger_kind) VALUES ($1, $2, 'message') RETURNING id", [user, bot])).id;
-  const change = async ({ age = '1 minute', left = '1 hour', ref = { channelId: 'D9', messageId: '1' }, surface = 'slack', status = 'pending' } = {}) => (await one(`INSERT INTO asked_changes
+  const change = async ({ age = '1 minute', left = '1 hour', ref = { channelId: 'D9', messageId: '1' }, surface = 'web', status = 'pending' } = {}) => (await one(`INSERT INTO asked_changes
       (user_id, bot_id, run_id, changes, says, status, created_at, expires_at, card_surface, card_workspace, card_ref) VALUES ($1, $2, $3, '{}', 'a secret plan', $4, now() - $5::interval, now() + $6::interval, $7, 'T1', $8) RETURNING id`,
   [user, bot, await run(), status, age, left, surface, ref && JSON.stringify(ref)])).id;
   const tool = async () => {
@@ -66,7 +66,7 @@ test('a waiting question goes to every phone of its person once, says whose it i
   const ids = (await db.query('SELECT id FROM push_devices WHERE user_id = $1', [p.user])).rows.map((r) => r.id);
   assert.deepEqual(sent.map((s) => s.notice.to).sort(), ids.sort(), 'each with which switching on it is for');
   delete sent[0].notice.to;
-  assert.deepEqual(sent[0].notice, { title: 'Scout', body: 'Needs your OK', tag: `ask:${p.bot}`, url: 'https://slack.example/T1' });
+  assert.deepEqual(sent[0].notice, { title: 'Scout', body: 'Needs your OK', tag: `ask:${p.bot}`, url: 'https://archie.example/#chat=scout' });
   assert.ok(sent[0].urgent && sent[0].ttl > 3500 && sent[0].ttl <= 3600, 'and no longer than it can be answered');
   assert.deepEqual(logged, []);
   assert.equal((await look()).sent.length, 0, 'also not after the worker starts again');
@@ -78,6 +78,12 @@ test('a question from a tool on archie\'s own page opens that bot\'s chat there'
   const { sent } = await look();
   assert.deepEqual(sent.map((s) => [s.notice.body, s.notice.url]), [['Needs your OK', 'https://archie.example/#chat=scout']]);
   assert.ok(!JSON.stringify(sent).includes('delete_all'));
+});
+
+test('a question that is asked in a chat service first is told there, not here', async () => {
+  const p = await person();
+  for (const surface of ['slack', 'discord']) await p.change({ surface });
+  assert.deepEqual((await look()).sent, []);
 });
 
 test('not for a question just asked, answered, old, over or not shown yet', async () => {

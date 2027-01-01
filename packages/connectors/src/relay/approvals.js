@@ -8,7 +8,7 @@
 //    goes the rest of the way like any other.
 //  - Anything that can't be shown whole and safely is not asked: the call is refused instead.
 import { createHash } from 'node:crypto';
-import { dmFits, DM_ORDER, IN_CHANNEL, mayStand, ruleStands, unsureSql } from '@archie/db';
+import { CARD_OUT, copyDue, dmFits, DM_ORDER, firstDm, IN_CHANNEL, mayStand, ruleStands, unsureSql } from '@archie/db';
 import { editable } from './edit.js';
 import { GOING, GOING_BY_CLOCK, listedSql, knowsMailSql, listParams, readsMailSql, RECIPIENT } from './grants.js';
 
@@ -285,7 +285,7 @@ export function createApprovals({ db, eligible = async () => true, lists = [], s
             AND ${LIVE('p')} AND p.shown IS NOT NULL
           ORDER BY p.created_at LIMIT 1 FOR UPDATE OF p SKIP LOCKED)
         RETURNING ${CARD_OF}, a.card_tries AS try, ${mail('a')} AS mail,
-          (SELECT jsonb_agg(${DM} ORDER BY ${DM_ORDER})
+          (SELECT jsonb_agg(${DM} ORDER BY ${firstDm('a')})
              FROM owner_dms d WHERE d.user_id = a.user_id AND ${dmFits('a')}) AS "to"`);
       if (!r) return null;
       const to = r.to ?? [];
@@ -296,14 +296,15 @@ export function createApprovals({ db, eligible = async () => true, lists = [], s
     /**
      * For the worker: the next one of the other cards. A request that is out is asked in every other direct message of its owner's too, until one is answered. Not when the
      * bot can have words of their mail: that stays in the one place it was asked in. to has that direct message alone.
+     * @param {string[]|null} [quiet]   the services where a card can come without a sound: elsewhere it waits a few minutes for an answer first. null: nowhere
      */
-    async takeCopy(linkTo = async () => null) {
+    async takeCopy(linkTo = async () => null, quiet = null) {
       const [r] = await rows(`WITH next AS (SELECT p.id, p.user_id, d.surface, d.workspace_id, d.external_user_id, d.verif,
             jsonb_build_object('surface', d.surface, 'workspaceId', d.workspace_id, 'actor', d.external_user_id, 'channelId', d.channel_id) AS place FROM tool_approvals p
           JOIN users u ON u.id = p.user_id AND u.deleting_at IS NULL JOIN owner_dms d ON d.user_id = p.user_id
           LEFT JOIN tool_cards c ON c.approval_id = p.id AND c.surface = d.surface AND c.workspace_id = d.workspace_id
           WHERE p.status = 'pending' AND p.card_ref IS NOT NULL AND p.expires_at > now() AND NOT (d.surface = p.card_surface AND d.workspace_id = p.card_workspace)
-            AND (c.approval_id IS NULL OR c.ref IS NULL AND c.after <= now() AND c.tries < 5) AND ${LIVE('p')} AND p.shown IS NOT NULL AND NOT ${mail('p')}
+            AND (c.approval_id IS NULL OR c.ref IS NULL AND c.after <= now() AND c.tries < 5) AND ${LIVE('p')} AND p.shown IS NOT NULL AND NOT ${mail('p')} AND ${copyDue('p', '$1')}
           ORDER BY p.created_at, ${DM_ORDER} LIMIT 1),
         taken AS (INSERT INTO tool_cards AS c (approval_id, user_id, surface, workspace_id, actor, dm, after, showing) SELECT id, user_id, surface, workspace_id, external_user_id, verif, now() + interval '1 minute',
             jsonb_build_array(place || '{"try": 1}') FROM next
@@ -311,7 +312,7 @@ export function createApprovals({ db, eligible = async () => true, lists = [], s
             showing = c.showing || jsonb_build_array((excluded.showing->0) || jsonb_build_object('try', c.tries + 1))
             WHERE c.ref IS NULL AND c.after <= now() RETURNING *)
         SELECT ${CARD_OF}, taken.tries AS try, ${DM} AS "to" FROM taken JOIN tool_approvals a ON a.id = taken.approval_id
-          JOIN owner_dms d ON d.user_id = a.user_id AND d.surface = taken.surface AND d.workspace_id = taken.workspace_id AND d.verif = taken.dm`);
+          JOIN owner_dms d ON d.user_id = a.user_id AND d.surface = taken.surface AND d.workspace_id = taken.workspace_id AND d.verif = taken.dm`, [quiet]);
       return r ? { ...await cardOf(r, linkTo), try: r.try, to: [r.to], copy: true } : null;
     },
     /** As stillToSend, for one of those. */
@@ -331,7 +332,7 @@ export function createApprovals({ db, eligible = async () => true, lists = [], s
     stillToSend: async ({ id, try: n }, to, tx = db) => (await tx.query(`SELECT 1 FROM tool_approvals a JOIN users u ON u.id = a.user_id AND u.deleting_at IS NULL WHERE a.id = $1 AND a.card_tries = $2 AND a.card_ref IS NULL AND a.status = 'pending' AND a.expires_at > clock_timestamp() AND ${LIVE('a', BY_CLOCK)}
       AND EXISTS (SELECT 1 FROM owner_dms d WHERE d.user_id = a.user_id AND d.surface = $3 AND d.workspace_id = $4 AND d.external_user_id = $5 AND d.channel_id = $6 AND d.app = $7 AND d.verif = $8)`, [id, n, to.surface, String(to.workspaceId ?? ''), to.externalUserId, to.channelId, String(to.app ?? ''), to.verif])).rows.length > 0,
     /** The card is out. Only if it still counts: it may already have been answered, or ended, while the chat service made us wait. */
-    cardSent: async (id, n, { surface, workspaceId, actor, app, verif }, ref) => (await rows(`UPDATE tool_approvals SET card_surface = $3, card_workspace = $4, card_actor = $5, card_ref = $6, card_dm = $8 WHERE id = $1 AND card_tries = $2 AND card_ref IS NULL AND status = 'pending' AND expires_at > now()
+    cardSent: async (id, n, { surface, workspaceId, actor, app, verif }, ref) => (await rows(`UPDATE tool_approvals SET card_surface = $3, card_workspace = $4, card_actor = $5, card_ref = $6, card_dm = $8, ${CARD_OUT} WHERE id = $1 AND card_tries = $2 AND card_ref IS NULL AND status = 'pending' AND expires_at > now()
       AND EXISTS (SELECT 1 FROM owner_dms d WHERE d.user_id = tool_approvals.user_id AND d.surface = $3 AND d.workspace_id = $4 AND d.external_user_id = $5 AND d.channel_id = $6::jsonb->>'channelId' AND d.app = $7 AND d.verif = $8)
       AND ${LIVE('tool_approvals')} AND EXISTS (SELECT 1 FROM users u WHERE u.id = tool_approvals.user_id AND u.deleting_at IS NULL) RETURNING id`, [id, n, surface, String(workspaceId ?? ''), String(actor ?? ''), JSON.stringify(ref), String(app ?? ''), verif])).length > 0,
 

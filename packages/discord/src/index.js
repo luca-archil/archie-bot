@@ -79,6 +79,7 @@ const parts = (text) => [TEXT_OUT, TEXT_OUT / 2].map((n) => split(text, n)).find
 /** What fits in one message, for where there can be only one. */
 const fit = (text) => { const [head, ...more] = parts(text); return plain(more.length ? `${parts(text.slice(0, TEXT_OUT / 2 - 1))[0]}…` : head); };
 const linkButton = (link) => (link ? { components: [{ type: 1, components: [{ type: 2, style: 5, label: link.label, url: link.url }] }] } : {});
+const SILENT = 1 << 12; // no push or desktop notification, only the mark that something is there. Can't be changed later
 const body = (content, more) => ({ content, allowed_mentions: NO_PINGS, flags: NO_EMBEDS, ...more });
 /** o.mention: the one person whose name goes first and who is told. Nobody else is, whatever the words are. */
 const mentioning = (who) => { if (!/^\d{1,20}$/.test(who)) throw Object.assign(new TypeError('not a Discord id'), { refused: true }); return [`<@${who}> `, { allowed_mentions: { parse: [], users: [who] } }]; };
@@ -717,13 +718,14 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
       if (o?.single && all.length !== 1) throw Object.assign(new TypeError('a card is one message'), { refused: true }); // before anything is sent: the buttons must be on all of it
       for (const part of all.slice(0, -1)) { await o?.check?.(); await put(body(plain(part))); }
       await o?.check?.(); // immediately before the first and every later part, not only before a retry
-      return { ...await put(body(plain(all.at(-1)), { components: buttonsOf(buttons) })), card: true };
+      return { ...await put(body(plain(all.at(-1)), { components: buttonsOf(buttons), ...(o?.quiet && { flags: NO_EMBEDS | SILENT }) })), card: true };
     },
     async edit({ channelId, messageId, card }, text, o) {
       await call('PATCH', `/channels/${id(channelId)}/messages/${id(messageId)}`, body(fit(text), card ? { components: [] } : {}), o)
         .catch((err) => { throw err.code === 10008 ? Object.assign(err, { gone: true }) : err; }); // somebody deleted it
     },
     /** Discord shows something to one person only as the answer to a command. Anything else goes to their own messages. */
+    quiet: true, // card() can come without a sound
     whispersByDm: true,
     whisper: async (to, text, o) => { await dm(to, text, o); },
     dm,

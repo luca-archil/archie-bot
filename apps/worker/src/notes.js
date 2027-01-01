@@ -8,6 +8,8 @@ export const NOTE = Object.freeze({ waits: 'Waiting for your OK. Only the person
 export const UNSURE = 'If these buttons don\'t work, this bot\'s Slack app still needs Interactivity: switch it on once for the app at api.slack.com/apps. Until then, answer in your direct messages or on the page.';
 /** The services that can show one person in a channel something alone: Discord only when they press something (aside), Slack at once (cardAlone). */
 const ASIDE = ['discord', 'slack'];
+/** The services there are now where a card can come without a sound (card's option quiet). */
+export const quietOnes = (surfaces) => Object.keys(surfaces).filter((name) => surfaces[name]?.quiet);
 /** So many new ones at a time: then those that are over are changed. The rest comes at the next look. */
 const NOTES = 20;
 
@@ -34,7 +36,7 @@ export function createNotes({ db, surfaceOf, allowed, log, of }) {
           if (card) await surface.cardAlone(n.place, card.unsure ? `${card.text}\n${UNSURE}` : card.text, card.buttons, { check, last: check, channels: card.channels }); // last: also after Slack's own last look at the app, which takes time, and before each try
           continue;
         }
-        const ref = await surface.card(n.place, NOTE.waits, n.buttons, { check, single: true });
+        const ref = await surface.card(n.place, NOTE.waits, n.buttons, { check, single: true, quiet: true });
         if (!await of.sent(n.id, ref)) await surface.edit(ref, NOTE.over);
       } catch (err) { log('note in a channel not delivered', { approval: n.id, error: err.name }); }
     }

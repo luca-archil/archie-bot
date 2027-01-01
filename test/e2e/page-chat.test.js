@@ -74,6 +74,12 @@ scenario('a tool that writes asks on the page when it was asked there, and goes 
   assert.deepEqual(card.look.box, [{ name: 'title', value: 'plan' }, { name: 'body', value: 'buy milk' }]);
   assert.equal((await open()).doing, 'asks', 'the line under the name says that it waits for them');
   assert.equal(w.providers.tool.calls.length, 0, 'nothing goes out before the yes');
+  // Slack can't show it without a sound, so it is asked there only when nobody has answered for a few minutes.
+  const { rows: [sent] } = await w.db.query("SELECT id, card_surface FROM tool_approvals WHERE status = 'pending' AND card_ref IS NOT NULL");
+  assert.equal(sent.card_surface, 'web');
+  await new Promise((resolve) => setTimeout(resolve, 3000));
+  assert.equal(w.slack.messages.length, slack, 'not in Slack at once');
+  await w.db.query("UPDATE tool_approvals SET card_after = now() - interval '4 minutes' WHERE id = $1", [sent.id]);
   const asked = await until(() => w.slack.messages.slice(slack).find((m) => JSON.stringify(m).includes('buy milk')), 'the same card in Slack');
   assert.match(JSON.stringify(asked), /"button"/);
   await page.post('/api/chat/press', { message: card.id, action: card.buttons.find((b) => b.label === R.allow).action });
@@ -81,7 +87,7 @@ scenario('a tool that writes asks on the page when it was asked there, and goes 
   assert.deepEqual(w.providers.tool.calls.map((c) => c.arguments), [{ title: 'plan', body: 'buy milk' }], 'exactly what was allowed, once');
   const over = await until(async () => { const m = (await open()).messages.find((x) => x.id === card.id); return !m.buttons.length && m; }, 'the card to be closed');
   assert.doesNotMatch(JSON.stringify(over), /buy milk/, 'what was sent is not kept in the chat');
-  // The same was asked in their direct messages in Slack, for who looks there first, and nowhere else. It is over there too.
+  // The same was asked in their direct messages in Slack, when nobody had answered for a while, and nowhere else. It is over there too.
   const there = await until(() => { const m = w.slack.messages.slice(slack); return m.length && !JSON.stringify(m).includes('buy milk') && m; }, 'the card in Slack to be closed');
   assert.deepEqual(there.map((m) => m.channel), ['DU1'], 'one card, in their own direct messages');
   assert.doesNotMatch(JSON.stringify(there), /"actions"|"button"/, 'nothing to press any more');

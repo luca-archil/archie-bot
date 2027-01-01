@@ -3,7 +3,7 @@ import { firstAllowed, SURFACES } from '@archie/core';
 // The cards that ask a person before a bot's tool call goes out, and the closing of them when the request is over.
 // The call itself waits in the web service (the relay); this only delivers and tidies the card. See packages/connectors/src/relay/approvals.js.
 import { createApprovals, closedText, ENDED } from '@archie/connectors';
-import { createNotes } from '../notes.js';
+import { createNotes, quietOnes } from '../notes.js';
 
 const EVERY_MS = 10_000;
 /** @type {import('@archie/core').CreateStep} */
@@ -19,8 +19,8 @@ export default function createToolCardsStep({ db, surfaces, surfaceOf = async ()
   async function deliver() {
     // A DM with a shared app that is not the configured one any more is no place to send anything: it is forgotten, and cards for it end.
     for (const [name, s] of Object.entries(surfaces)) if (s?.appId !== undefined && SURFACES.includes(name)) await approvals.forgetOtherApps(name, String(s.appId));
-    // The first card for each request, and then the same one in the owner's other direct messages.
-    for (let f; (f = await approvals.takeCard(linkTo) ?? await approvals.takeCopy(linkTo));) {
+    // The first card for each request, where they asked, and then the same one in the owner's other direct messages, without a sound or later.
+    for (let f; (f = await approvals.takeCard(linkTo) ?? await approvals.takeCopy(linkTo, quietOnes(surfaces)));) {
       const to = await firstAllowed(f.to, (who) => surfaces[who.surface] && who.app === String(surfaces[who.surface].appId ?? ''), allowed);
       const none = () => f.copy && approvals.copyOff(f.id, f.try, f.to[0]).catch((err) => log('tool card not noted', dbError(err)));
       if (!to || !f.text) { await none(); continue; }
@@ -33,7 +33,7 @@ export default function createToolCardsStep({ db, surfaces, surfaceOf = async ()
       };
       try {
         // Only into the direct message the person started (owner_dms), never one we open and never a channel of the run. On the page, in the chat with that bot.
-        const ref = await surfaces[to.surface].card({ workspaceId: to.workspaceId, channelId: to.channelId, externalUserId: to.externalUserId, bot: f.botId }, f.text, f.buttons, { check, single: true, look: f.look });
+        const ref = await surfaces[to.surface].card({ workspaceId: to.workspaceId, channelId: to.channelId, externalUserId: to.externalUserId, bot: f.botId }, f.text, f.buttons, { check, single: true, quiet: f.copy === true, look: f.look });
         const over = () => surfaces[to.surface].edit(ref, ENDED.over).catch((err) => { if (!err.gone) throw err; }).then(none, () => {});
         // Where another card is can't be written down: nothing would ever take it off, so it goes now. The same is asked elsewhere still.
         const known = ref?.channelId === to.channelId && await sent(f.id, f.try, { surface: to.surface, workspaceId: to.workspaceId, actor: to.externalUserId, app: to.app, verif: to.verif }, ref)
