@@ -4,6 +4,10 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { migrateUp } from '@archie/db';
 import { isTheirs } from '@archie/web/access';
+import { createDiscord } from '@archie/discord';
+import { createSlack } from '@archie/slack';
+import { createFakeDiscord } from '../../../packages/discord/src/fake-discord.js';
+import { createFakeSlack } from '../../../packages/slack/src/fake-slack.js';
 import { channelReader, linkedSources } from '../src/channels.js';
 import { asService, openTestDb } from '../../../packages/db/test/helpers.js';
 
@@ -283,3 +287,49 @@ test('a channel the bot is silent in is neither listed nor read, also when it be
   w.discord.readChannel = async (...a) => { const got = await read(...a); await silence('30001', 'discord'); return got; };
   assert.doesNotMatch(await (await w.open()).look({ list: false, read: ['30001'] }), /lunch/);
 });
+
+/** The real Slack and Discord code over a made-up service with one channel both are in. before(path): awaited ahead of every request. */
+const services = {
+  slack(before) {
+    const fake = createFakeSlack({ scopes: ['channels:read', 'groups:read', 'channels:history', 'groups:history', 'users:read'] });
+    fake.rooms = { ...fake.rooms, C2: { name: 'launch' } };
+    fake.members = { C2: ['UBOT', 'U7'] };
+    fake.said.push({ channel: 'C2', ts: '1700000001.000100', user: 'U7', text: 'we ship on friday' });
+    return { id: 'C2', lookup: /users\.conversations/, history: /conversations\.history/, to: { surface: 'slack', channelId: 'DU7', threadId: '9.9', externalUserId: 'U7' },
+      slow: () => new Response('{"ok":false}', { status: 429, headers: { 'retry-after': '0' } }), surface: createSlack({ ...fake, fetch: async (url, o) => await before(String(url)) ?? fake.fetch(url, o) }) };
+  },
+  discord(before) {
+    const fake = createFakeDiscord({ appId: '321' });
+    fake.flags = 1 << 19;
+    const self = fake.self ?? '200';
+    fake.guilds.set('400', { id: '400', name: 'Team', owner_id: '99', roles: [{ id: '400', permissions: String((1n << 10n) | (1n << 16n)) }], members: { [self]: [], 1: [] } });
+    fake.channels.set('300', { id: '300', guild_id: '400', type: 0, name: 'plans', permission_overwrites: [] });
+    fake.channels.set('771', { id: '771', type: 1, recipients: [{ id: '1' }] });
+    fake.history.set('300', [{ id: '20', type: 0, author: { id: '1', username: 'sue' }, content: 'we ship on friday', mentions: [] }]);
+    return { id: '300', lookup: /\/members\//, history: /\/messages\?/, to: { surface: 'discord', channelId: '771', threadId: '771', externalUserId: '1' },
+      slow: () => Response.json({ message: 'slow down', retry_after: 0, global: false }, { status: 429 }), surface: createDiscord({ ...fake, fetch: async (url, o) => await before(String(url)) ?? fake.fetch(url, o) }) };
+  },
+};
+for (const [name, service] of Object.entries(services)) {
+  for (const when of ['never', 'while it is looked up who is in it', 'while the service has it wait']) {
+    test(`${name}: a channel made silent ${when}: ${when === 'never' ? 'it is read' : 'its messages are not asked for after that'}`, async () => {
+      const w = await start();
+      let [silent, asked, after] = [false, 0, 0];
+      const silence = async () => { if (!silent) await db.query("INSERT INTO quiet_channels (bot_id, surface, channel_id, name) VALUES ($1, $2, $3, 'x')", [w.botId, name, s.id]); silent = true; };
+      const s = service(async (url) => {
+        if (when.includes('looked up') && s.lookup.test(url)) await silence();
+        if (!s.history.test(url)) return undefined;
+        asked++;
+        if (silent) after++;
+        if (!when.includes('wait') || silent) return undefined;
+        await silence();
+        return s.slow();
+      });
+      const read = await (await w.open({ surface: s.surface, to: s.to, others: undefined })).look({ list: false, read: [s.id] });
+      assert.equal(after, 0);
+      assert.equal(asked, when.includes('looked up') ? 0 : 1);
+      if (when === 'never') assert.match(read, /we ship on friday/);
+      else { assert.match(read, /The user made you silent in that channel/); assert.doesNotMatch(read, /friday/); }
+    });
+  }
+}
