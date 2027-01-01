@@ -2458,7 +2458,7 @@ const looksFor = (t) => t.kind === 'watch' || t.kind === 'event';
 const eventText = ({ what, from, word, minutes }) => (what === 'mail' ? `When new mail${from ? ` from ${from}` : ''}${word ? ` with “${word}” in its subject` : ''} arrives in your Gmail`
   : what === 'review' ? 'When somebody asks for your review on GitHub' : `${minutes} minutes before a meeting in your Google Calendar`);
 /** What a rule waits for and does. The same as ruleWords() in packages/triggers/src/rules.js, as the page says it. */
-const ruleText = ({ on, app, who, words }) => `When ${who === 'others' ? 'anyone but you' : 'anyone'} writes ${on === 'channel' ? `in a ${SERVICE[app]} channel it is in, to it or not,` : 'to it in a channel'}${words.length ? ` with ${words.map((w) => `“${w}”`).join(' or ')} in it` : ''}, archie messages you what they wrote`;
+const ruleText = ({ on, app, who, words }) => `When ${who === 'others' ? 'anyone but you' : 'anyone'} writes ${on === 'channel' ? `in a ${SERVICE[app]} channel it is in, to it or not${words.length ? ',' : ''}` : 'to it in a channel'}${words.length ? ` with ${words.map((w) => `“${w}”`).join(' or ')} in it` : ''}, archie messages you what they wrote`;
 /** What the bots do by themselves next. The words were typed in a chat, so they are only ever set as text. */
 function renderComing() {
   const { bots } = state;
