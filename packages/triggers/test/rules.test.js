@@ -31,7 +31,7 @@ test('it holds for whole words, in capitals or not, and for nothing else', () =>
 test('one on every message is for one chat app, and one on what is written to the bot never holds for anything else', () => {
   const every = ruleSpec({ on: 'channel', app: 'slack', do: 'message', words: ['refund'] });
   assert.deepEqual(every, { on: 'channel', app: 'slack', who: 'anyone', words: ['refund'], do: 'message' });
-  for (const bad of [{ on: 'channel' }, { on: 'channel', app: 'discord' }, { on: 'mention', app: 'slack' }]) assert.throws(() => ruleSpec({ do: 'message', words: [], ...bad }), TriggerError, JSON.stringify(bad));
+  for (const bad of [{ on: 'channel' }, { on: 'channel', app: 'web' }, { on: 'mention', app: 'slack' }]) assert.throws(() => ruleSpec({ do: 'message', words: [], ...bad }), TriggerError, JSON.stringify(bad));
   const at = (spec, o) => ruleHolds(spec, { text: 'a refund', own: false, surface: 'slack', ...o });
   assert.deepEqual([at(every, { overheard: true }), at(every), at(every, { surface: 'discord' }), at(every, { overheard: true, text: 'refunds' })], [true, true, false, false]);
   assert.deepEqual([at(every, { shared: true }), at(make(['refund']), { shared: true })], [false, true]);
@@ -39,6 +39,9 @@ test('one on every message is for one chat app, and one on what is written to th
   assert.equal(ruleWords(every), "when anyone writes in a Slack channel I'm in, to me or not, with “refund” in it, message you what they wrote, with a link");
   assert.match(ruleMessage({ spec: every, news: { to: { surface: 'slack' }, text: 'a refund', own: false } }, { shown: true }), /^Someone wrote in a Slack channel, with “refund” in it:/);
   assert.match(ruleKept({ spec: every }), /^I told you about a message in a channel,/);
+  const there = ruleSpec({ on: 'channel', app: 'discord', do: 'message', words: ['refund'] });
+  assert.deepEqual([at(there, { overheard: true }), at(there, { overheard: true, surface: 'discord' })], [false, true], 'nor does one for Discord hold in Slack');
+  assert.match(ruleWords(there), /in a Discord channel I'm in, to me or not/);
 });
 
 test('its owner gets what was written as it is, and nothing in it can act, end the block or hide', () => {
