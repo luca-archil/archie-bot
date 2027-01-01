@@ -5,6 +5,8 @@ import pg from 'pg';
 import { defaultPictureId, migrateUp } from '@archie/db';
 import { createDiscord, tokenName } from '@archie/discord';
 import { createFakeDiscord } from '../../../packages/discord/src/fake-discord.js';
+import { createRouter, NOT_YOURS } from '../src/router.js';
+import { toolPress } from '../src/presses/tool.js';
 import { manageOwnApps } from '../src/own-apps.js';
 import { asService, openTestDb } from '../../../packages/db/test/helpers.js';
 
@@ -419,4 +421,67 @@ test('a rule on every message in Discord: the words are asked for only with one 
   fake.mention(`9${n}`, 'done');
   await until(() => routed.length === 3, 'the last one');
   assert.equal((await runs()).length, 4);
+});
+
+/** A request of that owner's that waits, out in a direct message of theirs, with its note in the channel. */
+async function noted({ db, user, bot, actor, place }) {
+  const one = async (sql, p) => (await db.query(sql, p)).rows[0];
+  await db.query("INSERT INTO owner_dms (user_id, surface, workspace_id, external_user_id, channel_id, app) VALUES ($1, 'discord', '', $2, 'D1', 'A') ON CONFLICT DO NOTHING", [user, actor]);
+  const run = await one("INSERT INTO runs (user_id, bot_id, trigger_kind, status, reply_to) VALUES ($1, $2, 'message', 'queued', $3) RETURNING id", [user, bot, JSON.stringify(place)]);
+  const c = await one("INSERT INTO connections (user_id, provider, secret_ref) VALUES ($1, $2, 'x') RETURNING id", [user, `p${actor}${Math.random().toString(36).slice(2)}`]);
+  const a = await one(`INSERT INTO tool_approvals (user_id, bot_id, run_id, connection_id, tool, args_json, digest, expires_at, card_surface, card_workspace, card_actor, card_ref, card_dm, shown)
+    SELECT $1, $2, $3, $4, 'write_note', '{"title":"Fix it"}', 'd', now() + interval '5 minutes', 'discord', '', $5, '{"channelId":"D1","messageId":"1"}', d.verif, '{"name":"keyed","host":"notes.example.com"}'
+    FROM owner_dms d WHERE d.user_id = $1 AND d.surface = 'discord' RETURNING id`, [user, bot, run.id, c.id, actor]);
+  await db.query('INSERT INTO tool_notes (approval_id, user_id, place, ref) VALUES ($1, $2, $3, \'{"channelId":"300","messageId":"70"}\')', [a.id, user, JSON.stringify(place)]);
+  return a.id;
+}
+
+test('approving in a channel with the bot\'s own Discord app: its owner alone sees the card there and answers it; others are told only that it is not for them', async (t) => {
+  const w = await world();
+  const actor = `9${n}`;
+  const self = `66${w.appId}`;
+  const fake = await createFakeDiscord({ appId: w.appId, self }).start();
+  t.after(() => fake.stop());
+  const routed = [];
+  let invited = true;
+  const router = createRouter({ db: w.db, surfaces: w.surfaces, botsOn: true, allowed: () => invited, presses: [toolPress] });
+  const m = manageOwnApps({ db: w.db, vault: { get: async () => fake.botToken }, surfaces: w.surfaces, route: Object.assign(async (x) => { routed.push(x); return {}; }, router), log: (...a) => w.logged.push(a), pollMs: 3_600_000,
+    make: (o) => createDiscord({ ...fake, ...o, publicKey: undefined, fetch: fake.fetch, live: { waitMs: 5, tickMs: 20, ...o.live } }) });
+  t.after(() => m.stop());
+  await m.tick();
+  const until = async (ok, what) => { for (let i = 0; i < 400; i++) { if (await ok()) return; await new Promise((r) => { setTimeout(r, 10); }); } assert.fail(`never ${what}`); };
+  await until(fake.connected, 'connected');
+  const press = async (who, action, id = '70') => { const r = fake.pressLive(who, action, { id, channel: '300' }); await until(() => fake.answerTo(r), `answered ${action}`); return { text: fake.answerTo(r), ids: (fake.buttonsOf(r) ?? []).flatMap((x) => x.components.map((b) => b.custom_id)) }; };
+  const place = { surface: 'discord', workspaceId: '', externalUserId: actor, channelId: '300', threadId: '55', via: `discord:${w.appId}` };
+  const status = async (id) => (await db.query('SELECT status FROM tool_approvals WHERE id = $1', [id])).rows[0].status;
+  const kim = `8${n}`; // somebody else who has archie too
+  await db.query("WITH u AS (INSERT INTO users DEFAULT VALUES RETURNING id) INSERT INTO identities (user_id, surface, workspace_id, external_user_id) SELECT id, 'discord', '', $1 FROM u", [kim]);
+  const id = await noted({ db, user: w.user.id, bot: w.bot.id, actor, place });
+  const nothing = { text: NOT_YOURS, ids: [] };
+  for (const who of [kim, '123']) assert.deepEqual(await press(who, `tool:see:${id}`), nothing);
+  assert.deepEqual(await press(actor, 'tool:see:00000000-0000-4000-8000-000000000000'), nothing, 'the same as when there is nothing');
+  const card = await press(actor, `tool:see:${id}`);
+  assert.match(card.text, /Fix it/);
+  assert.equal(card.ids.length, 2);
+  for (const who of [kim, '123']) assert.deepEqual(await press(who, card.ids[0]), nothing);
+  invited = false;
+  assert.deepEqual(await press(actor, `tool:see:${id}`), nothing);
+  assert.deepEqual(await press(actor, card.ids[0]), nothing);
+  invited = true;
+  assert.equal(await status(id), 'pending');
+  const yes = await press(actor, card.ids[0], '71');
+  assert.equal(await status(id), 'approved');
+  assert.deepEqual(yes.ids, []);
+  const no = await press(actor, card.ids[1], '71');
+  assert.equal(await status(id), 'approved', 'answered once');
+  assert.notEqual(no.text, NOT_YOURS);
+  const other = await noted({ db, user: w.user.id, bot: w.bot.id, actor, place });
+  await press(actor, (await press(actor, `tool:see:${other}`)).ids[1], '72');
+  assert.equal(await status(other), 'declined');
+  assert.deepEqual(fake.messages, [], 'nothing in the channel');
+  // Other buttons have no business there: a card of the shared archie can't be answered through somebody's own app.
+  const third = await noted({ db, user: w.user.id, bot: w.bot.id, actor, place });
+  const ok = fake.pressLive(actor, `tool:ok:${third}`, { id: '1', channel: 'D1' });
+  await press(actor, `tool:see:${third}`);
+  assert.deepEqual([fake.answerTo(ok), await status(third), routed], [null, 'pending', []]);
 });

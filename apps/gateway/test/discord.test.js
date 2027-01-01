@@ -84,3 +84,18 @@ test('a validly signed but malformed command is ignored: no crash and nothing re
   await new Promise((r) => { setTimeout(r, 50); });
   assert.deepEqual(calls, [], 'the router was never called');
 });
+
+test('a press that only who pressed is shown something for is answered at once, with that; everything else as before', async (t) => {
+  const routed = [];
+  const route = Object.assign(async (m) => { routed.push(m.action); return {}; }, { aside: async (m) => ({ see: { text: 'The card', buttons: [{ action: 'yes', label: 'Allow once', style: 'primary' }] }, yes: { text: 'Done', replace: true } })[m.action] ?? null });
+  const w = await start(t, route);
+  const on = { id: '1', channel: '300' };
+  const card = await w.send(w.fake.press('1', 'see', on));
+  assert.deepEqual([card.type, card.data.flags & 64, card.data.content, card.data.components[0].components.map((b) => b.custom_id)], [4, 64, 'The card', ['yes']]);
+  const end = await w.send(w.fake.press('1', 'yes', on));
+  assert.deepEqual([end.type, end.data.content, end.data.components], [7, 'Done', []]);
+  assert.deepEqual([routed, w.fake.calls.length], [[], 0]);
+  assert.deepEqual(await w.send(w.fake.press('1', 'another', on)), { type: 6 });
+  await until(() => routed.length);
+  assert.deepEqual(routed, ['another']);
+});
