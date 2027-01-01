@@ -1107,7 +1107,7 @@ test('where archie looks for nothing, a bot is told of no such thing and can set
 test('a rule on every message: only with a Slack app of its own, and the card says what Slack needs', async () => {
   const w = await world();
   const rule = { add: 'rule', where: 'channels', words: ['refund'], who: 'others' };
-  const ask = (d) => w.say('tell me when refunds come up in slack', { ...none, do: [d] });
+  const ask = (d) => w.say('tell me when refunds come up in slack', { ...none, do: [{ app: 'slack', ...d }] });
   await db.query("INSERT INTO bot_discord_apps (bot_id, user_id, app_id, bot_user_id, app_name, version) VALUES ($1, $2, $3, $3, 'App', 1)", [w.botId, w.userId, String(n += 1)]);
   assert.match(await ask(rule), /need a Slack app of my own/);
   await db.query("INSERT INTO bot_slack_apps (bot_id, user_id, app_id, team_id, bot_user_id, app_name, version, channels) VALUES ($1, $2, $3, 'T1', 'U1', 'App', 1, true)", [w.botId, w.userId, `A${String(n += 1)}EVERY`]);
@@ -1116,6 +1116,22 @@ test('a rule on every message: only with a Slack app of its own, and the card sa
   assert.match(done, /Set: when anyone but you writes in a Slack channel I'm in, to me or not, with “refund” in it/);
   assert.match(done, /message\.channels[^]*message\.groups[^]*reinstall/);
   assert.deepEqual((await w.set()).map((r) => r.spec), [{ on: 'channel', app: 'slack', who: 'others', words: ['refund'], do: 'message' }]);
+});
+
+test('a rule on every message in Discord: for the app they name or the only one there is, and the card says what Discord needs', async () => {
+  const w = await world();
+  const rule = { add: 'rule', where: 'channels', words: ['refund'], app: null };
+  const ask = (d) => w.say('tell me when refunds come up', { ...none, do: [{ ...rule, ...d }] });
+  await db.query("INSERT INTO bot_slack_apps (bot_id, user_id, app_id, team_id, bot_user_id, app_name, version, channels) VALUES ($1, $2, $3, 'T1', 'U1', 'App', 1, true)", [w.botId, w.userId, `A${String(n += 1)}ONLY`]);
+  assert.match(await ask({ app: 'discord' }), /need a Discord app of my own/);
+  assert.match(await ask({ app: 'teams' }), /for Slack or for Discord/);
+  await db.query("UPDATE bot_slack_apps SET channels = false WHERE bot_id = $1", [w.botId]);
+  await db.query("INSERT INTO bot_discord_apps (bot_id, user_id, app_id, bot_user_id, app_name, version) VALUES ($1, $2, $3, $3, 'App', 1)", [w.botId, w.userId, String(n += 1)]);
+  const done = await w.allow('tell me when refunds come up', { ...none, do: [{ ...rule }] });
+  assert.match(done, /Set: when anyone writes in a Discord channel I'm in, to me or not, with “refund” in it/);
+  assert.match(done, /Message Content Intent/);
+  assert.doesNotMatch(done, /message\.channels/);
+  assert.deepEqual((await w.set()).map((r) => r.spec), [{ on: 'channel', app: 'discord', who: 'anyone', words: ['refund'], do: 'message' }]);
 });
 
 test('a rule: asked for in chat, saved as the fields on the card, and only where it can work', async () => {

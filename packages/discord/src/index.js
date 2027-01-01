@@ -14,6 +14,7 @@ const TEXT_IN = 20_000;
 /** One message. Discord takes no more. */
 export const TEXT_OUT = 2000;
 const INTENTS = (1 << 0) | (1 << 9) | (1 << 12); // servers, messages there, direct messages. None needs Discord's approval
+const WORDS = 1 << 15; // Message Content: the words of messages that aren't to the bot. Discord closes the connection of an app that asks for it without having it switched on
 const NO_EMBEDS = 1 << 2; // also: Discord doesn't open the links in it, which may work only once
 const ONLY_THEM = 1 << 6;
 const NO_PINGS = { parse: [] };
@@ -120,6 +121,7 @@ function caller(botToken, fetch, fence = null) {
  * own: { botId } when this app belongs to one bot alone: it has no commands or interactions, says no name before its words
  *   (the app's own name is the bot's), and what it hears carries botId and via, so the answer goes back through this app.
  *   own.hears(externalUserId) says whether a person may talk to it; in a server it is asked before anything is looked up, and without it nobody there is heard.
+ *   own.follows() says whether the bot has a rule on every message: then what people write goes on the 'overheard' event as said, and on a mention as whole.
  *   own.joins(place) is asked when people talk in a server without mentioning it: what it gives goes on the 'overheard' event, and nothing means there is none.
  * @param {{ appId: string, publicKey?: string|null, botToken: string, own?: { botId: string }|null, fetch?: typeof globalThis.fetch, now?: () => number,
  *   log?: (event: string, fields?: object) => void, live?: object, typingMs?: number }} o   only the gateway needs the public key
@@ -201,11 +203,15 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
     return server ? `https://discord.com/channels/${id(server)}/${id(react.channelId)}/${id(react.messageId)}` : null;
   };
   const place = (m, parent) => (parent ? { channelId: parent, threadId: m.channel_id } : { channelId: m.channel_id, threadId: m.id });
-  /** People are talking where the bot is, and not to a bot. Only where: Discord leaves the words out, and nothing here looks for them. */
+  let sentWords = false; // does Discord send this connection the words of messages that aren't to the bot?
+  /** All somebody wrote, with the names of who they mention: for a rule on every message. */
+  const whole = (m) => withNames(String(m.content ?? ''), m).trim().slice(0, TEXT_IN);
+  /** People are talking where the bot is, and not to it. Only where, unless the bot has a rule on every message (own.follows): then said is who wrote what. */
   async function overheard(m) {
-    const joins = m.mentions?.some((u) => u.bot) ? null : own?.joins?.(m.channel_id);
-    if (!joins) return null;
-    return { kind: 'overheard', surface: 'discord', workspaceId: '', botId: own.botId, userId: own.userId, gen: own.gen, via, joins, ...place(m, await parentOf(m.channel_id)), react: { channelId: m.channel_id, messageId: m.id } };
+    const joins = (m.mentions?.some((u) => u.bot) ? null : own?.joins?.(m.channel_id)) ?? null;
+    const said = sentWords && own?.follows?.() ? { externalUserId: m.author.id, text: whole(m) } : null;
+    if (!joins && !said) return null;
+    return { kind: 'overheard', surface: 'discord', workspaceId: '', botId: own.botId, userId: own.userId, gen: own.gen, via, ...(joins && { joins }), ...(said && { said }), ...place(m, await parentOf(m.channel_id)), react: { channelId: m.channel_id, messageId: m.id } };
   }
   /** People's own new messages only, to us: no bots (us included), joins or other notices. */
   async function message(m, self) {
@@ -239,6 +245,7 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
       ...(m.message_reference ? { inReply: true } : {}), ...(root ? { follows: true } : {}),
       ...(m.type === 19 && /^\d{1,20}$/.test(m.message_reference?.message_id ?? '') ? { answers: m.message_reference.message_id } : {}),
       ...(dmed ? { channelId: m.channel_id, threadId: m.channel_id } : parent ? { channelId: parent, threadId: m.channel_id } : { channelId: m.channel_id, threadId: root ?? m.id }),
+      ...(!dmed && own?.follows?.() ? { whole: whole(m) } : {}),
       text: (guest ? withNames(words, m) : words).trim().slice(0, TEXT_IN), // somebody else's go to Claude alone, which knows nobody by id
     };
   }
@@ -536,11 +543,16 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
       }
     },
 
-    listen(onIncoming, store) {
+    /** May it be sent the words of every message? Discord's own switch, asked each time. */
+    mayRead,
+
+    /** words: also ask for the words of messages that aren't to the bot, only when mayRead() says so. */
+    listen(onIncoming, store, { words = false } = {}) {
+      sentWords = words;
       // Adds /archie, or brings it up to date. Doing it again changes nothing.
       if (!own) call('POST', `/applications/${id(appId)}/commands`, COMMAND).catch((err) => log('could not set up /archie', { error: err.message }));
       return openLive({
-        ...live, log, store, expectSelf: own?.botUserId, beforeSend: own?.fence, token: botToken, intents: INTENTS, address: async () => (await call('GET', '/gateway/bot')).url,
+        ...live, log, store, expectSelf: own?.botUserId, beforeSend: own?.fence, token: botToken, intents: words ? INTENTS | WORDS : INTENTS, address: async () => (await call('GET', '/gateway/bot')).url,
         handle: async (type, data, self) => {
           const m = type === 'MESSAGE_CREATE' ? await message(data, self) : null;
           if (m && own) { try { await own.fence(); } catch { return; } } // a message accepted for an installation that is over is dropped

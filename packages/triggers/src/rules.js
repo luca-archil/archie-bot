@@ -21,8 +21,8 @@ const PART = '[\\p{L}\\p{M}\\p{N}_]';
  * that a rule never comes to read more than was allowed. words: any of them; none: every such message. who: 'others' leaves out the owner's own messages.
  */
 export function ruleSpec({ on, app, who, words, do: act }) {
-  if (!['mention', 'channel'].includes(on)) throw new TriggerError('A rule can only start when somebody writes to me in a channel, or in a Slack channel I am in.');
-  if (on === 'channel' ? app !== 'slack' : app !== undefined) throw new TriggerError('A rule for every message in a channel only works in Slack.');
+  if (!['mention', 'channel'].includes(on)) throw new TriggerError('A rule can only start when somebody writes to me in a channel, or in a channel I am in.');
+  if (on === 'channel' ? !['slack', 'discord'].includes(app) : app !== undefined) throw new TriggerError('A rule for every message in a channel is for Slack or for Discord.');
   if (act !== 'message') throw new TriggerError('A rule can only send you a message.');
   if (!['anyone', 'others'].includes(who ?? 'anyone')) throw new TriggerError('A rule is for what anyone writes, or anyone but you.');
   const list = words ?? [];

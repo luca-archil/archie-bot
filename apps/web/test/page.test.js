@@ -3197,6 +3197,13 @@ test('a rule is shown among the plans, with when one wasn’t sent, and nowhere 
   const [every] = (await see({ slackApp: app('ok', true) })).rules;
   assert.match(every, /When anyone writes in a Slack channel it is in, to it or not, with “refund” in it, archie messages you[^]*has to be sent every message/);
   assert.doesNotMatch(every, /Can’t hear/);
+  triggers.splice(0, 1, rule('d', {}, { on: 'channel', app: 'discord', words: [] }));
+  const [without] = (await see({ slackApp: app('ok', true) })).rules;
+  assert.match(without, /in a Discord channel it is in, to it or not, archie[^]*it needs its own Discord app/, 'a Slack app is no help');
+  assert.doesNotMatch(without, /Message Content|joins in unasked/);
+  const [there] = (await see({ discordApp: app('ok') })).rules;
+  assert.match(there, /Needs Message Content Intent/);
+  assert.doesNotMatch(there, /Can’t hear|Slack/);
 });
 
 test('looking for mail, reviews and meetings is shown among the plans and in what comes next, and as switched off where archie looks for none', async () => {
