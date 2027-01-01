@@ -101,7 +101,7 @@ test('the migrations leave exactly the routines and the layout that runtime.js b
     await migrateDown(db, { steps: 1 }); // 0087: the note in a channel for a waiting request, with two routines for the gateway alone
     const at85 = await routines(db);
     const rights85 = await rights(db);
-    const { 'tool_note_open(uuid,uuid,text,text,text)': opens, 'tool_note_press(uuid,uuid,boolean,text,text,text,text)': presses, ...before87 } = at87;
+    const { 'tool_note_open(uuid,uuid,text,text,text,text,integer)': opens, 'tool_note_press(uuid,uuid,boolean,text,text,text,text,text,integer)': presses, ...before87 } = at87;
     for (const [, acl] of [opens, presses]) assert.deepEqual(acl.match(/archie_\w+/g).filter((role) => role !== 'archie_owner'), ['archie_gateway'], acl);
     assert.deepEqual([at85, rights85], [before87, rights87.filter((r) => r.name !== 'tool_notes')], 'undoing 0087 takes its table and its routines, and nothing else');
     assert.deepEqual(rights87.filter((r) => r.name === 'tool_notes').map((r) => `${r.rolname} ${r.may}`), ['archie_worker DELETE', 'archie_worker INSERT', 'archie_worker SELECT', 'archie_worker UPDATE'], 'the key of a private card is for the worker alone');

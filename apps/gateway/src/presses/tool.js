@@ -15,9 +15,9 @@ export const toolPress = {
   aside: {
     handles: (action) => ASIDE.test(action),
     decides: (action) => !ASIDE.exec(action)[1],
-    async show({ user, action, surface, workspaceId, actor, db }) {
+    async show({ user, action, surface, workspaceId, actor, via, gen, db }) {
       const [, see, asked, answer, id, key] = ASIDE.exec(action);
-      const who = { userId: user.id, surface, workspaceId, actor };
+      const who = { userId: user.id, surface, workspaceId, actor, via, gen };
       if (see) return createApprovals({ db }).openNote(asked, who);
       const result = await createApprovals({ db }).answerNote(id, answer === 'ok', key, who);
       return result && { text: ENDED[result] };

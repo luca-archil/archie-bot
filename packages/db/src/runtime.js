@@ -159,7 +159,7 @@ export const RUNTIME_ROUTINES = Object.freeze({
   'tool_approval_press(uuid, uuid, boolean, text, text, text, text, text)': ['gateway'],
   'tool_card_here(uuid, uuid, text, text, text, text, text)': [], // migration 0085: only what an answer calls first
   // migration 0087: the private card of somebody who asked in a channel
-  'tool_note_open(uuid, uuid, text, text, text)': ['gateway'], 'tool_note_press(uuid, uuid, boolean, text, text, text, text)': ['gateway'],
+  'tool_note_open(uuid, uuid, text, text, text, text, integer)': ['gateway'], 'tool_note_press(uuid, uuid, boolean, text, text, text, text, text, integer)': ['gateway'],
   // migration 0062: the text of a call, for its owner to change before they allow it: in a form in chat, or on the page
   'tool_approval_open(uuid, uuid, text, text, text, text, text)': ['gateway', 'web'], 'tool_approval_change(uuid, uuid, text, text, text, text, jsonb)': ['gateway', 'web'],
   // migration 0074: a call its owner doesn't want to be asked about again, from the card of one; and the one way such a call goes without a card

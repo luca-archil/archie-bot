@@ -350,19 +350,19 @@ export function createApprovals({ db, eligible = async () => true, lists = [], s
       AND NOT EXISTS (SELECT 1 FROM tool_approvals a WHERE a.id = n.approval_id AND a.status = 'pending' AND a.expires_at > now()) ORDER BY n.created_at DESC LIMIT 20`),
     noteClosed: (id) => rows('UPDATE tool_notes SET closed_at = now() WHERE approval_id = $1', [id]),
     /**
-     * For the gateway: the private card, for the one who asked there. who: their place in that service and the account it belongs to.
+     * For the gateway: the private card, for the one who asked there. who: their place in that service, the account it belongs to, and the app it came through when it is a bot's own (via, gen).
      * @returns {Promise<{ text: string, buttons?: object[] }|null>}   null: it is nothing of theirs
      */
-    async openNote(id, { userId, surface, workspaceId, actor }) {
-      const [r] = await rows('SELECT * FROM tool_note_open($1, $2, $3, $4, $5)', [userId, id, surface, String(workspaceId ?? ''), String(actor)]);
+    async openNote(id, { userId, surface, workspaceId, actor, via, gen }) {
+      const [r] = await rows('SELECT * FROM tool_note_open($1, $2, $3, $4, $5, $6, $7)', [userId, id, surface, String(workspaceId ?? ''), String(actor), via ?? null, gen ?? null]);
       if (!r) return null;
       if (!r.key) return { text: closedText(r) };
       const text = cardText({ tool: r.tool, args: JSON.parse(r.args_json), bot: r.bot, connection: r.shown, where: null, leftMs: r.left_ms });
       return text === null ? { text: 'I can\'t show this one here. It is in your direct messages.' } : { text, buttons: [{ action: `tool:in-ok:${id}:${r.key}`, label: 'Allow once', style: 'primary' }, { action: `tool:in-no:${id}:${r.key}`, label: 'Decline' }] };
     },
     /** The answer on that card. @returns {Promise<string|null>} as decide() */
-    async answerNote(id, yes, key, { userId, surface, workspaceId, actor }) {
-      const [r] = await rows('SELECT * FROM tool_note_press($1, $2, $3, $4, $5, $6, $7)', [userId, id, yes, surface, String(workspaceId ?? ''), String(actor), key]);
+    async answerNote(id, yes, key, { userId, surface, workspaceId, actor, via, gen }) {
+      const [r] = await rows('SELECT * FROM tool_note_press($1, $2, $3, $4, $5, $6, $7, $8, $9)', [userId, id, yes, surface, String(workspaceId ?? ''), String(actor), key, via ?? null, gen ?? null]);
       return r?.made ? r.status : r ? endedKey(r) ?? 'over' : null;
     },
 

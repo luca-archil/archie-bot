@@ -298,7 +298,7 @@ export function createRouter({ db, surfaces, origin, botsOn, allowed = () => fal
     if (!asked) return null;
     const show = async () => {
       const user = await refusal(m) ? null : await userOf(m);
-      const shown = user && !user.deleting_at && await asked.show({ user, action: m.action, surface: m.surface, workspaceId: m.workspaceId, actor: m.externalUserId, db });
+      const shown = user && !user.deleting_at && await asked.show({ user, action: m.action, surface: m.surface, workspaceId: m.workspaceId, actor: m.externalUserId, via: m.via, gen: m.gen, db });
       return shown && await allowed(m) ? shown : { text: NOT_YOURS, alone: true };
     };
     return asked.decides(m.action) ? { later: show } : show();
