@@ -395,8 +395,16 @@ test('a rule on every message in Discord: the words are asked for only with one 
   fake.flags = 1 << 19;
   await look(11 * 60_000);
   await connected(true);
+  await db.query('UPDATE users SET paused_at = now() WHERE id = $1', [w.user.id]); // all their bots: no rule runs then
+  await look();
+  await connected(false);
+  await db.query('UPDATE users SET paused_at = NULL WHERE id = $1', [w.user.id]);
+  await look();
+  await connected(true);
   await db.query('UPDATE triggers SET enabled = false WHERE id = $1', [id]);
   await look();
+  await connected(false);
+  fake.cut();
   await connected(false);
   await look(61_000);
   assert.deepEqual(open(), [false], 'and it stays so');

@@ -188,7 +188,7 @@ export function manageOwnApps({ db, vault, surfaces, route, log, allowed = () =>
 
   async function look() {
     const { rows } = await db.query(`SELECT a.bot_id, a.user_id, a.app_id, a.bot_user_id, a.version, a.status, a.sync_profile, a.synced_name, a.synced_avatar, a.joins, a.joins_rev,
-        EXISTS (SELECT 1 FROM triggers t WHERE t.bot_id = a.bot_id AND t.kind = 'rule' AND t.enabled AND t.spec->>'on' = 'channel' AND t.spec->>'app' = 'discord') AS follows, b.name, b.display_name, b.avatar_id, b.avatar_png
+        EXISTS (SELECT 1 FROM triggers t JOIN users u ON u.id = b.user_id AND u.paused_at IS NULL AND u.deleting_at IS NULL WHERE b.ready_at IS NOT NULL AND t.bot_id = a.bot_id AND t.kind = 'rule' AND t.enabled AND t.spec->>'on' = 'channel' AND t.spec->>'app' = 'discord') AS follows, b.name, b.display_name, b.avatar_id, b.avatar_png
       FROM bot_discord_apps a JOIN bots b ON b.id = a.bot_id WHERE b.deleted_at IS NULL`);
     const live = new Map(rows.filter((r) => r.status === 'ok').map((r) => [r.bot_id, r]));
     for (const [botId, one] of [...running]) {
