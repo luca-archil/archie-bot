@@ -61,12 +61,12 @@ async function onlyOpen(tx, user, messages) {
   const now = (a) => `CASE WHEN ${a}.status = 'pending' AND ${a}.expires_at <= now() THEN 'expired' ELSE ${a}.status END AS status`;
   // Where it can be answered, as the press checks it. One that is out but not noted down yet: null.
   const card = "CASE WHEN a.card_ref IS NOT NULL THEN ARRAY[concat(a.card_surface, ':', a.card_ref->>'messageId')] END";
-  const cards = `CASE WHEN a.card_ref IS NOT NULL AND NOT EXISTS (SELECT 1 FROM tool_cards c WHERE c.approval_id = a.id AND c.surface = 'web' AND c.ref IS NULL)
-    THEN ${card} || ARRAY(SELECT concat(c.surface, ':', c.ref->>'messageId') FROM tool_cards c WHERE c.approval_id = a.id AND c.ref IS NOT NULL) END`;
+  const cards = (others, of) => `CASE WHEN a.card_ref IS NOT NULL AND NOT EXISTS (SELECT 1 FROM ${others} c WHERE c.${of} = a.id AND c.surface = 'web' AND c.ref IS NULL)
+    THEN ${card} || ARRAY(SELECT concat(c.surface, ':', c.ref->>'messageId') FROM ${others} c WHERE c.${of} = a.id AND c.ref IS NOT NULL) END`;
   const found = async (list, sql) => new Map(list.length ? (await tx.query(sql, [user.id, list])).rows.map((r) => [r.id, r]) : []);
   const asked = {
-    tool: await found(ids.tool, `SELECT a.id, ${now('a')}, ${cards} AS card, a.outcome, a.changed_to IS NOT NULL AS changed FROM tool_approvals a WHERE a.user_id = $1 AND a.id = ANY ($2::uuid[])`),
-    wake: await found(ids.wake, `SELECT a.id, ${now('a')}, ${card} AS card, a.says, b.name AS bot FROM asked_changes a JOIN bots b ON b.id = a.bot_id WHERE a.user_id = $1 AND a.id = ANY ($2::uuid[])`),
+    tool: await found(ids.tool, `SELECT a.id, ${now('a')}, ${cards('tool_cards', 'approval_id')} AS card, a.outcome, a.changed_to IS NOT NULL AS changed FROM tool_approvals a WHERE a.user_id = $1 AND a.id = ANY ($2::uuid[])`),
+    wake: await found(ids.wake, `SELECT a.id, ${now('a')}, ${cards('asked_cards', 'asked_id')} AS card, a.says, b.name AS bot FROM asked_changes a JOIN bots b ON b.id = a.bot_id WHERE a.user_id = $1 AND a.id = ANY ($2::uuid[])`),
   };
   return messages.map((m) => {
     const by = askedBy(m.buttons);

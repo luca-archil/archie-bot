@@ -26,7 +26,7 @@ const GRANTS = {
     usage_events: 'I', bots: 'IU', runs: 'IU', threads: 'U', surface_events: 'D', connect_links: 'ID',
     relay_grants: 'IUD', connection_secrets: 'UD', machine_slots: 'IUD', run_launches: 'ID',
     user_locks: 'IU', triggers: 'U', background_run_days: 'IU', profile_facts: 'IUD', profiles: 'IU', tool_approvals: 'IUD',
-    owner_dms: 'ID', connections: 'UD', guest_messages: 'UD', join_looks: 'UD', talk: 'ID', asked_changes: 'UD', guest_reminders: 'UD', guest_days: 'IUD', page_messages: 'ID', push_notices: 'ID', reminder_cards: 'I', digest_answers: 'ID', tool_cards: 'IUD', tool_notes: 'IUD',
+    owner_dms: 'ID', connections: 'UD', guest_messages: 'UD', join_looks: 'UD', talk: 'ID', asked_changes: 'UD', guest_reminders: 'UD', guest_days: 'IUD', page_messages: 'ID', push_notices: 'ID', reminder_cards: 'I', digest_answers: 'ID', tool_cards: 'IUD', tool_notes: 'IUD', asked_cards: 'IUD',
   },
 };
 // What the gateway, the program that listens to the outside, can read: these tables, and of most only the columns its own statements name.
@@ -158,6 +158,7 @@ export const RUNTIME_ROUTINES = Object.freeze({
   'discord_app_sync_note(uuid, integer, text)': ['gateway'],
   ...SLACK_APP_ROUTINES, // migrations 0032 to 0036
   'tool_approval_press(uuid, uuid, boolean, text, text, text, text, text)': ['gateway'],
+  'asked_card_here(uuid, uuid, text, text, text, text, text)': [], // migration 0091: the same for what the owner asked for in chat
   'tool_card_here(uuid, uuid, text, text, text, text, text)': [], // migration 0085: only what an answer calls first
   // migration 0087: the private card of somebody who asked in a channel
   'tool_note_open(uuid, uuid, text, text, text, text, integer)': ['gateway'], 'tool_note_press(uuid, uuid, boolean, text, text, text, text, text, integer)': ['gateway'],

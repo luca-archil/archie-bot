@@ -52,7 +52,7 @@ async function world({ zone = LA, home = true, dm = true, practises = true, even
     const through = () => { clearTimeout(late); resolve(); };
     createWakeCards({ surfaces, practises, allowed: async (who) => [actor, userId].includes(who.externalUserId),
       log: (...a) => { logged.push(a); if (a[0] === 'wake cards failed') through(); },
-      db: { async query(sql, params) { const r = await worker.query(sql, params); if (sql.startsWith('DELETE FROM asked_changes')) through(); return r; } } }).tick();
+      db: { async query(sql, params) { const r = await worker.query(sql, params); if (sql.startsWith('DELETE FROM asked_changes')) through(); return r; }, transaction: (fn) => worker.transaction(fn) } }).tick();
   });
   const press = (yes, { card = cards.at(-1), n: at = cards.indexOf(card) + 1, user = userId, who = actor, channel = `D${actor}`, workspace = 'T1' } = {}) => wakesPress.run({ user: { id: user }, action: card.buttons[yes === 'try' ? 2 : yes ? 0 : 1].action,
     message: { channelId: channel, messageId: `m${at}` }, surface: 'slack', workspaceId: workspace, actor: who, db: asService(db, 'gateway') });
