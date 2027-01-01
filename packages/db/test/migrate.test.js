@@ -238,6 +238,7 @@ test('0085 takes what nobody knows any more as known: a folder somebody had, and
       return { id, bots };
     };
     const [had, never] = [await person('dsk-1'), await person(null)];
+    await db.query("UPDATE schema_migrations SET applied_at = applied_at + interval '1 day' WHERE version = '0076'"); // it is 0071 that counts
     // When each bot's one run was, from when 0071 was set up.
     const when = { before: ['-2 days', '-47 hours'], across: ['-5 minutes', '5 seconds'], between: ['1 second', '2 seconds'], after: ['3 days', '4 days'], going: ['-1 minute', null], none: null };
     for (const [name, at] of Object.entries(when)) {
