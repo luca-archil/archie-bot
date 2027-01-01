@@ -1029,7 +1029,8 @@ test('a change is asked in every direct message of its owner, the first answer d
     assert.equal(before.length, yes ? 1 : 0);
     for (const c of w.shown) await w.press(c, !yes);
     assert.deepEqual(await w.set(), before, 'a later answer on any card changes nothing');
-    assert.equal((await w.waiting())[0].status, yes ? 'done' : 'declined');
+    const [over] = await w.waiting();
+    assert.deepEqual([over.status, over.card_surface], [yes ? 'done' : 'declined', where]);
     await w.tick();
     assert.deepEqual(w.open(), []);
     assert.equal(new Set(w.shown.map((c) => c.text)).size, 1, 'all say the same');
