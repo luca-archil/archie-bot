@@ -66,14 +66,17 @@ export const pressBeginsSql = ({ slack = true, lock = 'FOR SHARE' } = {}) => `  
 export const STILL = "(p_via IS NULL OR n.place->>'gen' = p_gen::text) AND NOT quiet_there(n.place)";
 /**
  * Is who pressed on the list of people, when there is one? Asked in the statement that gives what the card says: after that nothing is waited for before it is sent. people_may waits for a
- * change of that list, so that is waited for ahead of it (shows): the statement looks at everything as it is after that, and waits for nothing itself.
+ * change of that list, so that is waited for ahead of it (shows): the statement looks at everything as it is after that, by the clock of then too, and waits for nothing itself.
  */
 export const LISTED = "(NOT EXISTS (SELECT 1 FROM people_policy) OR people_may(p_surface || ':' || p_actor, false))";
 /** The routine that gives it, around that statement. Not stable: each statement sees what is there when it begins. */
 export const shows = (listed, query) => (listed ? `LANGUAGE plpgsql SECURITY DEFINER AS $f$
+DECLARE
+  v_now timestamptz;
 BEGIN
   PERFORM pg_advisory_xact_lock_shared('people_policy'::regclass::oid::bigint);
-  RETURN QUERY ${query.trimStart()}END
+  v_now := clock_timestamp();
+  RETURN QUERY ${query.trimStart().replaceAll('now()', 'v_now')}END
 $f$;
 ` : `LANGUAGE sql STABLE SECURITY DEFINER AS $f$
 ${query}$f$;

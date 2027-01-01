@@ -448,9 +448,11 @@ test('approving in a channel with the bot\'s own Discord app: its owner alone se
   t.after(() => fake.stop());
   const routed = [];
   let invited = true;
-  let asLooked = null; // what somebody else does while the list of people is being looked at
+  let asLooked = null; // what somebody else does while the list of people, or the app, is being looked at
   const router = createRouter({ db: w.db, surfaces: w.surfaces, botsOn: true, allowed: async () => { const may = invited; await asLooked?.(); return may; }, presses: [toolPress, wakesPress] });
-  const m = manageOwnApps({ db: w.db, vault: { get: async () => fake.botToken }, surfaces: w.surfaces, route: Object.assign(async (x) => { routed.push(x); return {}; }, router), log: (...a) => w.logged.push(a), pollMs: 3_600_000,
+  // The app is looked at before every request to Discord. What changes right after that look is still in time.
+  const fenced = { ...w.db, async query(sql, p) { const r = await w.db.query(sql, p); if (/quiet_there/.test(sql)) await asLooked?.(); return r; } };
+  const m = manageOwnApps({ db: fenced, vault: { get: async () => fake.botToken }, surfaces: w.surfaces, route: Object.assign(async (x) => { routed.push(x); return {}; }, router), log: (...a) => w.logged.push(a), pollMs: 3_600_000,
     make: (o) => createDiscord({ ...fake, ...o, publicKey: undefined, fetch: fake.fetch, live: { waitMs: 5, tickMs: 20, ...o.live } }) });
   t.after(() => m.stop());
   await m.tick();
@@ -515,7 +517,7 @@ test('approving in a channel with the bot\'s own Discord app: its owner alone se
     assert.equal(await it.status(), is, 'answered once');
   }
   assert.deepEqual(fake.messages, [], 'nothing in the channel');
-  // Made silent there, moved to another app or taken off the list while the gateway looked whether they may use archie: nothing of what either card says.
+  // Made silent there, moved to another app or taken off the list during any look the gateway takes before it sends: nothing of what either card says.
   const open = { tool: await noted({ db, user: w.user.id, bot: w.bot.id, actor, place }), wake: (await asked()).id };
   const person = `discord:${actor}`;
   const meanwhile = {
@@ -528,20 +530,23 @@ test('approving in a channel with the bot\'s own Discord app: its owner alone se
     for (const [what, [change, undo, of = [w.bot.id]]] of Object.entries(meanwhile)) {
       // The connection of an app that was replaced gives no answer at all any more, so for that one the router is asked.
       const look = what !== 'another app' ? (action) => press(actor, action) : async (action) => {
-        const { text, buttons = [] } = await router.aside({ kind: 'press', surface: 'discord', workspaceId: '', externalUserId: actor, channelId: '300', botId: w.bot.id, via: place.via, gen: place.gen, action });
+        const { now } = await router.aside({ kind: 'press', surface: 'discord', workspaceId: '', externalUserId: actor, channelId: '300', botId: w.bot.id, via: place.via, gen: place.gen, action });
+        const { text, buttons = [] } = await now();
         return { text, ids: buttons.map((b) => b.action) };
       };
       for (const [kind, it] of Object.entries(open)) {
         let times = 0;
         asLooked = () => { times += 1; };
         assert.equal((await look(`${kind}:see:${it}`)).ids.length, 2);
-        const last = times;
-        times = 0;
-        asLooked = async () => { if (++times === last) await db.query(change, of); }; // at the last time it looks
-        assert.deepEqual(await look(`${kind}:see:${it}`), nothing, `${kind}, ${what}`);
-        assert.ok(last && times === last);
-        asLooked = null;
-        await db.query(undo, of);
+        const looks = times;
+        assert.ok(looks >= (what === 'another app' ? 1 : 3), 'the app twice, then the list');
+        for (let at = 1; at <= looks; at++) {
+          times = 0;
+          asLooked = async () => { if (++times === at) await db.query(change, of); };
+          assert.deepEqual(await look(`${kind}:see:${it}`), nothing, `${kind}, ${what}, look ${at} of ${looks}`);
+          asLooked = null;
+          await db.query(undo, of);
+        }
         assert.equal((await look(`${kind}:see:${it}`)).ids.length, 2, `${kind}, ${what}, and back`);
       }
     }

@@ -1237,6 +1237,19 @@ test('a card in a channel does nothing any more for what turned out to be about 
     await new Promise((r) => { setTimeout(r, 300); });
   });
   assert.deepEqual([await pressed, (await racing.waiting())[0].status], [null, 'pending']);
+  // Its time ran out while it waited for a change of the list of people: no buttons any more.
+  const slow = await inRoom();
+  await slow.tick();
+  await slow.notes.tick();
+  assert.ok((await slow.see()).buttons);
+  await db.query("UPDATE asked_changes SET expires_at = clock_timestamp() + interval '400 ms' WHERE id = $1", [slow.id]);
+  await db.transaction(async (tx) => {
+    await tx.query("SELECT pg_advisory_xact_lock('people_policy'::regclass::oid::bigint)");
+    pressed = slow.see();
+    await new Promise((r) => { setTimeout(r, 700); });
+  });
+  const over = await pressed;
+  assert.ok(over.text && !over.buttons, JSON.stringify(over));
   const none = await inRoom();
   await none.tick();
   await none.notes.tick();

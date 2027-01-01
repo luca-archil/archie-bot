@@ -605,6 +605,19 @@ test('access ends, the app changes or Gmail is turned on as a private card is pr
     assert.equal(await w.answer(id, false, key), 'declined');
     await done;
   }
+  // Its time ran out while it waited for that list: then it is over, and says nothing of what was asked.
+  {
+    const { done, id } = await w.ask();
+    await w.out();
+    await w.approvals.takeNote(['discord']);
+    await w.approvals.noteSent(id, NOTE_REF);
+    await w.db.query("UPDATE tool_approvals SET expires_at = clock_timestamp() + interval '400 ms' WHERE id = $1", [id]);
+    let seen;
+    await w.db.transaction(async (tx) => { await tx.query(...offList[0]); seen = w.open(id); await wait(700); });
+    const card = await seen;
+    assert.ok(card.text && !card.buttons && !/say hi/i.test(card.text), JSON.stringify(card));
+    await done; // the call gave up by itself
+  }
   for (const [what, [lock, change, undo]] of Object.entries(ways)) {
     const { done, id } = await w.ask();
     await w.out();
