@@ -754,6 +754,13 @@ test('own app: a press on a card only its owner sees is given back at once, and 
   await until(() => logged.some(([x]) => x === 'could not answer a button'), 'logged');
   assert.equal(order.length, 1);
   slack.gone = false;
+  // It was pressed long ago, or doesn't say when: Slack may have shown that it failed.
+  for (const action of [{ action_ts: String(Date.now() / 1000 - 5) }, {}]) {
+    const n = logged.length;
+    socket.press(slack.press('U7', 'yes', late, { actions: [{ type: 'button', action_id: 'yes', ...action }] }));
+    await until(() => logged.slice(n).some(([x]) => x === 'a button was pressed too long ago'), 'too late');
+  }
+  assert.deepEqual([order.length, late.text], [1, 'Keep it?']);
   // It fails: that is said, and nothing of why.
   give = async () => ({ later: async () => { throw new Error('secret'); } });
   socket.press(slack.press('U7', 'yes', late));
@@ -762,11 +769,11 @@ test('own app: a press on a card only its owner sees is given back at once, and 
   give = async () => null;
   const same = await card();
   socket.press(slack.press('U7', 'other', same));
-  await until(() => seen.length === 4 && !socket.pending.size, 'looked at');
+  await until(() => seen.length === 6 && !socket.pending.size, 'looked at');
   state.fence = fenced();
   socket.press(slack.press('U7', 'yes', { ...same }));
   await until(() => logged.filter(([x]) => x === 'could not answer a button').length === 2, 'refused');
-  assert.deepEqual([seen.length, same.text], [4, 'Keep it?']);
+  assert.deepEqual([seen.length, same.text], [6, 'Keep it?']);
   assert.ok(!JSON.stringify(logged).includes('secret'));
   await stop();
 });

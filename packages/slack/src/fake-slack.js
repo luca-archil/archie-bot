@@ -79,7 +79,7 @@ export function createFakeSlack({ scopes = ['channels:history', 'chat:write', 'c
     press: (user, action, card, more) => (known(user), sign(new URLSearchParams({ payload: JSON.stringify({ type: 'block_actions', api_app_id: appId, team: { id: teamId }, user: { id: user, team_id: teamId },
       trigger_id: slack.trigger(), container: { type: 'message', channel_id: card.channel, message_ts: card.ts, ...(card.thread ? { thread_ts: card.thread } : {}), ...(card.only ? { is_ephemeral: true } : {}) },
       ...(card.only ? { response_url: slack.answerAt(card) } : {}),
-      actions: [{ type: 'button', action_id: action }], ...more }) }).toString(), 'application/x-www-form-urlencoded')),
+      actions: [{ type: 'button', action_id: action, action_ts: (Date.now() / 1000).toFixed(6) }], ...more }) }).toString(), 'application/x-www-form-urlencoded')),
     /** Where a press on a message that one person sees alone can be answered. gone: it takes nothing any more. */
     answerAt(card) { const url = `https://hooks.slack.com/actions/${teamId}/${answers.size + 1}/x`; answers.set(url, card); return url; },
     gone: false,

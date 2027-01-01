@@ -588,7 +588,6 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
     },
     defer: (incoming) => (incoming.kind === 'press' ? { type: 6 } : { type: 5, data: { flags: ONLY_THEM } }),
     begin: (incoming) => first(incoming, { type: 6 }),
-    begun: 202, // what Discord wants for its own request then
     finish,
 
 

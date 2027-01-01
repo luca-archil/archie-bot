@@ -12,7 +12,7 @@ const TEXT_IN = 20_000;
 const FAILED = 'Archie could not finish that. Try again in a moment.';
 /** In place of a private card whose button was pressed, until what it came to follows. */
 const BEGUN = 'One moment. If nothing follows here, look in your direct messages.';
-const BEGIN_MS = 2000; // Slack waits three seconds for our answer to the press, which comes after it
+const BEGIN_MS = 5000; // our answer to the press itself has gone out before it
 /** One message. Slack takes more, but shows long ones badly. */
 export const TEXT_OUT = 3500;
 /** One block of a card. Slack takes no more. */
@@ -244,8 +244,11 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
     return { kind: 'form', dedupeKey: `slack:form:${p.view.id}:${words}`, surface: 'slack', workspaceId: teamId, externalUserId: p.user.id, form, values };
   }
 
-  /** A press of a button on one of our cards. until: how long a form can be opened over it. */
-  function press(p, until) {
+  /**
+   * A press of a button on one of our cards. until: how long a form can be opened over it. sentAt: when Slack sent it, in seconds, for one that doesn't say when it was pressed.
+   * Slack shows that a press failed when we don't answer in three seconds, so from then on it may decide nothing (inTime). It counts from the press on, not from when it got here.
+   */
+  function press(p, until = performance.now() + openMs, sentAt = NaN) {
     if (p?.type === 'view_submission') return filled(p);
     const { channel_id: channelId, message_ts: messageId, thread_ts: threadId } = p?.container ?? {};
     const action = p?.actions?.length === 1 ? p.actions[0]?.action_id : null;
@@ -256,7 +259,8 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
       kind: 'press', dedupeKey: `${own ? via : 'slack'}:press:${p.trigger_id}`, surface: 'slack', workspaceId: teamId, externalUserId: p.user.id, ...(own ? { botId: own.botId, userId: own.userId, gen: own.gen, via } : {}), action,
       message: { channelId, messageId, ...(threadId ? { threadId } : {}), card: true },
     }, p.response_url);
-    triggers.set(pressed, { id: p.trigger_id, until });
+    const at = Number(p.actions[0].action_ts) || sentAt;
+    triggers.set(pressed, { id: p.trigger_id, until, answerBy: Number.isFinite(at) ? until - Math.max(0, now() - at * 1000) : -Infinity });
     return pressed;
   }
 
@@ -279,19 +283,23 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
   }
   /**
    * Before a press on a card that one person sees alone decides anything: its buttons go, and only if Slack took that is it known that what it comes to can be told there. Once.
-   * Slack doesn't say whether our answer to the press itself was in time.
+   * Slack doesn't say whether our answer to the press itself was in time, and takes this also when it wasn't: see inTime.
    */
   async function begin(incoming) {
     if (!responseUrls.has(incoming)) throw new Error('Slack: no address to answer the press at');
     await follow(incoming, BEGUN, { over: true, ms: BEGIN_MS });
   }
+  /** Asked once our answer to the press is out: can Slack still have taken it? */
+  const inTime = (incoming) => performance.now() < (triggers.get(incoming)?.answerBy ?? -Infinity);
   /** A press that came over the connection of a bot's own app. onPress: as the router's aside(). */
   async function pressedOwn(payload, onPress) {
     const pressed = press(payload);
     if (pressed?.kind !== 'press') return;
+    const late = !inTime(pressed); // it was given back right before this
     await own.fence();
     const shown = await onPress(pressed);
     if (!shown?.later) return;
+    if (late) return log?.('a button was pressed too long ago');
     await begin(pressed);
     const done = await shown.later().catch((err) => { log?.('a button failed', { error: err.name }); return null; });
     await follow(pressed, done?.text ?? FAILED, { over: true });
@@ -702,7 +710,7 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
         if (f.has('payload')) {
           let p;
           try { p = JSON.parse(f.get('payload')); } catch { throw new NotFromSlack('not JSON'); }
-          return press(p, until);
+          return press(p, until, Number(headers['x-slack-request-timestamp']));
         }
         if (f.get('api_app_id') !== appId || f.get('team_id') !== teamId || f.get('command') !== '/archie' || !f.get('user_id') || !f.get('trigger_id')) return null;
         const command = withResponse({ kind: 'command', dedupeKey: `slack:command:${f.get('trigger_id')}`, surface: 'slack', workspaceId: teamId, externalUserId: f.get('user_id'), ...(f.get('channel_id') ? { channelId: f.get('channel_id') } : {}), text: unescape(f.get('text') ?? '').trim().slice(0, TEXT_IN) }, f.get('response_url'));
@@ -774,7 +782,7 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
       await follow(incoming, message, { over: Boolean(o?.replace || o?.alone) }); // both only after begin()
     },
     begin,
-    begun: 200,
+    inTime,
     parts: (text) => slackParts(text, TEXT_OUT),
 
     /**
