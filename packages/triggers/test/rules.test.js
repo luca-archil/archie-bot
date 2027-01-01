@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ruleHolds, ruleKept, ruleMessage, ruleReminder, ruleSpec, ruleWords, TriggerError, wakeDetails } from '@archie/triggers';
+import { ruleHolds, ruleKept, ruleMessage, ruleReminder, reminderSource, ruleSpec, ruleWords, TriggerError, wakeDetails } from '@archie/triggers';
 import { RULE_MESSAGE, RULE_TEXT, sentLength } from '../src/rules.js';
 import { createDiscord } from '@archie/discord';
 
@@ -101,9 +101,9 @@ test('a rule that reminds later: one of three times, and its words hold nothing 
   for (const later of [undefined, null, '', 'never', 'toString', 5, ['hour']]) assert.throws(() => ruleSpec({ on: 'mention', do: 'remind', later }), /an hour later, the next day or the next Monday/, String(later));
   for (const more of [{ do: 'message', later: 'hour' }, { do: 'reply', reply: 'x', later: 'hour' }, { do: 'remind', later: 'hour', reply: 'x' }]) assert.throws(() => ruleSpec({ on: 'mention', ...more }), TriggerError);
   const event = { spec, news: { to: { surface: 'slack' }, text: 'secret pricing @everyone', own: false } };
-  assert.equal(ruleReminder(event, { shown: true, link: 'https://x.slack.com/archives/C1/p5' }), 'Someone wrote in a Slack channel, with “pricing” in it. https://x.slack.com/archives/C1/p5');
-  assert.equal(ruleReminder(event, { shown: true, link: 'https://x.test/a b' }), 'Someone wrote in a Slack channel, with “pricing” in it.');
-  const hidden = ruleReminder(event, { shown: false, link: 'https://x.slack.com/archives/C1/p5' });
-  assert.match(hidden, /^Someone wrote in a Slack channel\. I can't link to it/);
-  assert.doesNotMatch(hidden, /pricing|https/);
+  assert.equal(ruleReminder(event), 'Someone wrote in a Slack channel, and it fits a rule you set.');
+  assert.equal(ruleReminder({ spec, news: { ...event.news, own: true } }), 'You wrote in a Slack channel, and it fits a rule you set.');
+  assert.equal(reminderSource({ open: true, link: 'https://x.slack.com/archives/C1/p5' }), ' https://x.slack.com/archives/C1/p5');
+  for (const link of ['https://x.test/a b', null]) assert.equal(reminderSource({ open: true, link }), '');
+  for (const o of [undefined, { open: false, link: 'https://x.slack.com/archives/C1/p5' }]) assert.match(reminderSource(o), /^ I can't link to it[^/]*$/);
 });

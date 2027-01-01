@@ -33,7 +33,10 @@ $rights$;
 -- first press decides, and a later one only gets what became of it. Once more is a task like one they set themselves, of the same bot and with the
 -- same words. Tomorrow is the next day where they are, at the time of day this one was sent. One that repeats is never set for when it has come by
 -- itself, or later. status 'gone': the bot isn't there any more, and nothing is set.
-CREATE FUNCTION reminder_press(p_surface text, p_workspace text, p_actor text, p_run uuid, p_what text) RETURNS TABLE (status text, words text, again timestamptz, zone text) LANGUAGE plpgsql SECURITY DEFINER AS $f$
+${reminderPressFn()}`;
+
+/** from: a reminder that came of a message somewhere (rule-remind.js) goes on naming where that is, so that it can be linked to again. Migration 0083. */
+export const reminderPressFn = ({ from = false, again = false } = {}) => `CREATE ${again ? 'OR REPLACE ' : ''}FUNCTION reminder_press(p_surface text, p_workspace text, p_actor text, p_run uuid, p_what text) RETURNS TABLE (status text, words text, again timestamptz, zone text) LANGUAGE plpgsql SECURITY DEFINER AS $f$
 DECLARE c reminder_cards%ROWTYPE; person uuid; place text; tz text; due timestamptz; until timestamptz; came text := p_what;
 BEGIN
   IF p_what IS NULL OR p_what NOT IN ('hour', 'tomorrow', 'done') THEN RETURN; END IF;
@@ -55,7 +58,8 @@ BEGIN
     IF due >= until THEN
       came := 'late'; due := NULL;
     ELSIF change_wake_trigger(person, NULL, 'add', 'task', c.bot_id, due, NULL,
-      jsonb_build_object('due', to_char(due AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'), 'prompt', c.words, 'say', true), clock_timestamp()) IS NULL THEN
+      jsonb_build_object('due', to_char(due AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'), 'prompt', c.words, 'say', true)${from ? `
+        || coalesce((SELECT jsonb_build_object('from', t.spec->'from') FROM triggers t WHERE t.id = c.trigger_id AND t.spec ? 'from'), '{}')` : ''}, clock_timestamp()) IS NULL THEN
       RETURN QUERY SELECT 'gone', c.words, NULL::timestamptz, place; RETURN;
     END IF;
   END IF;

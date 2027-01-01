@@ -68,11 +68,10 @@ export const sentLength = (text) => text.length + text.split('](').length - 1;
 const wrote = (spec, news, hit) => `${news.own ? 'You' : 'Someone'} wrote ${spec.on === 'channel' ? '' : 'to me '}in a ${SERVICES[news.to?.surface] ?? 'chat'} channel${hit.length ? `, with ${named(hit)} in it` : ''}`;
 const LINK = /^https:\/\/[^\s<>|]+$/;
 
-/**
- * What a reminder by a rule says. It waits for up to a week, so nothing of what somebody wrote is in it: only the owner's own words that were found, and a link.
- * shown, link: as in ruleMessage.
- */
-export const ruleReminder = ({ spec, news }, { shown = false, link = null } = {}) => `${wrote(spec, news, shown ? found(spec.words, String(news.text ?? '')) : [])}.${shown && LINK.test(link ?? '') ? ` ${link}` : shown ? '' : " I can't link to it, as I can't make sure that you can read that channel."}`;
+/** What a reminder by a rule says. It waits for up to a week, so nothing of what somebody wrote is in it, and neither is which words it was. */
+export const ruleReminder = ({ spec, news }) => `${wrote(spec, news, [])}, and it fits a rule you set.`;
+/** And what is under it when it goes out, by what is so then. open: they can read it there. link: to where it was written, if there is one. */
+export const reminderSource = ({ open = false, link = null } = {}) => (!open ? " I can't link to it, as I can't make sure that you can read that channel." : LINK.test(link ?? '') ? ` ${link}` : '');
 
 /**
  * The message to the owner. news: what the gateway took in; last: more of these are held back for now.
