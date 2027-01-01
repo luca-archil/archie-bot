@@ -57,26 +57,13 @@ export function ownSurfaces({ db, vault, surfaces, origin, log = () => {}, make 
 }
 
 /**
- * The last look before something unasked is posted in a channel, in one statement, so that no answer gets old while another is waited for.
- * @returns {Promise<{ stopping: boolean, channels: boolean }|null>}   stopping: its owner asked for it to be stopped. channels: false once the bot's own Slack
- *   app may not answer in them, or was changed. null: the claim is over
- */
-export async function lastLook(db, { runId, claimId, to }) {
-  const own = to.surface === 'slack' && !!to.via;
-  const { rows } = await db.query(`SELECT r.stop_asked_at IS NOT NULL AS stopping,
-      NOT $3::boolean OR EXISTS (SELECT 1 FROM bot_slack_apps a WHERE a.bot_id = r.bot_id AND 'slack:' || a.app_id = $4 AND a.version = $5 AND a.status = 'ok' AND a.channels) AS channels
-    FROM runs r WHERE r.id = $1 AND r.claim_id = $2 AND r.status = 'running' AND r.lease_until > now()`, [runId, claimId, own, own ? to.via : null, own ? Number(to.gen) : null]);
-  return rows[0] ?? null;
-}
-
-/**
- * The same for what somebody wrote, before Claude gets it and before anything of it is told: a message that a rule goes by the topic of, or one that a rule of another bot
- * passed on (packages/db/src/rule-pass.js). The app it came in by is that of the bot with the rule.
- * to: where it was written. reader: the owner's account there that can read it, as the chat app just said.
- * @returns {Promise<{ stopping: boolean, handing: boolean, heard: boolean, reads: boolean }|null>}   handing: the bot with the rule may still hand work over, and that wasn't off in between. heard: it
+ * The last look at where a message that set off a rule was written, in one statement, so that no answer gets old while another is waited for: before anything of it is told or
+ * answered there, and before Claude gets it. The app it came in by is that of the bot with the rule, also once it was passed on to another one (packages/db/src/rule-pass.js).
+ * to: where it was written. reader: the owner's account there that can read it, as the chat app just said. None where that doesn't matter.
+ * @returns {Promise<{ stopping: boolean, handing: boolean, heard: boolean, reads: boolean }|null>}   stopping: its owner asked for it to be stopped. handing: the bot with the rule may still hand work over, and that wasn't off in between. heard: it
  *   still hears channels through the app it came in by. reads: that account is still theirs. null: the claim is over
  */
-export async function sourceLook(db, { runId, claimId, to, reader }) {
+export async function sourceLook(db, { runId, claimId, to, reader = null }) {
   const { rows } = await db.query(`SELECT r.stop_asked_at IS NOT NULL AS stopping,
       NOT r.handed_revoked AND EXISTS (SELECT 1 FROM bots b WHERE b.id = r.handed_path[1] AND b.user_id = r.user_id AND b.hands_off AND b.deleted_at IS NULL) AS handing,
       ${stillHeard('coalesce(r.handed_path[1], r.bot_id)', 'r.user_id', '$3::jsonb')} AS heard, ${stillTheirs('r.user_id', '$3::jsonb', '$4')} AS reads
