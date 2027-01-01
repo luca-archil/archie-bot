@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { ASKS_EACH_TIME, covered, createPeople, mayStand, migrateUp, READING, STANDING, startPeople } from '@archie/db';
 import { asService, openTestDb } from '../../db/test/helpers.js';
+import { allowList } from '@archie/core';
+import { isInvited } from '../../../apps/web/src/access.js';
 import { approveHook, changeCall, changesOf, createApprovals, createConnections, createEveryday, createGrants, createPlatform, createRelay, IN_DATABASE, cardLook, cardText, closedText, offered, openCall, openStanding, standFor, standingLook } from '../src/index.js';
 import { limitOf } from '../src/limits.js';
 import { editable as textsIn } from '../src/relay/edit.js';
@@ -2138,7 +2140,10 @@ async function withDiscord(t, { lists } = {}) {
     fetch: async (url, { method }) => { sentTo.push(`${method} ${new URL(url).pathname.slice('/api/v10'.length)}`); return method === 'GET' ? { status: 200, headers: {}, text: '{"name":"general","guild_id":"100000000000000001"}' } : { status: 204, headers: {}, text: '' }; },
   });
   const approvals = createApprovals({ db: web, pollMs: 5 });
-  const grants = createGrants({ db: web, ...(lists && { lists, eligible: async () => { await w.asking?.(); return true; } }) }); // yes to everything asked beforehand: only the statement itself can refuse
+  // Who is asked about, as apps/web/src/machines.js has it.
+  const people = createPeople(web);
+  const [may, tools] = lists === IN_DATABASE ? [people.allowed, people.toolsAllowed] : (lists ?? []).map((l) => allowList(l));
+  const grants = createGrants({ db: web, ...(lists && { lists, eligible: async (user) => await isInvited(web, user, may) && await isInvited(web, user, tools) }) });
   const { goes } = grants;
   grants.goes = async (of) => { await w.pause?.(of); return goes(of); }; // what happens while the last look waits for its turn
   await w.db.query("INSERT INTO bot_discord_apps (bot_id, user_id, app_id, bot_user_id, app_name, version) VALUES ($1, $2, '100', '1', 'App', 7)", [w.sam.bots.scout, w.sam.id]);
@@ -2265,19 +2270,21 @@ test('Discord: somebody taken off a list right before the last look, or while th
     for (const act of [true, false]) {
       const w = await withDiscord(tt, { lists });
       if (lists === IN_DATABASE) await startPeople(w.db, { owner: 'slack:UOWNER', workspaceId: 'T1', app: 'A1', generation: 'g1', first });
-      let now = false;
-      w.pause = async ({ approval }) => { now = Boolean(approval) === act; };
-      w.asking = async () => { if (now) { now = false; await change(w, tt); } }; // between what is asked beforehand and the statement
+      let done = false;
+      w.pause = async ({ approval }) => { if (!done && Boolean(approval) === act) { done = true; await change(w, tt); } }; // after all that is asked beforehand, right before the statement
       const said = act ? w.use('act', PIN) : w.use('look', { action: 'get_channel', fields: { channel_id: CHANNEL } });
       if (act) await w.press(true);
       const before = act ? 0 : w.sentTo.length;
       const late = setTimeout(() => w.free?.(), 5000); // had it waited, this would let it go on
       const at = Date.now();
-      await said;
+      const answer = await said;
       clearTimeout(late);
       assert.ok(Date.now() - at < 4000, 'it waits for nobody');
       await w.free?.();
-      if (what === 'the list is being changed') assert.ok(w.held, 'somebody really held it');
+      if (what === 'the list is being changed') {
+        assert.ok(w.held, 'somebody really held it');
+        assert.match(answer.content[0].text, /was being changed at that very moment\. Try again\. Nothing was sent\.$/);
+      }
       assert.equal(act ? w.changed().length : w.sentTo.length - before, goes);
     }
   })));

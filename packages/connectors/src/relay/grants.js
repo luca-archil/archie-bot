@@ -125,15 +125,15 @@ export function createGrants({ db, ttlMs = GRANT_MS, eligible = async () => true
 
     /**
      * The very last look before something goes out with a bot's own app (platform.js): the run and its grant, the app as it was, who reads the answer, and the yes, if one was
-     * needed. One statement that waits for nothing, so that none of them can end while another is looked at. The lists of people are in it too. In the database, reading them takes a
-     * lock: it is only tried for, and while somebody is changing them nothing goes.
+     * needed. One statement that waits for nothing, so that none of them can end while another is looked at. The lists of people are in it too, and not asked about beforehand (eligible).
+     * In the database, reading them takes a lock: it is only tried for, and while somebody is changing them nothing goes.
      * @param {{ token: string, userId: string, service: 'discord'|'slack', gen: number, approval?: string|null }} o   approval: already marked as going out
-     * @returns {Promise<{ alone: boolean }|null>} null: it must not go
+     * @returns {Promise<{ alone: boolean }|{ busy: true }|null>} null: it must not go; busy: nor now, the lists are being changed
      */
     async goes({ token, userId, service, gen, approval = null }) {
-      if (typeof token !== 'string' || !TOKEN.test(token) || !Object.hasOwn(APPS, service) || !await eligible(userId)) return null;
+      if (typeof token !== 'string' || !TOKEN.test(token) || !Object.hasOwn(APPS, service)) return null;
       const { rows: [r] } = await db.query(`WITH k AS MATERIALIZED (SELECT ${lists === IN_DATABASE ? "pg_try_advisory_xact_lock_shared('people_policy'::regclass::oid::bigint)" : 'true'} AS got)
-        SELECT ${ALONE} AS alone
+        SELECT ${ALONE} AS alone, k.got
         FROM k CROSS JOIN relay_grants g
           JOIN bots b ON b.id = g.bot_id AND b.user_id = g.user_id AND b.deleted_at IS NULL
           JOIN users u ON u.id = g.user_id AND u.deleting_at IS NULL
@@ -144,7 +144,8 @@ export function createGrants({ db, ttlMs = GRANT_MS, eligible = async () => true
         WHERE g.token_hash = $1 AND g.user_id = $2 AND g.revoked_at IS NULL AND g.expires_at > now() AND ${GOING}
           AND ($4::uuid IS NULL OR EXISTS (SELECT 1 FROM tool_approvals a WHERE a.id = $4 AND a.grant_id = g.id AND a.status = 'consumed' AND a.outcome IS NULL
             AND a.dispatched_at IS NOT NULL AND a.expires_at > now() AND ${RECIPIENT('a')}))
-          AND CASE WHEN k.got THEN true${listedSql('g.user_id', 5, lists)} ELSE false END`, [hash(token), userId, gen, approval, ...listParams(lists)]);
+          AND CASE WHEN k.got THEN true${listedSql('g.user_id', 5, lists)} ELSE true END`, [hash(token), userId, gen, approval, ...listParams(lists)]);
+      if (r && r.got !== true) return { busy: true };
       return r ? { alone: r.alone === true } : null;
     },
 

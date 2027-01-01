@@ -180,10 +180,10 @@ export function createRelay({ grants, key, post = defaultPost, approve = refuseC
       if (own?.acts) {
         const live = async () => { const now = gone?.() ? null : await grants.check(token); if (!now) throw Object.assign(new Refused(-32001, 'ended'), { ended: true }); return { alone: names && now.alone === true }; };
         const said = await platform.call({ service: own.acts, userId: row.userId, botId: row.botId, name, args, alone: row.alone, live, ownWord: () => grants.ownWord(row),
-          last: async (o) => { const at = await grants.goes({ token, userId: row.userId, service: own.acts, ...o }); return at && !gone?.() ? { alone: names && at.alone } : null; },
+          last: async (o) => { const at = await grants.goes({ token, userId: row.userId, service: own.acts, ...o }); return !at || gone?.() ? null : at.busy ? { busy: true } : { alone: names && at.alone }; },
           ask: (call) => approve({ userId: row.userId, botId: row.botId, runId: row.runId, guestId: row.guestId, grantId: row.grantId, connection: row.connection, ...call,
             live: async () => !gone?.() && Boolean(await grants.check(token)) }) });
-        await live();
+        if (!said.busy) await live();
         log('relay', { grant: row.grantId, call: said.wrong ? 'error' : 'done' });
         return reply({ ...(said.wrong && { isError: true }), content: [{ type: 'text', text: said.text }] });
       }

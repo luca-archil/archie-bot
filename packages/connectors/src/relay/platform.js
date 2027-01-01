@@ -151,7 +151,9 @@ export function createPlatform({ app, fetch = safeFetch, now = Date.now }) {
     const late = () => new Say('It was not sent: the request ended or ran out of time.');
     const approval = await go();
     if (approval === false) throw late();
-    if (!await last({ gen: own.gen, approval })) { await live(); await own.fence(); throw late(); } // these two only say why
+    const at = await last({ gen: own.gen, approval });
+    if (at?.busy) throw Object.assign(new Say('It was not sent: who may use archie was being changed at that very moment. Try again.'), { busy: true });
+    if (!at) { await live(); await own.fence(); throw late(); } // these two only say why
     leaves(); // nothing is waited for between that last look and the request
     const res = await fetch(`${BASE[service]}${request.path}${q && `?${q}`}`, { method: request.method, timeoutMs: 15_000, maxBytes: 2 * 1024 * 1024, ...(body !== undefined && { body }),
       headers: { accept: 'application/json', authorization: `${discord ? 'Bot' : 'Bearer'} ${token}`, 'user-agent': discord ? 'DiscordBot (archie, 1)' : 'archie/1', ...(body !== undefined && { 'content-type': discord ? 'application/json' : 'application/x-www-form-urlencoded' }) } });
@@ -235,10 +237,10 @@ export function createPlatform({ app, fetch = safeFetch, now = Date.now }) {
      * @param {'discord'|'slack'} o.service
      * @param {boolean} o.alone   does the owner alone read what this run answers?
      * @param {() => Promise<{ alone: boolean }>} o.live   throws once the run or the tool is over
-     * @param {(of: { gen: number, approval: string|null }) => Promise<{ alone: boolean }|null>} o.last   the same, the app and the yes, all at once; null once any is over
+     * @param {(of: { gen: number, approval: string|null }) => Promise<{ alone: boolean }|{ busy: true }|null>} o.last   the same, the app and the yes, all at once; null once any is over
      * @param {() => Promise<boolean>} o.ownWord   did this run begin with the owner's own message or schedule?
      * @param {(call: { tool: string, args: object, does: object }) => Promise<object>} o.ask   relay.js: approve
-     * @returns {Promise<{ text: string, wrong?: boolean }>}
+     * @returns {Promise<{ text: string, wrong?: boolean, busy?: boolean }>}   busy: archie's own words, and asking once more whether the run goes on would only wait
      */
     async call({ service, userId, botId, name, args, alone, live, last, ownWord, ask }) {
       const no = (words) => ({ text: words, wrong: true });
@@ -263,7 +265,7 @@ export function createPlatform({ app, fetch = safeFetch, now = Date.now }) {
       let ok = null;
       let left = false; // only from here on can the service have got it
       let how = 'not_sent';
-      const mine = (at) => { if (free && at && at.alone !== true) throw new Say('Others can read this answer now, so nothing was looked up.'); return at; };
+      const mine = (at) => { if (free && at && !at.busy && at.alone !== true) throw new Say('Others can read this answer now, so nothing was looked up.'); return at; };
       const still = async () => mine(await live());
       const at = { live: still, last: async (of) => mine(await last(of)) };
       try {
@@ -286,7 +288,7 @@ export function createPlatform({ app, fetch = safeFetch, now = Date.now }) {
       } catch (err) {
         if (left && how === 'not_sent') how = 'unknown';
         if (err.ended) throw err;
-        if (err instanceof Say) return no(`${err.message}${left ? '' : ' Nothing was sent.'}`);
+        if (err instanceof Say) return { ...(err.busy && { busy: true }), ...no(`${err.message}${left ? '' : ' Nothing was sent.'}`) };
         if (err.fenced) return no(`This bot's own ${LABEL[service]} app was changed or removed meanwhile.${how === 'not_sent' ? ' Nothing was sent.' : how === 'unknown' ? ` ${NOT_KNOWN}` : ''}`);
         return no(left ? `No answer came back. ${name === 'act' ? NOT_KNOWN : ''}`.trim() : 'Something went wrong. Nothing was sent.');
       } finally { await ok?.done?.(how).catch(() => {}); }
