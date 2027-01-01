@@ -1,8 +1,8 @@
 import { nextRun, parseWhen } from './time.js';
 import { watchUrl } from './page.js';
-import { promptOf, TriggerError } from './details.js';
+import { closedUrl, plainly, promptOf, TriggerError } from './details.js';
 import { eventSpec } from './events.js';
-import { ruleSpec } from './rules.js';
+import { ruleSpec, wordList } from './rules.js';
 
 export { promptOf, TriggerError };
 
@@ -46,7 +46,10 @@ export function wakeDetails(kind, input, timezone, now) {
   }
   let url;
   try { url = watchUrl(input.url).href; } catch (err) { throw new TriggerError(err.message); }
-  return { spec: { url, intervalMinutes, prompt: promptOf(input.prompt, true) }, next: now };
+  const told = plainly(input.tell, input.prompt);
+  const words = wordList(input.words);
+  if (words.length && !told.do) throw new TriggerError('Words to look for on a page are only for a message in fixed words.');
+  return { spec: { url: told.do ? closedUrl(url) : url, ...(told.do && { page: url }), intervalMinutes, prompt: promptOf(input.prompt, true), ...told, ...(words.length && { words }) }, next: now };
 }
 
 const fields = 't.id, t.bot_id AS "botId", t.kind, t.spec, t.enabled, t.next_run_at AS "nextRunAt"';

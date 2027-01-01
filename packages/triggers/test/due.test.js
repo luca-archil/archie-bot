@@ -2,7 +2,10 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { connect, migrateDown, migrateUp } from '@archie/db';
 import { asService, openTestDb } from '../../db/test/helpers.js';
-import { createDuePicker, createPageFetcher, createTriggerStore, createWakeStep, skipSchedules, triggerCommand, triggerRoutes } from '../src/index.js';
+import { createDuePicker, createPageFetcher, createTriggerStore, createWakeStep, skipSchedules, TriggerError, triggerCommand, triggerRoutes } from '../src/index.js';
+import { isPlain, plainMessage } from '../src/plain-news.js';
+import { watchUrl } from '../src/page.js';
+import { RULE_MESSAGE, sentLength } from '../src/rules.js';
 
 async function fixture(t, time = '2027-03-12T17:00:00Z') {
   const db = await openTestDb();
@@ -586,4 +589,66 @@ test('a rule is listed, paused, turned on again and cancelled by its owner alone
   assert.deepEqual((await seen()).slice(2, 4), [true, null]);
   assert.deepEqual(await call('delete', f.user, { id, kind: 'rule' }), { ok: true });
   assert.equal(await seen(), undefined);
+});
+
+const PAGE = 'https://pages.foo.com/';
+/** A watch that archie tells of by itself. texts: what the page says at each look, null when it can't be read. Gives what was said at each. */
+async function told(t, input, texts) {
+  const f = await fixture(t);
+  await f.store.create(f.user, f.bot, 'watch', { url: PAGE, tell: true, ...input });
+  const said = [];
+  let n = 0;
+  for (const text of texts) {
+    await f.picker({ fetchPage: async () => { if (text === null) throw new Error('no'); return { hash: text, text }; } }).tick();
+    const runs = await f.runs();
+    said.push(runs.length > n ? plainMessage(runs.at(-1).event) : null);
+    n = runs.length;
+    await f.db.query("UPDATE runs SET status = 'succeeded' WHERE status = 'queued'");
+    f.move(new Date(f.clock() + 15 * 60_000).toISOString());
+  }
+  return { said, f };
+}
+
+test('every change of a page in fixed words: what is new and what is gone, each once, and nothing at the first look or when only the order changed', async (t) => {
+  const { said, f } = await told(t, {}, ['a\nb', 'a\nb', 'b\na', 'b\n```c\n@everyone', 'b\n```c\n@everyone']);
+  assert.deepEqual(said, [null, null, null, `That page changed: ${PAGE}\nNew there:\n\`\`\`\n'''c\n@everyone\n\`\`\`\nNot there any more:\n\`\`\`\na\n\`\`\``, null]);
+  const [run] = await f.runs();
+  assert.deepEqual(Object.keys(run.event).sort(), ['kind', 'plain'], 'no question for Claude, for no version; and its run is over, so the rest is dropped');
+  assert.deepEqual(run.event.plain, { page: 'changed', url: PAGE }, 'what was on the page is only where the database drops it');
+  assert.deepEqual((await f.db.query('SELECT DISTINCT handed_stopped FROM runs')).rows, [{ handed_stopped: true }], 'a worker from before these ends it');
+  assert.equal(isPlain(run.event), true);
+});
+
+test('words on a page: told once when one is there already, then when a line with one is new or changed, or it is there more often, and for nothing else', async (t) => {
+  const { said } = await told(t, { words: ['Sold out', 'rabatt'] }, ['Show A\nsold OUT', 'Show A\nsold OUT\n12:01', 'Show A, sold outside\nsold OUT', 'Show A\nsold OUT\nShow B sold out', 'Show A\nsold OUT\nShow C sold out', 'Show A', 'Show A', 'Show A Rabatt']);
+  const fresh = (word) => `“${word}” is new on that page, or in a line that changed: ${PAGE}`;
+  assert.deepEqual(said.map((s) => s && s.split('\n')[0]), [`“Sold out” is on that page already: ${PAGE}`, null, null, fresh('Sold out'), fresh('Sold out'), null, null, fresh('rabatt')]);
+  assert.match(said[3], /\n```\nShow B sold out\n```$/, 'only the lines with it');
+  const long = 'x '.repeat(800);
+  const one = await told(t, { words: ['sold out'] }, [`${long} sold out 1`, `${long} sold out 2`, `${long} sold out sold out 2`]);
+  assert.deepEqual(one.said.map((s) => !!s), [true, true, true], 'a page that is one long line: whenever it changed');
+  assert.doesNotMatch(one.said.join(), /x x x/, 'but without that line');
+  assert.deepEqual((await told(t, { words: ['sold out'] }, [`${long} sold out 1`, `${long} sold out 1`, `${long} gone`])).said.map((s) => !!s), [true, false, false]);
+});
+
+test('a page that can\'t be read, or has no words, is said once in fixed words, and every message fits one', async (t) => {
+  const { said } = await told(t, { words: ['x'] }, ['a', null, null, null, null, 'a', 'x']);
+  assert.deepEqual(said.map((s) => !!s), [false, false, false, true, false, false, true]);
+  assert.match(said[3], /couldn't read https:\/\/pages\.foo\.com\/ the last few times/);
+  assert.match((await told(t, {}, [''])).said[0], /no words that I can read/);
+  const big = (await told(t, { url: `${PAGE}${'a'.repeat(1500)}` }, ['a', Array.from({ length: 900 }, (_, i) => `](${i}`).join('\n')])).said[1];
+  assert.ok(sentLength(big) <= RULE_MESSAGE, String(sentLength(big)));
+  assert.match(big, /a page on pages\.foo\.com/);
+});
+
+test('what can be asked for in fixed words', async (t) => {
+  const f = await fixture(t);
+  const { spec } = await f.store.create(f.user, f.bot, 'watch', { url: PAGE, tell: true, words: ['a', 'A', 'b'] });
+  assert.equal(spec.do, 'message');
+  assert.equal(spec.prompt, '');
+  assert.deepEqual(spec.words, ['a', 'b']);
+  assert.equal(spec.page, PAGE);
+  assert.throws(() => watchUrl(spec.url), 'a version from before these can\'t open it, so it finds nothing to give to Claude');
+  assert.equal(new URL(spec.url).hostname, 'pages.foo.com', 'and its page still shows where it is');
+  for (const bad of [{ tell: true, prompt: 'x' }, { tell: 'yes' }, { words: ['a'] }, { tell: true, words: 'a' }, { tell: true, words: ['<b>'] }]) await assert.rejects(f.store.create(f.user, f.bot, 'watch', { url: PAGE, ...bad }), TriggerError);
 });

@@ -30,13 +30,15 @@ export async function waitsForDigest(rows, run, now = new Date()) {
 /**
  * Puts a run's answer into the digest, if it waits for one. False: it doesn't, or that digest was closed or switched off in the meantime, and the answer is to be
  * sent by itself. The digest's row is locked for it, as it is to close it: an answer is never left behind in a closed one.
+ * unlessStopped: nor once its owner asked for the run to stop. The run's row is locked too, so the one or the other comes first.
  */
-export async function keepForDigest(rows, run, claim, said, now = new Date()) {
+export async function keepForDigest(rows, run, claim, said, now = new Date(), { unlessStopped = false } = {}) {
   const waits = await waitsForDigest(rows, run, now);
   if (!waits) return false;
   return (await rows(`WITH still AS (SELECT d.user_id, coalesce(b.display_name, b.name) AS name FROM digests d JOIN digest_bots x ON x.user_id = d.user_id AND x.bot_id = $2 JOIN bots b ON b.id = x.bot_id
-      WHERE d.user_id = $1 AND d.enabled AND (d.sent_on IS NULL OR d.sent_on < $6::date) FOR SHARE OF d)
-    INSERT INTO digest_answers (run_id, user_id, bot_id, name, said, day, due_at) SELECT r.id, r.user_id, r.bot_id, still.name, $5, $6::date, $7::timestamptz
-      FROM runs r JOIN still ON still.user_id = r.user_id WHERE r.id = $3 AND r.claim_id = $4 AND r.status = 'running' AND r.lease_until > now() RETURNING 1`,
-  [run.user_id, run.bot_id, run.id, claim.id, said, waits.day, waits.due])).length > 0;
+      WHERE d.user_id = $1 AND d.enabled AND (d.sent_on IS NULL OR d.sent_on < $6::date) FOR SHARE OF d),
+      mine AS (SELECT r.id, r.user_id, r.bot_id FROM runs r WHERE r.id = $3 AND r.claim_id = $4 AND r.status = 'running' AND r.lease_until > now() AND (NOT $8::boolean OR r.stop_asked_at IS NULL) FOR UPDATE)
+    INSERT INTO digest_answers (run_id, user_id, bot_id, name, said, day, due_at) SELECT mine.id, mine.user_id, mine.bot_id, still.name, $5, $6::date, $7::timestamptz
+      FROM mine JOIN still ON still.user_id = mine.user_id RETURNING 1`,
+  [run.user_id, run.bot_id, run.id, claim.id, said, waits.day, waits.due, unlessStopped])).length > 0;
 }

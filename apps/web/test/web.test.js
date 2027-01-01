@@ -3316,6 +3316,15 @@ test('a bot can be saved as a file by its owner and made again from it, with its
   const plansOf = async (bot) => (await db.query('SELECT kind, enabled FROM triggers WHERE bot_id = $1 ORDER BY kind', [bot])).rows;
   assert.deepEqual(await plansOf(copy.id), [{ kind: 'schedule', enabled: false }, { kind: 'watch', enabled: false }]);
   assert.deepEqual((await plansOf(id)).map((p) => p.enabled), [true, true, true], 'the first one goes on');
+  // One that archie tells of by itself stays one of those, with the words it looks for.
+  const words = { kind: 'watch', url: 'https://example.com/b', intervalMinutes: 30, prompt: '', tell: true, words: ['sold out'] };
+  assert.equal((await post('/import', { ...file, name: 'teller', displayName: 'Teller', plans: [words] }, kim)).ok, true);
+  inputs.splice(0);
+  const teller = await find('teller', kim);
+  assert.deepEqual((await db.query('SELECT spec FROM triggers WHERE bot_id = $1', [teller.id])).rows[0].spec, { url: 'https://archie-tells@example.com/b', page: words.url, intervalMinutes: 30, prompt: '', do: 'message', words: ['sold out'] });
+  assert.deepEqual((await post('/export', { id: teller.id }, kim)).file.plans, [words]);
+  inputs.splice(0);
+  await db.query('DELETE FROM bots WHERE id = $1', [teller.id]);
 
   // Beside the first one: the name it shows is taken.
   assert.equal(await post('/import', file), 'name_taken');

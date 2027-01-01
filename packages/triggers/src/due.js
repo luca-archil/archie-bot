@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { allAllowed } from '@archie/core';
 import { createPageFetcher } from './page.js';
 import { EVENT_EVERY_MS, eventFor as toldOf, eventStopped, seenOf, sortOut } from './events.js';
+import { accessOf, pageOf } from './details.js';
+import { pageNews } from './plain-news.js';
 import { localDay, nextRun, parseWhen } from './time.js';
 import { QUIET, whatChanged } from './words.js';
 
@@ -42,6 +44,14 @@ const BROKEN = `That page couldn't be read the last ${FAILED_LOOKS} times, so th
 /** page.broken: it couldn't be read. before: the page's words at the last look, null if they weren't kept, undefined at the first look. */
 function eventFor(trigger, page, before) {
   if (!page) return { kind: trigger.kind, text: trigger.spec.prompt };
+  // In fixed words, or not at all. What was on the page is in news, which the database drops as the run ends (0089).
+  if (trigger.spec.do === 'message') {
+    const url = pageOf(trigger.spec);
+    const found = page.broken ? { page: 'broken' } : pageNews(trigger.spec, page.text, before);
+    if (!found) return null;
+    const { page: what, ...news } = found;
+    return { kind: 'watch', plain: { page: what, url }, ...(Object.keys(news).length && { news }) };
+  }
   const known = typeof before === 'string' && !!page.text;
   const changed = known && whatChanged(before, page.text);
   const moved = known && !changed.new.length && !changed.gone.length;
@@ -83,8 +93,8 @@ function commitSql(match) {
       watch_claim = NULL
     FROM eligible e WHERE t.id = e.id RETURNING t.id
   ), queued AS (
-    INSERT INTO runs (user_id, bot_id, trigger_id, trigger_kind, event, created_at)
-    SELECT e.user_id, e.bot_id, e.id, e.kind, $4, $8 FROM eligible e JOIN budget USING (bot_id)
+    INSERT INTO runs (user_id, bot_id, trigger_id, trigger_kind, event, created_at, handed_stopped) -- what is told in fixed words is marked as switched off, for a worker from before those: it ends it, and doesn't give it to Claude
+    SELECT e.user_id, e.bot_id, e.id, e.kind, $4, $8, coalesce($4::jsonb ? 'plain', false) FROM eligible e JOIN budget USING (bot_id)
     RETURNING id
   ) SELECT EXISTS (SELECT 1 FROM advanced) AS advanced, EXISTS (SELECT 1 FROM queued) AS queued`;
 }
@@ -102,6 +112,9 @@ export async function skipSchedules(tx, userId, now = Date.now()) {
   await tx.query(`UPDATE triggers t SET next_run_at = n.at FROM unnest($1::uuid[], $2::timestamptz[]) AS n (id, at) WHERE t.id = n.id AND t.enabled AND t.next_run_at <= $3`,
     [rows.map((t) => t.id), rows.map((t) => new Date(nextRun(parseWhen(t.spec.when), t.timezone, now, +t.created_at)).toISOString()), new Date(now)]);
 }
+
+/** What is told in fixed words is only given to a claim marked as one that knows of those (version 8): the database gives none to the pickers before (0089). */
+const claimFor = ({ spec }) => { const id = randomUUID(); return spec.do === 'message' ? `${id.slice(0, 14)}8${id.slice(15)}` : id; };
 
 export function createDuePicker({ db, allowed = () => false, watchAllowed = allowed, fetchPage = createPageFetcher(), events = null, clock = Date.now, log = () => {} }) {
   async function eligibleIdentities(scope, params) {
@@ -129,7 +142,7 @@ export function createDuePicker({ db, allowed = () => false, watchAllowed = allo
   }
   /** One look for something new in a tool (events.js). */
   async function lookFor(trigger, now) {
-    const claim = randomUUID();
+    const claim = claimFor(trigger);
     const next = new Date(now + EVENT_EVERY_MS);
     const { rows: [taken] } = await db.query(
       `UPDATE triggers t SET next_run_at = $3, watch_claim = $4
@@ -142,7 +155,7 @@ export function createDuePicker({ db, allowed = () => false, watchAllowed = allo
     const before = seenOf(taken.last_text);
     let [found, why] = [null, null];
     try {
-      found = await events.look({ userId: trigger.user_id, botId: trigger.bot_id, spec: trigger.spec, since: before?.at ?? null, every: EVENT_EVERY_MS, admitted });
+      found = await events.look({ userId: trigger.user_id, botId: trigger.bot_id, spec: { ...trigger.spec, access: accessOf(trigger.spec) }, since: before?.at ?? null, every: EVENT_EVERY_MS, admitted });
     } catch (err) {
       why = err.why ?? 'failed';
       if (why !== 'closed') log('look for something new failed', { trigger: trigger.id, why, ...(err.why ? {} : { error: err.name }) });
@@ -163,7 +176,7 @@ export function createDuePicker({ db, allowed = () => false, watchAllowed = allo
     const now = clock();
     if (trigger.kind === 'event') return lookFor(trigger, now);
     if (trigger.kind === 'watch') {
-      const claim = randomUUID();
+      const claim = claimFor(trigger);
       const next = nextCheck(trigger.spec, now);
       const { rows: [taken] } = await db.query(
         `UPDATE triggers t SET next_run_at = $3, watch_claim = $4
@@ -177,7 +190,7 @@ export function createDuePicker({ db, allowed = () => false, watchAllowed = allo
         [trigger.id, claim]), watchAllowed)).length > 0;
       if (!await admitted()) return releaseWatch(trigger, claim);
       let page = null;
-      try { page = await fetchPage(trigger.spec.url, { admitted }); } catch (err) {
+      try { page = await fetchPage(pageOf(trigger.spec), { admitted }); } catch (err) {
         log('watch check failed', { trigger: trigger.id, error: err.name });
       }
       if (!await admitted()) return releaseWatch(trigger, claim, new Date(next));
@@ -187,7 +200,7 @@ export function createDuePicker({ db, allowed = () => false, watchAllowed = allo
       if (page && !page.text && taken.last_text) page = null;
       // The first look only wakes the bot when the owner said what they wait for, as that may be so already. That there is nothing to read is said once.
       const first = taken.last_hash === null;
-      const wakes = page && (!page.text ? taken.last_text === null : first ? !!trigger.spec.prompt : page.hash !== taken.last_hash && page.raw !== taken.last_hash);
+      const wakes = page && (!page.text ? taken.last_text === null : first ? !!(trigger.spec.prompt || trigger.spec.words) : page.hash !== taken.last_hash && page.raw !== taken.last_hash);
       const failed = page?.text ? 0 : taken.failed_looks + 1;
       const event = wakes ? eventFor(trigger, page, first ? undefined : taken.last_text)
         : failed === FAILED_LOOKS && taken.last_text !== '' ? eventFor(trigger, { broken: true, text: '' }) : null; // said once, until it could be read again, and not when they know that it has no words

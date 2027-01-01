@@ -201,6 +201,26 @@ test('a wake asked for in a channel is posted there, for its owner by name, made
   assert.ok(kept[0].place.includes('c9') && !kept[1].place.includes('c9'));
 });
 
+for (const [how, stopAt, sent] of [
+  ['is not stopped', null, 'That page changed: https://example.com/\nNew there:\n```\ntea\n```'],
+  ['is stopped while the last look at the channel waits', 'channel', 'Stopped before I started.'],
+  ['is stopped once the channel refused it, before it goes to its owner instead', 'refused', "I can't post this where you asked for it, so here it is:\nStopped before I started."]]) test(`a page told in fixed words in a channel, that ${how}`, async (t) => {
+  const w = await start(t);
+  const stop = () => db.query("UPDATE runs SET stop_asked_at = now() WHERE user_id = $1 AND status = 'running'", [w.user]);
+  let asks = 0; // the second one is right before the request
+  w.surface.ownerThere = async () => { asks += 1; if (asks === 2 && stopAt === 'channel') await stop(); return true; };
+  if (stopAt === 'refused') w.surface.post = async (to, text, o) => { await o.last(); await stop(); throw Object.assign(new Error('not in that channel'), { refused: true }); };
+  const to = { surface: 'discord', workspaceId: '', channelId: 'c9', externalUserId: w.who };
+  const { id: trigger } = await one("INSERT INTO triggers (bot_id, kind, spec, enabled) VALUES ($1, 'watch', $2, false) RETURNING id", [w.bot, { url: 'https://example.com/', do: 'message', to }]);
+  const id = await inserted("INSERT INTO runs (user_id, bot_id, trigger_id, trigger_kind, event, handed_stopped) VALUES ($1, $2, $3, 'watch', $4, true) RETURNING id",
+    [w.user, w.bot, trigger, { kind: 'watch', plain: { page: 'changed', url: 'https://example.com/' }, news: { new: ['tea'], gone: [] } }]);
+  await w.worker.start();
+  await w.over(id);
+  assert.ok(asks >= 2);
+  assert.equal(w.posted.map((p) => p.text).join(''), sent);
+  assert.equal((await w.status(id)).status, stopAt ? 'cancelled' : 'succeeded');
+});
+
 test('a channel the bot can\'t post in any more: its owner gets it in private and is told why, once', async (t) => {
   for (const [name, o, to] of [
     ['taken out of it', { sending: refusing('c9') }, {}],

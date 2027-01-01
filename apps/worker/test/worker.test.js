@@ -20,6 +20,8 @@ import { createOnboarding } from '@archie/web';
 import { createPageChat } from '@archie/web/page-chat';
 import { fetchFiles, tooMany } from '../src/files.js';
 import { createWorker } from '@archie/worker';
+import { createLook, LOOK_TOOLS } from '@archie/connectors';
+import { keepForDigest } from '../src/digest.js';
 import { STEPS } from '../src/steps/index.js';
 import { withoutRealFetch } from './no-real-fetch.js';
 import { asService, openTestDb } from '../../../packages/db/test/helpers.js';
@@ -2100,6 +2102,7 @@ async function newThing(t, { say = () => 'Ana wrote', on = true, news = NEWS, gu
   await db.query("UPDATE bots SET personality = 'Talks like a pirate', job = 'Call me captain' WHERE user_id = $1", [id]);
   const e = { w, who, id, on, stood: [], asked: [], ran: 0 };
   const events = on === null ? null : { ready: async () => 'connect', stands: async (user, bot, o) => { e.stood.push([user === id, o]); return typeof e.on === 'function' ? e.on() : e.on; } };
+  if (events) events.lastStands = async (user, bot, o, { runId }) => { const stands = await events.stands(user, bot, o); return { stands, stopping: (await db.query('SELECT stop_asked_at IS NOT NULL AS s FROM runs WHERE id = $1', [runId])).rows[0].s }; };
   await w.work({ grants: relayOn, events, provisioner: Object.assign(Object.create(w.provisioner), {
     runBot: async (...a) => { e.ran += 1; return w.provisioner.runBot(...a); },
     guestReply: async (user, bot, o) => { await o.claim(); await o.ready(); e.asked.push(o); if (guest) return typeof guest === 'function' ? guest(e, o) : guest; return { ok: true, reply: await say(e) }; } }) });
@@ -2123,6 +2126,81 @@ test('something new is answered without the bot\'s sandbox or any tool, to the o
   await e.w.send(e.w.fake.dmFrom(e.who, 'and now me', { ts: '62.1' }));
   await until(() => e.w.runs.length === 1);
   assert.doesNotMatch(JSON.stringify(e.w.runs[0]), /Ana wrote|ana@example/, 'nor is it told of it later, when its notes are open');
+});
+
+const PLAIN = { kind: 'watch', plain: { what: 'mail' }, news: { ...NEWS, access: `archie-tells:${NEWS.access}` } };
+test('in fixed words: what came up is told without Claude, once, to the owner alone, and nothing of it stays', async (t) => {
+  const e = await newThing(t);
+  await e.wakes(PLAIN);
+  const [run] = await e.over();
+  assert.deepEqual([run.status, run.error, run.event.news], ['succeeded', null, undefined]);
+  assert.deepEqual([e.asked.length, e.ran], [0, 0]);
+  assert.deepEqual(e.w.fake.texts(`D${e.who}`).filter((x) => /Gmail/.test(x)), ['New mail in your Gmail:\n```\nFrom: ana@example.com\nSubject: Lunch\n```']);
+  assert.ok(e.stood.length >= 2 && e.stood.every(([mine, o]) => mine && o.access === '1.1'), 'asked at the start and right before it is sent');
+  await e.w.send(e.w.fake.dmFrom(e.who, 'and now me', { ts: '62.1' }));
+  await until(() => e.w.runs.length === 1);
+  assert.doesNotMatch(JSON.stringify(e.w.runs[0]), /Lunch|ana@example/);
+});
+
+for (const when of ['before it starts', 'right before it is sent']) test(`in fixed words: a tool that isn't as it was ${when} sends nothing`, async (t) => {
+  let n = 0;
+  const e = await newThing(t, { on: () => { n += 1; return when !== 'before it starts' && n === 1; } });
+  await e.wakes(PLAIN);
+  const [run] = await e.over();
+  assert.deepEqual([run.status, run.error, run.event.news], ['cancelled', 'tool not there any more', undefined]);
+  assert.doesNotMatch(e.w.fake.texts(`D${e.who}`).join(), /Lunch/);
+});
+
+test('in fixed words: a stop right before it is sent keeps it from going out', async (t) => {
+  let n = 0;
+  const e = await newThing(t, { on: async () => { n += 1; if (n === 2) await db.query("UPDATE runs SET stop_asked_at = now() WHERE user_id = $1 AND trigger_kind = 'event'", [e.id]); return true; } });
+  await e.wakes(PLAIN);
+  const [run] = await e.over();
+  assert.equal(run.status, 'cancelled');
+  assert.doesNotMatch(e.w.fake.texts(`D${e.who}`).join(), /Lunch/);
+});
+
+test('a page in fixed words is told without Claude and without asking about any tool', async (t) => {
+  const e = await newThing(t);
+  const event = { kind: 'watch', plain: { page: 'words', url: 'https://example.com/' }, news: { words: ['sold out'], new: ['Show B sold out'] } };
+  await db.query("INSERT INTO runs (user_id, bot_id, trigger_kind, event, handed_stopped) SELECT user_id, id, 'watch', $2, true FROM bots WHERE user_id = $1", [e.id, event]);
+  await until(() => /“sold out” is new on that page/.test(e.w.fake.texts(`D${e.who}`).join()));
+  await idle();
+  assert.deepEqual([e.asked.length, e.ran, e.stood.length, e.w.runs.length], [0, 0, 0, 0]);
+  const { rows: [run] } = await db.query("SELECT status, event FROM runs WHERE user_id = $1 AND trigger_kind = 'watch'", [e.id]);
+  assert.deepEqual(run, { status: 'succeeded', event: { kind: 'watch', plain: event.plain } }, 'nothing of the page stays with the run');
+});
+
+// With the real look. Whether they may use tools is the last thing it waits for before it asks the database, once, about all the rest.
+for (const [what, sql] of [['the tool is disconnected', "UPDATE connections SET status = 'revoked' WHERE user_id = $1"], ['the tool is connected again', 'UPDATE connections SET conn_gen = conn_gen + 1 WHERE user_id = $1'],
+  ['it is taken from the bot', 'DELETE FROM bot_connections WHERE user_id = $1'], ['its owner stops it', "UPDATE runs SET stop_asked_at = now() WHERE user_id = $1 AND status = 'running'"],
+  ['its time at it ran out', "UPDATE runs SET lease_until = now() - interval '1 second' WHERE user_id = $1 AND status = 'running'"]]) test(`in fixed words: when ${what} while the last look waits, nothing is sent`, async (t) => {
+  const w = await start(t);
+  const { who, id } = await w.person('notes');
+  w.fake.allowed.push(`slack:${who}`);
+  const { rows: [tool] } = await db.query("INSERT INTO connections (user_id, name, provider, url, host, auth, secret_ref, status) VALUES ($1, 'gmail', 'mcp:gmail', $2, $3, 'key', 'x', 'active') RETURNING id", [id, `https://${LOOK_TOOLS.mail.host}/mcp`, LOOK_TOOLS.mail.host]);
+  await db.query('INSERT INTO bot_connections (user_id, bot_id, connection_id, with_approval) SELECT user_id, id, $2, true FROM bots WHERE user_id = $1', [id, tool.id]);
+  let n = 0;
+  const looks = createLook({ db, key: async () => null, eligible: async () => { n += 1; if (n === 3) await db.query(sql, [id]); return true; } });
+  const { rows: [bot] } = await db.query('SELECT id FROM bots WHERE user_id = $1', [id]);
+  const { connection, access } = await looks.ready(id, bot.id, 'mail');
+  await w.work({ events: looks });
+  await db.query("INSERT INTO runs (user_id, bot_id, trigger_kind, event) VALUES ($1, $2, 'event', $3)", [id, bot.id, { ...PLAIN, news: { ...NEWS, connection, access: `archie-tells:${access}` } }]);
+  await until(() => n >= 3);
+  await idle();
+  assert.doesNotMatch(w.fake.texts(`D${who}`).join(), /Lunch/);
+});
+
+test('a page in fixed words that would wait for the morning digest isn\'t kept there once its owner stopped it', async (t) => {
+  const w = await start(t);
+  const { id } = await w.person('notes');
+  const { rows: [run] } = await db.query("INSERT INTO runs (user_id, bot_id, trigger_kind, event, status, claim_id, lease_until, stop_asked_at) SELECT user_id, id, 'watch', '{}', 'running', gen_random_uuid(), now() + interval '1 minute', now() FROM bots WHERE user_id = $1 RETURNING id, user_id, bot_id, claim_id", [id]);
+  await db.query("INSERT INTO digests (user_id, enabled, minute, surface, time_zone) VALUES ($1, true, 1439, 'slack', 'UTC')", [id]);
+  await db.query('INSERT INTO digest_bots (bot_id, user_id) VALUES ($1, $2)', [run.bot_id, id]);
+  const keep = (o) => keepForDigest(async (...a) => (await db.query(...a)).rows, { ...run, trigger_kind: 'watch', trigger_id: run.id, reply_to: null, to: { surface: 'slack', externalUserId: 'U1' } }, { id: run.claim_id }, 'x', new Date(new Date().setUTCHours(12, 0, 0, 0)), o);
+  assert.equal(await keep({ unlessStopped: true }), false);
+  await db.query('UPDATE runs SET stop_asked_at = NULL WHERE id = $1', [run.id]);
+  assert.equal(await keep({ unlessStopped: true }), true);
 });
 
 test('it is a question to Claude alone: the bot isn\'t started for it', async (t) => {

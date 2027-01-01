@@ -2637,6 +2637,17 @@ test('a bot gets its own Slack app from a filled-in link and two tokens, and goe
   assert.ok(button('Give it its own Slack app'));
 });
 
+test('a page that is watched in fixed words: what it looks for, and that no Claude is in it', async () => {
+  const one = (id, spec) => ({ id, botId: 'b-notes', botName: 'notes', kind: 'watch', enabled: true, nextRunAt: new Date(Date.now() + 3_600_000).toISOString(), spec: { intervalMinutes: 30, prompt: '', ...spec } });
+  const page = await open({ state: () => stateOf('Sam'), other: async (path) => (path === '/api/triggers/list' ? { body: { triggers: [one('w1', { url: 'https://example.com/shop', do: 'message', words: ['sold out', '<b>'] }), one('w2', { url: 'https://example.com/news' })] } } : {}) });
+  await settle();
+  openSettings(page);
+  page.$('tab-plans').onclick();
+  const shown = textOf(page.$('plans-list'));
+  assert.match(shown, /Watches https:\/\/example\.com\/shop for “sold out” or “<b>”, every 30 minutes[^]*archie tells you itself, without using your Claude plan[^]*Watches https:\/\/example\.com\/news, every 30 minutes/);
+  assert.equal(shown.split('without using your Claude plan').length, 2, 'only where it is so');
+});
+
 test('what a bot does on its own is shown on its page called Plans and cancelled after a second press', async () => {
   const asked = [];
   const soon = new Date(Date.now() + 3_600_000).toISOString();
@@ -4739,6 +4750,7 @@ test('only a file that is a bot’s is read, and all of what it brings is told',
   assert.equal(broughtWords({ displayName: 'a\u200bb', notes: [], plans: [] }), 'the name “a[U+200B]b” on its messages');
   assert.deepEqual(OWL.plans.map(planWords), ['daily 09:00: News', 'watch https://example.com/a every 60 minutes']);
   assert.equal(planWords({ kind: 'watch', url: 'https://example.com/a', prompt: 'Look' }), 'watch https://example.com/a every 15 minutes: Look');
+  assert.equal(planWords({ kind: 'watch', url: 'https://example.com/a', tell: true, words: ['x', 'y'] }), 'watch https://example.com/a every 15 minutes for “x” or “y”, told in fixed words');
   assert.equal(leftWords({ notes: 0, more: false, plans: 0 }), '');
   assert.equal(leftWords({ notes: 2, more: true, plans: 1 }), 'Not in it: 2 notes, some of its many notes and 1 plan, too big or not text.');
 });

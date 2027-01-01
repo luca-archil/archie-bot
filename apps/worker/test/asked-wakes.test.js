@@ -1093,6 +1093,22 @@ test('"tell me when mail from Ana comes in": the card says what is looked for an
   assert.deepEqual(await w.set(), []);
 });
 
+test('told in fixed words: the card says that no Claude is in it, what counts, and what is looked for on a page', async () => {
+  const IDS = { connection: randomUUID(), access: '3' };
+  const w = await world({ events: { ready: async () => IDS } });
+  const page = { add: 'watch', url: 'https://example.com/jobs', tell: true };
+  const said = await w.allow('tell me', { ...none, do: [{ ...page, words: ['Sold out', 'Berlin'] }, page, { add: 'event', what: 'mail', from: 'ana@example.com', tell: true }] });
+  assert.deepEqual(said.split('\n').slice(2, 5), [
+    'Set: when “Sold out” or “Berlin” is new on https://example.com/jobs, checked every 60 minutes, tell you in fixed words, without Claude. If it is there already, you hear that once. It arrives in your direct messages.',
+    'Set: when https://example.com/jobs changes, checked every 60 minutes, tell you in fixed words, without Claude. Everything that is new there or gone counts, also a clock or a counter, but not the same lines in another order. It arrives in your direct messages.',
+    'Set: when new mail from ana@example.com arrives in your Gmail, looked for every 5 minutes, tell you in fixed words, without Claude. archie looks for that itself every 5 minutes, without asking each time. The message has only who each mail is from and its subject, not what is in it. It arrives in your direct messages.']);
+  assert.match(said, /Note: to see what changes, archie keeps the page's words from its last look for as long as this is set\. Its separate copy of what was new is deleted once you were told/);
+  assert.match(w.given.at(-1)[2].plan.system, /"tell": true/);
+  assert.deepEqual((await w.set()).map((x) => [x.kind, x.spec.do, x.spec.words, x.spec.prompt]).sort(), [['event', 'message', undefined, ''], ['watch', 'message', ['Sold out', 'Berlin'], ''], ['watch', 'message', undefined, '']].sort());
+  assert.match(await w.say('both', { ...none, do: [{ ...page, prompt: 'Look.' }] }), /fixed words/);
+  assert.match(await w.say('words for Claude', { ...none, do: [{ ...page, tell: undefined, words: ['a'] }] }), /only for a message in fixed words/);
+});
+
 test('two cards made while there was room for one: the second Allow does nothing, and one that takes the place of another still counts', async () => {
   assert.equal(LOOKS_PER_BOT, EVENTS_PER_BOT);
   const w = await world({ events: { ready: async () => ({ connection: randomUUID(), access: '3.1' }) } });

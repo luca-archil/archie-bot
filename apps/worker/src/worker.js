@@ -11,7 +11,7 @@ import { randomUUID } from 'node:crypto';
 import { botIdentity, customEmoji, emojiOf, FILE_LIMITS, previewText, previewWithoutRequests, reactionNote, renderAgents, SIGN_IN_SURFACES, takeReactions } from '@archie/core';
 import { noteMail } from '@archie/connectors';
 import { ImageNotApprovedError, MachineLimitError, UnresolvedRunError } from '@archie/provision';
-import { fitsReminder, reminderButtons, reminderSource, reminderText, passedOn, passText, ruleKept, ruleMessage, ruleReminder, saysNothing } from '@archie/triggers';
+import { fitsReminder, isPlain, plainKept, plainMessage, reminderButtons, reminderSource, reminderText, passedOn, passText, ruleKept, ruleMessage, ruleReminder, saysNothing } from '@archie/triggers';
 import { Refused } from '@archie/web';
 import { createConnectLink, isInvited, isTheirs } from '@archie/web/access';
 import { createAskedMemory, memoryNote, previewWithoutMemory, takeMemory } from './asked-memory.js';
@@ -380,10 +380,12 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     await claim.check();
     const endOff = () => end(run, claim, { status: 'cancelled', reason: 'hand-offs switched off' });
     // Something a rule of another bot passed on has handed_stopped from the start, for versions before this one (packages/db/src/rule-pass.js), so there only the other mark counts.
-    if (run.trigger_kind === 'hook' && run.event?.passed === true ? run.handed_revoked : run.handed_stopped) { await endOff(); return; } // it was held when that happened, and put back
+    // The same for what archie tells in fixed words (due.js).
+    const plain = !asked && ['watch', 'event'].includes(run.trigger_kind) && isPlain(run.event); // without Claude
+    if (plain || (run.trigger_kind === 'hook' && run.event?.passed === true) ? run.handed_revoked : run.handed_stopped) { await endOff(); return; } // it was held when that happened, and put back
     const reminder = !asked && run.wake?.say === true && typeof run.event?.text === 'string';
     const rule = run.trigger_kind === 'rule';
-    const decision = reminder || rule || stop.aborted ? null : await each('beforeRun', run); // those are about starting Claude, and a reminder or a rule doesn't
+    const decision = reminder || rule || plain || stop.aborted ? null : await each('beforeRun', run); // those are about starting Claude, and these don't
     if (decision?.notBefore) {
       // Not a try. Never at once again, so that a date that has passed can't keep the worker busy.
       const at = new Date(Math.max(new Date(decision.notBefore).getTime() || 0, Date.now() + pollMs));
@@ -468,6 +470,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
             await last?.(x);
             await claim.check();
             await surface.fence?.(); // unlinked, or another app, while the chat service answered
+            await how.final?.(x);
           } };
         }
         await claim.check();
@@ -504,7 +507,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
         for (const part of other.parts(`${SAY.not_there}\n${text}`)) {
           await claim.check();
           if (!await reaches(run.user_id, home)) throw new NotInvited();
-          await post(shownAs(home), part, claim);
+          await post(shownAs(home), part, o?.final ? { ...claim, last: o.final } : claim);
         }
         return null;
       } catch (err) { if (over(err)) throw err; log('reply not delivered', { run: run.id, ...dbError(err) }); return 'reply not delivered'; }
@@ -580,6 +583,33 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       if (closed) delivery = await tell(`${words}${reminderSource()}`);
       // Kept like all it says there, so that it knows what an answer to it is about. Not the link, which is only for who may read it then.
       await end(run, claim, delivery ? { status: 'failed', reason: delivery } : { status: 'succeeded', reason: null, kept: { place: saidAt(), text: forTalk(words), era } });
+      return;
+    }
+    if (plain) {
+      const { trigger_kind: kind, event } = run;
+      // What came up in a tool is for its owner alone, and only while the tool is as it was when they allowed it. Asked again right before every request.
+      if (kind === 'event' && place !== PRIVATE) { await onlySay(SAY.no_events); return; }
+      const over = () => end(run, claim, { status: 'cancelled', reason: 'tool not there any more' });
+      if (kind === 'event' && !await eventAnswers.stands(run)) { await over(); return; }
+      await dispatch(); // from here on it isn't sent again
+      const text = plainMessage(event);
+      let gone = false;
+      const still = async (x) => {
+        await claim.last?.(x);
+        // Nothing is waited for after this one.
+        const look = await eventAnswers.last(run, claim);
+        if (look?.stopping) await marked();
+        stop.throwIfAborted();
+        claim.signal.throwIfAborted();
+        if (!look || look.stopping) throw new ClaimLost();
+        if (!look.stands) { gone = true; throw Object.assign(new Error('tool not there any more'), { refused: true }); }
+      };
+      // In a channel more is asked before each request, and this comes after that.
+      const sent = async () => (await keepForDigest(rows, run, claim, text, new Date(), { unlessStopped: true }) ? null : tell(text, { ...claim, [wokenThere ? 'final' : 'last']: still }));
+      const delivery = await orStopped(async () => ({ failed: await sent() }));
+      if (!delivery) return;
+      if (gone) { await over(); return; }
+      await end(run, claim, delivery.failed ? { status: 'failed', reason: delivery.failed } : { status: 'succeeded', reason: null, kept: { place: saidAt(), text: forTalk(plainKept(event)), era } });
       return;
     }
     /** For whatever works in the sandbox: over also when its owner stopped it. */
