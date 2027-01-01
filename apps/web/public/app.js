@@ -60,6 +60,8 @@ const PROBLEMS = {
   image_too_big: 'That picture is too big: at most 1 MB, and not larger than about 4000 by 4000 pixels.',
   bad_field: 'That can’t be changed.',
   no_such_bot: 'You don’t have that bot any more.',
+  no_such_channel: 'archie couldn’t find that channel just now, so nothing was changed. Close this and open it again to see the channels as they are.',
+  too_many_silent: 'It’s silent in 500 channels already, which is the most. Let it speak in one of those first.',
   search_too_long: 'That’s too long to search for. A few words work best.',
   bad_folder: 'A folder’s name is lowercase letters, numbers and dashes, at most 30, starting with a letter or number.',
   folder_taken: 'You already have a folder with that name.',
@@ -1946,6 +1948,90 @@ function askingBox(card, label, look, draw) {
   card.append(box);
   return { add, box, ask, shut, cancelButton };
 }
+/** What to do about a service's list, by what came of asking it. */
+const NO_LIST = {
+  none: (name) => `Its own ${name} app isn’t working, so its channels can’t be listed now.`,
+  dm: () => 'It only answers in direct messages in Slack. To let it into channels, change “On Slack, it answers”.',
+  account: (name) => `You haven’t linked the ${name} account that you use where this app is, so archie can’t tell which channels you share with it.`,
+  failed: (name) => `${name} didn’t give its channels just now. Close this and open it again to try once more.`,
+};
+const LISTED = 50; // channels shown at once: the rest are found by name
+/** The channels a bot's own apps are in, each with whether it is silent there. Gives back what looks them up. Names come from others, so they are only ever set as text. */
+function channelsBox(card, b) {
+  const { add, box, ask, shut } = askingBox(card, 'See its channels', () => list(), (next) => next());
+  let found = null;
+  let typed = '';
+  const list = () => ask('/api/bots/channels', { id: b.id }, ({ services }) => { found = services; typed = ''; return draw; });
+  const called = (s, c) => (s.service === 'slack' || !c.place ? `#${c.name}` : `#${c.name} in ${c.place}`);
+  const keyOf = (s, c) => `${s.service} ${c.id}`;
+  async function change(s, c, pick) {
+    const silent = pick.value === 'silent';
+    const back = () => { if (pick.isConnected) { pick.value = silent ? 'usual' : 'silent'; pick.focus({ preventScroll: true }); } };
+    const still = samePersonStill();
+    if (!silent) {
+      const yes = await sure({ title: `Let it speak in ${called(s, c)} again?`, texts: ['It then answers there as it does in its other channels, and its rules work there again. It can look back at what was written while it was silent.'], yes: 'Let it' });
+      if (!still()) return;
+      if (!yes || !pick.isConnected) { back(); return; }
+    }
+    await ask('/api/bots/channels/silent', { id: b.id, service: s.service, channel: c.id, silent }, () => {
+      c.silent = silent;
+      if (!silent && !c.seen) s.channels = s.channels.filter((one) => one !== c);
+      savedHere(b.id, 'Saved.');
+      return () => draw(keyOf(s, c));
+    });
+    if (still()) back(); // it didn't work: nothing was drawn anew
+  }
+  /** to: the channel whose choice gets the focus. */
+  function draw(to = '') {
+    const here = document.activeElement === document.body || box.contains(document.activeElement); // or they went on to something else meanwhile
+    box.replaceChildren();
+    const shown = found.filter((s) => b[`${s.service}App`] || s.channels.length);
+    const picks = new Map();
+    const title = add(box, 'p', 'job', '', { tabIndex: -1, role: 'status' });
+    const rows = shown.flatMap((s) => s.channels.map((c) => [s, c]));
+    let find = null;
+    if (rows.length > 12) {
+      add(box, 'label', '', 'Find a channel', { htmlFor: 'channel-find' });
+      find = add(box, 'input', '', '', { id: 'channel-find', type: 'search', maxLength: 100, autocomplete: 'off', value: typed });
+    }
+    const all = add(box, 'div', 'channel-list', '');
+    const fill = () => {
+      all.replaceChildren();
+      picks.clear();
+      const fits = rows.filter(([s, c]) => called(s, c).toLowerCase().includes(typed.trim().toLowerCase()));
+      title.textContent = !rows.length ? (shown.some((s) => s.state === 'ok' && !s.lacks.length) ? 'It isn’t in a channel yet that you are in too. Invite it in Slack or Discord and it shows up here.' : 'No channels to show.')
+        : typed.trim() ? `${fits.length} of ${rows.length} channels` : `${rows.length} ${rows.length === 1 ? 'channel' : 'channels'}${rows.some(([, c]) => c.silent) ? `, silent in ${rows.filter(([, c]) => c.silent).length}` : ''}`;
+      const first = fits.sort(([, x], [, y]) => y.silent - x.silent || x.name.localeCompare(y.name)).slice(0, LISTED);
+      for (const s of shown) {
+        const its = first.filter(([one]) => one === s);
+        const notes = [s.state === 'ok' ? '' : NO_LIST[s.state](SERVICE[s.service]),
+          s.lacks.length ? `Its Slack app may not list ${s.lacks.length > 1 ? 'channels' : s.lacks[0] === 'groups:read' ? 'private channels' : 'public channels'}. Add ${s.lacks.join(' and ')} under OAuth & Permissions in the app’s settings on api.slack.com, then reinstall it.` : '',
+          s.more ? 'There are more than archie looks through, so some may be missing.' : ''].filter(Boolean);
+        if (!its.length && (!notes.length || typed.trim())) continue;
+        if (shown.length > 1) add(all, 'h3', '', SERVICE[s.service]);
+        for (const [, c] of its) {
+          const el = add(all, 'div', 'set', '');
+          const words = add(el, 'div', 'words', '');
+          add(words, 'p', 'name', called(s, c));
+          add(words, 'p', 'status', [c.private && 'Private.', c.silent && 'It reads and says nothing there.', !c.seen && 'Not on the list now.'].filter(Boolean).join(' '));
+          const pick = dropdown(`In ${called(s, c)}`, [['usual', 'As everywhere', 'What you chose for all channels'], ['silent', 'Silent', 'It reads and says nothing there']], c.silent ? 'silent' : 'usual');
+          pick.onchange = () => change(s, c, pick);
+          el.append(pick);
+          picks.set(keyOf(s, c), pick);
+        }
+        for (const text of notes) add(all, 'p', 'job', text);
+      }
+      if (fits.length > first.length) add(all, 'p', 'job', `${fits.length - first.length} more. Type part of a name to find one.`);
+    };
+    fill();
+    if (find) find.oninput = () => { typed = find.value; fill(); };
+    const how = add(box, 'details', 'more', '');
+    add(how, 'summary', '', 'Add it to a channel, or take it out');
+    for (const text of ['Slack and Discord decide which channels it’s in, so you do that there.', ...b.slackApp ? ['Slack: write /invite and its name in the channel, or /remove and its name to take it out.'] : [], ...b.discordApp ? ['Discord: give its role “View Channel” in the channel’s permissions, or take that away.'] : []]) add(how, 'p', 'job', text);
+    return here ? picks.get(to) ?? title : { focus() {} };
+  }
+  return () => { shut(); add(box, 'p', 'job', 'Looking them up…', { role: 'status' }); return list(); };
+}
 const POINTS = { message: 'Before a message', schedule: 'Before a schedule', task: 'Before a reminder', watch: 'Before a watch', undo: 'Before you went back' };
 /** The earlier points a bot's memory and work files can go back to, under a button, as looking wakes the machine. File names come from the bot, so they are only ever set as text. */
 function undoBox(card, b) {
@@ -2872,6 +2958,7 @@ function renderSettings() {
       $('settings-body').dataset.open = 'yes';
       choosePart(true);
       place('settings');
+      page.opened?.(); // what it looks up each time it is opened
     };
     return { key, title, page, open };
   };
@@ -2925,6 +3012,7 @@ function renderSettings() {
     const tool = GUEST_TOOLS.findLast((t) => b.guestTools?.includes(t.name) && !(b.noWeb && t.name === 'web_search'))?.name;
     row(add(people, 'ul', 'lines'), 'tools', 'What others can use', [{ web_search: 'Web search', linear: 'Linear, when you allow it' }[tool], b.guestReminders && 'Reminders'].filter(Boolean).join(', ') || 'Nothing yet, only answers', (to) => { guestToolsBox(to, b); remindersBox(to, b); });
   }
+  if (b.slackApp || b.discordApp) row(add(people, 'ul', 'lines'), 'places', 'Channels', 'Where it is now, and where it stays silent', (to) => { to.opened = channelsBox(panel(to, 'Where it is now', undefined, 'The channels that you and its own app are both in. Silent means it reads nothing and says nothing there. The shared archie still works there.'), b); });
   choice(people, choices.find((c) => c.key === 'channels'));
   for (const c of choices) if (c.group === 'tools') choice(itsTools, c);
   know(people, choices.filter((c) => !c.group));

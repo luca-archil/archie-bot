@@ -9,6 +9,7 @@ import { createPageFetcher } from '@archie/triggers';
 import { isInvited } from './access.js';
 import { createDiscordApps } from './discord-apps.js';
 import { claudeKeyFrom, createOnboarding } from './onboarding.js';
+import { createOwnChannels } from './own-channels.js';
 import { platformApps } from './platform-apps.js';
 import { createSlackApps } from './slack-apps.js';
 import { everydayOf, relayOf } from './tools-here.js';
@@ -54,9 +55,10 @@ export async function createMachines({ config, env, db, log, serves = false, peo
   // Nothing is waiting after a restart: what was pending or approved but unused ends, and presses on those cards fail closed.
   const approvals = createApprovals({ db, eligible, lists }); // the last gate before a call is sent asks again
   const relay = vault && relayOn ? createRelay({ grants, key: (row, options) => connections.key(row, options), approve: approveHook({ approvals, log }), names: provisioner?.closesNotes === true, platform: ownAppsOn(env) && discordVault && createPlatform({ app: platformApps({ db, vault: discordVault }) }), everyday: createEveryday({ contact: env.ARCHIE_CONTACT || null, openPage: createPageFetcher({ reading: true, notHosts: config.web.origin ? [new URL(config.web.origin).hostname] : [] }) }), log }) : null;
+  const ownChannels = createOwnChannels({ db, vault: ownAppsOn(env) ? discordVault : null, allowed: generalAllowed, log });
   // The looks for new mail, reviews and meetings that wake a bot (ARCHIE_EVENTS): made by the worker, with the same key and for the same people as the relay.
   const events = relay && relayUrl && config.events ? createLook({ db, eligible, key: (row, options) => connections.key(row, options) }) : null;
   // Only the process that serves the relay ends what was waiting on it: the worker starting again must not end approvals the web process is still holding.
   if (relay && serves) await approvals.endAll();
-  return { vault, discordVault, provisioner, connections, discordApps, slackApps, grants, relay, events, onboarding: createOnboarding({ db, provisioner, vault, log, relay: !!relay && !!relayUrl }) };
+  return { vault, discordVault, provisioner, connections, discordApps, slackApps, ownChannels, grants, relay, events, onboarding: createOnboarding({ db, provisioner, vault, log, relay: !!relay && !!relayUrl }) };
 }
