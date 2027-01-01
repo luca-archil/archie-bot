@@ -21,3 +21,5 @@ UPDATE runs SET status = 'cancelled', finished_at = now(), claim_id = NULL, leas
 DELETE FROM triggers WHERE kind IN ('watch', 'event') AND spec->>'do' = 'message';
 DROP TRIGGER event_news_over ON runs;
 CREATE TRIGGER event_news_over BEFORE UPDATE ON runs FOR EACH ROW WHEN (NEW.trigger_kind IN ('event', 'rule', 'hook') AND NEW.status NOT IN ('queued', 'running')) EXECUTE FUNCTION event_news_over();
+DROP TRIGGER plain_news_claim ON triggers;
+DROP FUNCTION plain_news_claim();

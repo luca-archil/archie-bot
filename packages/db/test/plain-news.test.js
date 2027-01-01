@@ -22,6 +22,15 @@ test('a watch\'s news is dropped when its run is over, and undoing 0089 ends wha
     await db.query('UPDATE runs SET status = $2 WHERE id = $1', [id, status]);
     assert.deepEqual((await state(id)).event, { kind: 'watch', plain });
   }
+  const claimed = async (kind, spec, claim) => (await all(`WITH t AS (INSERT INTO triggers (bot_id, kind, spec, next_run_at) VALUES ($1, $2, $3, now()) RETURNING id) SELECT id FROM t`, [bot, kind, spec]).then(([{ id }]) =>
+    all("UPDATE triggers SET watch_claim = $2, next_run_at = now() + interval '1 hour' WHERE id = $1 RETURNING watch_claim, next_run_at > now() AS moved", [id, claim])))[0];
+  const [before, knows] = ['11111111-1111-4111-8111-111111111111', '11111111-1111-8111-8111-111111111111'];
+  for (const kind of ['watch', 'event']) {
+    assert.deepEqual(await claimed(kind, { do: 'message' }, before), { watch_claim: null, moved: true }, 'no claim for a picker that doesn\'t know of these, and it isn\'t due for it again at once');
+    assert.equal((await claimed(kind, { do: 'message' }, knows)).watch_claim, knows);
+    assert.equal((await claimed(kind, { prompt: 'x' }, before)).watch_claim, before, 'the others as before');
+  }
+  await db.query('DELETE FROM triggers');
   const [page, mail, asks] = [await run('watch', event), await run('event', { kind: 'watch', plain: { what: 'mail' }, news: { facts: [] } }), await run('watch', { kind: 'watch', text: 'x' })];
   const trigger = async (kind, spec) => (await all('INSERT INTO triggers (bot_id, kind, spec, next_run_at) VALUES ($1, $2, $3, now()) RETURNING id', [bot, kind, spec]))[0].id;
   await trigger('watch', { url: 'https://x@example.com/', do: 'message' });

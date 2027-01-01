@@ -113,6 +113,9 @@ export async function skipSchedules(tx, userId, now = Date.now()) {
     [rows.map((t) => t.id), rows.map((t) => new Date(nextRun(parseWhen(t.spec.when), t.timezone, now, +t.created_at)).toISOString()), new Date(now)]);
 }
 
+/** What is told in fixed words is only given to a claim marked as one that knows of those (version 8): the database gives none to the pickers before (0089). */
+const claimFor = ({ spec }) => { const id = randomUUID(); return spec.do === 'message' ? `${id.slice(0, 14)}8${id.slice(15)}` : id; };
+
 export function createDuePicker({ db, allowed = () => false, watchAllowed = allowed, fetchPage = createPageFetcher(), events = null, clock = Date.now, log = () => {} }) {
   async function eligibleIdentities(scope, params) {
     const { rows } = await db.query(
@@ -139,7 +142,7 @@ export function createDuePicker({ db, allowed = () => false, watchAllowed = allo
   }
   /** One look for something new in a tool (events.js). */
   async function lookFor(trigger, now) {
-    const claim = randomUUID();
+    const claim = claimFor(trigger);
     const next = new Date(now + EVENT_EVERY_MS);
     const { rows: [taken] } = await db.query(
       `UPDATE triggers t SET next_run_at = $3, watch_claim = $4
@@ -173,7 +176,7 @@ export function createDuePicker({ db, allowed = () => false, watchAllowed = allo
     const now = clock();
     if (trigger.kind === 'event') return lookFor(trigger, now);
     if (trigger.kind === 'watch') {
-      const claim = randomUUID();
+      const claim = claimFor(trigger);
       const next = nextCheck(trigger.spec, now);
       const { rows: [taken] } = await db.query(
         `UPDATE triggers t SET next_run_at = $3, watch_claim = $4
