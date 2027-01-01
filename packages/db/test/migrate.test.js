@@ -240,7 +240,7 @@ test('0084 takes what nobody knows any more as known: a folder somebody had, and
     const [had, never] = [await person('dsk-1'), await person(null)];
     await db.query("INSERT INTO runs (bot_id, user_id, trigger_kind, status, created_at) VALUES ($1, $2, 'message', 'succeeded', now() - interval '2 days'), ($1, $2, 'message', 'succeeded', now() + interval '1 minute')", [never.bots[0], never.id]);
     const again = async () => { await migrateDown(db, { steps: to }); await migrateUp(db); };
-    const read = async () => (await db.query('SELECT trigger_ref AS which, had_mail FROM runs ORDER BY created_at')).rows.map((r) => r.had_mail);
+    const read = async () => (await db.query('SELECT had_mail FROM runs ORDER BY created_at')).rows.map((r) => r.had_mail);
 
     await again();
     const shared = async (p) => (await one('SELECT count(*)::int AS n FROM folder_bots_ever x JOIN folder_bots_ever y USING (folder_id) WHERE x.bot_id = $1 AND y.bot_id = $2', p.bots)).n > 0;
