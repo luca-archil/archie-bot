@@ -18,19 +18,22 @@ export function appChannels(db, { botId, gen }) {
 /**
  * Asks, at the moment something is sent for an app (every request and retry, the live connection, every message
  * taken in), whether its generation is still the current one. Nothing is remembered but a "no": that is for good.
+ * at: a place to answer. Then also whether its owner made the bot silent in that channel, which can end again.
  * @returns {() => Promise<void>}   throws a refusal when it is over
  */
-export function appFence(db, { botId, gen, surface = 'discord' }) {
+export function appFence(db, { botId, gen, surface = 'discord', at = null }) {
   const table = TABLES[surface];
   if (!table) throw new TypeError(`no own apps on ${surface}`);
   let over = false;
-  const refuse = () => Object.assign(new Error('this app was changed or removed'), { refused: true, fenced: true });
+  const refuse = (why = 'this app was changed or removed') => Object.assign(new Error(why), { refused: true, fenced: true });
+  const place = at && JSON.stringify({ surface, botId, channelId: at.channelId });
   return async () => {
     if (over) throw refuse();
     // The owner and the bot are read live too: an account that is going, or a bot that is gone, sends nothing, before any job runs.
-    const { rows } = await db.query(`SELECT 1 FROM ${table} a JOIN users u ON u.id = a.user_id JOIN bots b ON b.id = a.bot_id
-      WHERE a.bot_id = $1 AND a.version = $2 AND a.status = 'ok' AND u.deleting_at IS NULL AND b.deleted_at IS NULL`, [botId, gen]);
+    const { rows } = await db.query(`SELECT quiet_there($3::jsonb) AS quiet FROM ${table} a JOIN users u ON u.id = a.user_id JOIN bots b ON b.id = a.bot_id
+      WHERE a.bot_id = $1 AND a.version = $2 AND a.status = 'ok' AND u.deleting_at IS NULL AND b.deleted_at IS NULL`, [botId, gen, place]);
     if (!rows.length) { over = true; throw refuse(); }
+    if (rows[0].quiet) throw refuse('this bot is silent in that channel');
   };
 }
 

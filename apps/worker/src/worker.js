@@ -1221,6 +1221,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
         for (const apps of [discordApps, slackApps]) await apps?.disable(c.user_id, c.args.botId); // unlinked now; the web process deletes the tokens
         await provisioner.removeBot(c.user_id, c.args.botId, { claim: claim.check });
         await rows('DELETE FROM page_messages WHERE bot_id = $1 AND user_id = $2', [c.args.botId, c.user_id]); // what was said with it on archie's page
+        await rows('DELETE FROM quiet_channels WHERE bot_id = $1', [c.args.botId]); // the names of channels
         text = `${name} is gone, with its memory and files.`;
       }
     } catch (err) {

@@ -498,3 +498,26 @@ test('approving in a channel with the bot\'s own Discord app: its owner alone se
   await press(actor, `tool:see:${third}`);
   assert.deepEqual([fake.answerTo(ok), await status(third), routed], [null, 'pending', []]);
 });
+
+test('in a channel it is silent in nobody is heard, its threads too: no rule, no answer, no joining in, and its owner neither', async (t) => {
+  const w = await world();
+  await db.query('UPDATE users SET claude_signed_in = true WHERE id = $1', [w.user.id]);
+  await db.query(`UPDATE bots SET home_channel = '{"surface":"discord"}' WHERE id = $1`, [w.bot.id]);
+  await db.query('UPDATE bot_discord_apps SET guests = true, joins = true WHERE bot_id = $1', [w.bot.id]);
+  await db.query("INSERT INTO triggers (bot_id, kind, spec) VALUES ($1, 'rule', $2)", [w.bot.id, { on: 'mention', who: 'anyone', words: ['refund'], do: 'message' }]);
+  const routed = [];
+  const m = manageOwnApps({ db: w.db, vault: w.vault, surfaces: w.surfaces, route: async (x) => { routed.push(x); return {}; }, log: (...a) => w.logged.push(a), make: w.make, pollMs: 3_600_000 });
+  t.after(() => m.stop());
+  await m.tick();
+  const [{ hear }] = w.made;
+  let k = 0;
+  const say = (more) => { k += 1; return hear({ botId: w.bot.id, userId: w.user.id, gen: 1, via: `discord:${w.appId}`, surface: 'discord', workspaceId: '1', channelId: '555', threadId: '777', react: { channelId: '777', messageId: String(k) }, kind: 'message', text: 'a refund?', externalUserId: 'x1', guest: { rev: 1 }, private: false, dedupeKey: `quiet:${w.appId}:${k}`, ...more }); };
+  const all = async (more) => { await say(more); await say({ kind: 'overheard', joins: { rev: 1 }, ...more }); await say({ guest: undefined, externalUserId: `9${n}`, ...more }); };
+  const kept = async () => (await db.query("SELECT (SELECT count(*)::int FROM runs WHERE bot_id = $1) AS runs, (SELECT count(*)::int FROM guest_messages WHERE bot_id = $1) AS guests, (SELECT count(*)::int FROM join_looks WHERE bot_id = $1) AS joins", [w.bot.id])).rows[0];
+  await db.query("INSERT INTO quiet_channels (bot_id, surface, channel_id, name) VALUES ($1, 'discord', '555', 'general')", [w.bot.id]);
+  await all();
+  assert.deepEqual([await kept(), routed.length], [{ runs: 0, guests: 0, joins: 0 }, 0]);
+  await all({ channelId: '556' });
+  const { runs, guests, joins } = await kept();
+  assert.ok(runs && guests && joins && routed.length, `control: elsewhere all of them are heard (${[runs, guests, joins, routed.length]})`);
+});

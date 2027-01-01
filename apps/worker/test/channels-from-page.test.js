@@ -266,3 +266,20 @@ test('a service with very many channels leaves room for the other, and only what
   w.slack.channels = async (...a) => { const got = await channels(...a); return { ...got, channels: got.channels.filter((c) => c.id !== 'C2999') }; };
   await reader.still();
 });
+
+test('a channel the bot is silent in is neither listed nor read, also when it becomes that while it is read', async () => {
+  const w = await start({ slack: slackApp(), discord: discordApp });
+  const silence = (id, surface = 'slack') => db.query("INSERT INTO quiet_channels (bot_id, surface, channel_id, name) VALUES ($1, $2, $3, 'x')", [w.botId, surface, id]);
+  await silence('30001');
+  assert.match(await (await w.open()).look({ list: true, read: [] }), /plans/, 'the same number on the other service is another channel');
+  await silence('C1');
+  const list = await (await w.open()).look({ list: true, read: [] });
+  assert.doesNotMatch(list, /launch/);
+  assert.match(list, /board[^]*plans/);
+  const named = await (await w.open()).look({ list: false, read: ['C1', '30001'] });
+  assert.doesNotMatch(named, /friday/);
+  assert.match(named, /lunch at noon/);
+  const read = w.discord.readChannel;
+  w.discord.readChannel = async (...a) => { const got = await read(...a); await silence('30001', 'discord'); return got; };
+  assert.doesNotMatch(await (await w.open()).look({ list: false, read: ['30001'] }), /lunch/);
+});
