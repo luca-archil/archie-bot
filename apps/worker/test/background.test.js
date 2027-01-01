@@ -9,6 +9,7 @@ import { allowList } from '@archie/core';
 import { PRESSES } from '../../gateway/src/presses/index.js';
 import { createRouter } from '@archie/gateway/router';
 import { connect, migrateUp } from '@archie/db';
+import { lastLook } from '../src/own-surfaces.js';
 import { createWorker } from '@archie/worker';
 import { UnresolvedRunError } from '@archie/provision';
 import { createDuePicker, createTriggerStore, createWakeStep } from '@archie/triggers';
@@ -463,13 +464,15 @@ for (const [what, answers] of Object.entries(shares)) {
   });
 }
 
-for (const when of ['while it is being sent', 'while the chat app is asked', 'while it waits to be tried again']) {
+for (const when of ['while it is being sent', 'while the switch is read', 'while the chat app is asked', 'while it waits to be tried again']) {
   test(`a set reply stopped ${when} doesn't go out`, async (t) => {
     const w = await start(t);
     const tell = w.surface.reply;
     let [asked, tries, run] = [0, 0, null];
     const stop = () => db.query('UPDATE runs SET stop_asked_at = now() WHERE id = $1', [run]);
     w.surface.internal = async () => { if ((asked += 1) === 2 && when.includes('asked')) await stop(); return true; };
+    let switches = 0;
+    w.surface.inChannels = async () => { if ((switches += 1) === 2 && when.includes('switch')) await stop(); return true; };
     w.surface.reply = async (to, text, o) => {
       if (!o?.under) return tell(to, text, o); // that it was stopped
       if (when.includes('being sent')) await stop();
@@ -486,6 +489,23 @@ for (const when of ['while it is being sent', 'while the chat app is asked', 'wh
     assert.equal((await w.status(run)).status, 'cancelled');
   });
 }
+
+test('the last look before a set reply tells at once of a stop, the switch, a changed app and a lost claim', async (t) => {
+  const w = await start(t);
+  const { run } = await ruled(w, { spec: SET_REPLY });
+  const claimId = (await one("UPDATE runs SET status = 'running', claim_id = gen_random_uuid(), lease_until = now() + interval '1 minute' WHERE id = $1 RETURNING claim_id", [run])).claim_id;
+  await db.query("INSERT INTO bot_slack_apps (bot_id, user_id, app_id, team_id, bot_user_id, app_name, version, status, channels) VALUES ($1, $2, 'ALOOK', 'T1', 'UB', 'App', 3, 'ok', true)", [w.bot, w.user]);
+  const look = (to = { surface: 'slack', via: 'slack:ALOOK', gen: 3 }, claim = claimId) => lastLook(asService(db, 'worker'), { runId: run, claimId: claim, to });
+  const fine = { stopping: false, channels: true };
+  assert.deepEqual([await look(), await look({ surface: 'discord', via: 'discord:1', gen: 1 })], [fine, fine]);
+  for (const to of [{ gen: 2 }, { via: 'slack:AOTHER' }]) assert.equal((await look({ surface: 'slack', via: 'slack:ALOOK', gen: 3, ...to })).channels, false);
+  await db.query("UPDATE bot_slack_apps SET channels = false WHERE app_id = 'ALOOK'");
+  await db.query('UPDATE runs SET stop_asked_at = now() WHERE id = $1', [run]);
+  assert.deepEqual(await look(), { stopping: true, channels: false });
+  assert.equal(await look(undefined, '00000000-0000-4000-8000-000000000000'), null);
+  await db.query("UPDATE runs SET lease_until = now() - interval '1 second' WHERE id = $1", [run]);
+  assert.equal(await look(), null);
+});
 
 test('a set reply: the channels switch is read after the chat app was asked about the channel, before each try', async (t) => {
   const w = await start(t);

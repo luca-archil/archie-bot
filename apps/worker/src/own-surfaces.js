@@ -54,3 +54,16 @@ export function ownSurfaces({ db, vault, surfaces, origin, log = () => {}, make 
     return surfaces[via];
   };
 }
+
+/**
+ * The last look before something unasked is posted in a channel, in one statement, so that no answer gets old while another is waited for.
+ * @returns {Promise<{ stopping: boolean, channels: boolean }|null>}   stopping: its owner asked for it to be stopped. channels: false once the bot's own Slack
+ *   app may not answer in them, or was changed. null: the claim is over
+ */
+export async function lastLook(db, { runId, claimId, to }) {
+  const own = to.surface === 'slack' && !!to.via;
+  const { rows } = await db.query(`SELECT r.stop_asked_at IS NOT NULL AS stopping,
+      NOT $3::boolean OR EXISTS (SELECT 1 FROM bot_slack_apps a WHERE a.bot_id = r.bot_id AND 'slack:' || a.app_id = $4 AND a.version = $5 AND a.status = 'ok' AND a.channels) AS channels
+    FROM runs r WHERE r.id = $1 AND r.claim_id = $2 AND r.status = 'running' AND r.lease_until > now()`, [runId, claimId, own, own ? to.via : null, own ? Number(to.gen) : null]);
+  return rows[0] ?? null;
+}

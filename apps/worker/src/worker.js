@@ -26,7 +26,7 @@ import { keepForDigest } from './digest.js';
 import { createEventAnswers } from './event-answers.js';
 import { createGuests } from './guests.js';
 import { createJoins } from './joins.js';
-import { ownSurfaces } from './own-surfaces.js';
+import { lastLook, ownSurfaces } from './own-surfaces.js';
 import { createDeleteAccount } from './steps/delete-account.js';
 import { botSince, createTalk, keep as forTalk, placeOf, sessionSince, PRIVATE, RECALL, talkContext, threadOf } from './talk.js';
 import { STEPS } from './steps/index.js';
@@ -553,11 +553,15 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
           if (!await internalThere(news.to)) throw Object.assign(new Error('shared with another company, or not known'), { refused: true });
           await claim.last?.(x);
           await claim.check();
-          const [heard] = await Promise.all([hearsThere(news.to), marked()]);
+          const off = () => Object.assign(new Error('no longer heard there'), { refused: true });
+          if (!await hearsThere(news.to)) throw off();
+          const look = await lastLook(db, { runId: run.id, claimId: claim.id, to: news.to });
+          if (!look) throw new ClaimLost();
+          if (look.stopping) { await marked(); throw new Stopped(); }
+          if (!look.channels) throw off();
           // Nothing is waited for after this.
           stop.throwIfAborted();
           claim.signal.throwIfAborted();
-          if (!heard) throw Object.assign(new Error('no longer heard there'), { refused: true });
         };
         const delivery = await surfaceOf(news.to).then((s) => s.reply(shownAs(news.to), spec.reply, { ...claim, last: still, under: true })).then(() => null, (err) => {
           if (over(err) || err instanceof Stopped) throw err;
