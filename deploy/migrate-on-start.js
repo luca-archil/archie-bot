@@ -37,6 +37,16 @@ function within(ms, what) {
   return limit;
 }
 
+/** '0016 to 0092, 0094': three or more in a row are written as one. The day log leaves out a line of more than 500 characters (disk-log.js), and a list of them all gets there. */
+export function ranges(ids) {
+  const runs = [];
+  for (const id of ids) {
+    const run = runs.at(-1);
+    if (run && Number(id) === Number(run.at(-1)) + 1) run.push(id); else runs.push([id]);
+  }
+  return runs.map((run) => (run.length > 2 ? `${run[0]} to ${run.at(-1)}` : run.join(', '))).join(', ');
+}
+
 export async function migrateOnStart({ databaseUrl, connect, migrateUp, attempts = MIGRATION_LIMITS.attempts,
   connectTimeoutMs = MIGRATION_LIMITS.connectTimeoutMs, migrateTimeoutMs = MIGRATION_LIMITS.migrateTimeoutMs,
   closeTimeoutMs = MIGRATION_LIMITS.closeTimeoutMs, waitMs = MIGRATION_LIMITS.waitMs, sleep = delay, log = console.log }) {
@@ -55,7 +65,7 @@ export async function migrateOnStart({ databaseUrl, connect, migrateUp, attempts
       connecting.then((late) => { if (limit.fired) late?.close().catch(() => {}); }, () => {});
       db = await Promise.race([connecting, limit.expired]);
       const applied = await Promise.race([migrateUp(db), limit.expired, ...(db.lost ? [db.lost] : [])]);
-      log(`start: database schema up to date${applied.length ? `, applied ${applied.join(', ')}` : ''}`);
+      log(`start: database schema up to date${applied.length ? `, applied ${ranges(applied)}` : ''}`);
       return applied;
     } catch (error) {
       failure = error;

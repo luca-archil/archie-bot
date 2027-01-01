@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import { Readable } from 'node:stream';
 import { test } from 'node:test';
+import { keepStartLines } from '../disk-log.js';
 import { MIGRATION_LIMITS, migrateOnStart } from '../migrate-on-start.js';
 
 const URL_WITH_SECRET = 'postgresql://archie:stand-in-secret@db.example.com:443/postgres?sslmode=verify-full';
@@ -32,6 +34,17 @@ test('a reachable database is migrated once and the connection closed', async ()
   assert.deepEqual(await migrateOnStart(s.options), ['0001', '0002']);
   assert.deepEqual(s.events, ['connect:60000', 'migrate', 'close']);
   assert.deepEqual(s.lines, ['start: database schema up to date, applied 0001, 0002']);
+});
+
+test('what was applied fits the day log however many there are, and a gap still shows', async () => {
+  const s = stand();
+  const all = Array.from({ length: 400 }, (_, i) => String(i + 16).padStart(4, '0')).filter((id) => id !== '0093');
+  s.options.migrateUp = async () => all;
+  assert.deepEqual(await migrateOnStart(s.options), all);
+  assert.deepEqual(s.lines, ['start: database schema up to date, applied 0016 to 0092, 0094 to 0415']);
+  const saved = [];
+  await keepStartLines(Readable.from([`${s.lines[0]}\n`]), { log: (line) => saved.push(line), other: () => assert.fail('left out') });
+  assert.deepEqual(saved, s.lines);
 });
 
 test('a paused database that drops the first connections is waited for, then migrated', async () => {
