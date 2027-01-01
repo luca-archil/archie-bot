@@ -303,9 +303,9 @@ test('a plain reminder is only its words, where it was asked for: no Claude, and
 });
 
 const RULE = { on: 'mention', who: 'anyone', words: ['refund'], do: 'message' };
-async function ruled(w, { last = false, to = {} } = {}) {
-  const id = (await one("INSERT INTO triggers (bot_id, kind, spec) VALUES ($1, 'rule', $2) RETURNING id", [w.bot, RULE])).id;
-  const event = { kind: 'rule', spec: RULE, last, news: { to: { surface: 'discord', workspaceId: '1', channelId: 'c9', react: { channelId: 'c9', messageId: '5' }, ...to }, text: 'a refund, @everyone', own: false } };
+async function ruled(w, { last = false, to = {}, spec = RULE } = {}) {
+  const id = (await one("INSERT INTO triggers (bot_id, kind, spec) VALUES ($1, 'rule', $2) RETURNING id", [w.bot, spec])).id;
+  const event = { kind: 'rule', spec, last, news: { to: { surface: 'discord', workspaceId: '1', channelId: 'c9', react: { channelId: 'c9', messageId: '5' }, ...to }, text: 'a refund, @everyone', own: false } };
   return { id, run: await inserted("INSERT INTO runs (user_id, bot_id, trigger_id, trigger_kind, event) VALUES ($1, $2, $3, 'rule', $4) RETURNING id", [w.user, w.bot, id, event]), missed: async () => (await createTriggerStore(asService(db, 'web')).list(w.user, 'rule', undefined, { looks: true })).find((r) => r.id === id).missedAt };
 }
 
@@ -413,6 +413,48 @@ test('a yes for an account that was unlinked while it was asked about counts for
   assert.match(await hear(), /a refund, @everyone/);
   assert.match(await hear(1), /^Someone wrote to me in a Slack channel, and it fits a rule you set\.\nI can't show you/, 'as it is written');
   assert.equal(await hear(2), '', 'right before it is sent');
+});
+
+test('a rule with a set reply answers under the message, once and to the letter, without Claude, and its owner can see when it couldn\'t', async (t) => {
+  const REPLY = { ...RULE, do: 'reply', reply: 'Refunds: write to **Ana**, @everyone' };
+  const w = await start(t);
+  w.surface.parts = (x) => [x];
+  w.surface.ownerThere = async () => false; // nothing that was written is told, so nobody has to be able to read it
+  await db.query('UPDATE users SET claude_signed_in = false WHERE id = $1', [w.user]);
+  const [flat, thread] = [await ruled(w, { spec: REPLY }), await ruled(w, { spec: REPLY, to: { threadId: 't9' } })];
+  await w.worker.start();
+  for (const r of [flat, thread]) await w.over(r.run);
+  assert.deepEqual(w.posted, [{ how: 'post', to: 'c9', text: REPLY.reply }, { how: 'reply', to: 'c9', text: REPLY.reply }]);
+  assert.deepEqual(w.ran, []);
+  const kept = await placesOf(w);
+  assert.deepEqual(kept.map((k) => k.place), ['private', 'private']);
+  for (const k of kept) { assert.match(k.answer, /^I replied to a message/); assert.doesNotMatch(k.answer, /a refund, @everyone/); }
+  assert.equal((await one('SELECT event FROM runs WHERE id = $1', [flat.run])).event.news, undefined);
+  assert.equal(await flat.missed(), null);
+});
+
+const SET_REPLY = { ...RULE, do: 'reply', reply: 'Write to Ana' };
+for (const [what, answers] of [['off', [false]], ['switched off right before it goes', [true, false]]]) {
+  test(`a set reply isn't sent with channels ${what}`, async (t) => {
+    const w = await start(t);
+    w.surface.inChannels = async () => (answers.length > 1 ? answers.shift() : answers[0]);
+    const r = await ruled(w, { spec: SET_REPLY });
+    await w.worker.start();
+    await w.over(r.run);
+    assert.deepEqual(w.posted, []);
+    assert.equal((await w.status(r.run)).status, 'failed');
+    assert.ok(await r.missed());
+  });
+}
+
+test('a set reply that the chat app refuses is on record, and isn\'t sent to its owner instead', async (t) => {
+  const w = await start(t, { sending: async () => { throw Object.assign(new Error('closed'), { refused: true }); } });
+  const r = await ruled(w, { spec: SET_REPLY });
+  await w.worker.start();
+  await w.over(r.run);
+  assert.equal((await w.status(r.run)).status, 'failed');
+  assert.deepEqual(w.posted, []);
+  assert.ok(await r.missed());
 });
 
 test('a rule whose message can\'t be sent says so on record, and nothing of it goes to a channel', async (t) => {

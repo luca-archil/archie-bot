@@ -536,6 +536,25 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       return;
     }
     if (rule) {
+      if (run.event.spec.do === 'reply') {
+        // A text its owner allowed, to the letter, under the message that set it off. What was written there goes nowhere.
+        const { spec, news } = run.event;
+        if (!await hearsThere(news.to)) { await end(run, claim, { status: 'failed', reason: 'no longer heard there' }); return; }
+        await dispatch(); // from here on it isn't sent again
+        const still = async (x) => {
+          await claim.last?.(x);
+          await claim.check();
+          if (!await hearsThere(news.to)) throw Object.assign(new Error('no longer heard there'), { refused: true });
+          claim.signal.throwIfAborted();
+        };
+        const delivery = await post(shownAs(news.to), spec.reply, { ...claim, last: still }).then(() => null, (err) => {
+          if (over(err)) throw err;
+          log('reply not delivered', { run: run.id, ...dbError(err) });
+          return 'reply not delivered';
+        });
+        await end(run, claim, delivery ? { status: 'failed', reason: delivery } : { status: 'succeeded', reason: null, ...(place === PRIVATE && { kept: { place, text: forTalk(ruleKept({ spec })), era } }) });
+        return;
+      }
       // What somebody wrote goes to the owner alone, and the bot's own conversation only gets that it happened. A link is good to have, no more.
       if (place !== PRIVATE) { await end(run, claim, { status: 'failed', reason: 'no direct message' }); return; }
       const { spec, news, last } = run.event;

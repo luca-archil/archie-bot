@@ -82,3 +82,14 @@ test('it is said from what is saved, and what stays in the conversation has noth
   assert.equal(ruleWords(make(['a', 'b'], 'others')), 'when anyone but you writes to me in a channel with “a” or “b” in it, message you what they wrote, with a link');
   assert.equal(ruleKept({ spec: make(), news: { text: 'secret' } }).includes('secret'), false);
 });
+
+test('a set reply is kept to the letter, and is never one in a channel shared with another company', () => {
+  const spec = ruleSpec({ on: 'mention', words: ['refund'], do: 'reply', reply: ' Write to  ana@example.com,\nplease – “thanks” 👩‍💻 ' });
+  assert.deepEqual(spec, { on: 'mention', who: 'anyone', words: ['refund'], do: 'reply', reply: 'Write to ana@example.com, please – “thanks” 👩‍💻' });
+  assert.equal(ruleWords(spec), 'when anyone writes to me in a channel with “refund” in it, reply there with “Write to ana@example.com, please – “thanks” 👩‍💻”');
+  assert.match(ruleKept({ spec }), /^I replied to a message to me in a channel, by the rule you set/);
+  for (const reply of [undefined, null, '', '  ', 5, 'x'.repeat(501), 'a\u202eb', 'a\u0000b', 'a\u200bb']) assert.throws(() => ruleSpec({ on: 'mention', do: 'reply', reply }), /plain text, at most 500/, JSON.stringify(reply));
+  assert.throws(() => ruleSpec({ on: 'mention', do: 'message', reply: 'x' }), /plain text/, 'one that is never sent isn’t kept either');
+  const m = { text: 'a refund', own: false, surface: 'slack' };
+  assert.deepEqual([ruleHolds(spec, m), ruleHolds(spec, { ...m, shared: true }), ruleHolds({ ...spec, do: 'message' }, { ...m, shared: true })], [true, false, true]);
+});
