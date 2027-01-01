@@ -362,8 +362,8 @@ export function createPlatform({ app, fetch = safeFetch, now = Date.now }) {
         if (notNow) return notNow;
         const places = placesNow();
         for (const [i, { request }] of made.entries()) {
-          const shut = i > 0 && await placesNow().refuses(sent[i]); // the changes before it took their time
-          if (shut) return ended(shut);
+          const shut = made.length > 1 && await placesNow().refuses(sent[i]); // looking at the others, and the changes before it, took their time
+          if (shut) return i ? ended(shut) : no(`${nth(i)}${shut} Nothing was sent.`);
           // The yes is used up once, for all of them. That it is still good is looked at before each (last).
           const a = await send(service, own, request, { ...at, go: async () => (!ok ? null : i ? ok.approval : await ok.go() && ok.approval), leaves: () => { left = true; flying = true; } });
           flying = !a.ok && !a.refused;

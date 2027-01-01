@@ -667,6 +667,15 @@ test('a webhook moved to a silent channel while its card is open, or during the 
     const said = await two.do('act', { steps: [{ action: 'create_message', fields: { channel_id: C, content: 'hi' } }, { action: 'delete_webhook', fields: { webhook_id: W } }] });
     assert.match(said.text, /Done: change 1 of 2\. Change 2: .*silent in/);
     assert.deepEqual([two.changes().length, two.done], [1, ['unknown']]);
+    // The first of several, while the last of them is looked up after the yes.
+    at = C;
+    const other = '100000000000000096';
+    let asked = false;
+    const first = Object.assign(start({ answer: (what) => { if (what === `GET /webhooks/${other}`) { if (asked) at = Q; return { data: { id: other, type: 1, channel_id: C } }; } return answer(what); } }), set);
+    first.onCard = () => { asked = true; };
+    const none = await first.do('act', { steps: [W, other].map((webhook_id) => ({ action: 'delete_webhook', fields: { webhook_id } })) });
+    assert.match(none.text, /silent in .*Nothing was sent\.$/);
+    assert.deepEqual([first.cards.length, first.changes(), first.done], [1, [], ['not_sent']]);
   }
 });
 
