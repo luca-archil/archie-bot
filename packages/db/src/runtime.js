@@ -126,6 +126,7 @@ export const RUNTIME_ROUTINES = Object.freeze({
   'discord_app_guests(uuid, uuid, integer, boolean)': ['web'],
   'discord_guest_admit(uuid, integer, integer, text, text, jsonb, text)': ['gateway'], // migration 0030: the gateway's one way to guest_messages
   'quiet_there(jsonb)': ['gateway', 'web', 'worker'], // migration 0090: is a bot silent in that channel? All the gateway and the worker can see of quiet_channels
+  'quiet_forget()': [], // migration 0090: the trigger on bots, which needs nobody's right to run
   'rule_fire(uuid, text, integer, text, jsonb, text, boolean)': ['gateway'], // migration 0079: a message that fits a rule, once for each
   'discord_app_joins(uuid, uuid, integer, boolean)': ['web'],
   'discord_join_look(uuid, integer, integer, text, jsonb)': ['gateway'], // migration 0031: and to join_looks

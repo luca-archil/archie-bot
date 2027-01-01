@@ -41,6 +41,14 @@ BEGIN
   RETURN NEW;
 END
 $f$;
+
+-- A deleted bot's row stays, so the cascade never comes: the names of channels go the moment it is deleted, on the page or in chat. The worker, which deletes in chat, has no right to them itself.
+CREATE FUNCTION quiet_forget() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER AS $f$
+BEGIN
+  DELETE FROM quiet_channels WHERE bot_id = NEW.id;
+  RETURN NULL;
+END
+$f$;
 REVOKE ALL ON FUNCTION quiet_run(), quiet_message() FROM PUBLIC;
 -- All the locks or none, as in 0089.
 DO $l$
@@ -49,7 +57,7 @@ BEGIN
   FOR i IN 1..200 LOOP
     BEGIN
       PERFORM set_config('lock_timeout', '250ms', true);
-      LOCK TABLE runs, guest_messages, join_looks IN SHARE ROW EXCLUSIVE MODE;
+      LOCK TABLE bots, runs, guest_messages, join_looks IN SHARE ROW EXCLUSIVE MODE;
       PERFORM set_config('lock_timeout', was, true);
       RETURN;
     EXCEPTION WHEN lock_not_available OR deadlock_detected THEN PERFORM pg_sleep(0.05);
@@ -58,6 +66,7 @@ BEGIN
   RAISE EXCEPTION 'too busy to change these tables now: try again' USING ERRCODE = 'lock_not_available';
 END
 $l$;
+CREATE TRIGGER quiet_forget AFTER UPDATE OF deleted_at ON bots FOR EACH ROW WHEN (OLD.deleted_at IS NULL AND NEW.deleted_at IS NOT NULL) EXECUTE FUNCTION quiet_forget();
 CREATE TRIGGER quiet_run BEFORE INSERT ON runs FOR EACH ROW WHEN (NEW.status = 'queued' AND (NEW.reply_to IS NOT NULL OR NEW.trigger_kind IN ('rule', 'hook'))) EXECUTE FUNCTION quiet_run();
 CREATE TRIGGER quiet_message BEFORE INSERT ON guest_messages FOR EACH ROW WHEN (NEW.status = 'queued') EXECUTE FUNCTION quiet_message();
 CREATE TRIGGER quiet_message BEFORE INSERT ON join_looks FOR EACH ROW WHEN (NEW.status = 'queued') EXECUTE FUNCTION quiet_message();
@@ -70,6 +79,8 @@ BEGIN
   EXECUTE format('GRANT EXECUTE ON FUNCTION %I.quiet_there(jsonb) TO %I', s, 'archie_gateway');
   EXECUTE format('GRANT EXECUTE ON FUNCTION %I.quiet_there(jsonb) TO %I', s, 'archie_web');
   EXECUTE format('GRANT EXECUTE ON FUNCTION %I.quiet_there(jsonb) TO %I', s, 'archie_worker');
+  EXECUTE format('ALTER FUNCTION %I.quiet_forget() SET search_path = pg_catalog, %I, pg_temp', s, s);
+  EXECUTE format('REVOKE ALL ON FUNCTION %I.quiet_forget() FROM PUBLIC, %I, %I, %I', s, 'archie_gateway', 'archie_web', 'archie_worker');
 END
 $grants$;
 DO $grants$

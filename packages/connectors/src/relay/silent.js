@@ -84,13 +84,15 @@ export function silentPlaces({ service, channels, get }) {
         }
         return null;
       }
-      for (const k of ['file', 'canvas_id', 'list_id', ...(action.startsWith('slackLists.') ? ['id'] : [])]) {
+      // An invitation to share a channel names none, and a channel given with it isn't proof of which. Nor do a call, or a comment on a file.
+      if (fields.invite_id !== undefined || action.startsWith('calls.') && fields.id !== undefined) return UNSURE;
+      for (const k of ['file', 'canvas_id', 'list_id', 'copy_from_list_id', ...(action.startsWith('slackLists.') ? ['id'] : [])]) {
         if (typeof fields[k] !== 'string' || (k === 'id' && !SLACK_FILE.test(fields[k]))) continue;
         const it = (await get('files.info', { file: fields[k] }))?.file;
         if (!it) return UNSURE;
         if (within(it, silent)) return THERE;
       }
-      return fields.external_id !== undefined && fields.file === undefined ? UNSURE : null;
+      return (fields.external_id !== undefined || fields.file_comment !== undefined) && fields.file === undefined ? UNSURE : null;
     },
 
     /** An answer without what is in those channels. data: null when nothing of it may be told. some: was anything left out? */

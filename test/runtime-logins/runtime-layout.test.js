@@ -95,7 +95,7 @@ test('the migrations leave exactly the routines and the layout that runtime.js b
     const rights90 = await rights(db);
     await db.exec(runtimeLayoutSql());
     assert.deepEqual([await routines(db), await rights(db)], [at90, rights90], 'the rights the migrations give are those of the whole layout');
-    assert.equal(Object.keys(at90).length, Object.keys(RUNTIME_ROUTINES).filter((name) => name !== 'users_deletion_names()').length, 'the trigger routine is with the guards');
+    assert.equal(Object.keys(at90).length, Object.keys(RUNTIME_ROUTINES).filter((name) => !['users_deletion_names()', 'quiet_forget()'].includes(name)).length, 'the trigger routines are with the guards');
     const MAY = 'people_may(text,boolean)';
     // 0077 is one more kind of trigger, with no right of its own; and Allow counts those again
     const PRESS = 'asked_changes_press(uuid,uuid,boolean,text,text,text,text,text)';

@@ -29,6 +29,18 @@ test('silent is one bot in one channel of one service, its threads too; each ser
   await assert.rejects(asService(db, 'worker').query("INSERT INTO quiet_channels (bot_id, surface, channel_id, name) VALUES ($1, 'slack', 'C1', 'x')", [w.a]), /permission denied/);
 });
 
+test('a bot that is deleted is forgotten there, by whoever deletes it, and only that one', async () => {
+  for (const service of ['web', 'worker']) {
+    const w = await world();
+    await db.query("INSERT INTO quiet_channels (bot_id, surface, channel_id, name) VALUES ($1, 'slack', 'C1', 'plans'), ($2, 'slack', 'C1', 'plans')", [w.a, w.b]);
+    const left = async () => (await db.query('SELECT bot_id FROM quiet_channels WHERE bot_id IN ($1, $2)', [w.a, w.b])).rows.map((r) => r.bot_id);
+    await asService(db, service).query("UPDATE bots SET name = 'other' WHERE id = $1", [w.a]);
+    assert.equal((await left()).length, 3, 'a change of another kind');
+    await asService(db, service).query('UPDATE bots SET deleted_at = coalesce(deleted_at, now()) WHERE id = $1', [w.a]);
+    assert.deepEqual(await left(), [w.b], service);
+  }
+});
+
 test('a run for a silent channel is over as it is made, wherever its place is written, and keeps no words', async () => {
   const w = await world();
   const run = (kind, event, to) => one('INSERT INTO runs (user_id, bot_id, trigger_kind, event, reply_to) VALUES ($1, $2, $3, $4, $5) RETURNING status, event, finished_at IS NOT NULL AS over', [w.user, w.a, kind, JSON.stringify(event), to && JSON.stringify(to)]);

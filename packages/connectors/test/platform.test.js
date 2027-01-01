@@ -557,6 +557,18 @@ test('silent in a channel in Slack: by id, by name, by file, and in lists', asyn
     assert.doesNotMatch(said.text, /hush (notes|words)/);
   }
   assert.equal(w.cards.length, 0);
+  // What tells of its channel only by something else, or not at all: refused before the card, and nothing is sent, with a channel beside it too.
+  for (const [action, fields] of [['conversations.approveSharedInvite', { invite_id: 'I0000001' }], ['conversations.declineSharedInvite', { invite_id: 'I0000001' }], ['conversations.acceptSharedInvite', { channel_name: 'plans', invite_id: 'I0000001' }],
+    ['conversations.requestSharedInvite.approve', { invite_id: 'I0000001', channel_id: 'C0000001' }], ['conversations.requestSharedInvite.deny', { invite_id: 'I0000001' }], ['calls.update', { id: 'R0000001', title: 'x' }],
+    ['reactions.remove', { name: 'eyes', file_comment: 'Fc000001' }], ['slackLists.create', { name: 'x', copy_from_list_id: 'F0000002' }]]) {
+    const one = hushed({ service: 'slack', there: { 'POST /files.info': { ok: true, file: { id: 'F0000002', channels: ['C0HUSH1'] } } } });
+    assert.match((await one.act(action, fields)).text, /silent.*Nothing was sent\.$/, action);
+    const changes = () => words(one).filter((x) => !JSON.stringify(x).includes('files.info'));
+    assert.deepEqual([one.cards.length, changes().length], [0, 0], action);
+    one.silent = [];
+    await one.act(action, fields);
+    assert.equal(changes().length, 1, `${action}: silent nowhere, as before`);
+  }
   const sent = words(w).length;
   for (const [action, fields] of [['files.list', {}], ['files.remote.list', {}], ['reactions.list', {}], ['reactions.list', { user: 'U0000001' }]]) assert.match((await look(action, fields)).text, /look through all of them/, action);
   assert.equal(words(w).length, sent);
