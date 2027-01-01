@@ -5,7 +5,7 @@ import { after, before, test } from 'node:test';
 import { migrateUp } from '@archie/db';
 import { ruleSpec } from '@archie/triggers';
 import { asService, openTestDb } from '../../../packages/db/test/helpers.js';
-import { openSession } from '../src/access.js';
+import { findSession, openSession } from '../src/access.js';
 import { createOwnRules } from '../src/own-rules.js';
 import { createWeb } from '../src/server.js';
 
@@ -113,6 +113,105 @@ test('ten for a bot, also when two are made at once, and none twice', async (t) 
   const two = await Promise.allSettled(['a', 'b'].map((word) => w.make({ words: [word] })));
   assert.deepEqual(two.map((r) => r.reason?.code ?? r.status).sort(), ['fulfilled', 'too_many_rules']);
   assert.equal((await w.rows()).length, 10);
+});
+
+test('one that does the same is not made twice: whatever the order and capitals of its words, what the other bot was called, and where it was made', async (t) => {
+  const w = await start(t);
+  await db.query('UPDATE bots SET hands_off = true WHERE id = $1', [w.scout]);
+  // As the card in the chat saves one (asked_changes): the words as they were said there.
+  const chat = (spec) => db.query("INSERT INTO triggers (bot_id, kind, spec) VALUES ($1, 'rule', $2)", [w.scout, JSON.stringify(ruleSpec({ on: 'mention', who: 'anyone', do: 'message', ...spec }))]);
+  await chat({ words: ['Refund', 'late parcel'] });
+  for (const words of [['Refund', 'late parcel'], ['late parcel', 'Refund'], ['LATE  PARCEL', 'refund', 'Late parcel']]) await w.no('same_rule', { words });
+  await chat({ words: ['bill'], do: 'pass', bot: { id: w.ledger, name: 'ledger' } });
+  await db.query("UPDATE bots SET display_name = 'Books' WHERE id = $1", [w.ledger]);
+  await w.no('same_rule', { words: ['Bill'], do: 'pass', pass: w.ledger });
+  // What does something else is another rule.
+  const third = await w.addBot(w.sam, 'third');
+  for (const more of [{ words: ['refund'] }, { words: ['refund', 'late parcel'], who: 'others' }, { words: ['refund', 'late parcel'], about: 'money' }, { words: ['refund', 'late parcel'], on: 'channel', app: 'slack' },
+    { words: ['bill'], do: 'pass', pass: w.ledger, job: 'add it up' }, { words: ['bill'], do: 'pass', pass: third }]) await w.make(more);
+  assert.equal((await w.rows()).length, 8);
+});
+
+test('a session that ran out while this waited saves nothing', async (t) => {
+  const w = await start(t);
+  await w.no('signed_out', {}, { claim: async () => ({ expiresAt: Date.now() - 1000 }) });
+  assert.deepEqual(await w.rows(), []);
+  await w.make({}, { claim: async () => ({ expiresAt: Date.now() + 60_000 }) });
+});
+
+const several = { skip: !process.env.TEST_DATABASE_URL && 'needs several connections (TEST_DATABASE_URL)' };
+/** Another program's transaction: does what it is given, and stays open until it is told to end. */
+async function other(run) {
+  let end;
+  const open = new Promise((ok) => { end = ok; });
+  let began;
+  const ready = new Promise((ok) => { began = ok; });
+  const over = db.transaction(async (tx) => { await run(tx); began(tx); await open; });
+  over.catch(() => {});
+  return { tx: await Promise.race([ready, over]), end: () => { end(); return over; } };
+}
+/** Until this many wait for a lock of somebody else's. */
+async function waiting(n = 1) {
+  for (let i = 0; i < 200; i += 1) {
+    if ((await db.query('SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND cardinality(pg_blocking_pids(pid)) > 0')).rows[0].n >= n) return;
+    await new Promise((ok) => { setTimeout(ok, 20); });
+  }
+  assert.fail('nobody waits');
+}
+
+test('unlinking a chat account at the same moment: one after the other, never both stuck', several, async (t) => {
+  const w = await start(t);
+  // As account_disconnect takes them: the list alone, and then the owner.
+  const unlink = await other((tx) => tx.query("SELECT pg_advisory_xact_lock('people_policy'::regclass::oid::bigint)"));
+  const made = w.make({}, { claim: (tx) => tx.query("SELECT pg_advisory_xact_lock_shared('people_policy'::regclass::oid::bigint)").then(() => undefined) });
+  made.catch(() => {});
+  await waiting();
+  await unlink.tx.query('SELECT 1 FROM users WHERE id = $1 FOR SHARE', [w.sam]);
+  await unlink.end();
+  await made;
+  assert.equal((await w.rows()).length, 1);
+});
+
+test('a real session that runs out while this waits for the bot saves nothing', several, async (t) => {
+  const w = await start(t);
+  const id = await openSession(db, w.sam);
+  const hold = await other((tx) => tx.query('SELECT 1 FROM bots WHERE id = $1 FOR UPDATE', [w.scout]));
+  await db.query("UPDATE web_sessions SET expires_at = clock_timestamp() + interval '1500 milliseconds' WHERE user_id = $1", [w.sam]);
+  let good;
+  const made = w.make({}, { claim: async (tx) => { good = await findSession(tx, id, { hold: true }); return good; } });
+  made.catch(() => {});
+  await waiting();
+  assert.ok(good, 'it was still good when this began');
+  await new Promise((ok) => { setTimeout(ok, Math.max(0, good.expiresAt - Date.now()) + 200); });
+  await hold.end();
+  await assert.rejects(made, { code: 'signed_out' });
+  assert.deepEqual(await w.rows(), []);
+});
+
+test('Channels turned off at the same moment: before this, and there is no rule, or after all of it', several, async (t) => {
+  const w = await start(t, { discord: false });
+  const off = 'SELECT slack_app_channels($1, $2, 7, false)';
+  const first = await other((tx) => tx.query(off, [w.sam, w.scout]));
+  const late = w.make();
+  late.catch(() => {});
+  await waiting();
+  await first.end();
+  await assert.rejects(late, { code: 'rule_app' });
+  assert.deepEqual(await w.rows(), []);
+  await db.query('SELECT slack_app_channels($1, $2, 7, true)', [w.sam, w.scout]);
+  // The save waits for the bot, with the app in hand: the switch waits for the save.
+  const hold = await other((tx) => tx.query('SELECT 1 FROM bots WHERE id = $1 FOR UPDATE', [w.scout]));
+  const made = w.make();
+  made.catch(() => {});
+  await waiting();
+  const order = [];
+  const turned = db.transaction((tx) => tx.query(off, [w.sam, w.scout])).then(() => order.push('off'));
+  await waiting(2);
+  assert.deepEqual(order, []);
+  await hold.end();
+  await Promise.all([made.then(() => order.push('made')), turned]);
+  assert.deepEqual(order.sort(), ['made', 'off']);
+  assert.equal((await w.rows()).length, 1);
 });
 
 test('the page makes one with a session of its own, from its own address only, and is told what is wrong with a text', async (t) => {

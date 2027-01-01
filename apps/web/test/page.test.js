@@ -3408,7 +3408,7 @@ async function ruleForm({ bot = {}, rulesPass = true, triggers = [], answer = ()
   const write = (key, value) => { const field = part(key); field.value = value; field.oninput(); };
   const says = () => textOf(all().find((el) => el.className === 'rule-says'));
   const send = () => all().find((el) => el.onsubmit).onsubmit({ preventDefault() {} });
-  return { page, asked, browser, part, pick, write, says, send, text: () => all().length && textOf(all()[0]) };
+  return { page, asked, browser, part, pick, write, says, send, bot, text: () => all().length && textOf(all()[0]) };
 }
 
 test('a rule is made on the bot’s page: the sentence says what is saved, and one that only tells its owner starts at once', async () => {
@@ -3531,6 +3531,36 @@ test('a rule that is being made leaves the page with everything else, its questi
   assert.equal(f.part('words'), undefined);
   f.part('add').onclick();
   assert.equal(f.part('words').value, '');
+});
+
+test('a rule that is being made stays when its bot changes meanwhile, and what was chosen is never changed by that', async () => {
+  const f = await ruleForm({ bot: { handsOff: true } });
+  f.part('add').onclick();
+  f.pick('when', 'slack');
+  f.pick('do', 'pass');
+  f.write('words', 'refund, pri');
+  f.write('job', 'Say what they need');
+  const before = f.part('words');
+  f.bot.checkIns = { on: true, perDay: 2 };
+  f.page.show(true);
+  await settle();
+  assert.notEqual(f.part('words'), before, 'the page of the bot was drawn afresh');
+  assert.deepEqual([f.part('words').value, f.part('job').value, f.part('when').value, f.part('do').value], ['refund, pri', 'Say what they need', 'slack', 'pass']);
+  f.write('words', 'refund, price');
+  // Its Slack app stops and it gets a Discord app: the choice still says Slack, and the server answers.
+  Object.assign(f.bot, { slackApp: { id: 'a', version: 2, name: 'O', status: 'broken' }, discordApp: { id: 'd', version: 3, name: 'D', status: 'ok' } });
+  f.page.show(true);
+  await settle();
+  assert.deepEqual([f.part('when').value, f.part('words').value], ['slack', 'refund, price']);
+  const sending = f.send();
+  f.page.$('ask-yes').onclick();
+  await sending;
+  assert.deepEqual(f.asked.at(-1)[1], { botId: 'b-notes', on: 'channel', app: 'slack', who: 'anyone', words: ['refund', 'price'], do: 'pass', pass: 'b-ledger', job: 'Say what they need' });
+  f.part('add').onclick();
+  f.write('words', 'secret');
+  for (const other of f.browser) other.onmessage?.({ data: 'session' });
+  await settle();
+  assert.equal(f.part('words'), undefined, 'not for whoever signs in next');
 });
 
 test('a rule’s words and the question that repeats them leave the page at once when it goes out of sight, and wait for a fresh answer', async () => {
