@@ -443,6 +443,24 @@ test('silent in new channels: what was shown before it was ended and chosen agai
   assert.equal((await set(false)).now.newSilent, false);
 });
 
+test('those not listed are not let go for another app either where that one only answers in direct messages, or its owner has no account there', async (t) => {
+  for (const [state, sql] of [['dm', 'UPDATE bot_slack_apps SET channels = false WHERE bot_id = $1'], ['account', "DELETE FROM identities WHERE surface = 'slack' AND user_id = (SELECT user_id FROM bots WHERE id = $1)"]]) {
+    const w = await start(t);
+    await db.query("INSERT INTO quiet_channels (bot_id, surface, channel_id, name) VALUES ($1, 'slack', 'C9', 'old')", [w.bot]);
+    await db.query(sql, [w.bot]);
+    const { slack: old } = await w.list();
+    assert.deepEqual([old.state, old.hidden], [state, 1]);
+    await w.replaceSlackApp();
+    const { slack: next } = await w.list();
+    assert.deepEqual([next.state, next.hidden], [state, 1]);
+    const forget = (mark) => w.own.forget(w.sam, { id: w.bot, service: 'slack', mark });
+    await assert.rejects(forget(old.mark), { code: 'channels_changed' });
+    assert.deepEqual(await w.rows(), ['slack C9 old']);
+    await forget(next.mark);
+    assert.deepEqual(await w.rows(), []);
+  }
+});
+
 test('a change gives back no channel its owner may not see any more once Slack was asked what is planned', async (t) => {
   for (const [what, state] of [['app', 'failed'], ['account', 'account'], ['allowed', 'account']]) {
     for (const how of ['silent', 'new', 'forget']) {
@@ -462,7 +480,7 @@ test('a change gives back no channel its owner may not see any more once Slack w
         : await w.own.forget(w.sam, { id: w.bot, service: 'slack', mark });
       assert.ok(once, `${what} ${how}`);
       assert.deepEqual([now.now.state, now.now.channels, now.now.listed], [state, [], undefined], `${what} ${how}`);
-      assert.doesNotMatch(JSON.stringify(now), /launch|board|C2|G3/);
+      assert.doesNotMatch(JSON.stringify(now, (key, value) => (key === 'mark' && /^[\w-]{43}$/.test(value) ? undefined : value)), /launch|board|C2|G3/); // a mark has any letters
     }
   }
 });

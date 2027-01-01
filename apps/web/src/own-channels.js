@@ -80,7 +80,8 @@ export function createOwnChannels({ db, vault, allowed, log = () => {}, slack = 
       return { ...c, silent: isNew || quiet.includes(c.id), ...(isNew ? { isNew } : {}) };
     });
     const gone = unseen(quiet, channels);
-    const all = JSON.stringify([now.gen, now.account, more, since, [...known ?? []].sort(), [...quiet].sort(), channels.map((c) => c.id).sort()]);
+    const app = await platformApps({ db: tx, vault })(service, { userId, botId }); // not now.gen: that is only there where its channels could be looked for
+    const all = JSON.stringify([state, app?.gen, now.account, more, since, [...known ?? []].sort(), [...quiet].sort(), channels.map((c) => c.id).sort()]);
     return { service, state, channels, newSilent: !!known, ...(state === 'ok' ? { listed: markOf(userId, botId, `listed ${service}`, [all]) } : {}), hidden: gone.length, ...(gone.length ? { mark: markOf(userId, botId, `not listed ${service}`, [all]) } : {}), more, lacks };
   }
 
