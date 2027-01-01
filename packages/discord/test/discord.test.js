@@ -175,34 +175,34 @@ test('discord: a reaction is put on a message with an allowed name, as its emoji
   assert.equal(fake.reactions.length, 1);
 });
 
-test('discord: custom emoji are the server’s that anybody may use, then those of other servers the person is in too', async () => {
+test('discord: custom emoji are only that server’s in a server, and in a direct message those of the servers the person is in', async () => {
   const { fake, discord } = pair();
   const server = (id, people, emojis) => fake.guilds.set(id, { id, name: id, owner_id: '99', roles: [{ id, permissions: '0' }], members: Object.fromEntries([fake.self, ...people].map((p) => [p, []])), emojis });
   server('400', ['1', '2'], [{ id: '11', name: 'owl' }, { id: '12', name: 'vip', roles: ['7'] }, { id: '13', name: 'gone', available: false }, { id: '14', name: 'sub', managed: true }]);
   server('500', ['1'], [{ id: '21', name: 'dance', animated: true }]);
   fake.channels.set('300', { id: '300', type: 0, guild_id: '400' });
   fake.channels.set('301', { id: '301', type: 1 });
-  const at = (externalUserId, channelId = '300') => discord.emojis({ externalUserId, react: { channelId, messageId: '555' } });
-  const one = await at('1');
-  assert.deepEqual(one.list.map((e) => e.shown), ['<:owl:11>', '<a:dance:21>']);
-  assert.match(one.tell, /Use External Emojis/);
-  const two = await at('2');
-  assert.deepEqual([two.list.map((e) => e.name), two.tell], [['owl'], undefined], 'nothing of a server they are not in');
-  assert.deepEqual((await at('1', '301')).list.map((e) => e.name), ['owl', 'dance'], 'in a direct message too');
+  const at = async (externalUserId, channelId) => (await discord.emojis({ externalUserId, react: { channelId, messageId: '555' } })).list;
+  assert.deepEqual((await at('1', '300')).map((e) => e.shown), ['<:owl:11>'], 'nothing of another server, though they are in it');
+  const all = await at('1', '301');
+  assert.deepEqual(all.map((e) => e.shown), ['<:owl:11>', '<a:dance:21>']);
+  fake.channels.set('302', { id: '302', type: 3 });
+  assert.deepEqual(await at('1', '302'), [], 'nor in a group of people');
+  assert.deepEqual((await at('2', '301')).map((e) => e.name), ['owl'], 'nothing of a server they are not in');
   delete fake.guilds.get('500').members['1'];
-  assert.deepEqual((await at('1')).list.map((e) => e.name), ['owl'], 'not once they have left it, also if it was listed just now');
-  await discord.react({ channelId: '300', messageId: '555' }, one.list[1]);
-  assert.deepEqual(fake.reactions, [{ channel: '300', message: '555', emoji: 'dance:21' }]);
-  await assert.rejects(discord.react({ channelId: '300', messageId: '555' }, { name: 'dance', id: '21/x' }));
+  assert.deepEqual((await at('1', '301')).map((e) => e.name), ['owl'], 'not once they have left it, also if it was listed just now');
+  await discord.react({ channelId: '301', messageId: '555' }, all[1]);
+  assert.deepEqual(fake.reactions, [{ channel: '301', message: '555', emoji: 'dance:21' }]);
+  await assert.rejects(discord.react({ channelId: '301', messageId: '555' }, { name: 'dance', id: '21/x' }));
 });
 
 test('discord: listing custom emoji: asked once for all, stops when it takes too long, and a server that fails costs only its own', async (t) => {
   const fake = createFakeDiscord();
   for (const [id, name] of [['400', 'owl'], ['500', 'dance'], ['600', 'frog']]) fake.guilds.set(id, { id, name: id, owner_id: '99', roles: [], members: { [fake.self]: [], 1: [] }, emojis: [{ id: `${id}1`, name }] });
-  fake.channels.set('300', { id: '300', type: 0, guild_id: '400' });
+  fake.channels.set('301', { id: '301', type: 1 });
   let asked = []; let answer = null;
   const make = () => createDiscord({ ...fake, fetch: async (url, init) => { const path = new URL(url).pathname.replace('/api/v10', ''); asked.push(path); return await answer?.(path) ?? fake.fetch(url, init); } });
-  const to = { externalUserId: '1', react: { channelId: '300', messageId: '555' } };
+  const to = { externalUserId: '1', react: { channelId: '301', messageId: '555' } };
   const names = async (d, o) => (await d.emojis(to, o)).list.map((e) => e.name);
   const one = make();
   assert.deepEqual(await Promise.all([names(one), names(one)]), Array(2).fill(['owl', 'dance', 'frog']));
@@ -213,11 +213,11 @@ test('discord: listing custom emoji: asked once for all, stops when it takes too
   let clock = 0;
   t.mock.method(performance, 'now', () => clock);
   asked = [];
-  answer = (path) => { if (path === '/guilds/400/emojis') clock = 3001; return null; };
-  assert.deepEqual(await names(make()), ['owl']);
-  assert.deepEqual(asked, ['/channels/300', '/guilds/400/emojis'], 'nothing is asked once the time is over');
+  answer = (path) => { if (path === '/users/@me/guilds') clock = 3001; return null; };
+  assert.deepEqual(await names(make()), []);
+  assert.deepEqual(asked, ['/channels/301', '/users/@me/guilds'], 'nothing is asked once the time is over');
   [asked, clock] = [[], 0];
-  answer = (path) => { if (path !== '/channels/300') return null; clock = 3001; return new Response('{"retry_after":0,"global":false}', { status: 429 }); };
+  answer = (path) => { if (path !== '/channels/301') return null; clock = 3001; return new Response('{"retry_after":0,"global":false}', { status: 429 }); };
   await assert.rejects(names(make()), /too long/);
   assert.equal(asked.length, 1, 'nor again after too many requests');
 });

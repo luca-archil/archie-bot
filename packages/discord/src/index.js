@@ -43,7 +43,7 @@ const safeName = (s) => String(s ?? '').replace(/[[\]<>,:\s]+/g, ' ').trim().sli
 const nameOf = (u) => safeName(u?.global_name || u?.username);
 /** For a channel the bot was asked to read: how many messages, and in how many servers it looks for channels. */
 const [READ_MAX, SERVERS_MAX] = [50, 50];
-const [EMOJI_MS, EMOJI_WAIT_MS, EMOJI_SERVERS] = [10 * 60_000, 3000, 10]; // custom emoji: how long a list is good for, how long to go on asking, and from how many other servers
+const [EMOJI_MS, EMOJI_WAIT_MS, EMOJI_SERVERS] = [10 * 60_000, 3000, 10]; // custom emoji: how long a list is good for, how long to go on asking, and from how many servers in a direct message
 const TEXT_CHANNELS = [0, 5]; // text and announcements
 const [ADMINISTRATOR, SEES] = [1n << 3n, (1n << 10n) | (1n << 16n)]; // SEES: View Channel and Read Message History
 
@@ -600,8 +600,8 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
       await call('PUT', `/channels/${id(channelId)}/messages/${id(messageId)}/reactions/${encodeURIComponent(emoji)}/@me`, null, o);
     },
     /**
-     * The custom emoji a bot can use on the message it answers: that server's, then those of other servers the person who wrote is in now
-     * (Discord wants the permission Use External Emojis for these). Nothing more is asked of Discord once EMOJI_WAIT_MS are over.
+     * The custom emoji a bot can use on the message it answers: in a server only that server's (everybody there reads the answer),
+     * in a direct message those of the servers the person who wrote is in now. Nothing more is asked of Discord once EMOJI_WAIT_MS are over.
      */
     async emojis({ react, externalUserId }, o) {
       const until = performance.now() + EMOJI_WAIT_MS;
@@ -620,15 +620,16 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
       const usable = async (server) => (await shared(`/guilds/${id(server)}/emojis`))
         .filter((e) => e.available !== false && !e.managed && !e.roles?.length) // the others are for some members only
         .map((e) => ({ name: e.name, id: e.id, shown: `<${e.animated ? 'a' : ''}:${e.name}:${e.id}>` }));
-      const { guild_id: here } = await get(`/channels/${id(react.channelId)}`);
-      const own = here ? await usable(here) : [];
-      const without = async () => { await o?.check?.(); return []; }; // the others are extra, but whoever may not go on doesn't
-      const servers = (await shared('/users/@me/guilds?limit=200').catch(without)).filter((s) => s.id !== here).slice(0, EMOJI_SERVERS);
-      const others = (await Promise.all(servers.map(async ({ id: server }) => {
+      const { guild_id: here, type } = await get(`/channels/${id(react.channelId)}`);
+      if (here) return { list: await usable(here) };
+      if (type !== 1) return { list: [] }; // a group of people
+      const without = async () => { await o?.check?.(); return []; }; // one server less, but whoever may not go on doesn't
+      const servers = (await shared('/users/@me/guilds?limit=200')).slice(0, EMOJI_SERVERS);
+      const list = (await Promise.all(servers.map(async ({ id: server }) => {
         const person = await get(`/guilds/${id(server)}/members/${id(externalUserId)}`);
         return person?.user?.id === externalUserId ? usable(server) : [];
       }).map((x) => x.catch(without)))).flat();
-      return { list: [...own, ...others], ...(here && others.length && { tell: 'Some of these are from other servers. If they say one doesn’t show up, the bot needs the permission Use External Emojis here.' }) };
+      return { list };
     },
 
     async card({ channelId, threadId, externalUserId, react }, text, buttons, o) {
