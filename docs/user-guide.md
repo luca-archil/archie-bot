@@ -50,8 +50,8 @@ there: this is most useful where the page itself has a sign-in button.
 **Notifications on your phone or computer.** On archie's web page, open **Settings** and press **Notifications on this device**. Your browser asks whether that is
 fine. From then on you hear when a bot needs your OK and its first card is on this page (so for what you asked here), and when a bot writes to you by itself (its check-ins). The notification says which bot it is, never what it
 asks or wrote; press it to go to that chat. On an iPhone they work only from the home screen: put archie there first, open it from its icon, and switch them on there.
-Switch them on once on each device. They stop when you sign out there, or when you haven't opened the page for 30 days. What you asked in Slack or
-Discord notifies you there instead. If one of those also notifies you on that device, you hear about a check-in twice.
+Switch them on once on each device. They stop when you sign out there, or when you haven't opened the page for 30 days. The first card for what you asked in
+Slack or Discord normally goes there, and can notify you there instead. If one of those also notifies you on that device, you hear about a check-in twice.
 
 ## 2. Make and talk to a bot
 
@@ -644,13 +644,13 @@ can't tell if it went through. In that last case, check the tool before you try 
 Wherever you like: a card comes in your direct messages with archie in Slack and in Discord, and on the web page. Your first answer counts, once, and the other cards then say what
 became of it.
 
-**The first card comes where you asked, and is the one that notifies you right away.** The copies elsewhere don't all ring as well:
+**The first card normally comes where you asked, and can notify you there.** On the web page that takes about 15 seconds, and only on devices where you switched notifications on. The copies elsewhere don't all ring as well:
 
 - **Discord** gets its copy without a notification: it only shows as unread.
 - **The web page** shows its copy, and sends no notification to your phone.
 - **Slack** has no silent messages that we know of, so its copy comes only if you haven't answered a few minutes after the first card. It works as a reminder: it can notify you too.
 
-If you have no direct messages with archie where you asked, the first card goes where you wrote to it last. If it can't be delivered, another place is tried, and that one can notify you.
+If you have no direct messages with archie where you asked, the first card goes where you wrote to it last, which can be the web page. If it can't be delivered, another place is tried, and that one can notify you.
 
 If you asked in a channel, you can answer there too, without the others seeing what it is about:
 
