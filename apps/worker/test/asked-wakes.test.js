@@ -46,7 +46,7 @@ async function world({ zone = LA, home = true, dm = true, practises = true, even
   const say = async (text, plan, o) => { reply = plan; const run = await message(text, o); const said = await asked.handle(run, { id: run.claim_id, signal: undefined, check: async () => {} }, undefined, { learn: o?.learn, stays: o?.stays }); await finish(run); return said; };
   // The card as it is sent and closed, and the press as the gateway passes it on.
   const cards = [];
-  const surface = { appId: 'A0', async card(to, text, buttons, { check, channels, look }) { await check(); cards.push({ to, text, buttons, channels, look, shown: text }); return { channelId: to.channelId, messageId: `m${cards.length}` }; },
+  const surface = { appId: 'A0', quiet: true, async card(to, text, buttons, { check, channels, look }) { await check(); cards.push({ to, text, buttons, channels, look, shown: text }); return { channelId: to.channelId, messageId: `m${cards.length}` }; },
     async edit(ref, text) { cards[Number(ref.messageId.slice(1)) - 1].shown = text; } };
   /** The card step, until it is through: its last statement has run, or it says that it failed. */
   const tick = (surfaces = { slack: surface }, surfaceOf = undefined) => new Promise((resolve, reject) => {
@@ -1006,10 +1006,10 @@ async function everywhere(places = ['slack', 'discord', 'web']) {
   }
   const shown = []; // { on, id, text, buttons }
   const fails = {};
-  const on = (name, appId) => ({ appId,
-    async card(to, text, buttons, { check }) {
+  const on = (name, appId) => ({ appId, quiet: true,
+    async card(to, text, buttons, { check, quiet }) {
       await fails[name]?.before?.(); await check(); await fails[name]?.during?.();
-      const card = { on: name, id: randomUUID(), channelId: to.channelId, text, buttons, had: buttons };
+      const card = { on: name, id: randomUUID(), channelId: to.channelId, text, buttons, had: buttons, quiet };
       shown.push(card); await fails[name]?.after?.(card);
       return { channelId: to.channelId, messageId: card.id, card: true };
     },
@@ -1025,6 +1025,23 @@ async function everywhere(places = ['slack', 'discord', 'web']) {
     first: () => db.query('UPDATE asked_changes SET card_after = now() WHERE user_id = $1', [w.userId]), again: () => db.query('UPDATE asked_cards SET after = now(), close_after = now() WHERE actor IN ($1, $2)', [w.actor, w.userId]) };
 }
 const DAILY = { ...none, do: [{ add: 'schedule', when: 'daily 09:00', prompt: 'x' }] };
+
+test('only the card where it was asked makes a sound; where it can\'t be without one, the others come when nobody answers for a while', async () => {
+  const w = await everywhere();
+  await w.say('daily at 9', DAILY, { to: { surface: 'discord', workspaceId: 'G1', channelId: 'C1', externalUserId: w.actor } });
+  const surfaces = { ...w.surfaces, slack: { ...w.surfaces.slack, quiet: false } };
+  // The worker was away for a while, and they wrote to Slack meanwhile.
+  await db.query("UPDATE asked_changes SET created_at = now() - interval '6 minutes' WHERE user_id = $1", [w.userId]);
+  await db.query("UPDATE owner_dms SET verified_at = now() WHERE user_id = $1 AND surface = 'slack'", [w.userId]);
+  // And it takes long to send the first card.
+  w.fails.discord = { during: () => db.query("UPDATE asked_changes SET card_after = card_after - interval '5 minutes' WHERE user_id = $1", [w.userId]) };
+  await w.tick(surfaces);
+  await w.tick(surfaces);
+  assert.deepEqual(w.shown.map((c) => [c.on, c.quiet]), [['discord', false], ['web', true]], 'though they wrote to Slack last');
+  await db.query("UPDATE asked_changes SET card_after = card_after - interval '4 minutes' WHERE user_id = $1", [w.userId]);
+  await w.tick(surfaces);
+  assert.deepEqual(w.shown.map((c) => c.on), ['discord', 'web', 'slack']);
+});
 
 test('a change is asked in every direct message of its owner, the first answer does it once, and each card says what it came to', async () => {
   for (const where of ['slack', 'discord', 'web']) for (const yes of [true, false]) {

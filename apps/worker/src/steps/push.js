@@ -1,7 +1,7 @@
 import { dbError } from '@archie/db';
 import { isInvited } from '@archie/web/access';
 // Notifications on the phones and browsers a person switched them on for: when a bot's question waits for their yes, and when a bot wrote by itself
-// (a check-in). The question and the message are where they always are; this only says that one is there, and by which bot: never what it says.
+// (a check-in). A question only when its first card is on archie's page: asked anywhere else, that place tells them. The question and the message are where they always are; this only says that one is there, and by which bot: never what it says.
 
 const EVERY_MS = 3000;
 const SWEEP_MS = 60 * 60_000;
@@ -12,7 +12,7 @@ const ANSWERED = "now() - interval '15 seconds'"; // somebody who sees the quest
 const question = (table) => `SELECT 'ask:' || a.id AS about, a.user_id AS "user", 'ask' AS kind, b.id AS bot, b.name, coalesce(nullif(b.display_name, ''), b.name) AS title,
     jsonb_build_object('surface', a.card_surface, 'workspaceId', a.card_workspace, 'channelId', a.card_ref->>'channelId') AS "to", extract(epoch FROM a.expires_at - now())::int AS ttl
   FROM ${table} a JOIN bots b ON b.id = a.bot_id AND b.deleted_at IS NULL
-  WHERE a.status = 'pending' AND a.card_ref IS NOT NULL AND a.expires_at > now() AND a.created_at > ${SINCE} AND a.created_at < ${ANSWERED}`;
+  WHERE a.status = 'pending' AND a.card_ref IS NOT NULL AND a.card_surface = 'web' AND a.expires_at > now() AND a.created_at > ${SINCE} AND a.created_at < ${ANSWERED}`;
 // said_at is written before the message goes out and taken back when it surely didn't, all while the check-in is running.
 const NEWS = `SELECT n.* FROM (${question('tool_approvals')} UNION ALL ${question('asked_changes')}
   UNION ALL SELECT 'in:' || c.id || ':' || extract(epoch FROM c.said_at), c.user_id, 'in', b.id, b.name, coalesce(nullif(b.display_name, ''), b.name), b.home_channel, 14400

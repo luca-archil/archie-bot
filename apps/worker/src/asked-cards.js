@@ -1,6 +1,6 @@
 // The other cards for what an owner asked for in chat: once the first is out, the same one goes to each other direct message of theirs, and the first answer counts
 // (packages/db/src/asked-cards.js). The way createApprovals does it for a tool's request (packages/connectors/src/relay/approvals.js).
-import { asksOfMail, canPractise, DM_ORDER } from '@archie/db';
+import { asksOfMail, canPractise, copyDue, DM_ORDER } from '@archie/db';
 
 const PLACE = "'surface', d.surface, 'workspaceId', d.workspace_id";
 /** A direct message of the owner's (owner_dms d), for the card step. */
@@ -40,12 +40,12 @@ export function createAskedCards(db) {
     /** A card is out: this is the one, before it counts. Also when a later try has taken over: then it is closed with the others. */
     known: (c, to, ref) => rows(`UPDATE asked_cards c SET showing = (SELECT coalesce(jsonb_agg(CASE WHEN s @> $2::jsonb AND NOT s ? 'messageId' THEN s || jsonb_build_object('messageId', $3::jsonb->>'messageId', 'ref', $3::jsonb) ELSE s END), '[]')
         FROM jsonb_array_elements(c.showing) s) WHERE asked_id = $1 AND showing @> jsonb_build_array($2::jsonb)`, [c.id, JSON.stringify({ ...name(c), surface: to.surface, workspaceId: to.workspaceId }), JSON.stringify(ref)]),
-    /** The next one to send, with its one place (to). Nothing for a change that may say something of their mail. */
-    async take() {
+    /** The next one to send, with its one place (to). Nothing for a change that may say something of their mail. quiet: as for takeCopy. */
+    async take(quiet = null) {
       const [r] = await rows(`WITH next AS (SELECT a.id, a.user_id, d.surface, d.workspace_id, d.external_user_id, d.verif,
             jsonb_build_object(${PLACE}, 'actor', d.external_user_id, 'channelId', d.channel_id) AS place FROM asked_changes a JOIN owner_dms d ON d.user_id = a.user_id
           LEFT JOIN asked_cards c ON c.asked_id = a.id AND c.surface = d.surface AND c.workspace_id = d.workspace_id
-          WHERE ${OPEN} AND a.card_ref IS NOT NULL AND NOT (d.surface = a.card_surface AND d.workspace_id = a.card_workspace) AND NOT ${asksOfMail('a.changes')}
+          WHERE ${OPEN} AND a.card_ref IS NOT NULL AND NOT (d.surface = a.card_surface AND d.workspace_id = a.card_workspace) AND NOT ${asksOfMail('a.changes')} AND ${copyDue('a', '$1')}
             AND (c.asked_id IS NULL OR c.ref IS NULL AND c.after <= now() AND c.tries < 5)
           ORDER BY a.created_at, ${DM_ORDER} LIMIT 1),
         taken AS (INSERT INTO asked_cards AS c (asked_id, user_id, surface, workspace_id, actor, dm, after, showing)
@@ -54,7 +54,7 @@ export function createAskedCards(db) {
             showing = c.showing || jsonb_build_array((excluded.showing->0) || jsonb_build_object('try', c.tries + 1))
             WHERE c.ref IS NULL AND c.after <= now() RETURNING *)
         SELECT ${CARD_OF}, taken.tries AS try, ${DM} AS "to" FROM taken JOIN asked_changes a ON a.id = taken.asked_id
-          JOIN owner_dms d ON d.user_id = a.user_id AND d.surface = taken.surface AND d.workspace_id = taken.workspace_id AND d.verif = taken.dm`);
+          JOIN owner_dms d ON d.user_id = a.user_id AND d.surface = taken.surface AND d.workspace_id = taken.workspace_id AND d.verif = taken.dm`, [quiet]);
       return r ? { ...r, to: [r.to], copy: true } : null;
     },
     /** Can it still be answered, is this the latest try, and is it still that direct message of theirs? */

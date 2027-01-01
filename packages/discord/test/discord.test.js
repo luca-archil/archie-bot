@@ -142,6 +142,14 @@ test('discord: cards have buttons that go when they are edited; whispers are dir
   assert.deepEqual([fake.texts('300'), fake.texts(fake.dmOf('2'))], [[], ['secret']]);
 });
 
+test('discord: a quiet card comes without a notification, any other with one', async () => {
+  const { fake, discord } = pair();
+  for (const quiet of [true, false, undefined]) await discord.card({ externalUserId: '1' }, 'Do it?', [{ action: 'a:b', label: 'Yes' }], { single: true, quiet });
+  assert.deepEqual(fake.messages.map((m) => !!(m.flags & 4096)), [true, false, false]);
+  assert.ok(fake.messages.every((m) => m.flags & 4), 'and never with a preview of a link');
+  assert.equal(discord.quiet, true);
+});
+
 test('discord: an unclear answer about a thread never leads to a second message', async () => {
   const { fake } = pair();
   // It is posted, but what comes back is an error that looks like "no such thread".
