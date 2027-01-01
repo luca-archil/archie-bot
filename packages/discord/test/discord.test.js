@@ -144,7 +144,7 @@ test('discord: cards have buttons that go when they are edited; whispers are dir
 
 test('discord: a quiet card comes without a notification, any other with one', async () => {
   const { fake, discord } = pair();
-  for (const quiet of [true, false, undefined]) await discord.card({ channelId: '900000000000000001', externalUserId: '1' }, 'Do it?', [{ action: 'a:b', label: 'Yes' }], { single: true, quiet });
+  for (const quiet of [true, false, undefined]) await discord.card({ externalUserId: '1' }, 'Do it?', [{ action: 'a:b', label: 'Yes' }], { single: true, quiet });
   assert.deepEqual(fake.messages.map((m) => !!(m.flags & 4096)), [true, false, false]);
   assert.ok(fake.messages.every((m) => m.flags & 4), 'and never with a preview of a link');
   assert.equal(discord.quiet, true);
