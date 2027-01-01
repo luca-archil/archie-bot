@@ -9,6 +9,8 @@ import { peopleAsked, proposePeople } from './commands/people.js';
 import { FORMS } from './forms/index.js';
 import { PRESSES } from './presses/index.js';
 
+/** Who presses a button that is for somebody else. */
+export const NOT_YOURS = 'There is nothing here for you to answer.';
 const DELETING = 'Your account is being deleted.';
 
 export const MAX_QUEUED = 20; // per user
@@ -285,6 +287,24 @@ export function createRouter({ db, surfaces, origin, botsOn, allowed = () => fal
   }
 
   /**
+   * A button in a channel whose answer only who pressed it is shown (Press.aside). null: it isn't one. Anybody in that channel can press it, so whoever it isn't for is told the
+   * same as when there is nothing, and that is all.
+   * later: it decides something, and does so only when this is called, after the service was told that we have it. What it gives goes in place of what was pressed,
+   * or beside it with alone: it was not theirs.
+   * @returns {Promise<{ text: string, buttons?: object[], alone?: boolean }|{ later: () => Promise<{ text: string, alone?: boolean }> }|null>}
+   */
+  async function aside(m) {
+    const asked = m.kind === 'press' && presses.find((p) => p.aside?.handles(m.action))?.aside;
+    if (!asked) return null;
+    const show = async () => {
+      const user = await refusal(m) ? null : await userOf(m);
+      const shown = user && !user.deleting_at && await asked.show({ user, action: m.action, surface: m.surface, workspaceId: m.workspaceId, actor: m.externalUserId, via: m.via, gen: m.gen, db });
+      return shown && await allowed(m) ? shown : { text: NOT_YOURS, alone: true };
+    };
+    return asked.decides(m.action) ? { later: show } : show();
+  }
+
+  /**
    * Where there are no slash commands to type, a one-to-one direct message can still ask for one: "/archie sign-in",
    * "archie sign-in" or "/sign-in", and the bare words connect and sign-in. It is answered like the command, and only
    * there, so a link never goes to a channel. A bot's own app, and any other text, is an ordinary message.
@@ -338,5 +358,5 @@ export function createRouter({ db, surfaces, origin, botsOn, allowed = () => fal
   };
   /** Is this a command or a button that opens a form, where one can be opened? It can't be answered with "we have it" first. */
   const opens = (m) => (m.kind === 'command' ? commandOf(m.text).asked?.opensForm === true : m.kind === 'press' && presses.find((p) => p.handles(m.action))?.opensForm?.(m.action) === true) && canOpen(m);
-  return Object.assign(route, { opens });
+  return Object.assign(route, { opens, aside });
 }

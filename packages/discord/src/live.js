@@ -14,6 +14,7 @@ const TRIES = 12;
  * @param {string} o.token
  * @param {number} o.intents
  * @param {(type: string, data: object, self: string) => Promise<void>} o.handle   one at a time, in order; again if it fails
+ * @param {(type: string, data: object) => void} [o.instant]   told of everything the moment it comes, before handle and never again: for what has to be answered within seconds. Must not throw
  * @param {(event: string, fields?: object) => void} [o.log]
  * @param {string} [o.expectSelf]   the bot user this token must be: any other one in READY ends the connection for good
  * @param {() => Promise<void>} [o.beforeSend]   asked before every connection, identify and resume; if it throws, the connection ends for good ('fenced')
@@ -25,7 +26,7 @@ const TRIES = 12;
  * @param {number} [o.resumeMs]   how long a newer process waits for this one when it is just going back to the session
  * @returns {() => Promise<void>} closes it
  */
-export function openLive({ address, token, intents, handle, store = null, expectSelf = null, beforeSend = null, log = () => {}, onHopeless = () => {}, now = Date.now, steady = () => performance.now(), tickMs = 1000, waitMs = 1000, resumeMs = 20_000 }) {
+export function openLive({ address, token, intents, handle, instant = () => {}, store = null, expectSelf = null, beforeSend = null, log = () => {}, onHopeless = () => {}, now = Date.now, steady = () => performance.now(), tickMs = 1000, waitMs = 1000, resumeMs = 20_000 }) {
   // { id, url, self, seq, done, hole }: seq is the last one received; up to done all are handled; hole: one after it wasn't
   let session = null;
   const bye = store ? KEEP : 1000; // also once it is someone else's: they may not have come back to it yet
@@ -166,6 +167,7 @@ export function openLive({ address, token, intents, handle, store = null, expect
         if (m.t === 'READY' || m.t === 'RESUMED') { resuming = null; save(); } // a newer process may have come meanwhile
         if (m.t === 'READY' || m.t === 'RESUMED') { readyAt = now(); stuck = 0; log(m.t === 'READY' ? 'discord connected' : 'discord connected again'); } else if (session) {
           const from = session;
+          instant(m.t, m.d);
           queue = queue.then(async () => {
             if (!await one(m.t, m.d, from.self)) from.hole = true;
             if (from.hole) return; // later ones are handled, but the next process starts before this one

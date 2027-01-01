@@ -604,3 +604,71 @@ test('own app: a file that came while the app was unlinked is dropped', async ()
   await assert.rejects(slow.file(at('50'), { id: f.id, at: '13' }), { fenced: true });
   await assert.rejects(d.filesAt(at('50'), '13'), { fenced: true });
 });
+
+test('own app: a button pressed on its messages comes over the live connection, and who pressed is answered alone, at once and once', async (t) => {
+  const fake = await createFakeDiscord({ appId: '321' }).start();
+  t.after(() => fake.stop());
+  const pressed = [];
+  const logged = [];
+  let stuck = false;
+  let free = () => {};
+  let over = false;
+  let say = async () => ({ text: 'The card', buttons: [{ action: 'yes:1', label: 'Allow once', style: 'primary' }, { action: 'no:1', label: 'Decline' }] });
+  const d = createDiscord({ ...fake, publicKey: undefined, log: (...a) => { if (a[0] !== 'discord connected') logged.push(JSON.stringify(a)); }, live: { waitMs: 5, tickMs: 20 }, own: own({ fence: async () => { if (over) throw Object.assign(new Error('fenced'), { refused: true }); } }) });
+  const stop = d.listen(async () => { stuck = true; await new Promise((r) => { free = r; }); }, null, { onPress: async (m) => { pressed.push(m); return say(m); } });
+  t.after(() => { free(); return stop(); });
+  await until(fake.connected, 'connected');
+  fake.dmFrom('1', 'something that takes long');
+  await until(() => stuck, 'a message that holds up those after it');
+  const note = { id: '70', channel: '300' };
+  const a = fake.pressLive('5', 'see:1', note);
+  await until(() => fake.buttonsOf(a), 'the card');
+  assert.equal(fake.answerTo(a), 'The card');
+  assert.deepEqual(fake.buttonsOf(a), [{ type: 1, components: [{ type: 2, custom_id: 'yes:1', label: 'Allow once', style: 1 }, { type: 2, custom_id: 'no:1', label: 'Decline', style: 2 }] }]);
+  const sent = (request) => { const { id, token } = JSON.parse(request.body); return fake.calls.filter(([, path]) => path === `/interactions/${id}/${token}/callback`).map(([, , body]) => body); };
+  assert.deepEqual(sent(a).map((b) => [b.type, b.data.flags & 64, b.data.allowed_mentions?.parse]), [[4, 64, []]], 'a new message only they see, that pings nobody');
+  const [m] = pressed;
+  assert.deepEqual([m.kind, m.action, m.externalUserId, m.surface, m.workspaceId, m.via, m.botId, m.userId, m.gen, m.message], ['press', 'see:1', '5', 'discord', '', 'discord:321', BOT, OWNER, 1, { channelId: '300', messageId: '70', card: true }]);
+  assert.ok(!JSON.stringify(m).includes(JSON.parse(a.body).token), 'what answers it is not passed on');
+
+  let did = 0;
+  say = async () => ({ later: async () => { did += 1; return { text: 'Sent' }; } });
+  const b = fake.pressLive('5', 'yes:1', { id: '71', channel: '300' });
+  await until(() => fake.answerTo(b), 'the end');
+  assert.deepEqual([sent(b), fake.buttonsOf(b), did], [[{ type: 6 }], [], 1], 'first that we have it, then what came of it in place of the card, without its buttons');
+  // Discord told them that it failed: then it is not done either, and the first answer is not given twice.
+  for (const fails of [(r) => fake.tooLate(r), () => fake.slowDown(1)]) {
+    const late = fake.pressLive('5', 'yes:1', { id: '71', channel: '300' });
+    fails(late);
+    await until(() => logged.length, 'the first answer refused');
+    await new Promise((r) => { setTimeout(r, 50); });
+    assert.deepEqual([sent(late).length, did, fake.answerTo(late)], [1, 1, null]);
+    logged.length = 0;
+  }
+  // It fails after that: they are told alone, and the card keeps its buttons.
+  say = async () => ({ later: async () => { throw new Error('secret words'); } });
+  const bad = fake.pressLive('5', 'yes:1', { id: '71', channel: '300' });
+  await until(() => fake.answerTo(bad), 'told that it failed');
+  const [how, path, told] = fake.calls.at(-1);
+  assert.deepEqual([how, path.includes('@original'), told.flags & 64, logged.join().includes('secret words')], ['POST', false, 64, false]);
+  logged.length = 0;
+  assert.deepEqual(fake.messages, [], 'nothing is posted where others read');
+
+  const before = pressed.length;
+  for (const more of [{ application_id: '999' }, { type: 2 }, { data: { component_type: 3, custom_id: 'see:1' } }, { data: null }, { message: null }, { token: '../../x' }, { member: null }]) fake.pressLive('5', 'see:1', note, more);
+  const calls = fake.calls.length;
+  say = async () => null;
+  const c = fake.pressLive('5', 'other', note);
+  await until(() => pressed.length > before, 'the last one');
+  assert.deepEqual([pressed.length, sent(c)], [before + 1, []], 'no answer, nothing sent');
+  say = async () => { throw new Error('secret words'); };
+  const f = fake.pressLive('5', 'see:1', note);
+  await until(() => logged.length, 'the failure logged');
+  assert.match(logged[0], /could not answer a button/);
+  assert.ok(!/secret words/.test(logged.join()) && !logged.join().includes(JSON.parse(f.body).token), logged.join());
+  over = true;
+  fake.pressLive('5', 'see:1', note);
+  await until(() => logged.filter((x) => x.includes('could not answer a button')).length === 2, `refused: ${logged}`);
+  assert.equal(pressed.length, before + 2, 'an installation that is over hears nothing');
+  assert.equal(fake.calls.length, calls);
+});

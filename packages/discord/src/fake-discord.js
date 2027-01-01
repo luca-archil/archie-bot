@@ -22,6 +22,7 @@ export function createFakeDiscord({ appId = '100', self = '200', botToken = rand
   let silent = false;
   let held = 0;
   const answers = new Map(); // a command's token -> what its person sees
+  const waits = new Map(); // a press sent over the live connection -> its token, until it is answered
   const sent = new Map(); // messages with files, to be looked up again
   const next = () => String(++n);
   const dmOf = (user) => { const id = `77${user}`; channels.set(id, { id, type: 1 }); return id; };
@@ -73,9 +74,24 @@ export function createFakeDiscord({ appId = '100', self = '200', botToken = rand
     ping: () => sign(JSON.stringify({ application_id: appId, id: next(), type: 1 })),
     command: (user, text, more) => interaction(user, { type: 2, data: { type: 1, name: 'archie', options: text ? [{ name: 'text', type: 3, value: text }] : [] }, ...more }),
     /** card: a message in `messages`. */
-    press: (user, action, card, more) => interaction(user, { type: 3, data: { component_type: 2, custom_id: action }, message: { id: card.id, channel_id: card.channel }, ...more }),
+    press(user, action, card, more) {
+      const request = interaction(user, { type: 3, data: { component_type: 2, custom_id: action }, message: { id: card.id, channel_id: card.channel }, ...more });
+      const { id, token } = JSON.parse(request.body);
+      waits.set(id, token); // it can be answered by a request of its own too
+      return request;
+    },
 
     /** Sends a form (the data a command was answered with) with these words in it; a field that isn't given is sent as it was. */
+    /** The same for an app with no address of its own: Discord sends it over the live connection, whatever it asked to hear. Gives what answerTo() and buttonsOf() take. */
+    pressLive(user, action, card, more) {
+      const request = interaction(user, { type: 3, data: { component_type: 2, custom_id: action }, message: { id: card.id, channel_id: card.channel }, ...more });
+      const event = JSON.parse(request.body);
+      waits.set(event.id, event.token);
+      dispatch('INTERACTION_CREATE', event);
+      return request;
+    },
+    /** Discord's three seconds for that press are over. */
+    tooLate: (request) => { waits.delete(JSON.parse(request.body).id); },
     submit: (user, form, values = {}, more) => interaction(user, { type: 5, data: { custom_id: form.custom_id, components: form.components.map((c) => (c.type !== 18 ? { type: c.type } : { type: 18, component: c.component.type === 3
       ? { type: 3, custom_id: c.component.custom_id, values: values[c.component.custom_id]?.split(' ').filter(Boolean) ?? c.component.options.filter((o) => o.default).map((o) => o.value) }
       : { type: 4, custom_id: c.component.custom_id, value: values[c.component.custom_id] ?? c.component.value ?? '' } })) }, ...more }),
@@ -179,6 +195,14 @@ export function createFakeDiscord({ appId = '100', self = '200', botToken = rand
       }
       const typing = /^\/channels\/(\d+)\/typing$/.exec(path);
       if (typing) { if (!channels.has(typing[1])) return no(10003, 404); fake.typing.push({ channel: typing[1], at: Date.now() }); return new Response(null, { status: 204 }); }
+      const back = /^\/interactions\/(\d+)\/(\w+)\/callback$/.exec(path);
+      if (back) {
+        if (waits.get(back[1]) !== back[2]) return no(10062, 404); // unknown, or answered already
+        if (![4, 6, 7].includes(body.type) || body.data?.content?.length > 2000 || (body.data?.components?.[0]?.components ?? []).some((b) => !b.custom_id || b.custom_id.length > 100)) return no(50035);
+        waits.delete(back[1]);
+        answers.set(back[2], { ...body.data, type: body.type });
+        return new Response(null, { status: 204 });
+      }
       const hook = /^\/webhooks\/(\d+)\/(\w+)(\/messages\/@original)?$/.exec(path);
       if (hook) { if (body.content.length > 2000) return no(50035); answers.set(hook[2], body); return answer({ id: '1' }); }
       const react = /^\/channels\/(\d+)\/messages\/(\d+)\/reactions\/([^/]+)\/@me$/.exec(path);
