@@ -706,6 +706,23 @@ test('what was chosen for a rule that hears another service now is not counted, 
   assert.deepEqual([await w.limits(), await skipped(w)], [[], [`${rule} slack C2 launch`]]);
 });
 
+test('ending what it did less in a channel that is not listed does not end its silence there, if that one counts as new', async (t) => {
+  const w = await start(t);
+  const rule = await ruleOf(w);
+  await turn(w, rule, false);
+  await w.choose('slack', 'G3', 'owner');
+  const members = { ...w.slack.members };
+  for (const id of ['G3', 'C2']) w.slack.members[id] = ['UBOT'];
+  await w.own.silentInNew(w.sam, { id: w.bot, service: 'slack', silent: true, listed: (await w.list()).slack.listed });
+  const { slack } = await w.list();
+  assert.deepEqual([slack.hidden, slack.less], [2, 2]);
+  await w.own.forget(w.sam, { id: w.bot, service: 'slack', mark: slack.mark });
+  assert.deepEqual([await skipped(w), await w.limits()], [[], []]);
+  Object.assign(w.slack.members, members);
+  const now = (await w.list()).slack.channels;
+  assert.deepEqual(['G3', 'C2'].map((id) => { const c = now.find((x) => x.id === id); return [c.silent, c.isNew]; }), [[true, true], [true, true]]);
+});
+
 test('nothing is saved or told once the session ran out while it waited', async (t) => {
   let late = false;
   const w = await start(t, { within: async (sql) => { if (late && /^(INSERT INTO rule_skips|INSERT INTO channel_limits|SELECT channel_id AS id, only_for)/.test(sql)) await new Promise((resolve) => { setTimeout(resolve, 400); }); } });

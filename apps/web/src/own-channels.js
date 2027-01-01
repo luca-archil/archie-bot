@@ -340,12 +340,14 @@ export function createOwnChannels({ db, vault, allowed, log = () => {}, slack = 
       await settled(userId, botId, claim, async (tx) => {
         const is = await left(tx, service, userId, botId, looked);
         const rules = await rulesOn(tx, botId, service);
-        const gone = unseen([...await silentIn(tx, botId, service), ...(await limitsIn(tx, botId, service)).keys(), ...rules.flatMap((r) => r.skips)], is.channels);
+        const quiet = await silentIn(tx, botId, service);
+        const gone = unseen([...quiet, ...(await limitsIn(tx, botId, service)).keys(), ...rules.flatMap((r) => r.skips)], is.channels);
         if (is.state === 'failed' || !gone.length || (await view(tx, userId, botId, service, is)).mark !== mark) throw new Refused('channels_changed');
         for (const table of ['quiet_channels', 'channel_limits']) await tx.query(`DELETE FROM ${table} WHERE bot_id = $1 AND surface = $2 AND channel_id = ANY ($3)`, [botId, service, gone]);
         // Only those the mark stands for: not those of a rule that hears another service now.
         await tx.query('DELETE FROM rule_skips WHERE rule_id = ANY ($1::uuid[]) AND surface = $2 AND channel_id = ANY ($3)', [rules.map((r) => r.first), service, gone]);
-        await notNew(tx, botId, service, gone);
+        // Silent in new channels still holds for those it only did less in, or had a rule off in: nobody was asked about that.
+        await notNew(tx, botId, service, gone.filter((id) => quiet.includes(id)));
       });
       return after(userId, botId, service, looked, claim);
     },

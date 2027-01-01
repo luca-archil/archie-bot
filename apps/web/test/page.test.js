@@ -2061,6 +2061,14 @@ test('a channel offers only what makes a difference there, and doing more asks f
     assert.equal(/look back/.test(text), was === 'silent');
     assert.deepEqual(asked.at(-1), ['C1', was, to]);
   }
+  for (const newSilent of [true, false]) {
+    slack.newSilent = newSilent;
+    await look();
+    const ending = within(page.$('bot-parts')).find((el) => el.textContent === 'As everywhere there again').onclick();
+    assert.equal(/stays silent in those that count as new/.test(textOf(page.$('ask-text'))), newSilent);
+    page.$('ask-no').onclick();
+    await ending;
+  }
   delete slack.less; // another tab made it silent in those instead
   await pick('c1', 'mentions');
   assert.match(shown(), /#c1[^]*doesn’t join in there unasked\. Its rules still work\.[^]*also silent in 2 channels that aren’t on this list[^]*Let it speak there again/);
