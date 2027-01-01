@@ -545,6 +545,9 @@ test('Slack: with a guest or another company there, only that channel is read wi
   const open = { now: false };
   const turns = start({ service: 'slack', alone: false, answer: office({ more: (what, f) => { if (what.endsWith('history')) open.now = true; return open.now && what.endsWith('info') && f.get('channel') === 'C0000001' ? { data: { ok: true, channel: { id: 'C0000001', is_channel: true, is_private: true } } } : undefined; } }) });
   assert.match((await history(turns, 'C0000001')).text, /changed meanwhile/, 'made private while it was read');
+  const room = {};
+  const shared = start({ service: 'slack', alone: false, answer: office({ room, more: (what) => { if (what.endsWith('history')) room.is_ext_shared = true; } }) });
+  assert.match((await history(shared, 'C0000001')).text, /changed meanwhile/, 'another company came while it was read');
 });
 
 test('Slack, where somebody there may be a guest: asked once, then names and ids without mail addresses and private channels', async () => {
