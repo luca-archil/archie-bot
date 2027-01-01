@@ -31,6 +31,47 @@ export const NOTE_MAIL = `((WITH RECURSIVE line AS (
           OR EXISTS (SELECT 1 FROM kin JOIN bots b ON b.id = kin.bot_id AND b.mail_unknown)
           OR EXISTS (SELECT 1 FROM kin JOIN bot_connections bc ON bc.bot_id = kin.bot_id AND bc.user_id = a.user_id JOIN connections c ON c.id = bc.connection_id AND c.host = 'gmailmcp.googleapis.com')))`;
 
+/** The same for a bot's own Slack app (migration 0088), which is in one workspace, and only while it answers in channels: its owner can switch that off. */
+const SLACK = `(n.place->>'via' = p_via AND EXISTS (SELECT 1 FROM bot_slack_apps d WHERE d.bot_id = a.bot_id AND d.user_id = a.user_id AND p_surface = 'slack'
+        AND p_via = 'slack:' || d.app_id AND d.team_id = p_workspace AND d.version = p_gen AND d.status = 'ok' AND d.channels))`;
+const SLACK_APP = `IF p_via LIKE 'slack:%' THEN
+    PERFORM 1 FROM bot_slack_apps d WHERE d.user_id = p_user AND p_via = 'slack:' || d.app_id AND d.version = p_gen AND d.status = 'ok' AND d.channels FOR UPDATE;
+    IF NOT FOUND THEN RETURN; END IF;
+  ELS`;
+const WORKS = `  -- Its buttons reach us, then: the next cards needn't say what to do when they don't.
+  UPDATE bot_slack_apps d SET buttons_app = d.app_id WHERE d.user_id = p_user AND p_via = 'slack:' || d.app_id AND d.buttons_app IS DISTINCT FROM d.app_id;
+`;
+/** slack: since migration 0088, also through a bot's own Slack app. */
+const pressSql = ({ slack }) => `-- The answer on that private card. p_key: only its own buttons have it. The card in the direct message stays the one that counts, and has to be in a direct message that
+-- is still its owner's: everything after this (consume, dispatch) goes by that one. made: this press decided; otherwise what the request came to. No row for anybody else.
+${slack ? 'CREATE OR REPLACE' : 'CREATE'} FUNCTION tool_note_press(p_user uuid, p_approval uuid, p_yes boolean, p_surface text, p_workspace text, p_actor text, p_key text, p_via text, p_gen integer)
+RETURNS TABLE (status text, outcome text, made boolean) LANGUAGE plpgsql SECURITY DEFINER AS $f$
+BEGIN
+  -- In the order a removal from the list and disconnecting take them (people.js): the list, the owner, the account pressed with, the request; the app after its owner. So each of those
+  -- comes before this press or after all of it, and what is looked at below is as of then.
+  PERFORM pg_advisory_xact_lock_shared('people_policy'::regclass::oid::bigint);
+  IF EXISTS (SELECT 1 FROM people_policy) AND people_may(p_surface || ':' || p_actor, false) IS NOT TRUE THEN RETURN; END IF;
+  PERFORM 1 FROM users u WHERE u.id = p_user AND u.deleting_at IS NULL FOR SHARE;
+  IF NOT FOUND THEN RETURN; END IF;
+  ${slack ? SLACK_APP : ''}IF p_via IS NOT NULL THEN
+    PERFORM 1 FROM bot_discord_apps d WHERE d.user_id = p_user AND p_via = 'discord:' || d.app_id AND d.version = p_gen AND d.status = 'ok' FOR SHARE;
+    IF NOT FOUND THEN RETURN; END IF;
+  END IF;
+  PERFORM 1 FROM identities i WHERE i.user_id = p_user AND i.surface = p_surface AND i.workspace_id = p_workspace AND i.external_user_id = p_actor FOR KEY SHARE;
+  IF NOT FOUND THEN RETURN; END IF;
+  PERFORM 1 FROM tool_approvals a WHERE a.id = p_approval AND a.user_id = p_user FOR UPDATE;
+  IF NOT EXISTS (SELECT 1 FROM tool_notes n JOIN tool_approvals a ON a.id = n.approval_id AND a.user_id = n.user_id WHERE ${ASKER} AND n.key::text = p_key AND ${slack ? `(${APP} OR ${SLACK})` : APP} AND NOT ${NOTE_MAIL}) THEN RETURN; END IF;
+${slack ? WORKS : ''}  RETURN QUERY UPDATE tool_approvals a SET status = CASE WHEN p_yes THEN 'approved' ELSE 'declined' END, decided_at = now()
+    WHERE a.id = p_approval AND a.user_id = p_user AND a.status = 'pending' AND a.expires_at > clock_timestamp()
+      AND EXISTS (SELECT 1 FROM owner_dms d WHERE d.user_id = a.user_id AND d.surface = a.card_surface AND d.workspace_id = a.card_workspace
+        AND d.external_user_id = a.card_actor AND d.channel_id = a.card_ref->>'channelId' AND d.verif = a.card_dm)
+    RETURNING a.status, NULL::text, true;
+  IF FOUND THEN RETURN; END IF;
+  RETURN QUERY SELECT CASE WHEN a.status = 'approved' AND a.expires_at < now() THEN 'expired' ELSE a.status END, a.outcome, false FROM tool_approvals a WHERE a.id = p_approval AND a.user_id = p_user;
+END
+$f$;
+`;
+
 export const TOOL_NOTES_ROUTINES = Object.freeze(['tool_note_open(uuid, uuid, text, text, text, text, integer)', 'tool_note_press(uuid, uuid, boolean, text, text, text, text, text, integer)']);
 
 /** Migration 0087. */
@@ -64,38 +105,21 @@ RETURNS TABLE (status text, outcome text, tool text, args_json text, shown jsonb
     WHERE ${ASKER} AND ${APP} AND NOT ${NOTE_MAIL};
 $f$;
 
--- The answer on that private card. p_key: only its own buttons have it. The card in the direct message stays the one that counts, and has to be in a direct message that
--- is still its owner's: everything after this (consume, dispatch) goes by that one. made: this press decided; otherwise what the request came to. No row for anybody else.
-CREATE FUNCTION tool_note_press(p_user uuid, p_approval uuid, p_yes boolean, p_surface text, p_workspace text, p_actor text, p_key text, p_via text, p_gen integer)
-RETURNS TABLE (status text, outcome text, made boolean) LANGUAGE plpgsql SECURITY DEFINER AS $f$
-BEGIN
-  -- In the order a removal from the list and disconnecting take them (people.js): the list, the owner, the account pressed with, the request; the app after its owner. So each of those
-  -- comes before this press or after all of it, and what is looked at below is as of then.
-  PERFORM pg_advisory_xact_lock_shared('people_policy'::regclass::oid::bigint);
-  IF EXISTS (SELECT 1 FROM people_policy) AND people_may(p_surface || ':' || p_actor, false) IS NOT TRUE THEN RETURN; END IF;
-  PERFORM 1 FROM users u WHERE u.id = p_user AND u.deleting_at IS NULL FOR SHARE;
-  IF NOT FOUND THEN RETURN; END IF;
-  IF p_via IS NOT NULL THEN
-    PERFORM 1 FROM bot_discord_apps d WHERE d.user_id = p_user AND p_via = 'discord:' || d.app_id AND d.version = p_gen AND d.status = 'ok' FOR SHARE;
-    IF NOT FOUND THEN RETURN; END IF;
-  END IF;
-  PERFORM 1 FROM identities i WHERE i.user_id = p_user AND i.surface = p_surface AND i.workspace_id = p_workspace AND i.external_user_id = p_actor FOR KEY SHARE;
-  IF NOT FOUND THEN RETURN; END IF;
-  PERFORM 1 FROM tool_approvals a WHERE a.id = p_approval AND a.user_id = p_user FOR UPDATE;
-  IF NOT EXISTS (SELECT 1 FROM tool_notes n JOIN tool_approvals a ON a.id = n.approval_id AND a.user_id = n.user_id WHERE ${ASKER} AND n.key::text = p_key AND ${APP} AND NOT ${NOTE_MAIL}) THEN RETURN; END IF;
-  RETURN QUERY UPDATE tool_approvals a SET status = CASE WHEN p_yes THEN 'approved' ELSE 'declined' END, decided_at = now()
-    WHERE a.id = p_approval AND a.user_id = p_user AND a.status = 'pending' AND a.expires_at > clock_timestamp()
-      AND EXISTS (SELECT 1 FROM owner_dms d WHERE d.user_id = a.user_id AND d.surface = a.card_surface AND d.workspace_id = a.card_workspace
-        AND d.external_user_id = a.card_actor AND d.channel_id = a.card_ref->>'channelId' AND d.verif = a.card_dm)
-    RETURNING a.status, NULL::text, true;
-  IF FOUND THEN RETURN; END IF;
-  RETURN QUERY SELECT CASE WHEN a.status = 'approved' AND a.expires_at < now() THEN 'expired' ELSE a.status END, a.outcome, false FROM tool_approvals a WHERE a.id = p_approval AND a.user_id = p_user;
-END
-$f$;
-${routineGrantsSql(TOOL_NOTES_ROUTINES)}`;
+${pressSql({ slack: false })}${routineGrantsSql(TOOL_NOTES_ROUTINES)}`;
 
 /** A note that is still out keeps its button, which does nothing then. It says nothing about the request. */
 export const toolNotesUndoSql = () => `DROP FUNCTION tool_note_press(uuid, uuid, boolean, text, text, text, text, text, integer);
 DROP FUNCTION tool_note_open(uuid, uuid, text, text, text, text, integer);
 DROP TABLE tool_notes;
+`;
+
+/**
+ * Migration 0088: in Slack the card itself can be shown to one person in a channel, so no note goes out there: its buttons carry the key at once, and nothing is opened (tool_note_open).
+ * buttons_app: the app whose buttons have reached us. Slack tells nobody whether an app has Interactivity on, and a bot's own app may have been made without.
+ */
+export const slackNotesSql = () => `ALTER TABLE bot_slack_apps ADD COLUMN buttons_app text;
+
+${pressSql({ slack: true })}${routineGrantsSql([TOOL_NOTES_ROUTINES[1]])}`;
+export const slackNotesUndoSql = () => `${pressSql({ slack: false }).replace('CREATE FUNCTION', 'CREATE OR REPLACE FUNCTION')}${routineGrantsSql([TOOL_NOTES_ROUTINES[1]])}
+ALTER TABLE bot_slack_apps DROP COLUMN buttons_app;
 `;

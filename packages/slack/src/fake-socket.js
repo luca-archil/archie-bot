@@ -36,6 +36,14 @@ export function createFakeSocket(slack, { appToken = `xapp-1-${slack.appId}-1-fa
       if (ws) give(ws, id, pending.get(id));
       return id;
     },
+    /** Send what slack.press() made. Slack doesn't send a press again. */
+    press(request) {
+      const ws = [...server.clients].findLast((x) => x.readyState === 1);
+      const id = `E${++n}`;
+      pending.set(id, null);
+      ws.send(JSON.stringify({ envelope_id: id, type: 'interactive', accepts_response_payload: true, payload: JSON.parse(new URLSearchParams(request.body).get('payload')) }));
+      return id;
+    },
     /** For createSlack({ fetch }) and inspectTokens(). */
     async fetch(url, init) {
       const method = url.replace('https://slack.com/api/', '');

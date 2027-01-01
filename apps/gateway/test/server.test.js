@@ -96,3 +96,49 @@ for (const kind of ['command', 'press']) {
     assert.deepEqual(JSON.parse(init.body), expected);
   });
 }
+
+test('Slack: a press on a card one person sees alone decides only once Slack took its buttons away, and what it came to goes in their place', async (t) => {
+  const fake = createFakeSlack();
+  let hold = null;
+  const slack = createSlack({ ...fake, openMs: 400, fetch: async (...a) => { await hold; return fake.fetch(...a); } });
+  const logged = [];
+  let did = 0;
+  let slow = 0;
+  let during;
+  let m;
+  const route = Object.assign(async () => assert.fail('not routed'), { aside: async (p) => { await new Promise((r) => { setTimeout(r, slow); }); return ({ yes: { later: async () => { did += 1; during = m.text; return { text: 'Allowed.' }; } }, see: { text: 'x' } })[p.action] ?? null; } });
+  const server = createGateway(loadConfig({}), { surfaces: { slack }, route, log: (...a) => logged.push(a) });
+  server.listen(0);
+  await once(server, 'listening');
+  t.after(() => server.close());
+  const send = async (action, more) => { const r = fake.press('U1', action, m, more); const res = await fetch(`http://127.0.0.1:${server.address().port}/slack/interactions`, { method: 'POST', signal: AbortSignal.timeout(5000), ...r }); return [res.status, await res.text()]; };
+  const card = async () => { await slack.cardAlone({ channelId: 'C1', externalUserId: 'U1' }, 'Do it?', [{ action: 'yes', label: 'Allow once' }]); return fake.messages.at(-1); };
+  const until = async (ok) => { for (let i = 0; i < 200 && !ok(); i++) await new Promise((r) => { setTimeout(r, 10); }); assert.ok(ok()); };
+  m = await card();
+  let go;
+  hold = new Promise((r) => { go = r; });
+  assert.deepEqual(await send('yes'), [200, '{}'], 'answered before anything is asked of Slack');
+  assert.equal(did, 0);
+  hold = go();
+  await until(() => m.text === 'Allowed.');
+  assert.match(during, /One moment/);
+  assert.ok(!m.blocks.some((b) => b.type === 'actions'));
+  m = await card();
+  fake.gone = true;
+  assert.deepEqual(await send('yes'), [200, '{}']);
+  await new Promise((r) => { setTimeout(r, 50); });
+  assert.deepEqual([did, m.text], [1, 'Do it?'], 'Slack took nothing, so nothing is decided');
+  assert.equal(logged[0][0], 'gone before it was answered');
+  // Slack has shown by then that the press failed, and would still take what follows: it took us too long, or it was old when it came.
+  fake.gone = false;
+  const pressedAt = (ms) => ({ actions: [{ type: 'button', action_id: 'yes', ...(ms !== null && { action_ts: ((Date.now() - ms) / 1000).toFixed(6) }) }] });
+  for (const [wait, more] of [[500], [0, pressedAt(1000)], [200, pressedAt(300)]]) {
+    slow = wait;
+    await send('yes', more);
+    await new Promise((r) => { setTimeout(r, 50); });
+    assert.deepEqual([did, m.text], [1, 'Do it?'], 'too late, so nothing is decided and its buttons stay');
+  }
+  slow = 0;
+  assert.ok(!JSON.stringify(logged).includes('hooks.slack.com'));
+  assert.deepEqual(await send('see'), [200, '{}'], 'a button Slack never gets from us is not an error');
+});

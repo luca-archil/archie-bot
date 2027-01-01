@@ -46,16 +46,18 @@ export function createGateway(config, { surfaces = {}, route, log = () => {} } =
     }
     if (!incoming) return send(res, 200, surface.answer(null, null));
     if (!incoming.kind) return send(res, 200, incoming);
-    const alone = surface.aside && await route.aside?.(incoming);
+    const alone = surface.begin && await route.aside?.(incoming);
     if (alone?.later) {
       // It decides something, so our answer goes as a request of its own: that this one was written doesn't say that the service took it in time. This one then has no words.
+      // Slack wants both: this one answered in time, or it shows that the press failed, and then the other, which it takes late as well.
+      if (surface.inTime && !(await sent(res, {}) && surface.inTime(incoming))) return log('gone before it was answered', { surface: surface.name });
       const taken = await surface.begin(incoming).then(() => true, (err) => { log('gone before it was answered', { surface: surface.name, ...dbError(err) }); return false; });
-      res.writeHead(202).end();
+      if (!surface.inTime) res.writeHead(202).end();
       if (!taken) return;
       const done = await alone.later().catch((err) => { log('request failed', { surface: surface.name, ...dbError(err) }); return null; });
       return surface.finish(incoming, done?.text ?? null, !done, done?.alone ? { alone: true } : { replace: true }).catch((err) => log('could not answer', dbError(err)));
     }
-    if (alone) return send(res, 200, surface.aside(alone.text, alone));
+    if (alone) return send(res, 200, surface.aside?.(alone.text, alone) ?? {}); // Slack has no note in a channel to open, so nothing to say
     const deferred = route.opens?.(incoming) ? null : surface.defer?.(incoming);
     if (deferred) {
       // Not taken any more: the person has been told it failed, so doing it now would surprise them.

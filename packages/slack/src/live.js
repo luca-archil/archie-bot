@@ -15,13 +15,14 @@ export const hopeless = (why) => Object.assign(new Error(`Slack: ${why}`), { hop
  * @param {() => Promise<string>} o.address   asked for every connection; an error with `hopeless` ends it all
  * @param {string} o.appId   the app this must be: Slack names it when the connection opens
  * @param {(payload: object) => Promise<void>} o.handle   one at a time, in order; again if it fails; an error with `hopeless` ends it all
+ * @param {(payload: object) => void} [o.press]   a button was pressed: given back at once, since Slack waits three seconds, and never sent again
  * @param {(event: string, fields?: object) => void} [o.log]   never told an address, a token or what someone wrote
  * @param {(why: string) => void} [o.onHopeless]   called once
  * @param {(url: string) => boolean} [o.trusted]
  * @param {() => number} [o.now]   @param {number} [o.tickMs]   @param {number} [o.waitMs]
  * @returns {() => Promise<void>} closes it, after what is being handled
  */
-export function openSocket({ address, appId, handle, log = () => {}, onHopeless = () => {}, trusted = slackAddress, now = Date.now, tickMs = 1000, waitMs = 1000 }) {
+export function openSocket({ address, appId, handle, press = () => {}, log = () => {}, onHopeless = () => {}, trusted = slackAddress, now = Date.now, tickMs = 1000, waitMs = 1000 }) {
   const open = new Set(); // connections; two for a moment when Slack asks for a new one
   let latest = null;
   let stopped = false;
@@ -123,6 +124,10 @@ export function openSocket({ address, appId, handle, log = () => {}, onHopeless 
         if (m.reason === 'link_disabled') return giveUp('link_disabled');
         // Slack is about to close it. It stays until the next one is there, so nothing falls in between.
         if (latest === me) { latest = null; if (greeted !== null) fails = 0; retry(); }
+      } else if (greeted !== null && m?.type === 'interactive' && typeof m.envelope_id === 'string') {
+        if (ws.readyState !== 1) return;
+        ws.send(JSON.stringify({ envelope_id: m.envelope_id }));
+        press(m.payload);
       } else if (greeted !== null && typeof m?.envelope_id === 'string') {
         queue = queue.then(async () => {
           if (stopped) return; // not given back: Slack sends it to the next process

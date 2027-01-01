@@ -7,6 +7,7 @@ import { createHmac, randomBytes } from 'node:crypto';
  * something for is added to it, as if they were on the list; admit() adds others.
  */
 export function createFakeSlack({ scopes = ['channels:history', 'chat:write', 'chat:write.customize', 'emoji:read', 'files:read', 'groups:history', 'im:history', 'im:write', 'mpim:history', 'reactions:write', 'users:read'], allowed = [], strangers = false, appId = 'A1', teamId = 'T1', botUserId = 'UBOT', signingSecret = randomBytes(16).toString('hex'), botToken = `xoxb-${randomBytes(12).toString('hex')}` } = {}) {
+  const answers = new Map(); // address -> the message it is for
   const messages = []; // { channel, ts, thread, text, only?, blocks?, edits }
   const calls = [];
   let n = 0;
@@ -76,9 +77,21 @@ export function createFakeSlack({ scopes = ['channels:history', 'chat:write', 'c
     command: (user, text, channel = `D${user}`) => (known(user), sign(new URLSearchParams({ api_app_id: appId, team_id: teamId, command: '/archie', user_id: user, channel_id: channel, text, trigger_id: slack.trigger() }).toString(), 'application/x-www-form-urlencoded')),
     /** A press of a button. `card`: a message in `messages`. */
     press: (user, action, card, more) => (known(user), sign(new URLSearchParams({ payload: JSON.stringify({ type: 'block_actions', api_app_id: appId, team: { id: teamId }, user: { id: user, team_id: teamId },
-      trigger_id: slack.trigger(), container: { type: 'message', channel_id: card.channel, message_ts: card.ts, ...(card.thread ? { thread_ts: card.thread } : {}) },
-      actions: [{ type: 'button', action_id: action }], ...more }) }).toString(), 'application/x-www-form-urlencoded')),
+      trigger_id: slack.trigger(), container: { type: 'message', channel_id: card.channel, message_ts: card.ts, ...(card.thread ? { thread_ts: card.thread } : {}), ...(card.only ? { is_ephemeral: true } : {}) },
+      ...(card.only ? { response_url: slack.answerAt(card) } : {}),
+      actions: [{ type: 'button', action_id: action, action_ts: (Date.now() / 1000).toFixed(6) }], ...more }) }).toString(), 'application/x-www-form-urlencoded')),
+    /** Where a press on a message that one person sees alone can be answered. gone: it takes nothing any more. */
+    answerAt(card) { const url = `https://hooks.slack.com/actions/${teamId}/${answers.size + 1}/x`; answers.set(url, card); return url; },
+    gone: false,
     async fetch(url, init) {
+      if (answers.has(url)) {
+        if (init.headers.authorization || slack.gone) return new Response('expired_url', { status: 404 });
+        const m = answers.get(url);
+        const body = JSON.parse(init.body);
+        if (!body.replace_original) messages.push({ channel: m.channel, ts: ts(), thread: m.thread, text: body.text, edits: [], only: m.only });
+        else { m.edits.push(body.text); m.text = body.text; m.blocks = body.blocks; }
+        return new Response('ok');
+      }
       if (url.startsWith('https://files.slack.com/')) {
         slack.downloads.push({ url, authorization: init.headers.authorization ?? null });
         const f = Object.values(slack.files).find((x) => x.url_private_download === url);
