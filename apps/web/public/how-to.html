@@ -41,6 +41,8 @@
       <li><a href="#others-can">What others can use</a></li>
       <li><a href="#joins">Let it join in</a></li>
       <li><a href="#channels">Let it read other channels</a></li>
+      <li><a href="#rules">Rules: when this happens, do that</a></li>
+      <li><a href="#silent">Keep it silent in a channel</a></li>
       <li><a href="#activity">See what it does</a></li>
       <li><a href="#chat-here">Chat on your page</a></li>
       <li><a href="#phone">On your phone</a></li>
@@ -273,7 +275,7 @@
       <li><code>/archie behaviour shopper</code>, then “Joins in on its own”. You can pick quiet, normal or chatty.</li>
     </ul>
     <p>Or on your page: <b>About</b>, and choose how often it joins in unasked. In Slack it has to answer in channels first. It needs its own app, and that app needs a few more permissions in Slack or Discord: your page says which.</p>
-    <p>There is nothing to type. To keep it out of a channel, remove it from that channel.</p>
+    <p>There is nothing to type. To keep it out of a channel, remove it from that channel or make it silent there.</p>
   </section>
 
   <section id="channels">
@@ -287,6 +289,27 @@
       <li><code>shopper what did #launch decide this week?</code></li>
     </ul>
     <p>To ask about another private channel, write the bot a direct message. There it also finds the channels of the accounts you linked in the other service: Discord when you ask in Slack, and Slack when you ask in Discord. If you can chat with your bots on this page, you can ask there too: it finds the channels of all the Slack and Discord accounts you linked.</p>
+  </section>
+
+  <section id="rules">
+    <h2>Rules: when this happens, do that</h2>
+    <p class="state off">None until you make one</p>
+    <p>When somebody writes something in a channel, archie can message you, remind you later, reply with a set text, or pass it to another of your bots. Only you can make or change a rule. archie looks for the words itself. Only what a message is about, and what another bot does with it, use your Claude plan.</p>
+    <h3>On your page</h3>
+    <p><b>About</b>, <b>Rules</b>, <b>Add a rule</b>. You can switch each rule off, change it or delete it there. The bot needs its own Slack or Discord app, and in Slack it has to answer in channels.</p>
+    <h3>Or type, in a direct message</h3>
+    <ul class="type">
+      <li><code>shopper tell me when somebody writes to you in a channel and mentions a refund</code></li>
+    </ul>
+    <p>You get a card first, and the rule starts once you press Allow. If one couldn’t run, <b>Rules</b> says when.</p>
+  </section>
+
+  <section id="silent">
+    <h2>Keep it silent in a channel</h2>
+    <p class="state off">Off until you turn it on</p>
+    <p>Where a bot is silent it reads nothing and says nothing, not to you either, and no rule runs there. This is for bots with their own Slack or Discord app.</p>
+    <h3>On your page</h3>
+    <p><b>About</b>, <b>Channels</b>, and choose <b>Silent</b> next to a channel. At <b>When it’s added to a new channel</b> you can keep it silent in every new one until you let it speak there.</p>
   </section>
 
   <section id="activity">
