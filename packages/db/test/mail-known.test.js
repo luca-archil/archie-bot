@@ -1,4 +1,4 @@
-// Migration 0096: bots from before Allow cards went to more places get them too, where the database shows that no read of mail can have gone unnoticed.
+// Migration 0096: bots from before Allow cards went to more places get them too, where it is on record that no read of mail went unnoticed.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { knowsMailSql } from '../../connectors/src/relay/grants.js';
@@ -6,15 +6,19 @@ import { listMigrations, migrateDown, migrateUp } from '../src/index.js';
 import { openTestDb } from './helpers.js';
 
 const from = async (version) => (await listMigrations()).filter((m) => m.version >= version).length;
-const GAP = "UPDATE schema_migrations SET applied_at = applied_at - $1::interval WHERE version <= $2";
+/** When live got its migrations, by the record of releases 20 to 23. [up to, at] */
+const LIVE = [['0059', '2026-12-29 00:06Z'], ['0077', '2026-12-31 00:01Z'], ['0078', '2026-12-31 18:08Z'], ['0082', '2027-01-01 02:38Z']];
 
-for (const [what, gap, upTo, kept] of [
-  ['in one update', null, null, false],
-  ['in one slow update', '9 minutes', '0071', false],
-  ['Gmail before its record', '11 minutes', '0075', true],
-  ['the record before the one with folders', '11 minutes', '0076', true],
+for (const [what, times, kept] of [
+  ['as live', LIVE, false],
+  ['all in one update, but somewhere else', [['0082', '2026-12-30 12:00Z']], true],
+  ['at its own times', [], true],
+  ['Gmail before its record', [LIVE[0], ['0075', '2026-12-30 18:00Z'], ...LIVE.slice(1)], true],
+  ['the part up to 0059 too late', [['0059', '2026-12-30 23:45Z'], ...LIVE.slice(1)], true],
+  ['another release 22', [...LIVE.slice(0, 2), ['0078', '2026-12-31 19:00Z'], LIVE[3]], true],
+  ['another release 23', [...LIVE.slice(0, 3), ['0082', '2027-01-01 04:00Z']], true],
 ]) {
-  test(`what is not known of a bot's mail is settled only where 0071 to 0077 came at once, and what is known stays: ${what}`, async (t) => {
+  test(`what is not known of a bot's mail is settled only where the record of its releases says so, and what is known stays: ${what}`, async (t) => {
     const db = await openTestDb();
     t.after(() => db.close());
     await migrateUp(db);
@@ -24,7 +28,7 @@ for (const [what, gap, upTo, kept] of [
     const bot = async (user, name) => (await one('INSERT INTO bots (user_id, name, ready_at) VALUES ($1, $2, now()) RETURNING id', [user, name])).id;
     const run = async (user, b, more = {}) => (await one(`INSERT INTO runs (user_id, bot_id, trigger_kind, status, finished_at, had_mail, handed_from)
       VALUES ($1, $2, 'message', $3, CASE WHEN $3 = 'succeeded' THEN clock_timestamp() END, $4, $5) RETURNING id`, [user, b, more.status ?? 'succeeded', more.mail ?? false, more.from ?? null])).id;
-    if (gap) await db.query(GAP, [gap, upTo]);
+    for (const [upTo, at] of [...times].reverse()) await db.query('UPDATE schema_migrations SET applied_at = $2 WHERE version <= $1', [upTo, at]);
     const [a, other] = [await person(), await person()];
     const bots = {};
     for (const name of ['plain', 'going', 'mail-on', 'read-mail', 'handed']) bots[name] = await bot(a, name);
