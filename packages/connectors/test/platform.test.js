@@ -463,11 +463,43 @@ test('a channel not everybody can read back, one for adults, one closed to someb
   }
 });
 
-test('in a thread, the channel it is in is read without a card', async () => {
-  const w = start({ alone: false, to: inChannel('discord', DEEP), answer: garden({ channels: { [DEEP]: { id: DEEP, type: 12, parent_id: HID, guild_id: G } } }) });
-  await reads(w, DEEP);
-  await reads(w, HID);
-  assert.deepEqual(w.cards, []);
+test('in a thread, the channel it is in is read without a card, unless only some were let into that thread', async () => {
+  const at = (type, parent_id) => garden({ channels: { [DEEP]: { id: DEEP, type, parent_id, guild_id: G } } });
+  for (const to of [inChannel('discord', HID, { threadId: DEEP, react: { channelId: DEEP } }), inChannel('discord', HID, { threadId: DEEP }), inChannel('discord', DEEP)]) {
+    const open = start({ alone: false, to, answer: at(11, HID) });
+    for (const id of [DEEP, HID]) assert.match((await reads(open, id)).text, new RegExp(`words of ${id}`));
+    assert.deepEqual(open.cards, []);
+    const some = start({ alone: false, to, answer: at(12, HID) });
+    await reads(some, DEEP);
+    assert.deepEqual(some.cards, []);
+    await reads(some, HID);
+    assert.equal(some.cards.length, 1);
+  }
+  const message = start({ alone: false, to: inChannel('discord', C, { threadId: M, react: { channelId: C } }), answer: garden() });
+  await reads(message, C);
+  assert.deepEqual(message.cards, [], 'it answers a message, not in a thread');
+  const lost = start({ alone: false, to: inChannel('discord', C, { threadId: DEEP, react: { channelId: DEEP } }), answer: garden() });
+  await reads(lost, C);
+  assert.equal(lost.cards.length, 1, 'nobody knows what kind of thread');
+});
+
+test('where somebody can see the answer but not what was written before, that channel is asked about too', async () => {
+  const noHistory = (id) => ({ permission_overwrites: [{ id, type: 0, allow: '0', deny: '65536' }] });
+  const search = ['look', { action: 'guild_search', fields: { guild_id: G, content: 'words' } }];
+  const where = (w) => new URL(w.sent.findLast((s) => s.what.endsWith('/search')).url).searchParams.getAll('channel_id');
+  const found = (what) => (what.endsWith('/search') ? { data: { messages: [C, OTHER].map((id) => [said(id, `words of ${id}`)]) } } : undefined);
+  for (const id of [G, R]) for (const to of [inChannel('discord', C), inChannel('discord', C, { threadId: DEEP, react: { channelId: DEEP } })]) {
+    const w = start({ alone: false, to, answer: garden({ answer: found, channels: { [C]: { ...seen, ...noHistory(id) }, [DEEP]: { id: DEEP, type: 11, parent_id: C, guild_id: G } } }) });
+    const got = (await w.do(...search)).text;
+    assert.deepEqual([w.cards, where(w)], [[], [OTHER]]);
+    assert.doesNotMatch(got, new RegExp(`words of ${C}`));
+    const places = [C, ...(to.threadId ? [DEEP] : [])];
+    for (const place of places) await reads(w, place);
+    assert.equal(w.cards.length, places.length);
+  }
+  const open = { ...seen };
+  const turns = start({ alone: false, answer: garden({ channels: { [C]: open }, answer: (what) => { if (what.endsWith(`${C}/messages`)) Object.assign(open, noHistory(R)); } }) });
+  assert.match((await reads(turns, C)).text, /changed meanwhile/);
 });
 
 test('a channel that is closed while it is read isn\'t passed on', async () => {
@@ -548,6 +580,20 @@ test('Slack: with a guest or another company there, only that channel is read wi
   const room = {};
   const shared = start({ service: 'slack', alone: false, answer: office({ room, more: (what) => { if (what.endsWith('history')) room.is_ext_shared = true; } }) });
   assert.match((await history(shared, 'C0000001')).text, /changed meanwhile/, 'another company came while it was read');
+  for (const [what, look] of [['history', { action: 'conversations.history', fields: { channel: 'C0000001' } }], ['usergroups.list', { action: 'usergroups.list' }], ['usergroups.users.list', { action: 'usergroups.users.list', fields: { usergroup: 'S0000001' } }]]) {
+    for (const came of ['a new guest', 'made a guest', 'unknown']) {
+      const [people, guest, now] = [['U0000001', 'U0000002'], {}, { off: false }];
+      const w = start({ service: 'slack', alone: false, answer: office({ people, guest, more: (path) => {
+        if (now.off && path.endsWith('conversations.members')) return { data: { ok: false, error: 'internal_error' } };
+        if (!path.endsWith(what)) return undefined;
+        if (came === 'a new guest') people.push('U0000009'); else if (came === 'made a guest') guest.is_restricted = true; else now.off = true;
+        return what === 'history' ? undefined : { data: { ok: true, usergroups: [{ id: 'S0000001', name: 'secret group' }], users: ['U0000007'] } };
+      } }) });
+      const got = (await w.do('look', look)).text;
+      assert.match(got, /changed meanwhile/, `${came}: ${what}`);
+      assert.doesNotMatch(got, /words of|secret group|U0000007/);
+    }
+  }
 });
 
 test('Slack, where somebody there may be a guest: asked once, then names and ids without mail addresses and private channels', async () => {

@@ -303,6 +303,7 @@ export function createPlatform({ app, fetch = safeFetch, now = Date.now }) {
       const into = name === 'look' && !alone ? inside(service, steps[0].action) : null; // what is in a channel
       const searching = steps[0].action === 'guild_search';
       let common = false; // everybody who reads this can open all it looks into
+      let members = false; // that holds in Slack only while everybody there is a full member
       let narrowed = null; // a search that said nothing about where goes through these channels
       const open = naming && args.all !== true; // only names and ids come back
       let home = null; // the server whose members read this, when it is about that one
@@ -335,7 +336,8 @@ export function createPlatform({ app, fetch = safeFetch, now = Date.now }) {
           const given = [fields[into] ?? []].flat();
           if (who && searching && fields.guild_id !== who.server) common = false;
           else if (who && given.length) {
-            common = service === 'discord' || given[0] === to.channelId || await who.members();
+            members = service === 'slack' && given[0] !== to.channelId;
+            common = !members || await who.members();
             for (const id of given) common &&= await who.reads(id);
           } else if (who && searching && args.all !== true) {
             narrowed = await who.searched((id) => quiet[0].includes(id) || (quiet[1] !== null && !quiet[1].includes(id)));
@@ -350,7 +352,7 @@ export function createPlatform({ app, fetch = safeFetch, now = Date.now }) {
         if (not) return not;
         let partly = false; // was anything left out of an answer?
         if (common || (open && yesFor && named.get(grantId) === yesFor)) free = true;
-        else if (open && service === 'slack') free = await (await readers())?.members() === true;
+        else if (open && service === 'slack') free = members = await (await readers())?.members() === true;
         else if (open && service === 'discord' && ROW.test(room)) {
           const { action, fields } = steps[0];
           const get = reader(service, own, at);
@@ -407,7 +409,7 @@ export function createPlatform({ app, fetch = safeFetch, now = Date.now }) {
           let data = said[0];
           let can = who !== null;
           if (searching) data = can ? await who.found(data) : null;
-          else can &&= await who.reads(sent[0].fields[into]);
+          else can &&= await who.reads(sent[0].fields[into]) && (!members || await who.members());
           await still();
           if (!same(await own.silent())) throw moved();
           if (!can) return no('Who can read that channel was changed meanwhile, and others can read this answer, so it isn\'t passed on. Look again.');
@@ -416,8 +418,10 @@ export function createPlatform({ app, fetch = safeFetch, now = Date.now }) {
         }
         if (open) {
           const some = await forEverybody(service, sent[0], { data: said[0] }, reader(service, own, at), home);
+          const left = members && await (await readers())?.members() !== true; // a guest came, or somebody was made one
           await still();
           if (!same(await own.silent())) throw moved(); // that looked something up too
+          if (left) return no('Who is in this channel was changed meanwhile, and not everybody there can see that, so it isn\'t passed on. Look again.');
           return some === null ? no('That isn\'t something everybody here can see, and others can read this answer. Look again with "all": true to ask the person.')
             : { text: `${answer(service, some)}\nOthers can read your answer, so these are names and ids only, without what is private there. That is enough to change something. Only if the request can't be done without the rest: "all": true gets it, and asks the person first.${note}` };
         }
