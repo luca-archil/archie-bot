@@ -114,13 +114,14 @@ export function cardText({ tool, args, bot, connection, where = null, leftMs }) 
 const OPENS = 'This opens the whole conversation as it is now, also mail that came later. The search last showed';
 /** What can't be put right is said first, and there is no "don't ask again" for it. */
 const FINAL = "This can't be undone.";
-/** Something in Discord or Slack (platform.js): in words first, with the names archie looked up. They are ready to show: actions/index.js describe(). */
-const doesText = ({ says, notes, forGood }, code) => [says, ...(forGood ? [code ? `**${FINAL}**` : FINAL] : []), ...notes];
+/** Something in Discord or Slack (platform.js): in words first, with the names archie looked up. They are ready to show: actions/index.js describe(). steps: several on one card, each with its own words. */
+const doesText = ({ says, notes, forGood, steps }, code) => (steps ? [`${steps.length} changes, in this order. The first that doesn't work is the last.`, ...steps.map((s, i) => { const [first, ...rest] = doesText(s, code); return `${i + 1}. ${first}${s.forGood ? `\n${rest.shift()}\n` : ' '}${rest.join(' ')}`.trimEnd(); }), ...notes]
+  : [says, ...(forGood ? [code ? `**${FINAL}**` : FINAL] : []), ...notes]);
 /** The same card in parts (CardLook in @archie/core), for a place that draws one itself. Only of what cardText() shows whole. */
 export function cardLook({ tool, args, bot, connection, where = null, leftMs }) {
   return {
     title: `Can ${plain(bot ?? 'one of your bots')} use ${bare(tool)} on ${plain(connection.name)}?`,
-    ...(connection.does && { title: `Can ${plain(bot ?? 'one of your bots')} do this in ${connection.does.service}?`, before: doesText(connection.does).join(' ') }),
+    ...(connection.does && { title: `Can ${plain(bot ?? 'one of your bots')} do this in ${connection.does.service}?`, before: doesText(connection.does).join(connection.does.steps ? '\n' : ' ') }),
     ...(where && { before: `Somebody else asked this bot something in a channel: ${where}` }),
     box: walked(args).map(({ deep, key, at, value, inside }) => ({ name: key === undefined ? `${at + 1}.` : bare(key), value: inside ?? (typeof value === 'string' ? bare(value) : String(value)), ...(deep && { deep }) })),
     after: [...(connection.about ? [`${OPENS}: ${connection.about}`] : []),

@@ -2215,6 +2215,61 @@ test('Discord: what can\'t be undone says so, and nothing there goes by a rule: 
   assert.deepEqual(w.changed(), []);
 });
 
+test('Discord: several changes are one card and one yes, and a stop between them keeps the rest from going', async (t) => {
+  const w = await withDiscord(t);
+  const steps = { steps: [PIN, DELETE] };
+  let said = w.use('act', steps);
+  const { card, row } = await w.press(true);
+  assert.match((await said).content[0].text, /^All 2 changes were done/);
+  assert.equal(row.tool, 'act_for_good');
+  assert.match(card.text, /2 changes, in this order[^]*\n1\. Pin the message[^\n]*\n2\. [^\n]*\n\*\*This can't be undone\.\*\*/);
+  const both = [`PUT /channels/${CHANNEL}/messages/pins/${MESSAGE}`, `DELETE /channels/${CHANNEL}`];
+  assert.deepEqual(w.changed(), both);
+  assert.deepEqual((await w.db.query('SELECT status, outcome FROM tool_approvals')).rows, [{ status: 'consumed', outcome: 'sent' }]);
+  w.pause = async ({ approval }) => { if (approval && w.changed().length === 3) await w.db.query('UPDATE runs SET stop_asked_at = now() WHERE id = $1', [w.runId]); };
+  said = w.use('act', steps);
+  await w.press(true);
+  await said;
+  assert.deepEqual(w.changed(), [...both, both[0]], 'the one after the stop did not go');
+  assert.equal((await w.db.query("SELECT outcome FROM tool_approvals ORDER BY created_at DESC LIMIT 1")).rows[0].outcome, 'unknown');
+});
+
+test('Discord, where others read along: names and ids come without a card in that server, and with one from anywhere else', async (t) => {
+  const w = await withDiscord(t); // every channel there is in the server ...01
+  const of = (guild) => w.use('look', { action: 'get_guild', fields: { guild_id: guild } });
+  await answersIn(w, { surface: 'discord', channelId: CHANNEL });
+  const said = await of('100000000000000001');
+  assert.deepEqual([said.isError, JSON.parse(said.content[0].text.split('\n')[1]), (await w.pending()).length], [undefined, { name: 'general' }, 0]);
+  for (const [guild, place] of [['100000000000000009', { surface: 'discord', channelId: CHANNEL }], ['100000000000000001', { surface: 'slack', workspaceId: 'T1', channelId: CHANNEL }]]) {
+    await answersIn(w, place);
+    const asks = of(guild);
+    const { card } = await w.press(false);
+    assert.match(card.text, /Others may be able to read what comes back/);
+    assert.match((await asks).content[0].text, /declined/);
+  }
+  const asks = of('100000000000000009');
+  await w.press(true);
+  assert.equal((await asks).isError, undefined);
+  assert.equal((await of('100000000000000001')).isError, undefined);
+  assert.equal((await w.pending()).length, 0, 'once for this answer');
+  // The same run in another Slack channel asks again; in one more while that card waits, the yes is for nothing.
+  const to = (channelId) => answersIn(w, { surface: 'slack', workspaceId: 'T1', channelId });
+  const roles = () => w.sentTo.filter((x) => x.endsWith('/roles')).length;
+  for (const next of [null, 'C4']) {
+    await to('C2');
+    if (next) await to('C3');
+    const again = w.use('look', { action: 'list_guild_roles', fields: { guild_id: '100000000000000001' } });
+    await w.waitFor();
+    if (next) await to(next);
+    const before = roles();
+    const { card } = await w.press(true);
+    assert.match(card.text, new RegExp(`The answer goes to Slack, [^\\n]*${next ? 'C3' : 'C2'}`));
+    const said = (await again).content[0].text;
+    if (next) assert.deepEqual([/answered somewhere else/.test(said), roles()], [true, before]);
+    else assert.doesNotMatch(said, /somewhere else/);
+  }
+});
+
 test('Discord: whatever ends while the last look waits, nothing goes out', async (t) => {
   const ends = {
     stop: ['UPDATE runs SET stop_asked_at = now() WHERE id = $1', (w) => [w.runId]],

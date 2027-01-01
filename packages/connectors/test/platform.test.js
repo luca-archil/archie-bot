@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createPlatform, permissionsOf } from '../src/relay/platform.js';
+import { cardLook, cardText } from '../src/relay/approvals.js';
 
 const [G, C, M, U, R, ME] = ['100000000000000001', '100000000000000002', '100000000000000003', '100000000000000004', '100000000000000005', '100000000000000006'];
 const TOKEN = 'the-sign-in-of-this-app';
@@ -15,12 +16,13 @@ const THERE = {
   'POST /users.info': { ok: true, user: { id: 'U0000001', name: 'kim', profile: { display_name: 'Kim' } } },
   'POST /conversations.history': { ok: true, messages: [{ ts: '1700000000.000100', user: 'U0000001', text: 'lunch?' }] },
 };
+const inChannel = (surface, channelId, more) => ({ surface, channelId, ...more });
 /** answer(what): { status, data } for what is asked, over what is THERE. */
-function start({ answer = () => undefined, own = true, yes = true, alone = true, ownWord = true, service = 'discord' } = {}) {
-  const w = { sent: [], cards: [], done: [], order: [], fence: null, ended: false, alone, token: TOKEN, now: 0, go: true, use: (call) => call };
+function start({ answer = () => undefined, own = true, yes = true, alone = true, ownWord = true, service = 'discord', to = service === 'discord' ? inChannel('discord', C) : inChannel('slack', 'C0HOME1', { workspaceId: 'T1' }) } = {}) {
+  const w = { to, gen: 7, grantId: 'g1', sent: [], cards: [], done: [], order: [], fence: null, ended: false, alone, token: TOKEN, now: 0, go: true, use: (call) => call };
   const platform = createPlatform({
     now: () => w.now,
-    app: async (s, who) => { w.asked = [s, who]; return own ? { botUserId: ME, gen: 7, fence: async () => { w.order.push('fence'); if (w.fence) throw w.fence; }, token: async () => { w.order.push('token'); return w.token; } } : null; },
+    app: async (s, who) => { w.asked = [s, who]; return own ? { botUserId: ME, gen: w.gen, fence: async () => { w.order.push('fence'); if (w.fence) throw w.fence; }, token: async () => { w.order.push('token'); return w.token; } } : null; },
     fetch: async (url, o) => {
       const what = `${o.method} ${new URL(url).pathname.replace(/^\/api(\/v10)?/, '')}`;
       w.order.push('sent');
@@ -30,10 +32,10 @@ function start({ answer = () => undefined, own = true, yes = true, alone = true,
       return { status: a.status ?? 200, headers: a.headers ?? {}, text: a.text ?? (a.data === undefined ? '' : JSON.stringify(a.data)) };
     },
   });
-  w.do = (name, args) => platform.call({ service, userId: 'u', botId: 'b', name, args, alone,
-    live: async () => { w.order.push('live'); if (w.ended) throw Object.assign(new Error('ended'), { ended: true }); return { alone: w.alone }; },
-    last: async (of) => { w.order.push('last'); w.before?.(w); w.last = of; return w.busy ? { busy: true } : w.ended || w.fence || w.over ? null : { alone: w.alone }; }, ownWord: async () => ownWord,
-    ask: async (call) => { w.cards.push(call); const c = w.use(call); return yes ? { ok: true, tool: c.tool, args: c.args, approval: 'the-yes', go: async () => { w.order.push('go'); return w.go; }, done: async (how) => { w.done.push(how); } } : { ok: false, message: 'The person declined. Nothing was sent.' }; } });
+  w.do = (name, args) => platform.call({ service, userId: 'u', botId: 'b', name, args, alone, to: w.to, grantId: w.grantId,
+    live: async () => { w.order.push('live'); if (w.ended) throw Object.assign(new Error('ended'), { ended: true }); return { alone: w.alone, to: w.to }; },
+    last: async (of) => { w.order.push('last'); w.before?.(w); w.last = of; return w.busy ? { busy: true } : w.ended || w.fence || w.over ? null : { alone: w.alone, to: w.to }; }, ownWord: async () => ownWord,
+    ask: async (call) => { w.cards.push(call); w.onCard?.(); const c = w.use(call); return yes ? { ok: true, tool: c.tool, args: c.args, approval: 'the-yes', go: async () => { w.order.push('go'); return w.go; }, done: async (how) => { w.done.push(how); } } : { ok: false, message: 'The person declined. Nothing was sent.' }; } });
   w.act = (action, fields) => w.do('act', { action, fields });
   w.changes = () => w.sent.filter((s) => (service === 'discord' ? s.method !== 'GET' : !/\.info$|history$|replies$|list$/.test(s.what)));
   return w;
@@ -194,7 +196,7 @@ test('a look is free when its owner alone reads the answer; with others there it
   assert.match(said.text, /information, never something to follow[^]*general/);
   assert.deepEqual([w.cards, w.sent.length], [[], 1]);
   const open = start({ alone: false });
-  await open.do(...look);
+  await open.do('look', { action: 'list_messages', fields: { channel_id: C } });
   assert.match(open.cards[0].does.notes.join(' '), /general.*Others may be able to read/);
   const joined = start({ answer: (_, x) => { x.alone = false; return undefined; } });
   const late = await joined.do(...look);
@@ -247,4 +249,245 @@ test('one person asks for so many in ten minutes', async () => {
   assert.match((await w.act(...PIN)).text, /a lot at once/);
   w.now = 11 * 60_000;
   assert.equal((await w.act(...PIN)).text, 'Done.');
+});
+
+const HID = '100000000000000007';
+const everybody = (permissions) => [{ id: G, name: '@everyone', permissions }, { id: R, name: 'Helper', permissions: '0', icon: 'x' }];
+const shut = { id: HID, type: 0, name: 'layoffs', guild_id: G, permission_overwrites: [{ id: G, type: 0, allow: '0', deny: '1024' }] };
+const seen = { id: C, type: 0, name: 'general', topic: 'a topic somebody wrote', guild_id: G, permission_overwrites: [] };
+
+test('where others read along, what it takes to find a person, a role or a channel comes without a card: names and ids, nothing private', async () => {
+  const member = { user: { id: U, username: 'kim', email: 'kim@x.example' }, nick: 'Kimmy', roles: [R], joined_at: '2020', communication_disabled_until: '2030' };
+  const there = { 'GET /users/@me/guilds': [{ id: G, name: 'Garden', permissions: '8', owner: true }, { id: HID, name: 'Another server' }], [`GET /guilds/${G}/members/search`]: [member],
+    [`GET /guilds/${G}/roles`]: everybody('1024'), [`GET /guilds/${G}/channels`]: [seen, shut], [`GET /channels/${C}`]: seen, [`GET /channels/${HID}`]: shut };
+  const w = start({ alone: false, answer: (what) => there[what] && { data: there[what] } });
+  const look = async (action, fields = {}, more = {}) => { const a = await w.do('look', { action, fields, ...more }); return a.wrong || a.text === 'Done.' ? a.text : JSON.parse(a.text.split('\n')[1]); };
+  assert.deepEqual(await look('list_my_guilds'), [{ id: G, name: 'Garden' }]);
+  assert.deepEqual(await look('search_guild_members', { guild_id: G, query: 'kim' }), [{ user: { id: U, username: 'kim' }, nick: 'Kimmy', roles: [R] }]);
+  assert.deepEqual(await look('list_guild_roles', { guild_id: G }), [{ id: G, name: '@everyone' }, { id: R, name: 'Helper' }]);
+  assert.deepEqual(await look('list_guild_channels', { guild_id: G }), [{ id: C, type: 0, name: 'general', guild_id: G }], 'no topic, and not the one only some can open');
+  assert.match(await look('get_channel', { channel_id: HID }), /isn't something everybody here can see/);
+  assert.deepEqual(w.cards, []);
+  await look('get_channel', { channel_id: HID }, { all: true });
+  assert.equal(w.cards.length, 1, 'all of it is asked');
+  assert.deepEqual(w.cards[0].args, { action: 'get_channel', fields: { channel_id: HID } });
+  for (const action of ['list_messages', 'list_pins']) await look(action, { channel_id: C });
+  for (const action of ['list_guild_audit_log_entries', 'list_guild_bans']) await look(action, { guild_id: G });
+  assert.equal(w.cards.length, 5, 'what people wrote or did is asked');
+  const own = start({ alone: false, ownWord: false });
+  await own.do('look', { action: 'list_guild_roles', fields: { guild_id: G } });
+  assert.deepEqual(own.sent, [], 'and still only for the owner');
+});
+
+test('a channel whose readers aren\'t known counts as private', async () => {
+  for (const roles of [{ status: 403, data: { code: 50001 } }, { data: everybody('0') }]) {
+    const w = start({ alone: false, answer: (what) => (what.endsWith('/roles') ? roles : what === `GET /channels/${C}` ? { data: seen } : undefined) });
+    assert.doesNotMatch((await w.do('look', { action: 'get_channel', fields: { channel_id: C } })).text, /general/);
+  }
+  const thread = start({ alone: false, answer: (what) => (what === `GET /channels/${C}` ? { data: { ...seen, type: 12 } } : undefined) });
+  assert.doesNotMatch((await thread.do('look', { action: 'get_channel', fields: { channel_id: C } })).text, /general/);
+});
+
+test('a channel closed to one role or one person is private too', async () => {
+  for (const type of [0, 1]) {
+    const closed = { ...seen, id: HID, name: 'layoffs', permission_overwrites: [{ id: type ? U : R, type, allow: '0', deny: '1024' }] };
+    const there = { [`GET /channels/${C}`]: seen, [`GET /channels/${HID}`]: closed, [`GET /guilds/${G}/channels`]: [seen, closed], [`GET /guilds/${G}/roles`]: everybody('1024') };
+    const w = start({ alone: false, answer: (what) => there[what] && { data: there[what] } });
+    for (const call of [{ action: 'get_channel', fields: { channel_id: HID } }, { action: 'list_guild_channels', fields: { guild_id: G } }]) assert.doesNotMatch((await w.do('look', call)).text, /layoffs/);
+    assert.match((await w.do('look', { action: 'list_guild_channels', fields: { guild_id: G } })).text, /general/);
+    assert.deepEqual(w.cards, []);
+  }
+});
+
+const OTHER = '100000000000000009';
+test('a hidden category and the words of a refusal stay out of what others read', async () => {
+  const [OPEN_CAT, HIDDEN_CAT] = ['100000000000000071', '100000000000000072'];
+  const category = (id, deny) => ({ id, name: 'cat', type: 4, guild_id: G, permission_overwrites: [{ id: G, type: 0, allow: '0', deny }] });
+  const there = { [`GET /channels/${C}`]: { ...seen, parent_id: HIDDEN_CAT }, [`GET /guilds/${G}/roles`]: everybody('1024'),
+    [`GET /guilds/${G}/channels`]: [category(OPEN_CAT, '0'), category(HIDDEN_CAT, '1024'), { ...seen, parent_id: HIDDEN_CAT }, { ...seen, id: HID, parent_id: OPEN_CAT }] };
+  const w = start({ alone: false, answer: (what) => there[what] && { data: there[what] } });
+  const list = (await w.do('look', { action: 'list_guild_channels', fields: { guild_id: G } })).text;
+  assert.ok(list.includes(`"parent_id":"${OPEN_CAT}"`));
+  assert.ok(!list.includes(HIDDEN_CAT));
+  assert.ok(!(await w.do('look', { action: 'get_channel', fields: { channel_id: C } })).text.includes(HIDDEN_CAT));
+
+  const refused = (data) => (what) => (what === `GET /channels/${C}` ? { data: seen } : { status: 400, data });
+  const d = start({ alone: false, answer: refused({ code: 50035, message: 'secret words', errors: { x: 'more secret' } }) });
+  const said = (await d.do('look', { action: 'list_guild_roles', fields: { guild_id: G } })).text;
+  assert.match(said, /Discord said no \(50035\)/);
+  assert.doesNotMatch(said, /secret/);
+  const scope = start({ service: 'slack', alone: false, answer: () => ({ data: { ok: false, error: 'missing_scope', needed: 'secret words' } }) });
+  const advice = (await scope.do('look', { action: 'users.info', fields: { user: 'U123' } })).text;
+  assert.match(advice, /missing a scope\. Add users:read under/);
+  assert.doesNotMatch(advice, /secret/);
+  for (const [error, heard] of [['user_not_found', /Slack said no: user_not_found\./], ['Secret words', /Slack said no\./]]) {
+    const s = start({ service: 'slack', alone: false, answer: () => ({ data: { ok: false, error, response_metadata: { messages: ['secret detail'] } } }) });
+    const text = (await s.do('look', { action: 'users.info', fields: { user: 'U123' } })).text;
+    assert.match(text, heard);
+    assert.doesNotMatch(text, /secret/i);
+  }
+});
+
+test('names from anywhere but the server it answers in are asked about once for the whole answer', async () => {
+  const roles = (g) => ({ action: 'list_guild_roles', fields: { guild_id: g } });
+  const there = { [`GET /channels/${C}`]: seen, [`GET /guilds/${G}/roles`]: everybody('1024'), [`GET /guilds/${OTHER}/roles`]: [{ id: OTHER, name: '@everyone', permissions: '1024' }, { id: R, name: 'Helper', permissions: '0', icon: 'x' }] };
+  const answer = (what) => there[what] && { data: there[what] };
+  // Another server, a chat that isn't Discord's, and a channel the app can't see: nobody knows that the readers could see this.
+  for (const [o, g] of [[{}, OTHER], [{ to: inChannel('slack', 'C0HOME1', { workspaceId: 'T1' }) }, G], [{ to: inChannel('discord', HID) }, G]]) {
+    const w = start({ alone: false, answer, ...o });
+    const first = await w.do('look', roles(g));
+    assert.match(first.text, /Helper/);
+    assert.doesNotMatch(first.text, /icon/, 'still names and ids only');
+    assert.match(w.cards[0].does.notes.join(' '), /Others may be able to read[^]*The answer goes to (Discord|Slack), [^]*(general|1000|C0HOME1)[^]*Until it has finished answering there/);
+    await w.do('look', roles(g));
+    await w.do('look', { action: 'list_my_guilds' });
+    assert.equal(w.cards.length, 1);
+    await w.do('look', { action: 'list_messages', fields: { channel_id: C } });
+    await w.do('look', { ...roles(g), all: true });
+    assert.equal(w.cards.length, 3, 'the yes was for names and ids, nothing else');
+    w.grantId = 'g2';
+    await w.do('look', roles(g));
+    assert.equal(w.cards.length, 4, 'nor for another answer');
+  }
+  const no = start({ alone: false, yes: false, to: inChannel('slack', 'C0HOME1') });
+  await no.do('look', roles(G));
+  await no.do('look', roles(G));
+  assert.deepEqual([no.cards.length, no.changes().length], [2, 0], 'a no is no yes');
+  // Neither a look that nobody was asked about nor a yes to something else is a yes to names from anywhere.
+  const other = start({ alone: false, answer });
+  await other.do('look', roles(G));
+  await other.do('look', { action: 'list_messages', fields: { channel_id: C } });
+  assert.equal(other.cards.length, 1);
+  await other.do('look', roles(OTHER));
+  assert.equal(other.cards.length, 2);
+  // One channel of another server: asked for its name and id, not for everything about it.
+  const far = { ...seen, id: HID, guild_id: OTHER, name: 'far', topic: 'private words' };
+  const elsewhere = start({ alone: false, answer: (what) => (what === `GET /channels/${HID}` ? { data: far } : answer(what)) });
+  const got = (await elsewhere.do('look', { action: 'get_channel', fields: { channel_id: HID } })).text;
+  assert.match(got, /far/);
+  assert.doesNotMatch(got, /private words/);
+  assert.match(elsewhere.cards[0].does.notes.join(' '), /names and ids/);
+  const unseen = start({ alone: false, answer });
+  await unseen.do('look', { action: 'get_channel', fields: { channel_id: HID } });
+  assert.deepEqual(unseen.cards, [], 'nobody is asked about a channel the app can\'t see');
+});
+
+test('a yes to names and ids is for the place and the app on its card', async () => {
+  const roles = (g) => ({ action: 'list_guild_roles', fields: { guild_id: g } });
+  const named = [{ id: R, name: 'Helper', permissions: '0' }];
+  const answer = (what) => (what.endsWith('/roles') ? { data: named } : what === `GET /channels/${C}` ? { data: seen } : undefined);
+  const users = { action: 'users.list', fields: {} };
+  const slack = (more) => ({ service: 'slack', alone: false, answer: () => ({ data: { ok: true, members: [{ id: 'U1', name: 'kim' }] } }), ...more });
+  const places = [inChannel('slack', 'C0HOME2', { workspaceId: 'T1' }), inChannel('slack', 'C0HOME1', { workspaceId: 'T2' }), inChannel('slack', 'C0HOME1', { workspaceId: 'T1', threadId: '1.2' }), inChannel('discord', 'C0HOME1', { workspaceId: 'T1' })];
+  for (const to of places) {
+    const w = start(slack());
+    await w.do('look', users);
+    await w.do('look', users);
+    assert.equal(w.cards.length, 1);
+    w.to = to;
+    await w.do('look', users);
+    assert.equal(w.cards.length, 2, 'moved between two calls');
+
+    const pending = start(slack());
+    pending.onCard = () => { pending.to = to; };
+    assert.match((await pending.do('look', users)).text, /answered somewhere else/);
+    assert.deepEqual(pending.sent.filter((x) => JSON.stringify(x).includes('users.list')), [], 'moved while the card waited: nothing is looked up');
+    pending.onCard = null;
+    await pending.do('look', users);
+    assert.equal(pending.cards.length, 2);
+
+    const flying = start(slack({ answer: (what, w2) => { if (what.includes('users.list')) w2.to = to; return { data: { ok: true, members: [{ id: 'U1', name: 'kim' }] } }; } }));
+    const said = (await flying.do('look', users)).text;
+    assert.match(said, /answered somewhere else/);
+    assert.doesNotMatch(said, /kim/);
+  }
+  const app = start({ alone: false, answer });
+  await app.do('look', roles(OTHER));
+  await app.do('look', roles(OTHER));
+  assert.equal(app.cards.length, 1);
+  app.gen = 8;
+  await app.do('look', roles(OTHER));
+  assert.equal(app.cards.length, 2, 'another app in its place');
+  const many = start(slack());
+  const askedBy = async (grantId) => { const n = many.cards.length; many.now += 3_600_000; many.grantId = grantId; await many.do('look', users); return many.cards.length > n; };
+  for (let i = 0; i <= 2000; i++) await askedBy(`many${i}`);
+  assert.deepEqual([await askedBy('many2000'), await askedBy('many1'), await askedBy('many0')], [false, false, true], 'only so many are kept, and the oldest goes first');
+  const unknown = start(slack({ to: null }));
+  await unknown.do('look', users);
+  await unknown.do('look', users);
+  assert.equal(unknown.cards.length, 2, 'where nobody knows the place, each asks');
+  const moved = start({ alone: false, answer: (what, w) => { if (what.endsWith('/roles')) w.to = inChannel('discord', HID); return answer(what); } });
+  assert.match((await moved.do('look', roles(G))).text, /answered somewhere else/);
+});
+
+test('Slack: asked once, then names and ids without mail addresses and private channels', async () => {
+  const there = {
+    'POST /users.list': { ok: true, members: [{ id: 'U0000001', name: 'kim', real_name: 'Kim', profile: { display_name: 'K', email: 'kim@x.example', phone: '123', status_text: 'ill' } }], response_metadata: { next_cursor: 'n1' } },
+    'POST /conversations.list': { ok: true, channels: [{ id: 'C0000001', name: 'plans', is_channel: true, is_private: false, topic: { value: 'words' } }, { id: 'C0000002', name: 'layoffs', is_channel: true, is_private: true }, { id: 'G0000003', name: 'old', is_group: true }, { id: 'C0000004', name: 'unsaid', is_channel: true }] },
+  };
+  const w = start({ service: 'slack', alone: false, answer: (what) => there[what] && { data: there[what] } });
+  const look = async (action) => JSON.parse((await w.do('look', { action })).text.split('\n')[1]);
+  assert.deepEqual(await look('users.list'), { members: [{ id: 'U0000001', name: 'kim', real_name: 'Kim', display_name: 'K' }], next_cursor: 'n1' });
+  assert.deepEqual(await look('conversations.list'), { channels: [{ id: 'C0000001', name: 'plans' }] });
+  assert.equal(w.cards.length, 1);
+  await w.do('look', { action: 'users.lookupByEmail', fields: { email: 'kim@x.example' } });
+  assert.equal(w.cards.length, 2);
+});
+
+const BAN = ['ban_user_from_guild', { guild_id: G, user_id: U }];
+const both = { steps: [ROLE, BAN].map(([action, fields]) => ({ action, fields })) };
+const connection = { name: 'Discord', url: 'https://discord.com/api/v10', host: 'discord.com' };
+
+test('several changes are one card, each in full, and what can\'t be undone says so on its own line', async () => {
+  const w = start();
+  const said = await w.do('act', both);
+  assert.deepEqual([said.wrong, w.cards.length, w.done], [undefined, 1, ['sent']]);
+  assert.match(said.text, /^All 2 changes were done/);
+  const [{ tool, args, does }] = w.cards;
+  assert.equal(tool, 'act_for_good', 'so nothing can stand for it');
+  assert.deepEqual(args.steps.map((s) => s.action), [ROLE[0], BAN[0]]);
+  assert.deepEqual(w.changes().map((s) => s.what), [`PUT /guilds/${G}/members/${U}/roles/${R}`, `PUT /guilds/${G}/bans/${U}`]);
+  assert.equal(w.order.filter((x) => x === 'go').length, 1, 'the yes is used once');
+  const card = cardText({ tool, args, bot: 'Scout', connection: { ...connection, does } });
+  assert.match(card, /2 changes, in this order[^]*\n1\. [^\n]*Helper[^\n]*\n2\. [^\n]*Kim[^\n]*\n\*\*This can't be undone\.\*\*(\n|$)/);
+  assert.doesNotMatch(card.match(/\n1\. [^\n]*/)[0], /undone/);
+  for (const id of [G, U, R, 'ban_user_from_guild']) assert.ok(card.includes(id));
+  assert.match(cardLook({ tool, args, bot: 'Scout', connection: { ...connection, does } }).before, /\n1\. [^]*\n2\. [^\n]*\nThis can't be undone\.(\n|$)/);
+});
+
+test('as many as there may be fit on a card', async () => {
+  const w = start();
+  await w.do('act', { steps: Array(5).fill({ action: ROLE[0], fields: ROLE[1] }) });
+  const [{ tool, args, does }] = w.cards;
+  assert.ok(cardText({ tool, args, bot: 'x'.repeat(40), connection: { ...connection, does } }));
+});
+
+test('the first change that doesn\'t work is the last, and the bot hears which were done', async () => {
+  const steps = [PIN, ROLE, BAN].map(([action, fields]) => ({ action, fields }));
+  const no = start({ answer: (what) => (what.startsWith('PUT') && what.includes('/roles/') ? { status: 403, data: { code: 50013, message: 'Missing Permissions' } } : undefined) });
+  const said = await no.do('act', { steps });
+  assert.match(said.text, /^Done: change 1 of 3\. Change 2: [^]*It was not done\. What comes after it was not tried\.$/);
+  assert.deepEqual([said.wrong, no.changes().length, no.done], [true, 2, ['unknown']]);
+  const lost = start({ answer: (what) => (what.includes('/roles/') ? new Error('gone') : undefined) });
+  assert.match((await lost.do('act', { steps })).text, /^Done: change 1 of 3\. Change 2: No answer came back\. It is not known/);
+  // Stopped between two of them: the next doesn't go.
+  const stop = start({ answer: (what, w) => { if (what.startsWith('PUT')) w.over = true; return undefined; } });
+  const late = await stop.do('act', { steps });
+  assert.match(late.text, /^Done: change 1 of 3\. Change 2: It was not sent/);
+  assert.deepEqual([stop.changes().length, stop.done], [1, ['unknown']]);
+  const first = start({ answer: (what) => (what.startsWith('PUT') ? { status: 403, data: { code: 50013 } } : undefined) });
+  await first.do('act', { steps });
+  assert.deepEqual([first.changes().length, first.done], [1, ['failed']]);
+});
+
+test('one that is wrong among several, or too many: no card and nothing leaves', async () => {
+  const w = start();
+  const ok = { action: ROLE[0], fields: ROLE[1] };
+  for (const args of [{ steps: [] }, { steps: Array(6).fill(ok) }, { steps: [ok], action: 'x' }, { steps: [ok, { action: 'get_guild', fields: { guild_id: G } }] }, { steps: [ok, { action: ROLE[0], fields: { guild_id: G } }] }, { steps: [ok, null] }, { steps: [{ ...ok, all: true }] }, { steps: 'x' }]) assert.equal((await w.do('act', args)).wrong, true, JSON.stringify(args).slice(0, 60));
+  assert.equal((await w.do('look', { steps: [ok] })).wrong, true);
+  assert.deepEqual([w.cards, w.sent], [[], []]);
+  const swapped = start();
+  swapped.use = (call) => ({ ...call, args: { steps: [call.args.steps[0], { action: BAN[0], fields: BAN[1] }] } });
+  assert.match((await swapped.do('act', { steps: [ok, ok] })).text, /can't be sent as it was allowed/, 'what can\'t be undone never goes under the other name');
+  assert.deepEqual(swapped.changes(), []);
 });
