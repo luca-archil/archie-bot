@@ -225,11 +225,11 @@ test('migrator: refuses a migration without a down file', async () => {
   await assert.rejects(listMigrations(dir), /needs both/);
 });
 
-test('0084 takes what nobody knows any more as known: a folder somebody had, and what runs from before had_mail read', async () => {
+test('0085 takes what nobody knows any more as known: a folder somebody had, and what runs from before had_mail read', async () => {
   const db = await openTestDb();
   try {
     await migrateUp(db);
-    const to = (await listMigrations()).filter((m) => m.version >= '0084').length;
+    const to = (await listMigrations()).filter((m) => m.version >= '0085').length;
     const one = async (sql, params) => (await db.query(sql, params)).rows[0];
     const person = async (disk) => {
       const { id } = await one('INSERT INTO users (shared_disk_id) VALUES ($1) RETURNING id', [disk]);

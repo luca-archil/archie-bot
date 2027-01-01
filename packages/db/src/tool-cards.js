@@ -12,7 +12,7 @@ const routines = (copies) => `${toolApprovalPressSql({ copies, replace: true })}
 ${editRoutinesSql({ copies, replace: true })}
 ${mayStandSql({ copies, replace: true })}`;
 
-/** Migration 0084. */
+/** Migration 0085. */
 export const toolCardsSql = () => `-- The other cards for a request that waits for its owner (tool_approvals), one for each direct message of theirs. ref: null until it is out.
 CREATE TABLE tool_cards (
   approval_id  uuid NOT NULL REFERENCES tool_approvals (id) ON DELETE CASCADE,

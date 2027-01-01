@@ -331,7 +331,7 @@ export function createApprovals({ db, eligible = async () => true, lists = [], s
       : rows('UPDATE tool_cards SET closed_at = now() WHERE approval_id = $1 AND surface = $2 AND workspace_id = $3', [id, surface, at])),
     /** Old rows go. */
     async sweep() {
-      // One that never got out, or nobody heard of: no more tries, and the way back (0084) needn't wait for it. Should it turn up after all, copySent opens it again.
+      // One that never got out, or nobody heard of: no more tries, and the way back (0085) needn't wait for it. Should it turn up after all, copySent opens it again.
       await rows(`UPDATE tool_cards c SET closed_at = now() FROM tool_approvals a WHERE a.id = c.approval_id AND c.ref IS NULL AND c.closed_at IS NULL AND c.after < now() - interval '15 minutes'
         AND (a.status <> 'pending' OR a.expires_at <= now())`);
       // What was asked is not kept once it is over; the rest, who and what happened, goes after a week.

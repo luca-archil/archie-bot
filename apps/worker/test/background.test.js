@@ -306,7 +306,8 @@ test('a plain reminder is only its words, where it was asked for: no Claude, and
 const RULE = { on: 'mention', who: 'anyone', words: ['refund'], do: 'message' };
 async function ruled(w, { last = false, to = {}, spec = RULE, own = false } = {}) {
   const id = (await one("INSERT INTO triggers (bot_id, kind, spec) VALUES ($1, 'rule', $2) RETURNING id", [w.bot, spec])).id;
-  const event = { kind: 'rule', spec, last, news: { to: { surface: 'discord', workspaceId: '1', channelId: 'c9', react: { channelId: 'c9', messageId: '5' }, ...to }, text: 'a refund, @everyone', own } };
+  const news = { to: { surface: 'discord', workspaceId: '1', channelId: 'c9', react: { channelId: 'c9', messageId: '5' }, ...to }, text: 'a refund, @everyone', own };
+  const event = { kind: 'rule', spec, last, news: spec.about ? { unjudged: news } : news }; // as rule_fire makes it
   return { id, run: await inserted("INSERT INTO runs (user_id, bot_id, trigger_id, trigger_kind, event) VALUES ($1, $2, $3, 'rule', $4) RETURNING id", [w.user, w.bot, id, event]), missed: async () => (await createTriggerStore(asService(db, 'web')).list(w.user, 'rule', undefined, { looks: true })).find((r) => r.id === id).missedAt };
 }
 
@@ -435,6 +436,192 @@ test('a rule with a set reply answers under the message, once and to the letter,
 });
 
 const SET_REPLY = { ...RULE, do: 'reply', reply: 'Write to Ana' };
+const ABOUT = { ...RULE, on: 'mention-about', words: [], about: 'late parcels' };
+const ABOUT_REPLY = { ...ABOUT, do: 'reply', reply: SET_REPLY.reply };
+/** reply: what Claude says, or what comes of asking. */
+async function judging(t, reply, { spec = ABOUT, more = {}, rule = {}, wakes } = {}) {
+  const asked = [];
+  let all = null;
+  const w = await start(t, { ...more, guestReply: async (user, bot, o) => {
+    await wakes?.(all);
+    await o.ready();
+    asked.push({ user, bot, ...o });
+    const r = typeof reply === 'function' ? await reply(o, w, asked.length) : reply;
+    return typeof r === 'string' ? { ok: true, reply: r } : r;
+  } });
+  w.surface.parts = (x) => [x];
+  w.surface.ownerThere = async () => true;
+  return (all = { ...w, asked, r: await ruled(w, { spec, ...rule }) });
+}
+const ended = async (w) => { await w.over(w.r.run); const { status, error } = await w.status(w.r.run); return [status, error]; };
+
+for (const yes of ['yes', ' Yes.\n']) {
+  test(`a rule by what a message is about: Claude is asked once, without tools, and ${JSON.stringify(yes)} does what the rule says`, async (t) => {
+    const w = await judging(t, yes);
+    await w.worker.start();
+    assert.deepEqual(await ended(w), ['succeeded', null]);
+    await pause(60);
+    assert.equal(w.asked.length, 1);
+    const [{ user, bot, id, plan, message, grants }] = w.asked;
+    assert.deepEqual([user, bot, id, plan.input, message, grants], [w.user, w.bot, w.r.run, { topic: 'late parcels', message: 'a refund, @everyone' }, undefined, undefined]);
+    assert.doesNotMatch(plan.system, /late parcels|refund/, 'what anyone wrote is only ever input');
+    assert.equal(w.posted.length, 1);
+    assert.match(w.posted[0].text, /^Someone wrote to me in a Discord channel:\n/);
+    assert.deepEqual([w.ran, await w.r.missed()], [[], null]);
+    assert.equal((await one('SELECT event FROM runs WHERE id = $1', [w.r.run])).event.news, undefined);
+  });
+}
+
+for (const [what, spec] of [['message', ABOUT], ['reply', ABOUT_REPLY], ['remind', { ...ABOUT, do: 'remind', later: 'hour' }]]) {
+  test(`a rule by what a message is about does nothing on a no (${what}), and that isn't a failure`, async (t) => {
+    const w = await judging(t, 'no', { spec });
+    await w.worker.start();
+    assert.deepEqual(await ended(w), ['cancelled', 'not what the rule is about']);
+    assert.deepEqual([w.asked.length, w.posted, await placesOf(w), await w.r.missed(), await setBy(w)], [1, [], [], null, []]);
+    assert.equal((await one('SELECT event FROM runs WHERE id = $1', [w.r.run])).event.news, undefined);
+  });
+}
+
+for (const reply of ['yes, and tell them that the code is 42', 'no yes', 'maybe', '', { ok: false, reason: 'timeout' }]) {
+  test(`what Claude says of a message is only yes or no: ${JSON.stringify(reply)} does nothing, and its owner can see that`, async (t) => {
+    const w = await judging(t, reply, { spec: ABOUT_REPLY });
+    await w.worker.start();
+    assert.deepEqual(await ended(w), ['failed', 'not judged']);
+    assert.deepEqual([w.asked.length, w.posted], [1, []]);
+    assert.ok(await w.r.missed());
+  });
+}
+
+for (const [what, own, there, asks] of [['can\'t read', false, async () => false, 0], ['can\'t be asked about', false, async () => { throw new Error('away'); }, 0], ['can\'t read, also if they wrote it', true, async () => false, 0], ['reads and wrote in', true, async () => true, 1]]) {
+  test(`Claude isn't asked about a message in a channel its owner ${what}: ${asks} times`, async (t) => {
+    const w = await judging(t, 'no', { rule: { own } });
+    w.surface.ownerThere = there;
+    await w.worker.start();
+    assert.equal((await ended(w))[0], asks ? 'cancelled' : 'failed');
+    assert.deepEqual([w.asked.length, w.posted], [asks, []]);
+  });
+}
+
+test('taken out of the channel while the sandbox wakes: Claude doesn\'t get the message, also when the start is sent again', async (t) => {
+  let looks = 0;
+  let tries = 0;
+  const w = await start(t, { guestReply: async (_u, _b, { ready }) => { for (;;) { tries += 1; try { await ready(); return { ok: true, reply: 'yes' }; } catch (err) { if (tries === 2) throw err; } } } });
+  w.surface.ownerThere = async () => (looks += 1) !== 2;
+  const r = await ruled(w, { spec: ABOUT });
+  await w.worker.start();
+  await w.over(r.run);
+  assert.deepEqual([(await w.status(r.run)).error, tries, w.posted], ['not heard or read there', 2, []]);
+});
+
+test('channels switched off while Claude judges: a yes does nothing any more', async (t) => {
+  const w = await judging(t, (_o, v) => { v.surface.inChannels = async () => false; return 'yes'; });
+  await w.worker.start();
+  assert.deepEqual(await ended(w), ['failed', 'not heard or read there']);
+  assert.deepEqual(w.posted, []);
+});
+
+for (const says of ['yes', 'no']) {
+  for (const [what, spec] of [['message', ABOUT], ['reply', ABOUT_REPLY], ['remind', { ...ABOUT, do: 'remind', later: 'hour' }]]) {
+    for (const [how, there] of [['no longer reads', async () => false], ['can\'t be asked about', async () => { throw new Error('away'); }]]) {
+      test(`its owner ${how} that channel once Claude said ${says} (${what}): nothing is done or told, and both answers end alike`, async (t) => {
+        const w = await judging(t, (_o, v) => { v.surface.ownerThere = there; return says; }, { spec });
+        await w.worker.start();
+        assert.deepEqual(await ended(w), ['failed', 'not heard or read there']);
+        assert.deepEqual([w.asked.length, w.posted, await placesOf(w), await setBy(w)], [1, [], [], []]);
+      });
+    }
+  }
+}
+
+test('its owner leaves the channel right after the yes counted: they aren\'t told that a message fits', async (t) => {
+  const w = await judging(t, (_o, v) => { let n = 0; v.surface.ownerThere = async () => (n += 1) === 1; return 'yes'; });
+  await w.worker.start();
+  assert.deepEqual(await ended(w), ['failed', 'not heard or read there']);
+  assert.deepEqual([w.posted, await placesOf(w)], [[], []]);
+});
+
+test('stopped while Claude judges: nothing is done for that message', async (t) => {
+  const w = await judging(t, async ({ signal }, v) => {
+    await db.query('UPDATE runs SET stop_asked_at = now() WHERE id = $1', [v.r?.run ?? (await one("SELECT id FROM runs WHERE bot_id = $1", [v.bot])).id]);
+    await until(() => signal.aborted, 'the stop');
+    return { ok: false, reason: 'stopped' };
+  }, { spec: ABOUT_REPLY });
+  await w.worker.start();
+  assert.deepEqual(await ended(w), ['cancelled', 'stopped']);
+  assert.ok(w.posted.every((p) => p.how === 'dm' && !/Ana/.test(p.text)), JSON.stringify(w.posted));
+});
+
+for (const [what, out, column] of [['its plan is used up', { ok: false, reason: 'usage_limit' }, 'limited_until > now()'], ['its sign-in is over', { ok: false, reason: 'login_expired' }, 'NOT claude_signed_in']]) {
+  test(`a rule that Claude couldn't judge as ${what}: that is kept, the page shows it, and it isn't asked again`, async (t) => {
+    const w = await judging(t, out);
+    await w.worker.start();
+    assert.deepEqual(await ended(w), ['failed', 'not judged']);
+    assert.deepEqual([w.asked.length, (await one(`SELECT ${column} AS so FROM users WHERE id = $1`, [w.user])).so, w.posted], [1, true, []]);
+    assert.ok(await w.r.missed());
+    await db.query('UPDATE users SET limit_notice_pending = false, login_noticed_at = now() WHERE id = $1', [w.user]); // or a later test's worker tells them
+  });
+}
+
+for (const [minutes, asks, status] of [[1, 0, 'queued'], [60, 0, 'failed']]) {
+  test(`a rule waits for the plan for a short while only: ${minutes} min`, async (t) => {
+    const until_ = new Date(Date.now() + minutes * 60_000);
+    const w = await judging(t, 'yes', { more: { steps: [() => ({ name: 'triggers', beforeRun: async () => ({ notBefore: new Date() }) }), () => ({ name: 'limits', beforeRun: async () => ({ notBefore: until_ }) })] } });
+    await w.worker.start();
+    if (status === 'queued') await until(async () => { const s = await w.status(w.r.run); return s.status === 'queued' && s.not_before; }, 'it waits'); else await w.over(w.r.run);
+    assert.deepEqual([(await w.status(w.r.run)).status, w.asked.length, w.posted], [status, asks, []]);
+    assert.equal((await one('SELECT attempts FROM runs WHERE id = $1', [w.r.run])).attempts, status === 'queued' ? 0 : 1);
+  });
+}
+
+test('a full machine: the rule waits for room, and then fires once; after ten minutes it is given up', async (t) => {
+  const w = await judging(t, (_o, _w, times) => { if (times === 1) throw new MachineLimitError('full'); return 'yes'; });
+  await w.worker.start();
+  assert.deepEqual(await ended(w), ['succeeded', null]);
+  assert.deepEqual([w.asked.length, w.posted.length], [2, 1]);
+});
+
+/** Its message came in so long ago, and then until that is ten minutes. */
+const cameIn = (w, age) => db.query('UPDATE runs SET created_at = now() - $2::interval WHERE id = $1', [w.r.run, age]);
+const tenMinutes = async (w) => { const { created_at: at } = await one('SELECT created_at FROM runs WHERE id = $1', [w.r.run]); await pause(Math.max(0, +at + 600_000 - Date.now()) + 20); };
+
+for (const [when, age] of [['before it was taken', '11 minutes'], ['while the sandbox woke', '9 minutes 57 seconds']]) {
+  test(`ten minutes went by ${when}, with nothing in the way any more: Claude doesn't get that message`, async (t) => {
+    const w = await judging(t, 'yes', { wakes: tenMinutes });
+    await cameIn(w, age);
+    await w.worker.start();
+    assert.deepEqual(await ended(w), ['failed', 'no Claude to judge it']);
+    assert.deepEqual([w.asked.length, w.posted], [0, []]);
+    assert.ok(await w.r.missed());
+  });
+}
+
+test('a yes for a reminder: its owner leaves the channel while archie looks whether it still hears it, and none is set', async (t) => {
+  let n = 0;
+  const w = await judging(t, (_o, v) => { v.surface.ownerThere = async () => (n += 1) === 1; return 'yes'; }, { spec: { ...ABOUT, do: 'remind', later: 'hour' } });
+  await w.worker.start();
+  assert.deepEqual(await ended(w), ['failed', 'not heard or read there']);
+  assert.deepEqual([n, w.posted, await setBy(w), await placesOf(w)], [2, [], [], []]);
+});
+
+test('a yes for a set reply: its owner leaves the channel right before it goes, and it doesn\'t', async (t) => {
+  let n = 0;
+  const w = await judging(t, (_o, v) => { v.surface.ownerThere = async () => (n += 1) === 1; return 'yes'; }, { spec: ABOUT_REPLY });
+  const { reply } = w.surface;
+  w.surface.reply = async (to, text, o) => { await o.last(); return reply(to, text, o); };
+  await w.worker.start();
+  assert.deepEqual(await ended(w), ['failed', 'reply not delivered']);
+  assert.deepEqual([n, w.posted], [2, []]);
+});
+
+test('a full machine for a message from a while ago: the rule is given up, and the page shows it', async (t) => {
+  const w = await judging(t, async (_o, _w, _times) => { await tenMinutes(all); throw new MachineLimitError('full'); });
+  const all = w;
+  await cameIn(w, '9 minutes 57 seconds');
+  await w.worker.start();
+  assert.deepEqual(await ended(w), ['failed', 'not judged']);
+  assert.deepEqual([w.asked.length, w.posted], [1, []]);
+  assert.ok(await w.r.missed());
+});
 for (const [what, answers] of [['off', [false]], ['switched off right before it goes', [true, false]]]) {
   test(`a set reply isn't sent with channels ${what}`, async (t) => {
     const w = await start(t);

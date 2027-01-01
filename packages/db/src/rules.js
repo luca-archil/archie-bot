@@ -9,23 +9,10 @@ export const RULE_LIMITS = Object.freeze({ perRuleHour: 20, perOwnerDay: 100, te
 
 export const RULE_ROUTINES = Object.freeze(['rule_fire(uuid, text, integer, text, jsonb, text, boolean)']);
 
-/** Migration 0079. */
-export function rulesSql(L = RULE_LIMITS) {
-  return `-- A rule never comes due by the clock: next_run_at stays null. Its spec is all of it, and nothing changes one: a new one takes its place.
-ALTER TABLE triggers DROP CONSTRAINT triggers_kind_check, ADD CONSTRAINT triggers_kind_check CHECK (kind IN ('message', 'schedule', 'task', 'watch', 'hook', 'event', 'rule'));
-ALTER TABLE runs DROP CONSTRAINT runs_trigger_kind_check, ADD CONSTRAINT runs_trigger_kind_check CHECK (trigger_kind IN ('message', 'schedule', 'task', 'watch', 'hook', 'event', 'rule'));
--- When something last came up for it that was held back. One that couldn't be sent is a run that failed, and is read from there (packages/triggers/src/store.js):
--- writing it here as that run ends would take the run before the rule, and pausing takes the rule before its runs.
-ALTER TABLE triggers ADD COLUMN missed_at timestamptz;
-CREATE INDEX runs_rules_idx ON runs (user_id, created_at) WHERE trigger_kind = 'rule';
-
--- What somebody wrote is there only until its run is over, as what was found in a tool.
-DROP TRIGGER event_news_over ON runs;
-CREATE TRIGGER event_news_over BEFORE UPDATE ON runs FOR EACH ROW WHEN (NEW.trigger_kind IN ('event', 'rule') AND NEW.status NOT IN ('queued', 'running')) EXECUTE FUNCTION event_news_over();
-
--- A message fits a rule. p_gen: the installation it was heard by, which p_to, where it was written, has to name as well, with the rule's own bot. p_key: which message, the same however often it comes in. 'sent', or why not.
--- The owner's row is locked, so what comes up at the same moment is counted one by one, and then the rule: pausing it takes back what is waiting.
-CREATE FUNCTION rule_fire(p_rule uuid, p_surface text, p_gen integer, p_key text, p_to jsonb, p_text text, p_own boolean) RETURNS text
+/** judged: as 0084 made it. What has to be judged first is one step further in, so that a worker from before that, which wouldn't ask, finds no place it came from and does nothing. */
+export const ruleFireSql = (L = RULE_LIMITS, { judged = false } = {}) => {
+  const news = `jsonb_build_object('to', p_to, 'text', left(p_text, ${L.text}), 'own', p_own)`;
+  return `CREATE FUNCTION rule_fire(p_rule uuid, p_surface text, p_gen integer, p_key text, p_to jsonb, p_text text, p_own boolean) RETURNS text
 LANGUAGE plpgsql SECURITY DEFINER AS $f$
 DECLARE r record; n integer; d integer;
 BEGIN
@@ -45,10 +32,29 @@ BEGIN
     RETURN 'held';
   END IF;
   INSERT INTO runs (user_id, bot_id, trigger_id, trigger_kind, event) VALUES (r.user_id, r.bot_id, p_rule, 'rule',
-    jsonb_build_object('kind', 'rule', 'spec', r.spec, 'last', n + 1 >= ${L.perRuleHour} OR d + 1 >= ${L.perOwnerDay}, 'news', jsonb_build_object('to', p_to, 'text', left(p_text, ${L.text}), 'own', p_own)));
+    jsonb_build_object('kind', 'rule', 'spec', r.spec, 'last', n + 1 >= ${L.perRuleHour} OR d + 1 >= ${L.perOwnerDay}, 'news', ${judged ? `CASE WHEN r.spec ? 'about' THEN jsonb_build_object('unjudged', ${news}) ELSE ${news} END` : news}));
   RETURN 'sent';
 END
-$f$;
+$f$;`;
+};
+
+/** Migration 0079. */
+export function rulesSql(L = RULE_LIMITS) {
+  return `-- A rule never comes due by the clock: next_run_at stays null. Its spec is all of it, and nothing changes one: a new one takes its place.
+ALTER TABLE triggers DROP CONSTRAINT triggers_kind_check, ADD CONSTRAINT triggers_kind_check CHECK (kind IN ('message', 'schedule', 'task', 'watch', 'hook', 'event', 'rule'));
+ALTER TABLE runs DROP CONSTRAINT runs_trigger_kind_check, ADD CONSTRAINT runs_trigger_kind_check CHECK (trigger_kind IN ('message', 'schedule', 'task', 'watch', 'hook', 'event', 'rule'));
+-- When something last came up for it that was held back. One that couldn't be sent is a run that failed, and is read from there (packages/triggers/src/store.js):
+-- writing it here as that run ends would take the run before the rule, and pausing takes the rule before its runs.
+ALTER TABLE triggers ADD COLUMN missed_at timestamptz;
+CREATE INDEX runs_rules_idx ON runs (user_id, created_at) WHERE trigger_kind = 'rule';
+
+-- What somebody wrote is there only until its run is over, as what was found in a tool.
+DROP TRIGGER event_news_over ON runs;
+CREATE TRIGGER event_news_over BEFORE UPDATE ON runs FOR EACH ROW WHEN (NEW.trigger_kind IN ('event', 'rule') AND NEW.status NOT IN ('queued', 'running')) EXECUTE FUNCTION event_news_over();
+
+-- A message fits a rule. p_gen: the installation it was heard by, which p_to, where it was written, has to name as well, with the rule's own bot. p_key: which message, the same however often it comes in. 'sent', or why not.
+-- The owner's row is locked, so what comes up at the same moment is counted one by one, and then the rule: pausing it takes back what is waiting.
+${ruleFireSql(L)}
 
 -- Allow counts them again: another card may have been allowed since this one was made.
 ${askedFewRulesSql()}`;

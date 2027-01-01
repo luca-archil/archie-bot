@@ -46,7 +46,7 @@ ${editRoutinesSql()}`;
 /** THEIRS, or on another card too. p_channel and p_message null: which card was pressed isn't known by now. */
 export const THEIRS_ANY = `(${THEIRS}
       OR ${THEIRS_TOO.replace(/\n\s+AND \(\(p_channel IS NULL[^]*$/, ')')})`;
-/** Its two routines. copies: as since 0084. replace: routineGrantsSql has to follow. */
+/** Its two routines. copies: as since 0085. replace: routineGrantsSql has to follow. */
 export const editRoutinesSql = ({ copies = false, replace = false } = {}) => `-- What a request that still waits would send, for the one person who can answer it, where they were asked. p_channel and p_message: the card that was pressed;
 -- both null when the form that press opened is sent.
 ${replace ? 'CREATE OR REPLACE' : 'CREATE'} FUNCTION tool_approval_open(p_user uuid, p_approval uuid, p_surface text, p_workspace text, p_actor text, p_channel text, p_message text)

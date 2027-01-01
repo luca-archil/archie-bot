@@ -1178,6 +1178,21 @@ test('a rule that reminds later: the card says when, that it has a link and no t
   assert.deepEqual((await w.set()).map((r) => r.spec), [{ on: 'mention', who: 'anyone', words: ['refund'], do: 'remind', later: 'monday' }]);
 });
 
+test('a rule by what a message is about: the card shows the topic, that Claude judges it and that it uses the plan', async () => {
+  const w = await world();
+  await db.query("INSERT INTO bot_discord_apps (bot_id, user_id, app_id, bot_user_id, app_name, version) VALUES ($1, $2, $3, $3, 'App', 1)", [w.botId, w.userId, String(n += 1)]);
+  const rule = { add: 'rule', words: [], about: 'late deliveries' };
+  const asked = 'tell me when somebody writes about late deliveries';
+  assert.match(await w.say(asked, { ...none, do: [{ ...rule, about: 'x'.repeat(201) }] }), /plain text, at most 200/);
+  const done = await w.allow(asked, { ...none, do: [rule] });
+  assert.match(done, /in a channel about “late deliveries”, as Claude judges it, message you/);
+  assert.match(done, /It can be wrong[^]*uses your Claude plan and counts as one of the 20 an hour/);
+  assert.doesNotMatch(done, /without your Claude plan/);
+  assert.deepEqual((await w.set()).map((r) => r.spec), [{ on: 'mention-about', who: 'anyone', words: [], about: 'late deliveries', do: 'message' }]);
+  const both = await w.allow('and for refunds too', { ...none, do: [rule, { add: 'rule', words: ['refund'], about: null }] });
+  assert.match(both, /checks the words itself[^]*without your Claude plan[^]*It can be wrong/, 'two rules on one card');
+});
+
 test('a rule: asked for in chat, saved as the fields on the card, and only where it can work', async () => {
   const w = await world();
   const rule = { add: 'rule', words: ['refund', 'price list'], who: 'anyone' };

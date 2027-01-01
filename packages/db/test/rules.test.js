@@ -46,6 +46,16 @@ test('a message sets a rule off once, however often it comes in, and each rule b
   assert.equal((await w.runs()).at(-1).event.news.text.length, RULE_LIMITS.text);
 });
 
+test('what has to be judged first is where a worker from before that finds no place and no words, and goes as well when the run is over', async () => {
+  const w = await world();
+  const id = await w.rule({ ...SPEC, on: 'mention-about', about: 'late parcels' });
+  assert.equal(await w.fire('a', { rule: id }), 'sent');
+  const [{ event }] = await w.runs();
+  assert.deepEqual(event.news, { unjudged: { to: { surface: 'slack', botId: w.botId, gen: 3 }, text: 'a refund', own: false } });
+  await asService(db, 'worker').query("UPDATE runs SET status = 'cancelled' WHERE user_id = $1", [w.userId]);
+  assert.equal((await w.runs())[0].event.news, undefined);
+});
+
 test('nothing comes of it once the rule, the bot or its app is not there as it was', async () => {
   for (const [what, sql] of Object.entries({
     paused: 'UPDATE triggers SET enabled = false WHERE bot_id = $1', cancelled: 'DELETE FROM triggers WHERE bot_id = $1', 'the bot is gone': 'UPDATE bots SET deleted_at = now() WHERE id = $1',

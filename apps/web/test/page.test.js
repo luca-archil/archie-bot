@@ -3201,6 +3201,9 @@ test('a rule is shown among the plans, with when one wasn’t sent, and nowhere 
   const [every] = (await see({ slackApp: app('ok', true) })).rules;
   assert.match(every, /When anyone writes in a Slack channel it is in, to it or not, with “refund” in it, archie messages you[^]*has to be sent every message/);
   assert.doesNotMatch(every, /Can’t hear/);
+  triggers.splice(0, 1, rule('e', { missedAt: '2026-02-03T12:00:00Z' }, { on: 'channel-about', app: 'slack', words: ['refund'], about: '<i>late</i>' }));
+  const [about] = (await see({ slackApp: app('ok', true) })).rules;
+  assert.match(about, /to it or not, with “refund” in it and about “<i>late<\/i>”, as Claude judges it, archie messages you[^]*Couldn’t tell what a message is about, or send you one, or held it back/);
   triggers.splice(0, 1, rule('d', {}, { on: 'channel', app: 'discord', words: [] }));
   const [without] = (await see({ slackApp: app('ok', true) })).rules;
   assert.match(without, /in a Discord channel it is in, to it or not, archie[^]*it needs its own Discord app/, 'a Slack app is no help');
