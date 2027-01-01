@@ -2,7 +2,7 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { migrateUp } from '../src/index.js';
+import { listMigrations, migrateDown, migrateUp } from '../src/index.js';
 import { asService, openTestDb } from './helpers.js';
 
 let db;
@@ -118,4 +118,50 @@ test('a channel where it does less for others: what they say or a look at the ta
   assert.equal(await told('c1'), true);
   await asService(db, 'worker').query('UPDATE bots SET deleted_at = now() WHERE id = $1', [w.a]);
   assert.deepEqual((await db.query('SELECT bot_id FROM channel_limits WHERE bot_id IN ($1, $2)', [w.a, w.b])).rows, [{ bot_id: w.b }], 'a deleted bot is forgotten there too');
+});
+
+test('a worker from before this takes nothing from others that waits where only the owner is answered by now, no look where it doesn\'t join in, and sends no reminder there; the rest goes on', async () => {
+  const w = await world();
+  const web = asService(db, 'web');
+  const worker = asService(db, 'worker');
+  // As such a worker asks: it knows no channel_limits.
+  const take = async (table, id) => (await worker.query(`UPDATE ${table} SET status = 'running', claim_id = gen_random_uuid(), lease_until = now() + interval '1 minute' WHERE id = $1 RETURNING status, claim_id IS NOT NULL AS claimed`, [id])).rows[0];
+  const waiting = async (c) => [
+    (await one("INSERT INTO guest_messages (user_id, bot_id, gen, guests_rev, dedupe_key, guest, reply_to, text) VALUES ($1, $2, 1, 1, $3, 'g1', $4, 'secret words') RETURNING id", [w.user, w.a, randomUUID(), JSON.stringify(w.to({ channelId: c }))])).id,
+    (await one("INSERT INTO join_looks (user_id, bot_id, gen, joins_rev, place, reply_to, due_at) VALUES ($1, $2, 1, 1, $3, $4, now()) RETURNING id", [w.user, w.a, randomUUID(), JSON.stringify(w.to({ channelId: c }))])).id,
+    (await one("INSERT INTO guest_reminders (user_id, bot_id, gen, guests_rev, message_id, guest, reply_to, words, due_at) VALUES ($1, $2, 1, 1, $3, 'g1', $4, 'x', now()) RETURNING id", [w.user, w.a, randomUUID(), JSON.stringify(w.to({ channelId: c }))])).id];
+  const all = { owner: await waiting('c1'), mentions: await waiting('c2'), free: await waiting('c3') };
+  await web.query("INSERT INTO channel_limits (bot_id, surface, channel_id, only_for, name) VALUES ($1, 'discord', 'c1', 'owner', 'x'), ($1, 'discord', 'c2', 'mentions', 'y')", [w.a]);
+  const [GONE, TAKEN] = [{ status: 'dropped', claimed: false }, { status: 'running', claimed: true }];
+  const over = (table, id) => db.query(`UPDATE ${table} SET status = 'done', claim_id = NULL, lease_until = NULL WHERE id = $1`, [id]); // one at a time for an owner
+  for (const [what, guest, join] of [['owner', GONE, GONE], ['mentions', TAKEN, GONE], ['free', TAKEN, TAKEN]]) {
+    for (const [table, id, is] of [['guest_messages', all[what][0], guest], ['join_looks', all[what][1], join]]) {
+      assert.deepEqual(await take(table, id), is, `${what} ${table}`);
+      if (is === TAKEN) await over(table, id);
+    }
+  }
+  assert.equal((await one('SELECT text FROM guest_messages WHERE id = $1', [all.owner[0]])).text, '-');
+  const claim = async (id) => (await worker.query("UPDATE guest_reminders SET claim_id = gen_random_uuid(), lease_until = now() + interval '10 minutes' WHERE id = $1 RETURNING claim_id, lease_until > now() AS held", [id])).rows[0];
+  const send = async (id) => (await worker.query('UPDATE guest_reminders SET sent = true WHERE id = $1 AND claim_id IS NOT NULL RETURNING 1', [id])).rows.length;
+  assert.deepEqual(await claim(all.owner[2]), { claim_id: null, held: true }, 'held, so the next one is not behind it');
+  assert.equal(await send(all.owner[2]), 0);
+  for (const what of ['mentions', 'free']) assert.ok((await claim(all[what][2])).claim_id);
+  await web.query("UPDATE channel_limits SET only_for = 'owner' WHERE bot_id = $1", [w.a]);
+  assert.deepEqual([await send(all.mentions[2]), await send(all.free[2])], [0, 1], 'chosen after it was taken');
+});
+
+test('the way back is refused while an owner\'s choice for a channel stands, and then changes nothing', async () => {
+  const own = await openTestDb();
+  try {
+    await migrateUp(own);
+    const { rows: [{ id: user }] } = await own.query('INSERT INTO users DEFAULT VALUES RETURNING id');
+    const { rows: [{ id: bot }] } = await own.query("INSERT INTO bots (user_id, name, job) VALUES ($1, 'scout', 'x') RETURNING id", [user]);
+    await own.query("INSERT INTO channel_limits (bot_id, surface, channel_id, only_for, name) VALUES ($1, 'discord', 'c1', 'owner', 'x')", [bot]);
+    const steps = (await listMigrations()).filter((m) => m.version >= '0097').length;
+    await assert.rejects(migrateDown(own, { steps }), /still do less for others/);
+    assert.equal((await own.query("SELECT only_there(jsonb_build_object('surface', 'discord', 'channelId', 'c1', 'botId', $1::text)) AS q", [bot])).rows[0].q, 'owner');
+    await own.query('DELETE FROM channel_limits');
+    await migrateDown(own, { steps });
+    assert.equal((await own.query("SELECT to_regclass('channel_limits') AS t")).rows[0].t, null);
+  } finally { await own.close(); }
 });

@@ -2495,6 +2495,33 @@ test('for somebody else\'s question the owner sees who it is for and each reques
   assert.equal(sent(w).length, 1);
 });
 
+test('somebody else\'s question, and its channel becomes one where others get no answer: nothing more is sent for it, also what the owner allows, before its worker has noticed', async (t) => {
+  const w = await forOthers(t);
+  const bot = w.sam.bots.scout;
+  await w.db.query("UPDATE guest_messages SET reply_to = reply_to || jsonb_build_object('surface', 'discord', 'botId', $2::text) WHERE id = $1", [w.guest.id, bot]);
+  const token = await w.mintGuest();
+  const other = (sql) => w.db.query(sql, [bot]);
+  await other("INSERT INTO channel_limits (bot_id, surface, channel_id, only_for, name) VALUES ($1, 'discord', 'c1', 'mentions', 'x'), ($1, 'discord', 'c2', 'owner', 'y'), ($1, 'slack', 'c1', 'owner', 'z')");
+  const waits = w.ask(token);
+  const row = await w.waitFor();
+  await w.deliver();
+  assert.ok(await w.grants.check(token), 'not joining in there, another channel and another service change nothing');
+  for (const [on, off] of [["UPDATE channel_limits SET only_for = 'owner' WHERE bot_id = $1", "UPDATE channel_limits SET only_for = 'mentions' WHERE bot_id = $1 AND surface = 'discord'"],
+    ["INSERT INTO quiet_channels (bot_id, surface, channel_id, name) VALUES ($1, 'discord', 'c1', 'x')", 'DELETE FROM quiet_channels WHERE bot_id = $1']]) {
+    await other(on);
+    assert.equal(await w.grants.check(token), null);
+    await w.db.query('UPDATE relay_grants SET revoked_at = now() WHERE guest_id = $1 AND revoked_at IS NULL', [w.guest.id]).then(() => w.mintGuest()).then((fresh) => assert.equal(fresh, null, 'nor is another made'));
+    await w.db.query('UPDATE relay_grants SET revoked_at = NULL WHERE guest_id = $1', [w.guest.id]);
+    await other(off);
+    assert.ok(await w.grants.check(token), 'and it is the channel that did it');
+  }
+  await other("UPDATE channel_limits SET only_for = 'owner' WHERE bot_id = $1");
+  await w.press(row.id, true);
+  assert.notEqual((await waits).json.result?.content?.[0]?.text, 'ok');
+  assert.ok((await w.say(token, rpc('tools/list', {}))).json?.result === undefined);
+  assert.equal(sent(w).length, 0);
+});
+
 test('somebody else\'s question whose text the owner changed: the bot is told that, but not what it said, as others read its answer', async (t) => {
   const w = await forOthers(t);
   const done = w.say(await w.mintGuest(), rpc('tools/call', { name: 'save_comment', arguments: { issue: 'ABC-1', body: 'Old words' } }, 7));
