@@ -9,7 +9,7 @@ import { allowList } from '@archie/core';
 import { PRESSES } from '../../gateway/src/presses/index.js';
 import { createRouter } from '@archie/gateway/router';
 import { connect, migrateUp, STOP_HANDED } from '@archie/db';
-import { lastLook } from '../src/own-surfaces.js';
+import { sourceLook } from '../src/own-surfaces.js';
 import { createWorker } from '@archie/worker';
 import { UnresolvedRunError } from '@archie/provision';
 import { createDuePicker, createTriggerStore, createWakeStep } from '@archie/triggers';
@@ -306,8 +306,10 @@ test('a plain reminder is only its words, where it was asked for: no Claude, and
 const RULE = { on: 'mention', who: 'anyone', words: ['refund'], do: 'message' };
 async function ruled(w, { last = false, to = {}, spec = RULE, own = false } = {}) {
   const id = (await one("INSERT INTO triggers (bot_id, kind, spec) VALUES ($1, 'rule', $2) RETURNING id", [w.bot, spec])).id;
-  if (spec.about) await db.query("INSERT INTO bot_discord_apps (bot_id, user_id, app_id, bot_user_id, app_name, version, status) VALUES ($1, $2, $3, $3, 'App', 1, 'ok') ON CONFLICT DO NOTHING", [w.bot, w.user, String(Date.now()) + Math.floor(Math.random() * 1e4)]);
-  const news = { to: { surface: 'discord', workspaceId: '1', channelId: 'c9', react: { channelId: 'c9', messageId: '5' }, ...(spec.about && { gen: 1 }), ...to }, text: 'a refund, @everyone', own };
+  // The app of its own that the bot heard it through.
+  if (to.surface === 'slack') await db.query("INSERT INTO bot_slack_apps (bot_id, user_id, app_id, team_id, bot_user_id, app_name, version, channels) VALUES ($1, $2, $3, 'T1', 'U1', 'App', 1, true) ON CONFLICT DO NOTHING", [w.bot, w.user, `A${w.who}`]);
+  else await db.query("INSERT INTO bot_discord_apps (bot_id, user_id, app_id, bot_user_id, app_name, version, status) VALUES ($1, $2, $3, $3, 'App', 1, 'ok') ON CONFLICT DO NOTHING", [w.bot, w.user, String(Date.now()) + Math.floor(Math.random() * 1e4)]);
+  const news = { to: { surface: 'discord', workspaceId: '1', channelId: 'c9', react: { channelId: 'c9', messageId: '5' }, gen: 1, ...to }, text: 'a refund, @everyone', own };
   const event = { kind: 'rule', spec, last, news: spec.do === 'pass' ? { passing: news } : spec.about ? { unjudged: news } : news }; // as rule_fire makes it
   return { id, run: await inserted("INSERT INTO runs (user_id, bot_id, trigger_id, trigger_kind, event) VALUES ($1, $2, $3, 'rule', $4) RETURNING id", [w.user, w.bot, id, event]), missed: async () => (await createTriggerStore(asService(db, 'web')).list(w.user, 'rule', undefined, { looks: true })).find((r) => r.id === id).missedAt };
 }
@@ -678,19 +680,21 @@ for (const when of ['while it is being sent', 'while the switch is read', 'while
   });
 }
 
-test('the last look before a set reply tells at once of a stop, the switch, a changed app and a lost claim', async (t) => {
+test('the last look at where a message was written tells at once of a stop, the switch, a changed app, an unlinked account and a lost claim', async (t) => {
   const w = await start(t);
-  const { run } = await ruled(w, { spec: SET_REPLY });
+  const to = { surface: 'slack', workspaceId: 'T1', gen: 1 };
+  const { run } = await ruled(w, { spec: SET_REPLY, to });
   const claimId = (await one("UPDATE runs SET status = 'running', claim_id = gen_random_uuid(), lease_until = now() + interval '1 minute' WHERE id = $1 RETURNING claim_id", [run])).claim_id;
-  await db.query("INSERT INTO bot_slack_apps (bot_id, user_id, app_id, team_id, bot_user_id, app_name, version, status, channels) VALUES ($1, $2, 'ALOOK', 'T1', 'UB', 'App', 3, 'ok', true)", [w.bot, w.user]);
-  const look = (to = { surface: 'slack', via: 'slack:ALOOK', gen: 3 }, claim = claimId) => lastLook(asService(db, 'worker'), { runId: run, claimId: claim, to });
-  const fine = { stopping: false, channels: true };
-  assert.deepEqual([await look(), await look({ surface: 'discord', via: 'discord:1', gen: 1 })], [fine, fine]);
-  for (const to of [{ gen: 2 }, { via: 'slack:AOTHER' }]) assert.equal((await look({ surface: 'slack', via: 'slack:ALOOK', gen: 3, ...to })).channels, false);
-  await db.query("UPDATE bot_slack_apps SET channels = false WHERE app_id = 'ALOOK'");
+  await db.query("INSERT INTO identities (user_id, surface, workspace_id, external_user_id) VALUES ($1, 'slack', 'T1', 'ULOOK')", [w.user]);
+  const look = (o = {}) => sourceLook(asService(db, 'worker'), { runId: run, claimId, to, reader: 'ULOOK', ...o });
+  const fine = { stopping: false, handing: false, heard: true, reads: true };
+  assert.deepEqual([await look(), await look({ reader: undefined })], [fine, { ...fine, reads: false }]);
+  assert.equal((await look({ to: { ...to, gen: 2 } })).heard, false);
+  await db.query('UPDATE bot_slack_apps SET channels = false WHERE bot_id = $1', [w.bot]);
+  await db.query("DELETE FROM identities WHERE external_user_id = 'ULOOK'");
   await db.query('UPDATE runs SET stop_asked_at = now() WHERE id = $1', [run]);
-  assert.deepEqual(await look(), { stopping: true, channels: false });
-  assert.equal(await look(undefined, '00000000-0000-4000-8000-000000000000'), null);
+  assert.deepEqual(await look(), { stopping: true, handing: false, heard: false, reads: false });
+  assert.equal(await look({ claimId: randomUUID() }), null);
   await db.query("UPDATE runs SET lease_until = now() - interval '1 second' WHERE id = $1", [run]);
   assert.equal(await look(), null);
 });
@@ -1500,12 +1504,10 @@ async function passing(t, { spec = {}, slack = false, ...o } = {}) {
   w.surface.ownerThere = async () => true;
   await db.query('UPDATE bots SET hands_off = true WHERE id = $1', [w.bot]);
   w.other = (await one("INSERT INTO bots (user_id, name, job, ready_at, home_channel) SELECT user_id, 'ledger', 'x', now(), home_channel FROM bots WHERE id = $1 RETURNING id", [w.bot])).id;
-  await db.query("INSERT INTO bot_discord_apps (bot_id, user_id, app_id, bot_user_id, app_name, version, status) VALUES ($1, $2, $3, $3, 'App', 1, 'ok')", [w.bot, w.user, String(Date.now()) + Math.floor(Math.random() * 1e4)]);
   w.rule = await ruled(w, { spec: { ...RULE, on: 'mention-pass', do: 'pass', bot: { id: w.other, name: 'ledger' }, job: 'say what it costs', ...spec }, to: { gen: 1, ...(slack && { surface: 'slack', workspaceId: 'T1' }) } });
   w.there = slack ? o.more.slack : w.surface;
   if (slack) {
     await db.query("INSERT INTO identities (user_id, surface, workspace_id, external_user_id) VALUES ($1, 'slack', 'T1', $2)", [w.user, `U${w.who}`]);
-    await db.query("INSERT INTO bot_slack_apps (bot_id, user_id, app_id, team_id, bot_user_id, app_name, version, channels) VALUES ($1, $2, $3, 'T1', 'U1', 'App', 1, true)", [w.bot, w.user, `A${w.who}`]);
   }
   w.passed = async () => (await db.query('SELECT id, status, error, event FROM runs WHERE bot_id = $1', [w.other])).rows;
   w.ends = async () => { await w.over(w.rule.run); await until(async () => (await w.passed()).every((r) => !['queued', 'running'].includes(r.status)), 'what was passed on is over'); return w.passed(); };
@@ -1530,6 +1532,8 @@ test('a rule passes a message on once, and the other bot answers its owner alone
 });
 const unlink = (w) => db.query('DELETE FROM identities WHERE user_id = $1', [w.user]);
 const newApp = (w) => db.query('UPDATE bot_discord_apps SET version = 2 WHERE bot_id = $1', [w.bot]);
+// The account there, not the one this bot answers: without that no run goes on at all.
+const unlinkSlack = (w) => db.query("DELETE FROM identities WHERE user_id = $1 AND surface = 'slack'", [w.user]);
 const channelsOff = (w) => db.query('UPDATE bot_slack_apps SET channels = false WHERE bot_id = $1', [w.bot]);
 const CHANGES = { 'the app it came in by is changed': [newApp], 'that account is unlinked': [unlink], 'channels are switched off in Slack': [channelsOff, { slack: true }] };
 test('a message written in Slack is passed on as well', async (t) => {
@@ -1630,6 +1634,25 @@ test('nor is one that was put back after that', async (t) => {
   const [run] = await w.ends();
   assert.deepEqual([run.status, run.error, w.ran, w.posted], ['cancelled', 'hand-offs switched off', [], []]);
 });
+// What a rule does without Claude. The last thing asked of the chat app is whether the channel is still heard, or for a set reply by topic whether its owner can read it.
+for (const [what, [change, o]] of Object.entries({ ...CHANGES, 'that account is unlinked': [unlinkSlack, { slack: true }] })) {
+  for (const [does, spec] of Object.entries({
+    'a rule\'s message': { ...RULE, on: 'mention' },
+    'a set reply': { ...RULE, on: 'mention', do: 'reply', reply: 'Write to Ana' },
+  })) {
+    if (spec.do === 'reply' && /unlinked/.test(what)) continue; // nothing of what was written is told, so nobody has to be able to read it
+    test(`${what} during the last look at the channel, right before ${does} is sent: it isn't`, async (t) => {
+      const w = await passing(t, { ...o, spec: { bot: undefined, job: undefined, ...spec } });
+      let asked = 0;
+      w.there.inChannels = async () => { asked += 1; if (asked === 2) await change(w); return true; };
+      if (o?.slack) w.there.reply = async (_to, text, c) => { await c.last(); w.posted.push({ text }); return { channelId: 'c9', messageId: '1' }; };
+      await w.worker.start();
+      await w.ends();
+      assert.deepEqual([asked, w.posted, (await w.status(w.rule.run)).status], [2, [], 'failed']);
+      assert.ok(await w.rule.missed());
+    });
+  }
+}
 // The claim is long here: left to run out, none of these would be over in time.
 for (const [what, at, spec] of [
   ['before a message is passed on', 1, {}],
@@ -1661,8 +1684,6 @@ for (const [what, tries] of [['before the answer to a passed message is sent', 1
     assert.deepEqual(w.posted.map((p) => p.text), ['Stopped. I may have done part of it already.']);
   });
 }
-// The account there, not the one this bot answers: without that no run goes on at all.
-const unlinkSlack = (w) => db.query("DELETE FROM identities WHERE user_id = $1 AND surface = 'slack'", [w.user]);
 for (const [what, [change, o]] of Object.entries({ ...CHANGES, 'that account is unlinked': [unlinkSlack, { slack: true }] })) {
   for (const pass of [true, false]) {
     test(`${what} while the chat app is asked, before Claude judges what a message is about (${pass ? 'passed on' : 'a message'}): it doesn't get it`, async (t) => {

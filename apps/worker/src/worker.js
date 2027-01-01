@@ -27,7 +27,7 @@ import { createEventAnswers } from './event-answers.js';
 import { isAbout } from './rule-about.js';
 import { createGuests } from './guests.js';
 import { createJoins } from './joins.js';
-import { lastLook, ownSurfaces, sourceLook } from './own-surfaces.js';
+import { ownSurfaces, sourceLook } from './own-surfaces.js';
 import { createDeleteAccount } from './steps/delete-account.js';
 import { botSince, createTalk, keep as forTalk, placeOf, sessionSince, PRIVATE, RECALL, talkContext, threadOf } from './talk.js';
 import { STEPS } from './steps/index.js';
@@ -667,11 +667,14 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
           await claim.check();
           const off = () => Object.assign(new Error('no longer heard there'), { refused: true });
           if (!await hearsThere(news.to)) throw off();
-          if (spec.about && !await readsThere(run.user_id, news.to)) throw Object.assign(new Error('not in that channel any more'), { refused: true });
-          const look = await lastLook(db, { runId: run.id, claimId: claim.id, to: news.to });
+          const gone = () => Object.assign(new Error('not in that channel any more'), { refused: true });
+          const reader = spec.about ? await readsThere(run.user_id, news.to) : null;
+          if (reader === false) throw gone();
+          const look = await sourceLook(db, { runId: run.id, claimId: claim.id, to: news.to, reader });
           if (!look) throw new ClaimLost();
           if (look.stopping) { await marked(); throw new Stopped(); }
-          if (!look.channels) throw off();
+          if (!look.heard) throw off();
+          if (reader && !look.reads) throw gone();
           // Nothing is waited for after this.
           stop.throwIfAborted();
           claim.signal.throwIfAborted();
@@ -722,16 +725,19 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       await dispatch(); // from here on it isn't sent again
       // Asked again right before every request, a second try as well: sending can have to wait.
       const still = async (x) => {
-        if (shown && !known && !await readsThere(run.user_id, news.to)) throw Object.assign(new Error('not in that channel any more'), { refused: true });
+        const gone = () => Object.assign(new Error('not in that channel any more'), { refused: true });
+        const reader = shown && !known ? await readsThere(run.user_id, news.to) : null;
+        if (reader === false) throw gone();
         await claim.last?.(x);
         await claim.check();
         // Last of all, as channels can be switched off at any moment, and a claim that was just checked is held for a while. Nothing is waited for after it.
         const off = () => Object.assign(new Error('no longer heard there'), { refused: true });
         if (!await hearsThere(news.to)) throw off();
-        const look = await lastLook(db, { runId: run.id, claimId: claim.id, to: news.to });
+        const look = await sourceLook(db, { runId: run.id, claimId: claim.id, to: news.to, reader });
         if (!look) throw new ClaimLost();
         if (look.stopping) { await marked(); throw new Stopped(); }
-        if (!look.channels) throw off();
+        if (!look.heard) throw off();
+        if (reader && !look.reads) throw gone();
         stop.throwIfAborted();
         claim.signal.throwIfAborted();
       };
