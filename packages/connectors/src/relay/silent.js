@@ -7,10 +7,13 @@ const SLACK_ID = /^[CGDUW][A-Z0-9]+$/;
 const SLACK_FILE = /^F[A-Z0-9]+$/;
 // In a server's own settings these only point at a channel. A message may be an answer to one elsewhere, and a server's id can be that of its first channel.
 const POINTS = new Set(['system_channel_id', 'rules_channel_id', 'public_updates_channel_id', 'safety_alerts_channel_id', 'afk_channel_id', 'widget_channel_id', 'message_reference', 'guild_id']);
+// These look through every channel at once and say how much they found, which tells of a silent one too: only with the channels named. One that can't name any isn't done.
+const EVERYWHERE = Object.freeze({ guild_search: 'channel_id', 'files.list': 'channel', 'files.remote.list': 'channel', 'reactions.list': null });
 const MOST = 30; // channels looked up for one answer
 
 const THERE = 'The user made you silent in that channel, so you can\'t read, change or send anything there.';
 const UNSURE = 'The user made you silent in some channels here, and it can\'t be told whether this is about one of them.';
+const SCOPE = 'The user made you silent in some channels here, so this can\'t look through all of them at once.';
 const NAMED = 'The user made you silent in some channels here, so give a channel by its id.';
 
 /** Every text and number in it, with the field it stands in; what is in a list stands in the list's. Slack takes lists and objects as text too. */
@@ -49,6 +52,11 @@ export function silentPlaces({ service, channels, get }) {
     /** Why this isn't done, in words for the bot, or null. */
     async refuses({ action, fields }) {
       if (!silent.size) return null;
+      if (Object.hasOwn(EVERYWHERE, action)) {
+        const by = EVERYWHERE[action];
+        if (!by) return SCOPE;
+        if (each(fields[by]).next().done) return `${SCOPE} Say which in "${by}", by id.`;
+      }
       for (const [k, text] of each(fields)) {
         if (discord) {
           if (k === 'guild_id') continue;
@@ -116,4 +124,5 @@ export function silentPlaces({ service, channels, get }) {
   };
 }
 
-export const LEFT_OUT_THERE = 'Something was left out: it is, or may be, in a channel where the user made you silent.';
+/** Under every look while there is such a channel, whether or not anything was left out: otherwise it would tell that something there fits what was looked for. */
+export const LEFT_OUT_THERE = 'The user made you silent in some channels here. What is, or may be, in one of them is never in this answer.';

@@ -522,16 +522,28 @@ test('silent in a channel: answers about more than one channel come without it, 
     [`GET /guilds/${G}/threads/active`]: { threads: [{ id: TH, type: 11, name: 'hidden', parent_id: Q }, { id: M, type: 11, name: 'open', parent_id: C }], members: [{ id: TH, user_id: U }, { id: M, user_id: U }] },
     [`GET /guilds/${G}/channels`]: [{ id: Q, type: 0, name: 'hidden' }, { id: C, type: 0, name: 'general' }], [`GET /guilds/${G}`]: { id: G, name: 'Garden', system_channel_id: Q } } });
   const look = (action, fields) => w.do('look', { action, fields });
-  const found = await look('guild_search', { guild_id: G });
+  for (const none of [{}, { channel_id: [] }, { content: 'hidden' }]) {
+    const all = await look('guild_search', { guild_id: G, ...none });
+    assert.equal(all.wrong, true);
+    assert.match(all.text, /Say which in "channel_id"/);
+  }
+  assert.equal(words(w).length, 0, 'a search through all of them is never sent: how much it finds would tell of that one');
+  const found = await look('guild_search', { guild_id: G, channel_id: [C] });
   assert.match(found.text, /fine/);
   assert.match(found.text, /an answer/);
-  assert.match(found.text, /left out/);
   const threads = await look('get_active_guild_threads', { guild_id: G });
   assert.match(threads.text, /open/);
   assert.ok(!threads.text.includes(TH));
   assert.match((await look('list_guild_channels', { guild_id: G })).text, /general/);
   for (const said of [found, threads, await look('list_guild_channels', { guild_id: G })]) assert.doesNotMatch(said.text, /hidden/);
   assert.match((await look('get_guild', { guild_id: G })).text, /Garden/, 'a server that only points at it');
+  const note = /silent in some channels here\. What is, or may be, in one of them is never in this answer/;
+  for (const said of [found, threads, await look('get_guild', { guild_id: G })]) assert.match(said.text, note, 'the same whether or not something was left out');
+  const nowhere = hushed({ there: { [`GET /guilds/${G}/messages/search`]: { total_results: 1, messages: [[msg(C, 'fine')]] } } });
+  nowhere.silent = [];
+  const before = await nowhere.do('look', { action: 'guild_search', fields: { guild_id: G } });
+  assert.match(before.text, /fine/, 'silent nowhere: as before');
+  assert.doesNotMatch(before.text, note);
 });
 
 test('silent in a channel in Slack: by id, by name, by file, and in lists', async () => {
@@ -545,7 +557,10 @@ test('silent in a channel in Slack: by id, by name, by file, and in lists', asyn
     assert.doesNotMatch(said.text, /hush (notes|words)/);
   }
   assert.equal(w.cards.length, 0);
-  const files = await look('files.list', {});
+  const sent = words(w).length;
+  for (const [action, fields] of [['files.list', {}], ['files.remote.list', {}], ['reactions.list', {}], ['reactions.list', { user: 'U0000001' }]]) assert.match((await look(action, fields)).text, /look through all of them/, action);
+  assert.equal(words(w).length, sent);
+  const files = await look('files.list', { channel: 'C0000001' });
   assert.match(files.text, /title of F0000001/);
   assert.doesNotMatch(files.text, /F0000002/);
   assert.doesNotMatch((await look('conversations.list', {})).text, /hush"/);

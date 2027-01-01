@@ -376,7 +376,7 @@ export function createPlatform({ app, fetch = safeFetch, now = Date.now }) {
           if (name === 'look') throw moved();
           return { text: `${steps.length === 1 ? 'Done.' : `All ${steps.length} changes were done.`} ${MOVED} So what came back isn't passed on.` };
         }
-        const note = partly ? `\n${LEFT_OUT_THERE}` : '';
+        const note = partly || (name === 'look' && silent.length) ? `\n${LEFT_OUT_THERE}` : '';
         if (name === 'look' && partly && said[0] === null) return no(LEFT_OUT_THERE);
         if (open) {
           const some = await forEverybody(service, sent[0], { data: said[0] }, reader(service, own, at), home);
