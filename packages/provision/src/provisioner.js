@@ -860,6 +860,7 @@ export function createProvisioner({
      * inChannel: others can read the answer. The bot then works without its notes, files and logs and without the profile, which are closed to it.
      * othersRead: false only when the owner alone reads the answer. Otherwise the bot isn't told which tools don't work.
      * noTools: none of the person's tools for this run, the ones that never ask either; refused if they have some and the relay is off.
+     * noWeb: kept from searching the web for this run, also if its owner lets it.
      * last: goes after everything else the event says, also what is said here about tools.
      * files: what people sent, for this run only (packFiles() in @archie/core). They go to its input, and to a folder on no disk that is gone afterwards.
      * logId: the name of the run's log on the bot's disk, for a run that starts the bot more than once: each start needs its own. Everything else goes by runId.
@@ -867,7 +868,7 @@ export function createProvisioner({
      * onText isn't awaited; its first error is returned as textError and the run carries on.
      * @returns {Promise<{ result: object|null, exitCode: number|null, runnerError: string|null, textError: Error|null, unresolved: boolean, wakeMs: number }>}
      */
-    runBot: (userId, botId, { event, last = '', files, runId = randomUUID(), logId = runId, resumeSessionId, maxTurns, maxMs = 10 * 60_000, claudeBin, onText, onStep, approvedOnly = false, inChannel = false, othersRead = true, noTools = false, claim, ready, signal, waited, grants, clockEveryMs = 5000 } = {}) =>
+    runBot: (userId, botId, { event, last = '', files, runId = randomUUID(), logId = runId, resumeSessionId, maxTurns, maxMs = 10 * 60_000, claudeBin, onText, onStep, approvedOnly = false, inChannel = false, othersRead = true, noTools = false, noWeb: closedWeb = false, claim, ready, signal, waited, grants, clockEveryMs = 5000 } = {}) =>
       locks.run(userId, (lease) => endingGrants(lease, botId, { grants, claim }, async (used) => {
         const bot = await loadBot(userId, botId);
         if (bot.deleted || !bot.diskId) throw new Error(`bot ${botId} has no disk`);
@@ -886,7 +887,7 @@ export function createProvisioner({
         if (grants) used.s = s;
         const outside = await syncTools(user, s, lease, { botId, claim, grant: grants?.mint, othersRead, noTools });
         const { note: folders, same } = await attachFolders(user, s, lease, botId, claim);
-        const { noWeb } = await loadBot(userId, botId);
+        const noWeb = closedWeb || !!(await loadBot(userId, botId)).noWeb;
         if (noWeb && IMAGES_WITHOUT_NO_WEB.includes(user.sandboxImageId)) throw new TypeError('this sandbox image can’t keep a bot from the web');
         const botDir = names.botPath(botId);
         const handle = randomUUID();

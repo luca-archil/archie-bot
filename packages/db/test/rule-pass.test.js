@@ -17,15 +17,18 @@ async function world(at = db) {
   const userId = await user();
   const bot = async (name, { of = userId, home = { surface: 'discord', workspaceId: '', externalUserId: '7' }, ready = true } = {}) => (await at.query("INSERT INTO bots (user_id, name, job, ready_at, home_channel, hands_off) VALUES ($1, $2, 'x', $3, $4, true) RETURNING id", [of, name, ready ? new Date() : null, home && JSON.stringify(home)])).rows[0].id;
   const [botId, other] = [await bot('scout'), await bot('ledger')];
-  const spec = { on: 'mention', who: 'anyone', words: [], do: 'pass', bot: { id: other, name: 'ledger' } };
+  const account = randomUUID();
+  await at.query("INSERT INTO identities (user_id, surface, external_user_id) VALUES ($1, 'discord', $2)", [userId, account]);
+  await at.query("INSERT INTO bot_discord_apps (bot_id, user_id, app_id, bot_user_id, app_name, version) VALUES ($1, $2, $3, $3, 'App', 1)", [botId, userId, String(Date.now()) + Math.floor(Math.random() * 1e4)]);
+  const spec = { on: 'mention-pass', who: 'anyone', words: [], do: 'pass', bot: { id: other, name: 'ledger' } };
   const rule = async (s = spec) => (await at.query("INSERT INTO triggers (bot_id, kind, spec) VALUES ($1, 'rule', $2) RETURNING id", [botId, JSON.stringify(s)])).rows[0].id;
   const id = await rule();
-  const run = async ({ to, more = {}, status = 'running', kind = 'rule' } = {}) => {
+  const run = async ({ to, more = {}, status = 'running', kind = 'rule', fits } = {}) => {
     await at.query("UPDATE runs SET status = 'failed' WHERE bot_id = $1 AND status = 'running'", [botId]); // a bot does one thing at a time
     return (await at.query(`INSERT INTO runs (user_id, bot_id, trigger_id, trigger_kind, event, status, claim_id, lease_until)
-      VALUES ($1, $2, $3, $4, $5, $6, gen_random_uuid(), now() + interval '1 minute') RETURNING id, claim_id AS claim`, [userId, botId, id, kind, JSON.stringify({ kind: 'rule', spec: { ...spec, ...(to && { bot: { id: to, name: 'x' } }), ...more }, news: { to: TO, text: 'a secret', own: false } }), status])).rows[0];
+      VALUES ($1, $2, $3, $4, $5, $6, gen_random_uuid(), now() + interval '1 minute') RETURNING id, claim_id AS claim`, [userId, botId, id, kind, JSON.stringify({ kind: 'rule', spec: { ...spec, ...(to && { bot: { id: to, name: 'x' } }), ...more }, news: { passing: { to: TO, text: 'a secret', own: false }, fits } }), status])).rows[0];
   };
-  const pass = async (r, by = 'worker') => (await asService(at, by).query('SELECT rule_pass($1, $2, $3) AS status', [r.id, r.claim, 'look at it'])).rows[0].status;
+  const pass = async (r, by = 'worker', reader = account) => (await asService(at, by).query('SELECT rule_pass($1, $2, $3, $4) AS status', [r.id, r.claim, 'look at it', reader])).rows[0].status;
   const passed = async (of = other) => (await at.query("SELECT * FROM runs WHERE bot_id = $1 AND trigger_kind = 'hook' ORDER BY created_at", [of])).rows;
   const status = async (r) => (await at.query('SELECT status FROM runs WHERE id = $1', [r.id])).rows[0].status;
   const used = async () => (await at.query('SELECT coalesce(sum(hooks), 0)::int AS n FROM background_run_days WHERE bot_id = $1', [other])).rows[0].n;
@@ -46,7 +49,7 @@ test('one run for the other bot, however often it is asked for, and this one is 
   const [run, ...more] = await w.passed();
   assert.equal(more.length, 0);
   assert.deepEqual(run.event, { kind: 'watch', text: 'look at it', passed: true, news: { to: TO, text: 'a secret', own: false } });
-  assert.deepEqual([run.user_id, run.trigger_id, run.reply_to, run.status, run.handed_from, run.handed_root, run.handed_path], [w.userId, null, null, 'queued', r.id, r.id, [w.botId]]);
+  assert.deepEqual([run.user_id, run.trigger_id, run.reply_to, run.status, run.handed_from, run.handed_root, run.handed_path, run.handed_stopped], [w.userId, null, null, 'queued', r.id, r.id, [w.botId], true], 'marked, so that a worker from before this ends it unseen');
   assert.equal(await w.status(r), 'succeeded');
   assert.equal(await w.used(), 1);
   const { rows: [{ event }] } = await db.query('SELECT event FROM runs WHERE id = $1', [r.id]);
@@ -87,6 +90,31 @@ test('only to another ready bot of the same owner that answers them alone, and o
   assert.deepEqual([await w.passed(), await w.used()], [[], 0]);
 });
 
+test('only what is still heard by the app it came in by, for an account that is still its owner\'s, and a yes if it has to be about something', async () => {
+  const w = await world();
+  assert.equal(await w.pass(await w.run(), 'worker', 'somebody'), 'left');
+  const about = { about: 'parcels' };
+  assert.equal(await w.pass(await w.run({ more: about })), 'over', 'not judged');
+  for (const change of ["status = 'broken'", 'version = 2']) {
+    await db.query(`UPDATE bot_discord_apps SET ${change} WHERE bot_id = $1`, [w.botId]);
+    assert.equal(await w.pass(await w.run()), 'deaf', change);
+    await db.query("UPDATE bot_discord_apps SET status = 'ok', version = 1 WHERE bot_id = $1", [w.botId]);
+  }
+  assert.deepEqual([await w.passed(), await w.used()], [[], 0]);
+  assert.equal(await w.pass(await w.run({ more: about, fits: true })), 'done');
+});
+
+test('such a rule says where it listens in words of its own, and what sets it off is where no older worker looks', async () => {
+  const w = await world();
+  for (const spec of [{ ...w.spec, on: 'mention' }, { ...w.spec, on: 'mention-about', about: 'x' }, { on: 'mention-pass', do: 'message' }, { ...w.spec, about: 7 }, { on: 'mention-about', do: 'message' }]) await assert.rejects(w.rule(spec), { code: '23514' }, JSON.stringify(spec));
+  for (const [i, more] of [{}, { about: 'x' }].entries()) {
+    const id = await w.rule({ ...w.spec, ...more });
+    const to = { ...TO, botId: w.botId };
+    assert.equal((await db.query("SELECT rule_fire($1, 'discord', 1, $2, $3, 'hi', false) AS s", [id, `m${i}`, JSON.stringify(to)])).rows[0].s, 'sent');
+    assert.deepEqual((await db.query('SELECT event FROM runs WHERE trigger_id = $1', [id])).rows[0].event.news, { passing: { to, text: 'hi', own: false } });
+  }
+});
+
 test('not more than wait, or than a day has, together with what arrives at its links', async () => {
   const w = await world();
   for (let i = 0; i < RULE_PASSES.waiting; i += 1) assert.equal(await w.pass(await w.run()), 'done');
@@ -119,7 +147,7 @@ test('undoing it takes those rules, what waits for them and what they passed on,
     await w.pass(await w.run());
     const waiting = await w.run({ status: 'queued' });
     const link = (await own.query(`INSERT INTO runs (user_id, bot_id, trigger_kind, event) VALUES ($1, $2, 'hook', '{"kind": "watch", "text": "x"}') RETURNING id`, [w.userId, w.other])).rows[0];
-    const message = await w.rule({ ...w.spec, do: 'message', bot: undefined });
+    const message = await w.rule({ ...w.spec, on: 'mention', do: 'message', bot: undefined });
     await migrateDown(own, { steps: (await listMigrations()).filter((m) => m.version >= '0086').length });
     assert.equal(await w.status(waiting), 'cancelled');
     assert.equal(await w.status(link), 'queued');

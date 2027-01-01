@@ -1256,5 +1256,5 @@ test('a rule that passes on: only to a bot they name, which answers them alone, 
   const open = await world({ closes: false });
   await db.query("INSERT INTO bot_discord_apps (bot_id, user_id, app_id, bot_user_id, app_name, version) VALUES ($1, $2, $3, $3, 'App', 1)", [open.botId, open.userId, String(n += 1)]);
   assert.match(await open.say(asked, { ...none, do: [rule] }), /couldn't keep that bot from its tools/);
-  assert.deepEqual((await w.set()).map((r) => r.spec), [{ on: 'mention', who: 'anyone', words: ['refund'], do: 'pass', bot: { id: ledger, name: 'The Books' }, job: 'say what it costs' }]);
+  assert.deepEqual((await w.set()).map((r) => r.spec), [{ on: 'mention-pass', who: 'anyone', words: ['refund'], do: 'pass', bot: { id: ledger, name: 'The Books' }, job: 'say what it costs' }]);
 });

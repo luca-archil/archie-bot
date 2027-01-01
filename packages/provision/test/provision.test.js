@@ -119,7 +119,7 @@ test('runBot: a bot kept from the web is started that way, as it is once the mac
   const { api, store, userId, botIds, prov } = await setup({ onRun: async ({ argv }) => { if (argv.includes('archie-cc-run')) seen.push(argv); return { stdout: lines({ type: 'result', status: 'succeeded', reply: 'ok', sessionId: 's1' }) }; } });
   await prov.provisionUser(userId);
   for (const id of botIds.slice(0, 2)) await prov.addBot(userId, id);
-  const run = (id) => prov.runBot(userId, id, { event: { kind: 'message', text: '--no-web' }, runId: 'r1' });
+  const run = (id, o) => prov.runBot(userId, id, { event: { kind: 'message', text: '--no-web' }, runId: 'r1', ...o });
   await run(botIds[0]);
   assert.ok(!seen.at(-1).includes('--no-web'));
   const { sandboxId, sandboxImageId } = await store.getUser(userId);
@@ -130,11 +130,14 @@ test('runBot: a bot kept from the web is started that way, as it is once the mac
   assert.ok(seen.at(-1).includes('--no-web'), 'turned off while the machine was waking');
   await run(botIds[1]);
   assert.ok(!seen.at(-1).includes('--no-web'), 'for that bot only');
+  await run(botIds[1], { noWeb: true });
+  assert.ok(seen.at(-1).includes('--no-web'), 'for one run, of a bot that may search');
   for (const old of IMAGES_WITHOUT_NO_WEB) {
     await store.updateUser(userId, { sandboxImageId: old });
     await assert.rejects(run(botIds[0]), /can’t keep a bot from the web/);
+    await assert.rejects(run(botIds[1], { noWeb: true }), /can’t keep a bot from the web/);
   }
-  assert.equal(seen.length, 3);
+  assert.equal(seen.length, 4);
   await store.updateUser(userId, { sandboxImageId });
 });
 

@@ -407,6 +407,9 @@ test('a rule on every message in Discord: the words are asked for only with one 
   await db.query('UPDATE users SET paused_at = NULL WHERE id = $1', [w.user.id]);
   await look();
   await connected(true);
+  await db.query(`UPDATE triggers SET spec = spec - 'about' || '{"on":"channel-pass","do":"pass"}' WHERE id = $1`, [id]);
+  await look();
+  await connected(true);
   await db.query('UPDATE triggers SET enabled = false WHERE id = $1', [id]);
   await look();
   await connected(false);

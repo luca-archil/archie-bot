@@ -2462,7 +2462,7 @@ const eventText = ({ what, from, word, minutes }) => (what === 'mail' ? `When ne
   : what === 'review' ? 'When somebody asks for your review on GitHub' : `${minutes} minutes before a meeting in your Google Calendar`);
 /** What a rule waits for and does. The same as ruleWords() in packages/triggers/src/rules.js, as the page says it. */
 const LATER = { hour: 'an hour later', tomorrow: 'the next day', monday: 'the next Monday' };
-const hearsAll = ({ on }) => on === 'channel' || on === 'channel-about';
+const hearsAll = ({ on }) => ['channel', 'channel-about', 'channel-pass'].includes(on);
 const passedTo = (bot) => { const now = state.bots.find((b) => b.id === bot.id); return now ? now.displayName || now.name : `${bot.name}, a bot you deleted`; };
 const ruleText = ({ on, app, who, words, about, do: act, reply, later, bot, job }) => `When ${who === 'others' ? 'anyone but you' : 'anyone'} writes ${hearsAll({ on }) ? `in a ${SERVICE[app]} channel it is in, to it or not${words.length || about ? ',' : ''}` : 'to it in a channel'}${words.length ? ` with ${words.map((w) => `“${w}”`).join(' or ')} in it` : ''}${about ? `${words.length ? ' and' : ''} about “${about}”, as Claude judges it` : ''}, ${act === 'reply' ? `it replies there with “${reply}”` : act === 'remind' ? `it reminds you ${LATER[later]}` : act === 'pass' ? `it passes it on to ${passedTo(bot)}${job ? `, to do this: “${job}”` : ''}` : 'archie messages you what they wrote'}`;
 /** What the bots do by themselves next. The words were typed in a chat, so they are only ever set as text. */

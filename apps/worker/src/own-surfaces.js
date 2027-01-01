@@ -4,6 +4,7 @@
 import { botIdentity } from '@archie/core';
 import { createDiscord, tokenName } from '@archie/discord';
 import { createSlack, ownTokenName, unpackTokens } from '@archie/slack';
+import { stillHeard, stillTheirs } from '@archie/db';
 import { appChannels, appFence } from '@archie/web';
 
 // Per service: where its apps are, the name of its secret in the vault, and what that secret and the row are to the adapter.
@@ -65,5 +66,19 @@ export async function lastLook(db, { runId, claimId, to }) {
   const { rows } = await db.query(`SELECT r.stop_asked_at IS NOT NULL AS stopping,
       NOT $3::boolean OR EXISTS (SELECT 1 FROM bot_slack_apps a WHERE a.bot_id = r.bot_id AND 'slack:' || a.app_id = $4 AND a.version = $5 AND a.status = 'ok' AND a.channels) AS channels
     FROM runs r WHERE r.id = $1 AND r.claim_id = $2 AND r.status = 'running' AND r.lease_until > now()`, [runId, claimId, own, own ? to.via : null, own ? Number(to.gen) : null]);
+  return rows[0] ?? null;
+}
+
+/**
+ * The same for a message that a rule of another bot passed on (packages/db/src/rule-pass.js), before this bot gets it and before anything of it is told.
+ * to: where it was written. reader: the owner's account there that can read it, as the chat app just said.
+ * @returns {Promise<{ stopping: boolean, handing: boolean, heard: boolean, reads: boolean }|null>}   handing: the other bot may still hand work over. heard: and
+ *   still hears channels through the app it came in by. reads: that account is still theirs. null: the claim is over
+ */
+export async function passLook(db, { runId, claimId, to, reader }) {
+  const { rows } = await db.query(`SELECT r.stop_asked_at IS NOT NULL AS stopping,
+      EXISTS (SELECT 1 FROM bots b WHERE b.id = r.handed_path[1] AND b.user_id = r.user_id AND b.hands_off AND b.deleted_at IS NULL) AS handing,
+      ${stillHeard('r.handed_path[1]', 'r.user_id', '$3::jsonb')} AS heard, ${stillTheirs('r.user_id', '$3::jsonb', '$4')} AS reads
+    FROM runs r WHERE r.id = $1 AND r.claim_id = $2 AND r.status = 'running' AND r.lease_until > now()`, [runId, claimId, JSON.stringify(to), reader]);
   return rows[0] ?? null;
 }
