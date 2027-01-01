@@ -316,6 +316,10 @@ test('a hidden category and the words of a refusal stay out of what others read'
   const said = (await d.do('look', { action: 'list_guild_roles', fields: { guild_id: G } })).text;
   assert.match(said, /Discord said no \(50035\)/);
   assert.doesNotMatch(said, /secret/);
+  const scope = start({ service: 'slack', alone: false, answer: () => ({ data: { ok: false, error: 'missing_scope', needed: 'secret words' } }) });
+  const advice = (await scope.do('look', { action: 'users.info', fields: { user: 'U123' } })).text;
+  assert.match(advice, /missing a scope\. Add users:read under/);
+  assert.doesNotMatch(advice, /secret/);
   for (const [error, heard] of [['user_not_found', /Slack said no: user_not_found\./], ['Secret words', /Slack said no\./]]) {
     const s = start({ service: 'slack', alone: false, answer: () => ({ data: { ok: false, error, response_metadata: { messages: ['secret detail'] } } }) });
     const text = (await s.do('look', { action: 'users.info', fields: { user: 'U123' } })).text;
