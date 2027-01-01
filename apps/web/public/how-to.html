@@ -42,7 +42,7 @@
       <li><a href="#joins">Let it join in</a></li>
       <li><a href="#channels">Let it read other channels</a></li>
       <li><a href="#rules">Rules: when this happens, do that</a></li>
-      <li><a href="#silent">Keep it silent in a channel</a></li>
+      <li><a href="#silent">Choose what it does in each channel</a></li>
       <li><a href="#activity">See what it does</a></li>
       <li><a href="#chat-here">Chat on your page</a></li>
       <li><a href="#phone">On your phone</a></li>
@@ -296,7 +296,7 @@
     <p class="state off">None until you make one</p>
     <p>When somebody writes something in a channel, archie can message you, remind you later, reply with a set text, or pass it to another of your bots. In Slack, a set text isn’t sent in a channel shared with another company. Only you can make or change a rule. archie looks for the words itself. Only what a message is about, and what another bot does with it, use your Claude plan.</p>
     <h3>On your page</h3>
-    <p><b>About</b>, <b>Rules</b>, <b>Add a rule</b>. You can switch each rule off, change it or delete it there. The bot needs its own Slack or Discord app, and in Slack it has to answer in channels.</p>
+    <p><b>About</b>, <b>Rules</b>, <b>Add a rule</b>. You can switch each rule off, change it or delete it there. To pass messages to another bot, first turn on <b>Passes work to your other bots</b>. The bot needs its own Slack or Discord app, and in Slack it has to answer in channels.</p>
     <h3>Or type, in a direct message</h3>
     <ul class="type">
       <li><code>shopper tell me when somebody writes to you in a channel and mentions a refund</code></li>
@@ -305,11 +305,12 @@
   </section>
 
   <section id="silent">
-    <h2>Keep it silent in a channel</h2>
-    <p class="state off">Off until you turn it on</p>
-    <p>Where a bot is silent it reads nothing and says nothing, not to you either, and no rule runs there. This is for bots with their own Slack or Discord app.</p>
+    <h2>Choose what it does in each channel</h2>
+    <p class="state off">The same everywhere until you choose</p>
+    <p>In one channel a bot can do less than in the others. Where it is silent it reads nothing and says nothing, not to you either, and no rule runs there. This is for bots with their own Slack or Discord app.</p>
     <h3>On your page</h3>
-    <p><b>About</b>, <b>Channels</b>, and choose <b>Silent</b> next to a channel. At <b>When it’s added to a new channel</b> you can keep it silent in every new one until you let it speak there.</p>
+    <p><b>About</b>, <b>Channels</b>, and choose next to a channel: <b>Silent</b>, or <b>Only you</b> if others can talk to the bot, or <b>Only when mentioned</b> if it joins in. At <b>When it’s added to a new channel</b> you can keep it silent in every new one until you let it speak there.</p>
+    <p>If the bot has rules, those that can hear a channel are under it too, unless it’s silent there. You can turn one off in just that channel.</p>
   </section>
 
   <section id="activity">

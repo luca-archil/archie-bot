@@ -328,7 +328,7 @@ A bot with its own Discord app (section 8), or its own Slack app that answers in
 - **Then** one of these: **Message you what they wrote**, **Remind you later** (an hour later, the next day or the next Monday), **Reply there with a set text**, or **Pass it to another bot**.
 
 A reply and passing on ask you once more before they start, because others read the one and another bot works on the other. You can also ask for a rule in a direct message to the bot; you then get a card with exactly what will be saved, and it
-starts when you press **Allow**. Each rule can be switched on and off, changed or deleted in **Rules**. Switching and changing have **Undo**.
+starts when you press **Allow**. Each rule can be switched on and off, changed or deleted in **Rules**. Switching and changing have **Undo**. To turn one off in a single channel, open **Channels** (section 11).
 
 **What does the work.** archie looks for the words itself and does what the rule says, once for each message. Claude is only used for two things: to judge what a message is about, where it can be wrong, and by a bot that is passed something. Both use your Claude plan;
 a rule that judges uses it for every message that fits the rest, also when the answer is no.
@@ -845,21 +845,26 @@ The app needs permission for it, and the bot says so if one is missing:
 
 **No** there turns it off at once. What it already read stays in that conversation.
 
-## 11. Channels: where a bot is, and where it stays silent
+## 11. Channels: where a bot is, and what it does there
 
 For a bot with its own Slack or Discord app. Which channels it is in, you decide there: `/invite` it or remove it in Slack, and **View Channel** in Discord. On the web page, press the bot, open **About**, then **Channels**, to see the
 ones that you and the app are both in. Next to each you choose:
 
 - **As everywhere:** what you chose for the bot counts there too.
+- **Only when mentioned:** it doesn't join in there unasked. It still answers when it's mentioned: you, and others if you let them talk to it. Offered if the bot joins in.
+- **Only you:** others get no answer there, and it doesn't join in. A reminder somebody else asked for there waits until you let others talk to it there again, and is dropped once it is a day late. Offered if others can talk to the bot.
 - **Silent:** it reads nothing and says nothing there. Nobody is heard, you neither, and no rule runs. Asked somewhere else, it can't look into that channel. Threads count as their channel; direct messages go on.
 
-Making it silent counts at once. Letting it speak again asks first, as it can then also look back at what was written while it was silent.
+With the middle two, its rules still work there. Letting it do less counts at once. Letting it do more asks first, and after **Silent** it can then also look back at what was written while it was silent. None of these lets anybody in who can't talk to the bot elsewhere.
+
+**Its rules in one channel.** If the bot has rules (section 5), a line under each channel where it isn't silent says how many, for example "3 rules, 1 off here". Open it and choose **On here** or **Off here** for each. It lists the rules that can hear that service: one for every message on Discord isn't under a Slack channel. A rule you switched off in **Rules** is off everywhere, and you switch it on there first. What the rule still had waiting from that channel is called off, but a
+reminder it has set, or a message it has passed on, still goes ahead. It stays off there when you change the rule. **Rules** says in how many channels a rule is off.
 
 **When it's added to a new channel** is one choice for each service. With **Silent** there, the channels on the list stay as they are, and in any other the bot is silent until you let it speak. A new one is on the list as **New** the next time you open it; archie doesn't
 write to you about it. A group's direct messages in Slack count as a new channel too.
 
 - **What it planned in Slack.** A bot can plan a message in Slack itself, and Slack sends it whether or not the bot is silent by then. If there are any, the page asks whether to cancel them. One due within a minute goes out anyway.
-- **Channels you aren't in** are never named. If the bot is silent in some of those, the page says in how many.
+- **Channels you aren't in** are never named. If the bot is silent or does less in some of those, or a rule is off there, the page says in how many, and you can end that for all of them at once. If you keep the bot silent in new channels, it stays silent in those that count as new, unless you had made it silent in that very channel: there it speaks again.
 - **Only its own app.** The shared archie in the same channel still works, also with this bot.
 - **Its actions in Slack or Discord** (section 7) keep out of silent channels too. What archie can't place is refused or left out, so a list can come back shorter. Actions on the whole server still work, with their card.
 - To list channels, a Slack app needs `channels:read`, and `groups:read` for private ones. The page says so if one is missing.

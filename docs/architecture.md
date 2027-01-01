@@ -524,6 +524,16 @@ For a bot's own Slack and Discord apps. A row in `quiet_channels` is one channel
 - **Planned in Slack.** `chat.scheduleMessage` is taken back if the bot became silent there while it was being planned, and the page finds and cancels older ones (`planned`, `unplan` in `packages/slack`).
 - **The page** (`apps/web/src/own-channels.js`). Lists the channels that owner and app share, asked of the service each time. A change that lets a bot speak where the owner can't see a name is bound to a mark over what was shown, so it never covers more than they saw. A deleted bot's rows go by a trigger on `bots`.
 
+### Channels where a bot does less (`channel_limits`, migration 0097; `rule_skips`, migration 0098)
+
+Also for a bot's own apps, and both only take away: without rows nothing changes, and a row lets nobody in. Only the web program can read or write the two.
+
+- **Less for others.** `channel_limits.only_for` is `mentions` (it doesn't join in) or `owner` (nor does it answer anybody else). The trigger `quiet_message` doesn't take in what that leaves out, whichever gateway brings it. `limit_claim` ends what was waiting when a worker takes it, also an older worker. The worker asks `only_there(place)` before it answers, and `guest_grant_live` ends what such an answer may use. Somebody's reminder waits.
+- **A rule that is off in a channel.** `rule_fire` answers `off` there. `rule_skips.rule_id` is the first of the rules that took each other's place (`coalesce(first_id, id)`), so a changed rule stays off where it was. Saving a row cancels that rule's waiting runs from the channel, as pausing it would, except for what is set or passed on already. A worker looks again before each send; a request that Slack or Discord already has can't be taken back. The rows go with the rule or the bot.
+- **Locks.** Owner, then bot, then rule, as in `rule_fire`: a message is taken before the choice and then called off, unless its request has already left, or comes after it.
+- **The page.** A channel's mark covers what is chosen there, the rules that are off there, the app and the account. Ending it for channels that aren't listed covers only what was counted, and leaves those that count as new silent unless they were silent one by one. The session's end is checked by the database's clock right before saving.
+- **Releases.** Gateways and workers from before these don't know all of it, so they have to be stopped first.
+
 ### A bot's own Slack app (`bot_slack_apps`, migration 0032)
 
 The same as a bot's own Discord app, and built on it: one row per bot, a generation per save, the same fence before every request and every message taken in, the same vault, secret names on record (`discord_secrets`), sweep, gateway copy and setting (`ARCHIE_OWN_APPS`). It answers its owner only. What is different:
