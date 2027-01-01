@@ -121,15 +121,13 @@ const LOOKS = { mail, review, meeting };
 export function createLook({ db, eligible, key, post = defaultPost, clock = Date.now }) {
   /** The one tool this look is made in, as this bot has it now. access: what the owner allowed goes for this very turning on (access_gen) and this very sign-in
    * or key (conn_gen). It is another one once the tool was taken from the bot, or connected again: that can be with another account. Renewing a token by itself leaves it. */
-  async function toolOf(userId, botId, what) {
-    const { rows: [c] } = await db.query(`SELECT c.id, c.host, c.url, c.auth, c.secret_ref, c.expires_at, c.status, c.taken_off_at, bc.access_gen || '.' || c.conn_gen AS access,
+  const TOOL = `SELECT c.id, c.host, c.url, c.auth, c.secret_ref, c.expires_at, c.status, c.taken_off_at, bc.access_gen || '.' || c.conn_gen AS access,
         bc.connection_id IS NOT NULL AND (bc.with_approval OR c.host = ANY($4::text[])) AS "on"
       FROM connections c JOIN users u ON u.id = c.user_id AND u.deleting_at IS NULL
         JOIN bots b ON b.id = $2 AND b.user_id = c.user_id AND b.deleted_at IS NULL
         LEFT JOIN bot_connections bc ON bc.bot_id = b.id AND bc.connection_id = c.id AND bc.user_id = c.user_id
-      WHERE c.user_id = $1 AND c.host = $3 AND c.provider LIKE 'mcp:%' AND c.status <> 'revoked'`, [userId, botId, LOOK_TOOLS[what].host, FROM_THE_START]);
-    return c ?? null;
-  }
+      WHERE c.user_id = $1 AND c.host = $3 AND c.provider LIKE 'mcp:%' AND c.status <> 'revoked'`;
+  const toolOf = async (userId, botId, what) => (await db.query(TOOL, [userId, botId, LOOK_TOOLS[what].host, FROM_THE_START])).rows[0] ?? null;
 
   return {
     /** For the card that asks: the tool as it is now, or what its owner has to do first. @returns {Promise<{ connection: string, access: string } | 'connect' | 'sign_in' | 'turn_on'>} */
@@ -144,6 +142,15 @@ export function createLook({ db, eligible, key, post = defaultPost, clock = Date
     async stands(userId, botId, { what, connection, access }) {
       const now = await this.ready(userId, botId, what);
       return now.connection === connection && now.access === access;
+    },
+
+    /** The last look before something found with it is sent: the tool, the run's claim and whether its owner asked for it to stop, in one statement, so that none of them gets
+     * old while another is waited for. @returns {Promise<{ stopping: boolean, stands: boolean }|null>} null: the run isn't this worker's any more. */
+    async lastStands(userId, botId, { what, connection, access }, { runId, claimId }) {
+      const may = await eligible(userId);
+      const { rows: [c] } = await db.query(`SELECT r.stop_asked_at IS NOT NULL AS stopping, t.id, t.access, t."on", t.status, t.taken_off_at FROM runs r LEFT JOIN (${TOOL}) t ON true
+        WHERE r.id = $5 AND r.claim_id = $6 AND r.status = 'running' AND r.lease_until > now()`, [userId, botId, LOOK_TOOLS[what].host, FROM_THE_START, runId, claimId]);
+      return c ? { stopping: c.stopping, stands: may && c.id === connection && c.access === access && c.on && c.status === 'active' && !c.taken_off_at } : null;
     },
 
     /**

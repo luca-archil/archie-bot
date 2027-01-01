@@ -43,6 +43,23 @@ async function world(t) {
   };
   return w;
 }
+test('the last look before it is sent: the tool, the claim and a stop at once', async (t) => {
+  const w = await world(t);
+  const news = { what: 'mail', ...await w.looks.ready(w.user, w.bot, 'mail') };
+  const { rows: [run] } = await w.db.query("INSERT INTO runs (user_id, bot_id, trigger_kind, event, status, claim_id, lease_until) VALUES ($1, $2, 'event', '{}', 'running', gen_random_uuid(), now() + interval '1 minute') RETURNING id, claim_id", [w.user, w.bot]);
+  const last = (claimId = run.claim_id) => w.looks.lastStands(w.user, w.bot, news, { runId: run.id, claimId });
+  assert.deepEqual(await last(), { stopping: false, stands: true });
+  assert.equal(await last(w.user), null, 'somebody else\'s run');
+  w.eligible = false;
+  assert.equal((await last()).stands, false);
+  w.eligible = true;
+  await w.db.query('UPDATE runs SET stop_asked_at = now()');
+  assert.deepEqual(await last(), { stopping: true, stands: true });
+  await w.db.query('DELETE FROM bot_connections WHERE connection_id = $1', [w.mail]);
+  assert.equal((await last()).stands, false);
+  await w.db.query("UPDATE runs SET lease_until = now() - interval '1 second'");
+  assert.equal(await last(), null);
+});
 const why = (reason) => ({ name: 'NoLook', why: reason });
 
 test('new mail: one fixed search, and only who it is from and its subject come of it', async (t) => {

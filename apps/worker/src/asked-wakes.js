@@ -8,7 +8,7 @@
 import { dbError, RULE_LIMITS, RULE_REMINDERS } from '@archie/db';
 import { textsOf, settingChanges, settingsList, settingsNow, settingLines, SETTINGS_HELP } from './asked-settings.js';
 import { LOOK_TOOLS } from '@archie/connectors';
-import { askedCard, cardLine, clockAt, dayAndTime, EVENTS_PER_BOT, eventAllows, eventWords, HOOKS_PER_DAY, momentOf, RULES_PER_BOT, RUNS_PER_DAY, ruleHearsAll, ruleWords, TriggerError, wakeDetails, zoneOf } from '@archie/triggers';
+import { askedCard, cardLine, clockAt, dayAndTime, EVENTS_PER_BOT, eventAllows, eventWords, HOOKS_PER_DAY, momentOf, pageOf, RULES_PER_BOT, RUNS_PER_DAY, ruleHearsAll, ruleWords, TriggerError, wakeDetails, zoneOf } from '@archie/triggers';
 
 export const CHANGES_MAX = 5; // for one message
 const EARLIER = 5; // messages the owner wrote there in the last hour, for "make that 10" and "9 o'clock"
@@ -91,7 +91,7 @@ export function inWords({ kind, spec }, zone, max = SHORT) {
   if (kind === 'task') return `once, on ${dayAndTime(spec.due, zone)}${what}`;
   const told = spec.do === 'message' ? ', tell you in fixed words, without Claude' : what;
   if (kind === 'event') return `${eventWords(spec)}, looked for every 5 minutes${told}`;
-  if (kind === 'watch') return `when ${spec.words?.length ? `${spec.words.map((w) => `“${w}”`).join(' or ')} is new on ${spec.url}` : `${spec.url} changes`}, checked every ${spec.intervalMinutes} minutes${told}`;
+  if (kind === 'watch') return `when ${spec.words?.length ? `${spec.words.map((w) => `“${w}”`).join(' or ')} is new on ${pageOf(spec)}` : `${pageOf(spec)} changes`}, checked every ${spec.intervalMinutes} minutes${told}`;
   const [, hours] = /^every (\d+)/.exec(spec.when) ?? [];
   if (hours) return `every ${hours === '1' ? 'hour' : `${hours} hours`}${what}`;
   const [, type, day, time] = /^(daily|every day|weekdays|weekly) ?([a-z]*) (\d{1,2}:\d\d)$/.exec(spec.when) ?? [];
@@ -307,7 +307,8 @@ export function createAskedWakes({ rows, provisioner, log, events = null, closes
       // Whole: what they allow is what they read.
       const says = [
         ...(moved ? [cardLine('Time zone', `${zone}, for all your bots`)] : []),
-        ...news.map((w) => cardLine('Set', `${inWords(w, zone, Infinity)}${w.kind === 'schedule' ? ` (first on ${dayAndTime(w.next, zone)})` : ''}${!['watch', 'event', 'rule'].includes(w.kind) && zone ? ` (${zone})` : ''}.${w.kind === 'event' ? ` ${eventAllows(w.spec)}.` : w.kind !== 'watch' || w.spec.do !== 'message' ? '' : w.spec.words?.length ? ' If it is there already, you hear that once.' : ' Every change counts, also a clock or a counter.'}${repliesBy(w) ? '' : passesBy(w) ? ` The answer arrives in your direct messages with ${w.spec.bot.name}.` : ` It arrives ${arrives(w)}.`}`)),
+        ...news.map((w) => cardLine('Set', `${inWords(w, zone, Infinity)}${w.kind === 'schedule' ? ` (first on ${dayAndTime(w.next, zone)})` : ''}${!['watch', 'event', 'rule'].includes(w.kind) && zone ? ` (${zone})` : ''}.${w.kind === 'event' ? ` ${eventAllows(w.spec)}.` : w.kind !== 'watch' || w.spec.do !== 'message' ? '' : w.spec.words?.length ? ' If it is there already, you hear that once.' : ' Everything that is new there or gone counts, also a clock or a counter, but not the same lines in another order.'}${repliesBy(w) ? '' : passesBy(w) ? ` The answer arrives in your direct messages with ${w.spec.bot.name}.` : ` It arrives ${arrives(w)}.`}`)),
+        ...(news.some((w) => w.kind === 'watch' && w.spec.do === 'message') ? [cardLine('Note', 'what was on the page is deleted once you were told. If this bot is in your morning digest, it waits for that first, and is deleted once it was sent or two days after it was due.')] : []),
         ...(news.some((w) => w.kind === 'event') ? [cardLine('Note', `each time something new comes up, that is one of the ${RUNS_PER_DAY} times a day I start by myself. After that nothing starts until the next day: reminders wait, and you can miss something new, such as a meeting.`)] : []),
         ...(news.some((w) => w.kind === 'rule') ? [cardLine('Note', `${news.some((w) => w.kind === 'rule' && !judgedBy(w)) ? 'archie checks the words itself, exactly as they are here, without your Claude plan. ' : ''}It counts for everyone who writes there, also those the bot doesn't answer. When a lot comes at once, the rest is held back, and the bot's page says so.`)] : []),
         ...(news.some(judgedBy) ? [cardLine('About', `Claude reads each message that fits the rest of that rule and says yes or no. It can be wrong, and whoever writes can word a message so that it fits. Each one uses your Claude plan and counts as one of the ${RULE_LIMITS.perRuleHour} an hour that a rule takes, also when the answer is no. It only works where archie can make sure that you can read that channel: in Slack its app needs channels:read for that, and groups:read for private ones.`)] : []),

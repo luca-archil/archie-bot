@@ -3321,7 +3321,7 @@ test('a bot can be saved as a file by its owner and made again from it, with its
   assert.equal((await post('/import', { ...file, name: 'teller', displayName: 'Teller', plans: [words] }, kim)).ok, true);
   inputs.splice(0);
   const teller = await find('teller', kim);
-  assert.deepEqual((await db.query('SELECT spec FROM triggers WHERE bot_id = $1', [teller.id])).rows[0].spec, { url: words.url, intervalMinutes: 30, prompt: '', do: 'message', words: ['sold out'] });
+  assert.deepEqual((await db.query('SELECT spec FROM triggers WHERE bot_id = $1', [teller.id])).rows[0].spec, { url: 'https://archie-tells@example.com/b', page: words.url, intervalMinutes: 30, prompt: '', do: 'message', words: ['sold out'] });
   assert.deepEqual((await post('/export', { id: teller.id }, kim)).file.plans, [words]);
   inputs.splice(0);
   await db.query('DELETE FROM bots WHERE id = $1', [teller.id]);

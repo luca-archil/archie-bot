@@ -3,7 +3,7 @@
 // reads it (public/move.js); a request to make a bot from one is checked here again, as anybody can write such a file.
 import { personaProblem } from '@archie/core';
 import { writing } from '@archie/provision';
-import { TriggerError, wakeDetails } from '@archie/triggers';
+import { pageOf, TriggerError, wakeDetails } from '@archie/triggers';
 
 export const PLANS_MAX = 100;
 /** The most bytes a file gets: what the page reads (public/move.js, FILE_MAX) and a request holds. Some characters take six bytes in one, so a million bytes of notes can be more. */
@@ -26,7 +26,7 @@ export function botFile(bot, memory, plans) {
     ...pick(bot, ['name', 'displayName', 'personality', 'greeting']), job: bot.job,
     ...(bot.drawing && { picture: bot.drawing }),
     notes,
-    plans: here.slice(0, PLANS_MAX).map((p) => ({ kind: p.kind, ...pick(p.spec, PLAN[p.kind]), ...(p.kind === 'watch' && p.spec.do === 'message' && { tell: true }) })),
+    plans: here.slice(0, PLANS_MAX).map((p) => ({ kind: p.kind, ...pick(p.spec, PLAN[p.kind]), ...(p.kind === 'watch' && p.spec.do === 'message' && { url: pageOf(p.spec), tell: true }) })),
   };
   let room = FILE_BYTES - size(file);
   for (const { path, text } of whole) {

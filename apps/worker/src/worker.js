@@ -380,10 +380,11 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     await claim.check();
     const endOff = () => end(run, claim, { status: 'cancelled', reason: 'hand-offs switched off' });
     // Something a rule of another bot passed on has handed_stopped from the start, for versions before this one (packages/db/src/rule-pass.js), so there only the other mark counts.
-    if (run.trigger_kind === 'hook' && run.event?.passed === true ? run.handed_revoked : run.handed_stopped) { await endOff(); return; } // it was held when that happened, and put back
+    // The same for what archie tells in fixed words (due.js).
+    const plain = !asked && ['watch', 'event'].includes(run.trigger_kind) && isPlain(run.event); // without Claude
+    if (plain || (run.trigger_kind === 'hook' && run.event?.passed === true) ? run.handed_revoked : run.handed_stopped) { await endOff(); return; } // it was held when that happened, and put back
     const reminder = !asked && run.wake?.say === true && typeof run.event?.text === 'string';
     const rule = run.trigger_kind === 'rule';
-    const plain = !asked && ['watch', 'event'].includes(run.trigger_kind) && isPlain(run.event); // in fixed words, without Claude
     const decision = reminder || rule || plain || stop.aborted ? null : await each('beforeRun', run); // those are about starting Claude, and these don't
     if (decision?.notBefore) {
       // Not a try. Never at once again, so that a date that has passed can't keep the worker busy.
@@ -469,6 +470,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
             await last?.(x);
             await claim.check();
             await surface.fence?.(); // unlinked, or another app, while the chat service answered
+            await how.final?.(x);
           } };
         }
         await claim.check();
@@ -505,7 +507,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
         for (const part of other.parts(`${SAY.not_there}\n${text}`)) {
           await claim.check();
           if (!await reaches(run.user_id, home)) throw new NotInvited();
-          await post(shownAs(home), part, claim);
+          await post(shownAs(home), part, o?.final ? { ...claim, last: o.final } : claim);
         }
         return null;
       } catch (err) { if (over(err)) throw err; log('reply not delivered', { run: run.id, ...dbError(err) }); return 'reply not delivered'; }
@@ -594,13 +596,16 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       let gone = false;
       const still = async (x) => {
         await claim.last?.(x);
-        if (kind === 'event' && !await eventAnswers.stands(run)) { gone = true; throw Object.assign(new Error('tool not there any more'), { refused: true }); }
-        await marked();
-        await claim.check();
+        // Nothing is waited for after this one.
+        const look = await eventAnswers.last(run, claim);
+        if (look?.stopping) await marked();
         stop.throwIfAborted();
         claim.signal.throwIfAborted();
+        if (!look || look.stopping) throw new ClaimLost();
+        if (!look.stands) { gone = true; throw Object.assign(new Error('tool not there any more'), { refused: true }); }
       };
-      const sent = async () => (await keepForDigest(rows, run, claim, text) ? null : tell(text, { ...claim, last: still }));
+      // In a channel more is asked before each request, and this comes after that.
+      const sent = async () => (await keepForDigest(rows, run, claim, text, new Date(), { unlessStopped: true }) ? null : tell(text, { ...claim, [wokenThere ? 'final' : 'last']: still }));
       const delivery = await orStopped(async () => ({ failed: await sent() }));
       if (!delivery) return;
       if (gone) { await over(); return; }

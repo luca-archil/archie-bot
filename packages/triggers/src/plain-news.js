@@ -5,7 +5,7 @@ import { quoted, sentLength, RULE_MESSAGE, wordsFound, wordTimes } from './rules
 import { whatChanged } from './words.js';
 
 const LINES = 900; // letters of what is new on a page, and a third of it of what is gone
-const LONG = 1000; // a line of more is a whole page in one, as of a page without line breaks
+const LONG = 1000; // a line of more is a whole page in one, as of a page without line breaks: looked through like any other, but not shown
 
 const lines = (text) => text.split('\n').filter(Boolean);
 const cut = (list, most) => {
@@ -23,19 +23,19 @@ const cut = (list, most) => {
  * What a look at a page has for its owner, or null. before: its words at the last look, undefined at the first.
  * Without words every change counts. With words only a line with one of them that is new or changed, or one of them being there more often; at the first look, that one is there already.
  */
-export function pageNews({ url, words = [] }, text, before) {
-  if (!text) return { page: 'blank', url };
+export function pageNews({ words = [] }, text, before) {
+  if (!text) return { page: 'blank' };
   const has = (line) => wordsFound(words, line).length > 0;
   if (before === undefined) {
     const there = words.length ? lines(text).filter(has) : [];
-    return there.length ? { page: 'there', url, words: wordsFound(words, there.join('\n')), new: cut(there.filter((line) => line.length <= LONG), LINES) } : null;
+    return there.length ? { page: 'there', words: wordsFound(words, there.join('\n')), new: cut(there.filter((line) => line.length <= LONG), LINES) } : null;
   }
   const changed = whatChanged(before ?? '', text);
-  if (!words.length) return changed.new.length || changed.gone.length ? { page: 'changed', url, new: cut(changed.new, LINES), gone: cut(changed.gone, LINES / 3) } : null;
+  if (!words.length) return changed.new.length || changed.gone.length ? { page: 'changed', new: cut(changed.new, LINES), gone: cut(changed.gone, LINES / 3) } : null;
   const old = new Set(lines(before ?? ''));
-  const fresh = lines(text).filter((line) => !old.has(line) && line.length <= LONG && has(line));
+  const fresh = lines(text).filter((line) => !old.has(line) && has(line));
   const hit = words.filter((w) => wordsFound([w], fresh.join('\n')).length || wordTimes(w, text) > wordTimes(w, before ?? ''));
-  return hit.length ? { page: 'words', url, words: hit, new: cut(fresh, LINES) } : null;
+  return hit.length ? { page: 'words', words: hit, new: cut(fresh.filter((line) => line.length <= LONG), LINES) } : null;
 }
 
 const TOOLS = { mail: 'Gmail', review: 'GitHub', meeting: 'Google Calendar' };
@@ -88,7 +88,7 @@ function toolMessage({ what, stopped, more = 0 }, facts) {
 
 /** Is this one to be said as it is? What is kept of it with the run says so, and not what the wake is now: a run from before has nothing to be said this way. */
 export const isPlain = (event) => !!event?.plain && typeof event.plain === 'object' && (typeof event.plain.page === 'string' || Object.hasOwn(TOOLS, event.plain.what));
-/** The message. What was found in a tool is in event.news, which the database drops as the run ends. */
-export const plainMessage = ({ plain, news }) => (plain.page ? pageMessage(plain) : toolMessage(plain, news?.facts ?? []));
+/** The message. What was found, on a page or in a tool, is in event.news, which the database drops as the run ends. */
+export const plainMessage = ({ plain, news }) => (plain.page ? pageMessage({ ...plain, ...news }) : toolMessage(plain, news?.facts ?? []));
 /** What stays of it in the bot's own conversation with its owner: nothing of what others wrote. */
 export const plainKept = ({ plain }) => `I told you ${plain.page ? `about the page ${plain.url}` : `what came up in your ${TOOLS[plain.what]}`}, as you asked me to. What was in it isn't kept here.`;
