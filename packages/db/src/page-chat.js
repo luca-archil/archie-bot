@@ -157,8 +157,8 @@ ALTER TABLE page_messages DROP COLUMN page;
 `;
 
 /**
- * Where a card for the owner may go, for a WHERE over owner_dms d: what a bot asks about something said on the page is asked there and nowhere else, also when
- * the page can't be written to now. asked: the row the card is about, with its run_id.
+ * Where the first card for the owner may go, for a WHERE over owner_dms d: what a bot asks about something said on the page is asked there first, and not at all when
+ * the page can't be written to now. Whether the other direct messages get it too is up to who asks (tool-cards.js). asked: the row the card is about, with its run_id.
  */
 export const dmFits = (asked) => `(d.surface = 'web' OR NOT EXISTS (SELECT 1 FROM runs r WHERE r.id = ${asked}.run_id AND r.reply_to->>'surface' = 'web'))`;
 /** And of those the first: the chat they wrote to last, the page only without one. */
@@ -183,7 +183,8 @@ export const endLeftCards = (db, kind) => db.query(`UPDATE page_messages m SET b
     text = CASE WHEN EXISTS (SELECT 1 FROM ${ASKED[kind]} a WHERE a.id::text = right(m.buttons->0->>'action', 36) AND a.status IN ('approved', 'consumed')) THEN 'Allowed.'
       WHEN EXISTS (SELECT 1 FROM ${ASKED[kind]} a WHERE a.id::text = right(m.buttons->0->>'action', 36) AND a.status = 'pending' AND a.expires_at > now()) THEN '${ASKED_AGAIN}' ELSE 'That request is over.' END
   WHERE m.buttons <> '[]' AND m.buttons->0->>'action' ~ '^${kind}:ok:${UUID}$' AND NOT EXISTS (SELECT 1 FROM ${ASKED[kind]} a WHERE a.id::text = right(m.buttons->0->>'action', 36)
-    AND a.status = 'pending' AND a.expires_at > now() AND (a.card_ref IS NULL OR a.card_surface = 'web' AND a.card_ref->>'messageId' = m.id::text))`);
+    AND a.status = 'pending' AND a.expires_at > now() AND (a.card_ref IS NULL OR a.card_surface = 'web' AND a.card_ref->>'messageId' = m.id::text${kind === 'tool' ? `
+      OR EXISTS (SELECT 1 FROM tool_cards c WHERE c.approval_id = a.id AND c.surface = 'web' AND (c.ref IS NULL OR c.ref->>'messageId' = m.id::text))` : ''}))`);
 
 const OVER = 'This ended when the chat on this page was turned off.';
 /**

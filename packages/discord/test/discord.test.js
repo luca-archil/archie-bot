@@ -132,6 +132,7 @@ test('discord: cards have buttons that go when they are edited; whispers are dir
   const card = await discord.card({ externalUserId: '1' }, `${'long '.repeat(500)}sure?`, [{ action: 'yes', label: 'Yes', style: 'primary' }, { action: 'no', label: 'No' }]);
   assert.deepEqual(fake.messages.map((m) => m.buttons.map((b) => b.custom_id)), [[], ['yes', 'no']]);
   await discord.edit(card, 'done');
+  await assert.rejects(discord.edit({ ...card, messageId: '1' }, 'done'), (err) => err.code === 10008 && err.gone === true, 'somebody deleted it');
   assert.deepEqual([fake.messages[1].text, fake.messages[1].buttons], ['done', []]);
   const before = fake.messages.length;
   await assert.rejects(discord.card({ channelId: '300' }, `${'a](b '.repeat(500)}`, [{ action: 'x', label: 'x' }], { single: true }), /one message/);

@@ -76,7 +76,7 @@ test('slack: a bot\'s words can\'t ping anyone or disguise a link, and a busy Sl
 test('slack: an error says whether Slack refused, or whether the message may be there', async () => {
   for (const [body, status, refused] of [['{"ok":false,"error":"message_not_found"}', 200, true], ['{"ok":false,"error":"internal_error"}', 200, false], ['oops', 502, false]]) {
     const s = createSlack({ ...fake, fetch: async () => new Response(body, { status }) });
-    await assert.rejects(s.edit({ channelId: 'C1', messageId: '1' }, 'x'), (err) => err.refused === refused, body);
+    await assert.rejects(s.edit({ channelId: 'C1', messageId: '1' }, 'x'), (err) => err.refused === refused && !!err.gone === body.includes('not_found'), body);
   }
 });
 
