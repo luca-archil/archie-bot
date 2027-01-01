@@ -1,4 +1,4 @@
-// Making a rule on a bot's page: what is saved, who may, and that it goes off as one from the chat does.
+// Making and changing a rule on a bot's page: what is saved, who may, and that it goes off as one from the chat does.
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { after, before, test } from 'node:test';
@@ -30,6 +30,8 @@ async function start(t, { passes = true, slack = true, discord = true } = {}) {
   if (discord) await db.query("INSERT INTO bot_discord_apps (bot_id, user_id, app_id, bot_user_id, app_name, version) VALUES ($1, $2, $3, $4, 'App', 8)", [w.scout, sam, `${n}000`, `${n}001`]);
   const rules = createOwnRules({ db: asService(db, 'web'), passes });
   w.make = (more, o, user = sam) => rules.make(user, { botId: w.scout, on: 'mention', who: 'anyone', words: ['refund'], do: 'message', ...more }, o);
+  w.change = (id, more, o, user = sam) => rules.change(user, { id, botId: w.scout, on: 'mention', who: 'anyone', words: ['refund'], do: 'message', ...more }, o);
+  w.fire = async (id, key) => (await asService(db, 'gateway').query("SELECT rule_fire($1, 'slack', 7, $2, $3, 'a refund please', false) AS came", [id, key, JSON.stringify({ surface: 'slack', botId: w.scout, gen: 7 })])).rows[0].came;
   w.rows = async (bot = w.scout) => (await db.query("SELECT id, spec, enabled, next_run_at FROM triggers WHERE bot_id = $1 AND kind = 'rule' ORDER BY created_at, id", [bot])).rows;
   w.no = (code, more, o, user) => assert.rejects(w.make(more, o, user), { code }, JSON.stringify(more));
   return w;
@@ -139,6 +141,69 @@ test('a session that ran out while this waited saves nothing', async (t) => {
   await w.make({}, { claim: async () => ({ expiresAt: Date.now() + 60_000 }) });
 });
 
+test('a change puts a new one in its place: as far up the list, on or off as it was, and the old one never goes off again', async (t) => {
+  const w = await start(t);
+  const [a, b] = [await w.make({ words: ['a'] }), await w.make({ words: ['b'] })];
+  const a2 = await w.change(a, { words: ['a'], do: 'reply', reply: 'Hello.' });
+  assert.notEqual(a2, a);
+  let rows = await w.rows();
+  assert.deepEqual(rows.map((r) => [r.id, r.spec.do, r.enabled]), [[a2, 'reply', true], [b, 'message', true]]);
+  assert.deepEqual(rows[0].spec, ruleSpec({ on: 'mention', who: 'anyone', words: ['a'], do: 'reply', reply: 'Hello.' }));
+  assert.deepEqual([await w.fire(a, 'slack:C1:1'), await w.fire(a2, 'slack:C1:1')], ['off', 'sent']);
+  await db.query('UPDATE triggers SET enabled = false WHERE id = $1', [b]);
+  const b2 = await w.change(b, { words: ['c'] });
+  rows = await w.rows();
+  assert.deepEqual(rows.map((r) => [r.id, r.enabled]), [[a2, true], [b2, false]]);
+  // The same again changes nothing, its id neither.
+  assert.equal(await w.change(b2, { words: ['c'] }), b2);
+  assert.deepEqual(await w.rows(), rows);
+});
+
+test('what still waits by the old rule is called off, as when it is deleted', async (t) => {
+  const w = await start(t);
+  const id = await w.make();
+  await w.fire(id, 'slack:C1:1');
+  const run = async () => (await db.query("SELECT status, event->'news' AS news FROM runs WHERE bot_id = $1", [w.scout])).rows;
+  assert.equal((await run())[0].status, 'queued');
+  await w.change(id, { words: ['invoice'] });
+  assert.equal((await run())[0].status, 'cancelled');
+  assert.ok(!(await run())[0].news?.text, 'and what was written is gone');
+});
+
+test('a change that can’t be saved leaves the old one as it is', async (t) => {
+  const w = await start(t, { discord: false });
+  const [a, b] = [await w.make({ words: ['a'] }), await w.make({ words: ['b'] })];
+  const before = await w.rows();
+  const no = (code, id, more, o, user) => assert.rejects(w.change(id, more, o, user), { code }, code);
+  await no('same_rule', a, { words: ['B'] });
+  await no('rule_discord', a, { on: 'channel', app: 'discord' });
+  await no('pass_off', a, { do: 'pass', pass: w.ledger });
+  await no('no_such_bot', a, {}, {}, w.kim);
+  await no('signed_out', a, {}, { claim: async () => ({ expiresAt: Date.now() - 1000 }) });
+  await assert.rejects(w.change(a, { words: ['<b>'] }), /plain letters/);
+  // Another bot's rule, one of another kind, one that is gone, and nothing that is one.
+  const { rows: [other] } = await db.query("INSERT INTO triggers (bot_id, kind, spec) SELECT $1, 'rule', spec FROM triggers WHERE id = $2 RETURNING id", [w.ledger, a]);
+  const { rows: [plan] } = await db.query("INSERT INTO triggers (bot_id, kind, spec) VALUES ($1, 'task', '{\"prompt\":\"x\"}') RETURNING id", [w.scout]);
+  for (const id of [other.id, plan.id, w.scout, 'x', undefined, null, [a]]) await no('rule_gone', id, {});
+  assert.deepEqual(await w.rows(), before);
+  const a2 = await w.change(a, { words: ['c'] });
+  await no('rule_gone', a, { words: ['d'] });
+  assert.deepEqual((await w.rows()).map((r) => r.id), [a2, b]);
+  // Making one never takes another's place, whatever is sent.
+  await w.make({ id: a2, words: ['e'] });
+  assert.equal((await w.rows()).length, 3);
+});
+
+test('the last of ten can be changed, and of two changes at once one is saved', async (t) => {
+  const w = await start(t);
+  const ids = [];
+  for (let i = 0; i < 10; i += 1) ids.push(await w.make({ words: [`word${i}`] }));
+  ids[9] = await w.change(ids[9], { words: ['other'] });
+  const two = await Promise.allSettled(['x', 'y'].map((word) => w.change(ids[9], { words: [word] })));
+  assert.deepEqual(two.map((r) => r.reason?.code ?? r.status).sort(), ['fulfilled', 'rule_gone']);
+  assert.equal((await w.rows()).length, 10);
+});
+
 const several = { skip: !process.env.TEST_DATABASE_URL && 'needs several connections (TEST_DATABASE_URL)' };
 /** Another program's transaction: does what it is given, and stays open until it is told to end. */
 async function other(run) {
@@ -214,6 +279,32 @@ test('Channels turned off at the same moment: before this, and there is no rule,
   assert.equal((await w.rows()).length, 1);
 });
 
+test('a message that comes as a rule is changed goes by the old one or the new one, never both', several, async (t) => {
+  const w = await start(t);
+  const id = await w.make();
+  // The change is made but not over: the message waits for it, and then the old one is no more.
+  let go;
+  const held = new Promise((ok) => { go = ok; });
+  let there;
+  const reached = new Promise((ok) => { there = ok; });
+  const slow = { query: (...a) => db.query(...a), transaction: (fn) => db.transaction(async (tx) => { const out = await fn(tx); there(); await held; return out; }) };
+  const changed = createOwnRules({ db: slow }).change(w.sam, { id, botId: w.scout, on: 'mention', who: 'anyone', words: ['please'], do: 'message' });
+  await reached;
+  const fired = w.fire(id, 'slack:C1:1');
+  await waiting();
+  go();
+  const id2 = await changed;
+  assert.deepEqual([await fired, await w.fire(id2, 'slack:C1:1')], ['off', 'sent']);
+  // The message first: the change waits for it, and calls it off while nobody has taken it up.
+  const first = await other((tx) => tx.query("SELECT rule_fire($1, 'slack', 7, 'slack:C1:2', $2, 'please', false)", [id2, JSON.stringify({ surface: 'slack', botId: w.scout, gen: 7 })]));
+  const next = w.change(id2, { words: ['later'] });
+  next.catch(() => {});
+  await waiting();
+  await first.end();
+  await next;
+  assert.equal((await db.query("SELECT count(*)::int AS n FROM runs WHERE bot_id = $1 AND status = 'queued'", [w.scout])).rows[0].n, 0);
+});
+
 test('the page makes one with a session of its own, from its own address only, and is told what is wrong with a text', async (t) => {
   const w = await start(t);
   const origin = 'https://archie.example';
@@ -222,8 +313,8 @@ test('the page makes one with a session of its own, from its own address only, a
     server.listen(0, '127.0.0.1');
     await once(server, 'listening');
     t.after(() => new Promise((resolve) => { server.close(resolve); }));
-    return async (body, session, from = origin) => {
-      const res = await fetch(`http://127.0.0.1:${server.address().port}/api/rules/create`, { method: 'POST', headers: { origin: from, 'content-type': 'application/json', ...(session ? { cookie: `__Host-archie_session=${session}` } : {}) }, body: JSON.stringify(body) });
+    return async (body, session, from = origin, what = 'create') => {
+      const res = await fetch(`http://127.0.0.1:${server.address().port}/api/rules/${what}`, { method: 'POST', headers: { origin: from, 'content-type': 'application/json', ...(session ? { cookie: `__Host-archie_session=${session}` } : {}) }, body: JSON.stringify(body) });
       return [res.status, await res.json()];
     };
   };
@@ -242,5 +333,14 @@ test('the page makes one with a session of its own, from its own address only, a
   assert.deepEqual(await w.rows(), []);
   const [status, { ok, id }] = await call(rule, mine);
   assert.deepEqual([status, ok, (await w.rows()).map((r) => r.id)], [200, true, [id]]);
+  // And changes it, under the same conditions.
+  const change = (more, ...o) => call({ ...rule, id, words: ['invoice'], ...more }, ...o);
+  assert.equal((await change({}, undefined, origin, 'change'))[0], 401);
+  assert.equal((await change({}, mine, 'https://other.example', 'change'))[0], 403);
+  assert.deepEqual(await change({}, theirs, origin, 'change'), [409, { error: 'no_such_bot' }]);
+  assert.equal((await change({ words: ['<b>'] }, mine, origin, 'change'))[1].error, 'bad_trigger');
+  const [, changed] = await change({}, mine, origin, 'change');
+  assert.deepEqual((await w.rows()).map((r) => [r.id, r.spec.words]), [[changed.id, ['invoice']]]);
+  assert.deepEqual(await change({}, mine, origin, 'change'), [409, { error: 'rule_gone' }]);
   assert.deepEqual(await (await serve(null))(rule, mine), [409, { error: 'not_configured' }]);
 });

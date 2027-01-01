@@ -69,6 +69,7 @@ const PROBLEMS = {
   pass_which: 'You don’t have the bot it should go to any more. Pick another one.',
   pass_home: 'The bot it should go to doesn’t answer you in direct messages, so nothing from a channel can go there.',
   too_many_rules: 'It has 10 rules already, which is the most. Delete one first.',
+  rule_gone: 'That rule was changed or deleted in the meantime, so nothing was saved.',
   same_rule: 'It has exactly this rule already. It’s on the list, on or off.',
   no_such_channel: 'archie couldn’t find that channel just now, so nothing was changed. Close this and open it again to see the channels as they are.',
   channels_changed: 'archie couldn’t check its channels just now, or they have changed, so nothing was changed. Close this and open it again to see them as they are.',
@@ -562,7 +563,7 @@ function greet(text, title) {
   $('welcome-text').textContent = text;
   $('crew').classList.toggle('one', !!title);
   draw('crew', title ? figures.oops : figures.bots.map((b) => b.figure).join(''));
-  for (const id of ['welcome-more', 'people-list', 'logout', 'logout-all', 'to-chats', 'to-delete', 'nav', 'rail-open', 'progress', 'sign-in', 'connect', 'connect-note', 'retry']) show(id, false);
+  for (const id of ['welcome-more', 'people-list', 'logout', 'logout-all', 'to-chats', 'to-delete', 'nav', 'rail-open', 'progress', 'sign-in', 'connect', 'connect-note', 'retry', 'bot-tabs']) show(id, false);
   go('welcome', 'coral');
 }
 /** The welcome screen for someone who isn't signed in, with the owner's way in without a link where that is switched on. */
@@ -1621,6 +1622,7 @@ function sure({ title, texts, yes, typed = false }) {
       if (asking !== end) return;
       asking = null;
       if (box.open) box.close();
+      if (box.contains(document.activeElement)) document.activeElement.blur(); // what asked is gone from the page: whoever waits for the answer sees that the keyboard has no place
       if (typed) $('ask-text').replaceChildren();
       answer(to);
     };
@@ -2601,7 +2603,7 @@ function ruleFacts(b, { spec, enabled, missedAt }) {
     spec.do === 'reply' ? 'Everyone in that channel can read it' : gone ? 'That bot is gone, so nothing can be passed on to it' : spec.do === 'pass' ? 'That bot answers in your direct messages with it' : 'Arrives in your direct messages'].filter(Boolean);
 }
 let tellRules = () => {}; // brings them up to date, and takes them off the page
-/** The rule that is being made, which stays when that bot's page is drawn afresh: bot, draft (what is chosen and typed; null: none), wrong, at (`changes` then: what somebody typed is gone for whoever comes after them),
+/** The rule that is being made or changed, which stays when that bot's page is drawn afresh: bot, draft (what is chosen and typed; null: none), old (the one it is to take the place of: its id, whether it is on, and what would be sent for it as it is; null: none), wrong, at (`changes` then: what somebody typed is gone for whoever comes after them),
  *  fresh (the one just made, until the list has it), and draw and find, of the window as it is now. */
 let making = null;
 /** A bot's rules, each on or off, in a window of its page. Gives back what brings them up to date: they are looked up apart from the bot. It is given the line under Rules on the page itself. Their words were typed in a chat, so they are only ever set as text. */
@@ -2614,7 +2616,7 @@ function rulesBox(card, b) {
     'Everyone who writes there counts, also those it doesn’t answer. What they wrote is only shown, judged or passed on where archie can make sure that you can read that channel: on Slack its app needs channels:read for that, and groups:read for private channels.',
     'A reminder has a link to the message, and not what it says. Rules set at most 10 reminders a day.',
     'One rule goes off at most 20 times an hour, and all your rules together 100 times a day. What is held back after that isn’t sent later. A bot can have 10 rules.']) into(more, 'p', 'job', text);
-  if (!making || making.bot !== b.id) making = { bot: b.id, draft: null, wrong: '', at: changes, fresh: null };
+  if (!making || making.bot !== b.id) making = { bot: b.id, draft: null, old: null, wrong: '', at: changes, fresh: null };
   const mine = making;
   mine.draw = drawMaker;
   mine.find = (key) => [...list.querySelectorAll('[data-key]'), ...maker.querySelectorAll('[data-key]')].find((el) => el.dataset.key === key);
@@ -2650,11 +2652,18 @@ function rulesBox(card, b) {
     words: ['words', 'both'].includes(which) ? words.split(',').map((w) => w.trim()).filter(Boolean) : [], ...(['about', 'both'].includes(which) && { about: about.trim() }),
     do: act, ...(act === 'reply' && { reply: reply.trim() }), ...(act === 'remind' && { later }), ...(act === 'pass' && { pass, ...(job.trim() && { job: job.trim() }) }),
   });
+  /** A saved one as the form has it. */
+  const drafted = ({ on, app, who, words, about, do: act, reply, later, bot, job }) => ({
+    when: hearsAll({ on }) ? app : 'mention', who, which: words.length ? (about ? 'both' : 'words') : about ? 'about' : 'all', words: words.join(', '), about: about ?? '',
+    do: act, reply: reply ?? '', later: later ?? 'hour', pass: bot?.id ?? others()[0]?.id, job: job ?? '',
+  });
+  const specOf = ({ pass, ...o }) => ({ ...o, ...(pass && { bot: others().find((x) => x.id === pass) ?? { id: pass, name: 'a bot' } }) });
   /** What it will do, and what there is to know about that, while it is being made. */
   const told = () => {
-    const { pass, ...o } = sent(mine.draft);
-    const spec = { ...o, ...(['words', 'both'].includes(mine.draft.which) && !o.words.length && { words: ['…'] }), ...(o.about === '' && { about: '…' }), ...(o.reply === '' && { reply: '…' }), ...(pass && { bot: others().find((x) => x.id === pass) ?? { id: pass, name: 'a bot' } }) };
+    const o = sent(mine.draft);
+    const spec = { ...specOf(o), ...(['words', 'both'].includes(mine.draft.which) && !o.words.length && { words: ['…'] }), ...(o.about === '' && { about: '…' }), ...(o.reply === '' && { reply: '…' }) };
     return [ended(ruleText(spec)), ...ruleFacts(b, { spec, enabled: true }).map(ended), ...[
+      mine.old && !mine.old.enabled && 'It’s off, and stays off until you turn it on.',
       o.about !== undefined && 'Claude reads each message that fits the rest and says yes or no. It can be wrong, and each one uses your Claude plan.',
       o.do === 'reply' && 'If it also answers that message itself, they get both.',
       o.do === 'pass' && 'The other bot works on it without its notes, files and tools. Each one uses your Claude plan.',
@@ -2662,28 +2671,51 @@ function rulesBox(card, b) {
   };
   const missing = ({ words, about, reply }) => (['words', 'both'].includes(mine.draft.which) && !words.length ? 'Write the words it should look for.' : about === '' ? 'Write what it should be about.' : reply === '' ? 'Write what it should reply.' : '');
   async function start() {
-    const { draft } = mine;
+    const { draft, old } = mine;
     const body = sent(draft);
     mine.wrong = missing(body);
     if (mine.wrong) { mine.draw(true); return; }
+    if (old && JSON.stringify(body) === JSON.stringify(old.body)) { shut(); return; } // nothing was changed
     const still = samePersonStill();
     const from = document.activeElement?.dataset.key;
     const back = () => lead(find(from) ?? find('rule start'));
     // Somebody else, or another bot, gets to see something by it: asked once more.
-    if (['reply', 'pass'].includes(body.do) && !await sure({ title: 'Start this rule?', texts: told(), yes: 'Yes, start it', typed: true })) { back(); return; }
+    if (['reply', 'pass'].includes(body.do) && !await sure({ title: old ? 'Change this rule?' : 'Start this rule?', texts: told(), yes: old ? 'Yes, change it' : 'Yes, start it', typed: true })) { back(); return; }
     if (!still() || mine.draft !== draft) return;
     let id = null;
     saved();
     await act(async () => {
-      const answer = await call('/api/rules/create', body);
-      if (answer.ok) { id = answer.id; mine.draft = null; } else mine.wrong = answer.message ?? PROBLEMS.failed;
+      const answer = await call(`/api/rules/${old ? 'change' : 'create'}`, old ? { id: old.id, ...body } : body);
+      if (answer.ok) { id = answer.id; if (old) swapped(old.id, id, body); mine.draft = mine.old = null; } else mine.wrong = answer.message ?? PROBLEMS.failed;
     });
     if (!still()) return;
     mine.draw(true);
     if (!id) { back(); return; }
-    savedHere(b.id, 'The rule is on.', () => change({ id }, 'delete', 'Taken back.'));
+    savedHere(b.id, !old ? 'The rule is on.' : old.enabled ? 'The rule is changed.' : 'The rule is changed, and still off.', () => (old ? putBack(id, old.body) : change({ id }, 'delete', 'Taken back.')));
     mine.fresh = id;
     toFresh();
+  }
+  /** The list has the new one at once, in the place of the old one, until it is looked up again. */
+  const swapped = (from, id, body) => { wakes = wakes && wakes.map((w) => (w.id === from ? { ...w, id, spec: specOf(body), missedAt: null } : w)); delete list.dataset.drawn; };
+  /** What it was before is what its owner had already, so nothing is asked. */
+  async function putBack(from, body) {
+    const still = samePersonStill();
+    let id = null;
+    let wrong = '';
+    await savedBy(async () => {
+      const answer = await call('/api/rules/change', { id: from, ...body });
+      if (answer.ok) { id = answer.id; swapped(from, id, body); } else wrong = answer.message ?? PROBLEMS.failed;
+    }, () => wrong || 'Put back.', null);
+    if (!still() || !id) return;
+    mine.fresh = id;
+    toFresh();
+  }
+  /** Closes the form without saving, and goes back to what it was opened with. */
+  function shut() {
+    const { old } = mine;
+    Object.assign(mine, { draft: null, old: null, wrong: '' });
+    mine.draw();
+    (find(old ? `change ${old.id}` : 'rule add') ?? $('sheet-title')).focus();
   }
   /** The list is looked up by itself, so the new one may come a moment later: who didn't go on meanwhile goes to it. */
   function toFresh() {
@@ -2692,19 +2724,20 @@ function rulesBox(card, b) {
     mine.fresh = null;
     lead(el);
   }
-  /** Under the list: the button, or what it opens. Typing changes only the words above it, so nobody loses their place. */
+  /** Under the list: the button, or what it opens. The form has the window to itself, so that it is never in doubt which rule it is for. Typing changes only the words above it, so nobody loses their place. */
   function drawMaker(afresh = false) {
-    if (mine.at !== changes) Object.assign(mine, { at: changes, draft: null, fresh: null, wrong: '' });
+    if (mine.at !== changes) Object.assign(mine, { at: changes, draft: null, old: null, fresh: null, wrong: '' });
     const { draft, wrong } = mine;
     const its = comingShown && wakes ? wakes.filter((t) => t.kind === 'rule' && t.botId === b.id).length : null;
     const { slack, discord } = hears();
-    const now = JSON.stringify([its, slack, discord, b.handsOff, state?.rulesPass, state && others().map((x) => [x.id, x.displayName || x.name]), !!draft, draft && [draft.when, draft.who, draft.which, draft.do, draft.later, draft.pass], wrong]);
+    const now = JSON.stringify([its, slack, discord, b.handsOff, state?.rulesPass, state && others().map((x) => [x.id, x.displayName || x.name]), !!draft, mine.old?.id, draft && [draft.when, draft.who, draft.which, draft.do, draft.later, draft.pass], wrong]);
     if (!afresh && maker.dataset.drawn === now) return;
     const held = maker.contains(document.activeElement) ? document.activeElement.dataset.key : null;
     maker.dataset.drawn = now;
     maker.replaceChildren();
+    list.hidden = its !== null && (slack || discord) && !!draft;
     if (its === null) { if (held) $('sheet-title').focus({ preventScroll: true }); return; }
-    if (!slack && !discord) { into(maker, 'p', 'job', 'To make one here, it needs its own Discord app, or its own Slack app with channels on. Both are set up under Other people.'); return; }
+    if (!slack && !discord) { into(maker, 'p', 'job', 'To make or change one here, it needs its own Discord app, or its own Slack app with channels on. Both are set up under Other people.'); return; }
     if (!draft) {
       if (its >= 10) { into(maker, 'p', 'job', PROBLEMS.too_many_rules); return; }
       into(maker, 'button', 'small', 'Add a rule', { type: 'button', onclick: () => {
@@ -2714,6 +2747,7 @@ function rulesBox(card, b) {
         find('rule when')?.focus();
       } }).dataset.key = 'rule add';
     } else {
+      into(maker, 'p', 'name', mine.old ? 'Change this rule' : 'New rule');
       const form = into(maker, 'form', '', '', { noValidate: true });
       const says = into(form, 'div', 'rule-says', '');
       const tell = () => { says.replaceChildren(); for (const [i, text] of told().entries()) into(says, 'p', i ? 'status' : 'name', text); };
@@ -2744,8 +2778,8 @@ function rulesBox(card, b) {
       }
       if (wrong) into(form, 'p', 'job', wrong, { role: 'alert' });
       const row = into(form, 'div', 'row', '');
-      into(row, 'button', 'small', 'Start the rule', { type: 'submit' }).dataset.key = 'rule start';
-      into(row, 'button', 'quiet small', 'Cancel', { type: 'button', onclick: () => { mine.draft = null; mine.wrong = ''; drawMaker(); find('rule add')?.focus({ preventScroll: true }); } }).dataset.key = 'rule cancel';
+      into(row, 'button', 'small', mine.old ? 'Save the change' : 'Start the rule', { type: 'submit' }).dataset.key = 'rule start';
+      into(row, 'button', 'quiet small', 'Cancel', { type: 'button', onclick: shut }).dataset.key = 'rule cancel';
       form.onsubmit = (e) => { e.preventDefault(); return start(); };
       tell();
     }
@@ -2757,7 +2791,8 @@ function rulesBox(card, b) {
     const on = its?.filter((t) => t.enabled).length;
     status.textContent = !its ? 'When this happens, do that' : !its.length ? 'None yet' : [on && `${on} on`, on < its.length && `${its.length - on} off`].filter(Boolean).join(', ');
     const rows = its?.map((t) => ({ t, title: ruleText(t.spec), facts: ruleFacts(b, t) }));
-    const now = JSON.stringify([comingShown, rows, !!state?.chat]);
+    const can = state && Object.values(hears()).some(Boolean); // the form is for what it can hear
+    const now = JSON.stringify([comingShown, rows, !!state?.chat, can]);
     if (list.dataset.drawn === now) return; // keeps the place of someone who is tabbing
     const held = list.contains(document.activeElement) ? document.activeElement.dataset.key : null;
     list.dataset.drawn = now;
@@ -2775,6 +2810,14 @@ function rulesBox(card, b) {
       pick.dataset.key = `on ${t.id}`;
       pick.onchange = () => turn(t, pick.value === 'on');
       turns.append(pick);
+      if (can) {
+        into(turns, 'button', 'quiet small', 'Change', { type: 'button', ariaLabel: `Change this rule: ${title}`, onclick: () => {
+          const draft = drafted(t.spec);
+          Object.assign(mine, { draft, old: { id: t.id, enabled: t.enabled, body: sent(draft) }, wrong: '' });
+          drawMaker();
+          find('rule when')?.focus();
+        } }).dataset.key = `change ${t.id}`;
+      }
       into(turns, 'button', 'quiet small', 'Delete', { type: 'button', ariaLabel: `Delete this rule: ${title}`, onclick: () => remove(t) }).dataset.key = `delete ${t.id}`;
     }
     if (held) (find(held) ?? $('sheet-title')).focus({ preventScroll: true });
