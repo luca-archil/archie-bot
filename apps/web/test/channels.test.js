@@ -283,6 +283,11 @@ test('planned messages: who asked, the app and the silence are looked at again b
   mark = await again();
   during(() => { w.slack.planned = []; });
   assert.deepEqual(await unplan(mark), { cancelled: 0, of: 3 }, 'all sent meanwhile: nothing is left, and nothing was cancelled');
+  w.before = async () => {};
+  w.slack.planned = [{ id: 'Q1', channel_id: 'C2' }, { id: 'Q2', channel_id: 'C9' }];
+  await db.query("INSERT INTO quiet_channels (bot_id, surface, channel_id, name) VALUES ($1, 'slack', 'C9', 'old')", [w.bot]);
+  assert.equal((await w.silent('slack', 'C2', false)).planned.count, 1, 'what is left is told when it may speak again, too');
+  assert.deepEqual(await w.own.forget(w.sam, { id: w.bot, service: 'slack', mark: (await w.list()).slack.mark }), {}, 'and when it may in those not listed');
   mark = await again();
   during(() => db.query('UPDATE bot_slack_apps SET version = version + 1 WHERE bot_id = $1', [w.bot]));
   assert.equal((await unplan(mark)).cancelled, 1);

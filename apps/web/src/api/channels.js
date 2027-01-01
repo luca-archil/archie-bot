@@ -9,8 +9,5 @@ export const channels = {
     return { ok: true, ...await ready(ownChannels).silent(user.id, { id, service, channel, silent }, { claim }) };
   },
   'POST /api/bots/channels/unplan': async (user, { id, mark }, { ownChannels, claim }) => ({ ok: true, ...await ready(ownChannels).unplan(user.id, { id, mark }, { claim }) }),
-  'POST /api/bots/channels/forget': async (user, { id, service, mark }, { ownChannels, claim }) => {
-    await ready(ownChannels).forget(user.id, { id, service, mark }, { claim });
-    return { ok: true };
-  },
+  'POST /api/bots/channels/forget': async (user, { id, service, mark }, { ownChannels, claim }) => ({ ok: true, ...await ready(ownChannels).forget(user.id, { id, service, mark }, { claim }) }),
 };

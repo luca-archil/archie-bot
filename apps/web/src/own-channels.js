@@ -89,15 +89,15 @@ export function createOwnChannels({ db, vault, allowed, log = () => {}, slack = 
   }
   const quietIn = async (tx, botId) => (await tx.query(`SELECT ARRAY(SELECT channel_id FROM quiet_channels WHERE bot_id = $1 AND surface = 'slack') AS silent,
     (SELECT known FROM quiet_new WHERE bot_id = $1 AND surface = 'slack') AS known`, [botId])).rows[0];
-  /** Those of them that are for a channel where it is silent now, as quiet_there has it. None of those channels is told, only how many messages. undefined: the app is another by now. */
+  /** Those of them that are for a channel where it is silent now, as quiet_there has it. None of those channels is told, only how many messages. null: not known, also when the app is another by now. */
   async function waiting(tx, userId, botId, looked) {
-    if (!looked || (await platformApps({ db: tx, vault })('slack', { userId, botId }))?.gen !== looked.gen) return undefined;
-    if (!looked.all) return null;
+    if (!looked) return [];
+    if (!looked.all || (await platformApps({ db: tx, vault })('slack', { userId, botId }))?.gen !== looked.gen) return null;
     const { silent, known } = await quietIn(tx, botId);
     return looked.all.filter(({ channelId: id }) => !id.startsWith('D') && (silent.includes(id) || (known && !known.includes(id))));
   }
   /** For the page. count: null when Slack didn't say. 0 with more: none among those looked through, but there are others. Nothing at all when there is nothing to say. */
-  const told = (userId, botId, looked, those) => (those === null ? { planned: { count: null } } : !those ? {} : !those.length ? (looked.more ? { planned: { count: 0, more: true } } : {})
+  const told = (userId, botId, looked, those) => (those === null ? { planned: { count: null } } : !those.length ? (looked?.more ? { planned: { count: 0, more: true } } : {})
     : { planned: { count: those.length, more: looked.more, mark: markOf(userId, botId, `planned ${looked.gen}`, those.map((m) => `${m.channelId} ${m.id}`)) } });
   async function toldNow(userId, botId, claim) {
     const looked = await planned(userId, botId);
@@ -182,7 +182,7 @@ export function createOwnChannels({ db, vault, allowed, log = () => {}, slack = 
         if (!there && n >= MAX_SILENT) throw new Refused('too_many_silent');
         if (!there) await tx.query('INSERT INTO quiet_channels (bot_id, surface, channel_id, name) VALUES ($1, $2, $3, $4)', [botId, service, channel, c.name]);
       });
-      return silent && service === 'slack' ? toldNow(userId, botId, claim) : {};
+      return service === 'slack' ? toldNow(userId, botId, claim) : {};
     },
 
     /**
@@ -217,7 +217,7 @@ export function createOwnChannels({ db, vault, allowed, log = () => {}, slack = 
 
     /**
      * Ends the silence in every channel of a service that isn't on the list now, without telling which those are. Only if they are the very ones the page counted (mark),
-     * and not while the service can't be asked, as then none is on the list. Throws Refused: no_such_bot, channels_changed.
+     * and not while the service can't be asked, as then none is on the list. Gives back what silent does. Throws Refused: no_such_bot, channels_changed.
      */
     async forget(userId, { id: botId, service, mark }, { claim } = {}) {
       await theirs(userId, botId);
@@ -229,6 +229,7 @@ export function createOwnChannels({ db, vault, allowed, log = () => {}, slack = 
         if (state === 'failed' || !gone.length || markOf(userId, botId, service, gone) !== mark) throw new Refused('channels_changed');
         await tx.query('DELETE FROM quiet_channels WHERE bot_id = $1 AND surface = $2 AND channel_id = ANY ($3)', [botId, service, gone]);
       });
+      return service === 'slack' ? toldNow(userId, botId, claim) : {};
     },
   };
 }

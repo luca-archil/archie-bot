@@ -2056,6 +2056,13 @@ test('making a bot silent asks at once about what it planned in Slack for there,
   await settle();
   assert.match(shown(), /more messages planned in Slack than archie could look through/);
   assert.equal(cancel(), undefined);
+  const speak = within(parts()).filter((el) => el.choices?.some(([one]) => one === 'silent')).map((el) => Object.assign(el, { isConnected: true, focus() {} }))[0];
+  speak.value = 'usual';
+  const ends = speak.onchange();
+  page.$('ask-yes').onclick();
+  await ends;
+  assert.deepEqual(asked.at(-1), ['/silent', { id: 'b1', service: 'slack', channel: 'C2', silent: false }]);
+  assert.doesNotMatch(shown(), /planned in Slack/, 'silent nowhere any more: nothing to say');
 });
 
 test('reminders for others: a switch, and while it is on the list of what is waiting, cancelled after a second press', async () => {

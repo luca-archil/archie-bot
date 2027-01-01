@@ -1993,7 +1993,7 @@ function channelsBox(card, b) {
     await ask('/api/bots/channels/silent', { id: b.id, service: s.service, channel: c.id, silent }, ({ planned }) => {
       saved = true;
       c.silent = silent;
-      if (silent && s.service === 'slack') s.planned = planned;
+      s.planned = planned;
       savedHere(b.id, 'Saved.');
       return () => draw(keyOf(s, c));
     });
@@ -2020,8 +2020,9 @@ function channelsBox(card, b) {
     const still = samePersonStill();
     const yes = await sure({ title: s.hidden === 1 ? 'Let it speak in that channel again?' : `Let it speak in those ${s.hidden} channels again?`, texts: ['archie can’t show which, as you may not be in there any more. Where the bot still is, it then answers as it does in its other channels, and its rules work there again.'], yes: 'Let it' });
     if (!yes || !still()) return;
-    await ask('/api/bots/channels/forget', { id: b.id, service: s.service, mark: s.mark }, () => {
+    await ask('/api/bots/channels/forget', { id: b.id, service: s.service, mark: s.mark }, ({ planned }) => {
       s.hidden = 0;
+      s.planned = planned;
       savedHere(b.id, 'Saved.');
       return () => draw();
     });
