@@ -1600,6 +1600,10 @@ test('one list says everything a bot may do, for its owner and for others, and c
   assert.match(row.about, /^notion, /, 'only the tools this bot has');
   const again = await look({}, {}, {}, [{ name: 'notion', url: 'https://x.test', auth: 'sign_in', state: 'sign_in_again', bots: ['owl'] }]);
   assert.deepEqual([again.on(), again.read().find((x) => x.what === 'Use tools you connected').state], [[own], 'Not now'], 'a sign-in that is over');
+  for (const [status, state, says] of [['ok', 'On', /^discord, /], ['broken', 'Not now', /discord can’t be used until its own app there works again/]]) {
+    const r = (await look({}, {}, { discordApp: { ...app({}), status } }, [{ name: 'discord', url: 'https://discord.archie-look-up/', auth: 'none', state: 'ready', asks: true, acts: 'discord', bots: ['owl'] }])).read().find((x) => x.what === 'Use tools you connected');
+    assert.deepEqual([r.state, says.test(r.about)], [state, true], r.about);
+  }
   for (const [tool, says] of [[{ state: 'ready', off: true }, /can’t be used here for now/], [{ state: 'off' }, /can’t be used here for now/], [{ state: 'removing' }, /is being removed/]]) {
     const r = (await look({}, {}, {}, [{ name: 'notion', url: 'https://x.test', auth: 'key', bots: ['owl'], ...tool }])).read().find((x) => x.what === 'Use tools you connected');
     assert.equal(r.state, 'Not now');
@@ -5288,9 +5292,9 @@ test('a private link of a bot is made, shown once, replaced, paused and put away
 });
 
 /** A bot's page with these tools. `calls` is what the page sent about them. */
-async function withTools({ tools = [], bots = [{ id: 'b1', name: 'owl', displayName: 'Owl', job: 'x', ready: true }], everyday = [WEATHER], refuse = null, ...more } = {}) {
+async function withTools({ tools = [], bots = [{ id: 'b1', name: 'owl', displayName: 'Owl', job: 'x', ready: true }], everyday = [WEATHER], acts = [], refuse = null, ...more } = {}) {
   const calls = [];
-  const now = { open: true, tools: structuredClone(tools), presets: PICKS, everyday };
+  const now = { open: true, tools: structuredClone(tools), presets: PICKS, everyday, acts };
   const on = (name, bot) => { const t = now.tools.find((one) => one.name === name); if (!t.bots.includes(bot)) t.bots.push(bot); };
   const answers = {
     state: () => { const s = stateOf('Sam'); s.body.bots = structuredClone(bots); return s; },
@@ -5348,6 +5352,94 @@ test('an everyday look-up is added to that one bot in one step, after saying whe
   await pick('look:weather', true);
   assert.deepEqual(calls, [['connections', { name: 'weather', url: WEATHER.url, bot: 'b1', onlyNew: true }]]);
   assert.match(textOf(page.$('saved')), /Owl can use Weather/);
+});
+
+const DOES = ['discord', 'slack'].map((name) => ({ name, label: name === 'slack' ? 'Slack' : 'Discord', url: `https://${name}.archie-look-up/`, about: `All its own ${name} app may do.`, acts: name }));
+const withApp = (more) => ({ id: 'b1', name: 'owl', displayName: 'Owl', job: 'x', ready: true, discordApp: { id: 'a', version: 1, name: 'Owl', status: 'ok', permissions: {} }, ...more });
+
+test('what a bot does in Discord or Slack itself is offered only to one whose own app there works, and says that each change waits', async () => {
+  const none = await withTools({ acts: DOES });
+  assert.deepEqual(none.offered().filter((v) => /discord|slack/.test(v)), [], 'no app of its own');
+
+  const bots = [withApp()];
+  const { page, now, calls, its, pick, offered } = await withTools({ bots, acts: DOES });
+  assert.ok(offered().includes('look:discord') && !offered().includes('look:slack'));
+  assert.ok(choiceOf(page, 'add-tool').choices.some((c) => c[0] === 'look:discord' && c.includes('With its own app')), 'not called a look-up');
+  await pick('look:discord', false);
+  assert.deepEqual(calls, []);
+  await pick('look:discord', true);
+  assert.match(textOf(page.$('ask-text')), /what its own app there may do, when you ask it to/);
+  assert.match(textOf(page.$('ask-text')), /Each change waits for your Allow/);
+  assert.doesNotMatch(textOf(page.$('ask-text')), /looks this up itself|contact this address/);
+  assert.deepEqual(calls, [['connections', { name: 'discord', url: DOES[0].url, bot: 'b1', onlyNew: true }]]);
+  assert.match(textOf(page.$('saved')), /Owl can use Discord from its next message/);
+
+  Object.assign(now.tools[0], { asks: true, acts: 'discord' });
+  await refresh(page);
+  await settle();
+  assert.match(textOf(its()), /All its own discord app may do/);
+  bots[0].discordApp.status = 'broken';
+  await refresh(page);
+  await settle();
+  assert.match(textOf(its()), /Can’t be used: its own Discord app isn’t working/);
+  await choiceOf(page, 'tool discord').onclick();
+  await settle();
+  assert.deepEqual(calls.at(-1), ['disable', { name: 'discord', bot: 'owl' }], 'it can still be removed');
+  assert.ok(!offered().includes('have:discord'), 'and not be added back while the app is broken');
+});
+
+test('the tool’s own window adds it only to bots whose own app there works', async () => {
+  const bots = [withApp(), withApp({ id: 'b2', name: 'cat', displayName: 'Cat', discordApp: undefined })];
+  const { page, answers } = await withTools({ bots, acts: DOES, tools: [{ name: 'discord', url: DOES[0].url, auth: 'none', state: 'ready', asks: true, acts: 'discord', bots: [], mark: 'c1.1' }] });
+  page.$('to-tools').onclick();
+  await settle();
+  openTool(page, 'Discord');
+  const all = (el) => [el, ...(el.children ?? []).flatMap(all)];
+  const find = (ok) => all(page.$('tool-parts')).find(ok);
+  assert.equal(find((e) => e.className === 'at').textContent, 'Done by each bot with its own app', 'not the address, which leads nowhere');
+  assert.match(textOf(page.$('tool-parts')), /Only a bot with its own working Discord app/);
+  assert.deepEqual(find((e) => e.ariaLabel === 'Add it to a bot').choices.map(([id]) => id), ['b1']);
+  answers.change = () => ({ status: 409, body: { error: 'needs_own_app' } });
+  const add = find((e) => e.ariaLabel === 'Add it to a bot');
+  add.value = 'b1';
+  const done = add.onchange();
+  await settle();
+  page.$('ask-yes').onclick();
+  await done;
+  await settle();
+  assert.match(textOf(page.$('notice')), /its own app there, and this one has none that works/);
+});
+
+test('what a bot does in Discord itself can only be taken away while it is off here, and its window names a bot whose app broke', async () => {
+  const bots = [withApp(), withApp({ id: 'b2', name: 'cat', displayName: 'Cat' })];
+  const mine = (more) => ({ name: 'discord', url: DOES[0].url, auth: 'none', state: 'ready', asks: true, acts: 'discord', bots: ['cat'], mark: 'c1.1', ...more });
+  const { page, now, calls, pick, offered } = await withTools({ bots, acts: DOES, tools: [mine()] });
+  assert.ok(offered().includes('have:discord'), 'while it is on here');
+  const el = choiceOf(page, 'add-tool');
+  el.value = 'have:discord';
+  const done = el.onchange();
+  now.tools[0].state = 'off'; // switched off while the question is open
+  now.acts = [];
+  page.$('ask-yes').onclick();
+  await done;
+  await settle();
+  assert.deepEqual(calls, [], 'a yes from before doesn’t count');
+  assert.ok(!offered().includes('have:discord') && !offered().includes('look:discord'));
+  await assert.rejects(pick('have:discord'));
+
+  page.$('to-tools').onclick();
+  await settle();
+  openTool(page, 'discord');
+  const labels = () => within(page.$('tool-parts')).map((e) => e.ariaLabel).filter(Boolean);
+  assert.ok(!labels().some((l) => /^(Add it to a bot|Connect again)/.test(l)), labels().join());
+  assert.ok(labels().some((l) => l.startsWith('Remove: ')) && labels().some((l) => l.startsWith('Disconnect')), 'both ways out stay');
+
+  Object.assign(now, { acts: DOES, tools: [mine()] });
+  bots[1].discordApp.status = 'broken';
+  await refresh(page);
+  await settle();
+  assert.match(textOf(page.$('tool-parts')), /its own Discord app isn’t working/);
+  assert.ok(labels().some((l) => l.startsWith('Remove: ')));
 });
 
 test('a yes for a tool that changed while the question was open adds nothing', async () => {

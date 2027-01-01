@@ -866,6 +866,9 @@ test('what a bot does in Discord or Slack itself is turned on only for one whose
   await c.allow(id, 'discord', 'scout', true);
   const [row] = await c.list(id);
   assert.deepEqual([row.bots, row.asks, row.everyday], [['scout'], true, undefined], 'not a look-up of archie\'s');
+  assert.equal(row.acts, 'discord');
+  assert.deepEqual([c.acts().map((e) => [e.name, e.acts]), c.everyday().some((e) => e.acts || ['discord', 'slack'].includes(e.name))], [[['discord', 'discord'], ['slack', 'slack']], false], 'told apart from the look-ups');
+  assert.deepEqual([at(offered(null)).acts(), at(offered(null, { ownApps: true }), { relay: null }).acts()], [[], []], 'only where it can be used');
   const got = await at(offered(null, { ownApps: true }), { db: asService(w.db, 'worker') }).forSandbox(id);
   assert.deepEqual([got.bots[bots.scout].map((x) => [x.name, x.url]), got.could], [[['discord', relay.url]], undefined], 'with the rights the worker has');
   await w.db.query("UPDATE bot_discord_apps SET status = 'broken' WHERE bot_id = $1", [bots.scout]);

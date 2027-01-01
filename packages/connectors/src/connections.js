@@ -232,14 +232,17 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
     /** archie's own look-ups, for the page. */
     everyday: () => (relay?.url ? everyday.filter((e) => !e.acts) : []).map(({ name, label, url, about, sends }) => ({ name, label, url, about, sends })),
 
-    /** For the page and for /archie: no key, no vault entry. mark: this very connection, for allow(). off: connected, but no bot can use any tool now (as in forSandbox). asks: each call waits for the owner. everyday: archie looks it up itself and no call waits; what it says is what is sent where. */
+    /** What a bot can do in a service with its own app there, for the page. Apart from the look-ups, which mostly ask nobody. acts: in which service. */
+    acts: () => (relay?.url ? everyday.filter((e) => e.acts) : []).map(({ name, label, url, about, acts }) => ({ name, label, url, about, acts })),
+
+    /** For the page and for /archie: no key, no vault entry. mark: this very connection, for allow(). off: connected, but no bot can use any tool now (as in forSandbox). asks: each call waits for the owner. everyday: archie looks it up itself and no call waits; what it says is what is sent where. acts: a bot does that with its own app, in that service. */
     async list(userId) {
       const { rows } = await db.query(`SELECT c.name, c.url, c.host, c.auth, c.status, ${MARK('c')} AS mark,
           coalesce((SELECT json_agg(b.name ORDER BY b.name) FROM bot_connections bc JOIN bots b ON b.id = bc.bot_id AND b.deleted_at IS NULL WHERE bc.connection_id = c.id AND ${YES}), '[]') AS bots
         FROM connections c WHERE c.user_id = $1 AND c.provider LIKE 'mcp:%' ORDER BY c.name`, [userId, !!relay?.url]);
       return rows.map((r) => ({ name: r.name, url: r.url, auth: r.auth, bots: r.bots, mark: r.mark,
         state: r.status !== 'revoked' && offHere(r.host) ? 'off' : r.status !== 'revoked' && unshown(r.url) ? 'address' : { active: 'ready', error: r.auth === 'sign_in' ? 'sign_in_again' : 'failed', revoked: 'removing' }[r.status],
-        ...(relay && !relay.url && { off: true }), ...(lookUpOf(r) && !lookUpOf(r).acts ? { everyday: lookUpOf(r).sends } : relay?.url && { asks: true }) }));
+        ...(relay && !relay.url && { off: true }), ...(lookUpOf(r) && !lookUpOf(r).acts ? { everyday: lookUpOf(r).sends } : relay?.url && { asks: true }), ...(lookUpOf(r)?.acts && { acts: lookUpOf(r).acts }) }));
     },
 
     /**
