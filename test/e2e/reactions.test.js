@@ -104,6 +104,8 @@ scenario('RX7 Discord: the reaction goes on the person\'s message in the direct 
   const r = await until(() => w.discord.reactions.find((x) => x.message === id), 'the reaction');
   assert.equal(r.emoji, '🎉');
   assert.equal(r.channel, `9${DIS}`);
+  const own = w.discord.dmFrom(DIS, 'owl reply raw: [react: party_owl]\\nHoot');
+  assert.equal((await until(() => w.discord.reactions.find((x) => x.message === own), 'the server\'s own emoji')).emoji, 'party_owl:77');
 });
 
 scenario('RX8 an emoji that does not exist and the bot\'s correction of it: neither is in the answer', {}, async () => {
