@@ -232,6 +232,20 @@ test('a message from its owner waits while Discord cannot be asked which channel
   assert.equal((await w.status(id)).status, 'succeeded');
 });
 
+for (const when of ['while it waits', 'while Discord is asked']) test(`a message from its owner stopped ${when}, and Discord cannot be asked: it is over at once, and nothing is said there`, async (t) => {
+  const w = await start(t);
+  let asks = 0;
+  const stop = (id) => db.query('UPDATE runs SET stop_asked_at = now() WHERE id = $1', [id]);
+  const id = await w.queue('tea', { asked: true, by: w.who });
+  w.surface.placed = async () => { asks += 1; if (when.includes('asked')) await stop(id); throw new Error('away'); };
+  await w.worker.start();
+  if (when.includes('waits')) { await until(async () => (await w.status(id)).not_before, 'it waits'); await stop(id); }
+  await w.over(id);
+  await pause(60);
+  const { status, error } = await w.status(id);
+  assert.deepEqual([status, error, asks, w.posted, w.ran], ['cancelled', 'stopped', when.includes('waits') ? 2 : 1, [], []]);
+});
+
 for (const clear of [true, false]) test(`a message from its owner whose worker was lost: they are told ${clear ? 'where they asked' : 'nothing there, when that is kept under a thread'}`, async (t) => {
   const w = await start(t);
   w.surface.placed = async () => clear;

@@ -380,11 +380,12 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       return;
     }
     if (asked) {
-      // Before anything there is read or written. When Discord can't be asked now, what they wrote waits: that isn't a try.
+      // Before anything there is read or written. When Discord can't be asked now, what they wrote waits: that isn't a try. Stopped, it is over, and nothing is said where it isn't clear: a stopped run doesn't wait (takeRun).
       const clear = await clearWhere(surface, run.to).catch((err) => { log('channel not checked', dbError(err)); return null; });
       if (clear === null) {
-        await rows(`UPDATE runs SET status = 'queued', not_before = now() + $3 * interval '1 millisecond', attempts = attempts - 1, started_at = NULL, claim_id = NULL, lease_until = NULL
-          WHERE id = $1 AND claim_id = $2 AND status = 'running'`, [run.id, claim.id, retryMs]);
+        const waiting = await rows(`UPDATE runs SET status = 'queued', not_before = now() + $3 * interval '1 millisecond', attempts = attempts - 1, started_at = NULL, claim_id = NULL, lease_until = NULL
+          WHERE id = $1 AND claim_id = $2 AND status = 'running' AND stop_asked_at IS NULL RETURNING 1`, [run.id, claim.id, retryMs]);
+        if (!waiting.length) await end(run, claim, { status: 'cancelled', reason: 'stopped' });
         return;
       }
       if (!clear) { await end(run, claim, { status: 'cancelled', reason: 'not clear which channel' }); return; }
