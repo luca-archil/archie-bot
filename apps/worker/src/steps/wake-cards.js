@@ -81,7 +81,10 @@ export default function createWakeCardsStep({ db, surfaces, log, allowed, practi
       try {
         await surfaces[c.surface]?.edit(c.ref, askedCardOver(c)).catch((err) => { if (!err.gone) throw err; });
         await others.closed(c);
-      } catch (err) { log('wake card not closed', { asked: c.id, error: err.name }); }
+      } catch (err) {
+        log('wake card not closed', { asked: c.id, error: err.name });
+        await others.later(c);
+      }
     }
     await endLeftCards(db, 'wake');
     await others.sweep();

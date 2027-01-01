@@ -11,6 +11,7 @@ CREATE TABLE asked_cards (
   tries        integer NOT NULL DEFAULT 1, -- 0: so far only the first card was tried here, the one that counts
   after        timestamptz NOT NULL,
   closed_at    timestamptz,
+  close_after  timestamptz NOT NULL DEFAULT now(), -- taking a card off that failed is tried again then
   -- Where what was asked may still show, as in tool_cards: each try with its place, also of the first card (first), and the card itself (ref) once that is known. One goes only when it is sure that nothing shows there.
   showing      jsonb NOT NULL DEFAULT '[]' CHECK (jsonb_typeof(showing) = 'array'),
   PRIMARY KEY (asked_id, surface, workspace_id)
@@ -69,7 +70,7 @@ BEGIN
   IF NOT FOUND THEN RETURN; END IF;
   came := a.status;
   IF came = 'pending' THEN
-    IF a.expires_at <= now() THEN came := 'expired';
+    IF a.expires_at <= clock_timestamp() THEN came := 'expired'; -- the time it is now: now() is when the press began, and it may have waited for the locks
     ELSIF p_yes IS NOT TRUE THEN came := 'declined';
     ELSE
       ok := EXISTS (SELECT 1 FROM bots b JOIN users u ON u.id = b.user_id AND u.deleting_at IS NULL WHERE b.id = a.bot_id AND b.user_id = a.user_id AND b.deleted_at IS NULL);

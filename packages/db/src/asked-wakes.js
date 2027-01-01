@@ -106,7 +106,7 @@ BEGIN
 ${first}${askedCardSql(copies)}  IF NOT FOUND THEN RETURN; END IF;
   came := a.status;
   IF came = 'pending' THEN
-    IF a.expires_at <= now() THEN came := 'expired';
+    IF a.expires_at <= ${copies ? 'clock_timestamp()' : 'now()'} THEN came := 'expired';${copies ? ' -- the time it is now: now() is when the press began, and it may have waited for the locks' : ''}
     ELSIF p_yes IS NOT TRUE THEN came := 'declined';
     ELSE
       ok := EXISTS (SELECT 1 FROM bots b JOIN users u ON u.id = b.user_id AND u.deleting_at IS NULL WHERE b.id = a.bot_id AND b.user_id = a.user_id AND b.deleted_at IS NULL);

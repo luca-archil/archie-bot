@@ -25,6 +25,7 @@ CREATE TABLE asked_cards (
   tries        integer NOT NULL DEFAULT 1, -- 0: so far only the first card was tried here, the one that counts
   after        timestamptz NOT NULL,
   closed_at    timestamptz,
+  close_after  timestamptz NOT NULL DEFAULT now(), -- taking a card off that failed is tried again then
   -- Where what was asked may still show, as in tool_cards: each try with its place, also of the first card (first), and the card itself (ref) once that is known. One goes only when it is sure that nothing shows there.
   showing      jsonb NOT NULL DEFAULT '[]' CHECK (jsonb_typeof(showing) = 'array'),
   PRIMARY KEY (asked_id, surface, workspace_id)

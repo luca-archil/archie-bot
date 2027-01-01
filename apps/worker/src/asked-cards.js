@@ -70,18 +70,21 @@ export function createAskedCards(db) {
       [c.id, JSON.stringify({ ...name(c), surface: to.surface, workspaceId: to.workspaceId })]),
     /**
      * Cards that still show buttons though the change is over: the one that counts (at: null), the others, and each that is known to show
-     * though it is neither (the change is gone, or a later try took its place). places: the services there are now. A card in one that isn't there waits for it, for a week.
+     * though it is neither (the change is gone, or a later try took its place). places: the services there are now. A card in one that isn't there waits for it.
      */
     toClose: (places) => rows(`(SELECT a.id, a.status, a.says, b.name AS bot, a.card_surface AS surface, NULL AS at, a.card_ref AS ref FROM asked_changes a JOIN bots b ON b.id = a.bot_id
-          WHERE a.status <> 'pending' AND a.card_ref IS NOT NULL AND a.card_closed_at IS NULL AND (a.card_surface = ANY ($1) OR a.created_at < now() - interval '7 days' OR NOT EXISTS (SELECT 1 FROM asked_cards c WHERE c.asked_id = a.id
-            AND c.showing @> jsonb_build_array(jsonb_build_object('surface', a.card_surface, 'workspaceId', a.card_workspace, 'messageId', a.card_ref->>'messageId')))) ORDER BY a.created_at LIMIT 20)
+          WHERE a.status <> 'pending' AND a.card_ref IS NOT NULL AND a.card_closed_at IS NULL AND NOT EXISTS (SELECT 1 FROM asked_cards c WHERE c.asked_id = a.id AND (c.close_after > now() OR a.card_surface <> ALL ($1))
+            AND c.showing @> jsonb_build_array(jsonb_build_object('surface', a.card_surface, 'workspaceId', a.card_workspace, 'messageId', a.card_ref->>'messageId'))) ORDER BY a.created_at LIMIT 20)
         UNION ALL (SELECT a.id, a.status, a.says, b.name, c.surface, c.workspace_id, c.ref FROM asked_cards c JOIN asked_changes a ON a.id = c.asked_id JOIN bots b ON b.id = a.bot_id
-          WHERE a.status <> 'pending' AND c.ref IS NOT NULL AND c.closed_at IS NULL AND c.surface = ANY ($1) AND c.created_at > now() - interval '7 days' ORDER BY a.created_at LIMIT 20)
+          WHERE a.status <> 'pending' AND c.ref IS NOT NULL AND c.closed_at IS NULL AND c.surface = ANY ($1) AND c.close_after <= now() ORDER BY c.close_after LIMIT 20)
         UNION ALL (SELECT c.asked_id, coalesce(a.status, 'gone'), coalesce(a.says, ''), b.name, s->>'surface', s->>'workspaceId', s->'ref' FROM asked_cards c CROSS JOIN jsonb_array_elements(c.showing) s
           LEFT JOIN asked_changes a ON a.id = c.asked_id LEFT JOIN bots b ON b.id = a.bot_id
-          WHERE s ? 'ref' AND s->>'surface' = ANY ($1) AND c.created_at > now() - interval '7 days' AND (a.id IS NULL OR a.status <> 'pending'
+          WHERE s ? 'ref' AND s->>'surface' = ANY ($1) AND c.close_after <= now() AND (a.id IS NULL OR a.status <> 'pending'
             AND (s->>'surface', s->>'workspaceId', s->>'messageId') IS DISTINCT FROM (a.card_surface, a.card_workspace, a.card_ref->>'messageId')
-            AND NOT EXISTS (SELECT 1 FROM asked_cards o WHERE o.asked_id = c.asked_id AND o.surface = s->>'surface' AND o.workspace_id = s->>'workspaceId' AND o.ref->>'messageId' = s->>'messageId')) LIMIT 20)`, [places]),
+            AND NOT EXISTS (SELECT 1 FROM asked_cards o WHERE o.asked_id = c.asked_id AND o.surface = s->>'surface' AND o.workspace_id = s->>'workspaceId' AND o.ref->>'messageId' = s->>'messageId')) ORDER BY c.close_after LIMIT 20)`, [places]),
+    /** Taking it off failed: later again, and the longer it lasts the less often (a quarter of its age, at most 6 hours), so that none keeps the others waiting. */
+    later: ({ id, ref }) => rows(`UPDATE asked_cards SET close_after = now() + least(greatest((now() - created_at) / 4, interval '10 seconds'), interval '6 hours')
+      WHERE asked_id = $1 AND showing @> jsonb_build_array(jsonb_build_object('messageId', $2::text))`, [id, String(ref?.messageId)]),
     /** It is off, or its message is gone. By the message: a card that was answered is the one that counts by then, and its place still stands with the others. */
     closed: ({ id, surface, at: workspace, ref }) => {
       const gone = (place, message) => less(`s @> jsonb_build_object('surface', $2::text, 'workspaceId', ${place}, 'messageId', ${message})`);
@@ -90,7 +93,7 @@ export function createAskedCards(db) {
         : rows(`UPDATE asked_cards c SET closed_at = CASE WHEN c.surface = $2 AND c.workspace_id = $3 AND c.ref->>'messageId' = $4 THEN now() ELSE c.closed_at END, showing = ${gone('$3::text', '$4::text')}
           WHERE c.asked_id = $1`, [id, surface, workspace, String(ref.messageId)]);
     },
-    /** Where nothing shows any more. Of an account that is gone nothing is kept for longer than a week. */
-    sweep: () => rows("DELETE FROM asked_cards c WHERE (c.showing = '[]' OR c.user_id IS NULL AND c.created_at < now() - interval '7 days') AND NOT EXISTS (SELECT 1 FROM asked_changes a WHERE a.id = c.asked_id)"),
+    /** Where nothing shows any more. Of an account that is gone, one that nobody can find (no ref) is kept for a week and one that can't be taken off for 30 days. */
+    sweep: () => rows("DELETE FROM asked_cards c WHERE (c.showing = '[]' OR c.user_id IS NULL AND c.created_at < now() - CASE WHEN jsonb_path_exists(c.showing, '$[*].ref') THEN interval '30 days' ELSE interval '7 days' END) AND NOT EXISTS (SELECT 1 FROM asked_changes a WHERE a.id = c.asked_id)"),
   };
 }

@@ -989,6 +989,8 @@ test('what was asked on the page is asked there first: until that card is out no
     return (await w.waiting())[0].card_closed_at !== null;
   };
   assert.equal(await closed(new Error('not now')), false);
+  assert.equal(await closed(Object.assign(new Error('no such message'), { gone: true })), false, 'not again at once');
+  await db.query('UPDATE asked_cards SET close_after = now() WHERE user_id = $1', [w.userId]);
   assert.equal(await closed(Object.assign(new Error('no such message'), { gone: true })), true);
 });
 
@@ -1018,7 +1020,7 @@ async function everywhere(places = ['slack', 'discord', 'web']) {
     // the other cards; written: also where the first was tried
     copies: async () => (await db.query('SELECT * FROM asked_cards WHERE user_id = $1 AND tries > 0 ORDER BY surface', [w.userId])).rows,
     written: async () => (await db.query("SELECT s->>'surface' AS surface, s->>'messageId' AS id FROM asked_cards, jsonb_array_elements(showing) s WHERE user_id = $1 ORDER BY 1, 2", [w.userId])).rows.map((r) => [r.surface, r.id]),
-    first: () => db.query('UPDATE asked_changes SET card_after = now() WHERE user_id = $1', [w.userId]), again: () => db.query('UPDATE asked_cards SET after = now() WHERE user_id = $1', [w.userId]) };
+    first: () => db.query('UPDATE asked_changes SET card_after = now() WHERE user_id = $1', [w.userId]), again: () => db.query('UPDATE asked_cards SET after = now(), close_after = now() WHERE actor IN ($1, $2)', [w.actor, w.userId]) };
 }
 const DAILY = { ...none, do: [{ add: 'schedule', when: 'daily 09:00', prompt: 'x' }] };
 
@@ -1187,10 +1189,29 @@ test('the other cards are closed also when the change is gone, by themselves, an
   await w.tick();
   assert.deepEqual(w.open(), ['discord']);
   delete w.fails.discord;
+  await w.tick();
+  assert.deepEqual(w.open(), ['discord'], 'not again at once');
+  await w.again();
   await w.tick({ slack: w.surfaces.slack, web: w.surfaces.web });
   assert.deepEqual(w.open(), ['discord'], 'switched off');
   await w.tick();
   assert.deepEqual(w.open(), []);
+
+  // However long it was away, for the one that counted and for the others, and also when the change is gone by then.
+  for (const deleted of [false, true]) for (const counted of ['slack', 'discord']) {
+    const u = await everywhere(['slack', 'discord']);
+    await u.say('daily at 9', DAILY);
+    await u.tick();
+    await u.press(u.at(counted), false);
+    const { discord, ...rest } = u.surfaces;
+    await u.tick(rest);
+    await db.query("UPDATE asked_cards SET created_at = now() - interval '20 days' WHERE user_id = $1", [u.userId]);
+    await db.query("UPDATE asked_changes SET created_at = now() - interval '20 days' WHERE user_id = $1 AND $2", [u.userId, deleted]); // then clearAsked deletes it
+    await u.tick(rest);
+    assert.deepEqual([u.open(), (await u.waiting()).length], [['discord'], deleted ? 0 : 1]);
+    await u.tick({ ...rest, discord });
+    assert.deepEqual([u.open(), await u.written()], [[], []], `${counted} ${deleted}`);
+  }
 
   const v = await everywhere();
   await v.say('daily at 9', DAILY);
@@ -1198,6 +1219,57 @@ test('the other cards are closed also when the change is gone, by themselves, an
   await db.query('DELETE FROM asked_changes WHERE user_id = $1', [v.userId]);
   await v.tick();
   assert.deepEqual([v.open(), await v.written()], [[], []], 'also the one that counted');
+});
+
+test('cards that cannot be taken off keep no other waiting, and are tried less and less often', async () => {
+  const bad = [];
+  for (let i = 0; i < 22; i++) {
+    const v = await everywhere(['slack', 'discord']);
+    await v.say('daily at 9', DAILY);
+    await v.tick();
+    await v.press(v.at('slack'), false);
+    bad.push(v);
+  }
+  const w = await everywhere(['slack', 'discord']);
+  await w.say('daily at 9', DAILY);
+  await w.tick();
+  await w.press(w.at('slack'), false);
+  // Only its own cards are known to these two services: each of the others fails.
+  await w.tick();
+  await w.tick();
+  assert.deepEqual(w.open(), []);
+  const wait = async (age) => {
+    await db.query("UPDATE asked_cards SET created_at = now() - $2::interval, close_after = now() WHERE user_id = $1", [bad[0].userId, age]);
+    await w.tick();
+    return (await db.query("SELECT extract(epoch FROM close_after - now())::int AS s FROM asked_cards WHERE user_id = $1 AND surface = 'discord'", [bad[0].userId])).rows[0].s;
+  };
+  const near = (got, want) => assert.ok(Math.abs(got - want) < 6, `${got} ${want}`);
+  near(await wait('1 second'), 10);
+  near(await wait('4 hours'), 3600);
+  near(await wait('20 days'), 6 * 3600);
+});
+
+test('an answer that had to wait until after the last moment changes nothing', { skip: !process.env.TEST_DATABASE_URL && 'needs several connections (TEST_DATABASE_URL)' }, async () => {
+  for (const on of ['slack', 'discord']) for (const yes of [true, false]) {
+    const w = await everywhere(['slack', 'discord']);
+    await w.say('daily at 9', DAILY);
+    await w.tick();
+    let press;
+    await db.transaction(async (tx) => {
+      await tx.query('SELECT 1 FROM users WHERE id = $1 FOR UPDATE', [w.userId]);
+      press = w.press(w.at(on), yes);
+      press.catch(() => {});
+      for (let i = 0; ; i++) {
+        const { rows } = await db.query("SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query ~ 'FROM asked_changes_press'");
+        if (rows.length === 1) break;
+        assert.ok(i < 500, 'it waits');
+        await new Promise((r) => { setTimeout(r, 10); });
+      }
+      await db.query('UPDATE asked_changes SET expires_at = clock_timestamp() WHERE user_id = $1', [w.userId]); // after the press began
+    });
+    await press;
+    assert.deepEqual([(await w.waiting())[0].status, await w.set()], ['expired', []], `${on} ${yes}`);
+  }
 });
 
 test('a press as the account goes does nothing', async () => {
@@ -1310,6 +1382,7 @@ test('a first card that went out as the change ended is taken off, and when that
   await w.tick();
   assert.deepEqual([w.open(), await w.written()], [['slack'], [['slack', w.shown[0].id]]]);
   delete w.fails.slack;
+  await w.again();
   await w.tick();
   assert.deepEqual([w.open(), await w.written()], [[], []]);
 });
@@ -1326,6 +1399,7 @@ test('the cards of an account that is deleted come off after it, also one that w
   await w.tick();
   assert.deepEqual([w.open(), (await left(w)).length], [['discord'], 1]);
   delete w.fails.discord;
+  await w.again();
   await w.tick();
   assert.deepEqual([w.open(), await left(w)], [[], []]);
 
@@ -1348,6 +1422,17 @@ test('the cards of an account that is deleted come off after it, also one that w
   await db.query("UPDATE asked_cards SET created_at = now() - interval '8 days' WHERE actor = $1", [u.actor]);
   await u.tick();
   assert.deepEqual(await left(u), []);
+  // One that is known but can't be taken off, for longer: 30 days.
+  const x = await everywhere(['slack']);
+  await x.say('daily at 9', DAILY);
+  await x.tick();
+  await gone(x);
+  x.fails.slack = { edit: async () => { throw new Error('not now'); } };
+  for (const [days, n] of [[8, 1], [31, 0]]) {
+    await db.query('UPDATE asked_cards SET created_at = now() - make_interval(days => $2) WHERE actor = $1', [x.actor, days]);
+    await x.tick();
+    assert.equal((await left(x)).length, n, `${days} days`);
+  }
 });
 
 test('no card on the page keeps what it asked once that is over, also one that nobody noted down', async () => {
