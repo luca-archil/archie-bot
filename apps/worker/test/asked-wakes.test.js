@@ -1151,6 +1151,20 @@ test('a rule with a set reply: the card shows the whole text and who can read it
   assert.match(both, /What they wrote is shown only if[^]*Everyone in that channel can read it/);
 });
 
+test('a rule that reminds later: the card says when, that it has a link and no text, and how many', async () => {
+  const w = await world();
+  await db.query("INSERT INTO bot_discord_apps (bot_id, user_id, app_id, bot_user_id, app_name, version) VALUES ($1, $2, $3, $3, 'App', 1)", [w.botId, w.userId, String(n += 1)]);
+  const rule = { add: 'rule', words: ['refund'], remind: 'monday' };
+  const asked = 'when somebody asks for a refund, remind me on Monday';
+  assert.match(await w.say(asked, { ...none, do: [{ ...rule, remind: 'friday' }] }), /an hour later, the next day or the next Monday/);
+  assert.match(await w.say(asked, { ...none, do: [{ ...rule, reply: 'x' }] }), /plain text/, 'one thing for each rule');
+  const done = await w.allow(asked, { ...none, do: [rule] });
+  assert.match(done, /remind you of it the next Monday at the same time, with a link\. It arrives in your direct messages/);
+  assert.match(done, /but not what it says[^]*at most 10 reminders in 24 hours[^]*stays when you cancel the rule/);
+  assert.doesNotMatch(done, /What they wrote is shown|Everyone in that channel/);
+  assert.deepEqual((await w.set()).map((r) => r.spec), [{ on: 'mention', who: 'anyone', words: ['refund'], do: 'remind', later: 'monday' }]);
+});
+
 test('a rule: asked for in chat, saved as the fields on the card, and only where it can work', async () => {
   const w = await world();
   const rule = { add: 'rule', words: ['refund', 'price list'], who: 'anyone' };

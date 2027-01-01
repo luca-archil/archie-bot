@@ -11,7 +11,7 @@ import { randomUUID } from 'node:crypto';
 import { botIdentity, customEmoji, emojiOf, FILE_LIMITS, previewText, previewWithoutRequests, reactionNote, renderAgents, SIGN_IN_SURFACES, takeReactions } from '@archie/core';
 import { noteMail } from '@archie/connectors';
 import { ImageNotApprovedError, MachineLimitError, UnresolvedRunError } from '@archie/provision';
-import { fitsReminder, reminderButtons, reminderText, ruleKept, ruleMessage, saysNothing } from '@archie/triggers';
+import { fitsReminder, reminderButtons, reminderSource, reminderText, ruleKept, ruleMessage, ruleReminder, saysNothing } from '@archie/triggers';
 import { Refused } from '@archie/web';
 import { createConnectLink, isInvited, isTheirs } from '@archie/web/access';
 import { createAskedMemory, memoryNote, previewWithoutMemory, takeMemory } from './asked-memory.js';
@@ -219,10 +219,10 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
   }
 
   /** What is needed of a run. `to`: where its answer goes. A run nobody asked for has no reply_to, so to the bot's home, or to the channel its wake was asked for in (wake.to): whereTo.
-   * wake.say: its words are only to be said, without Claude. */
+   * wake.say: its words are only to be said, without Claude. wake.from: for a reminder by a rule, where the message is that it is about. */
   const RUN = `id, user_id, bot_id, trigger_kind, trigger_id, event, reply_to, attempts, waits, claim_id, wake_unstarted, handed_path, handed_stopped, stop_asked_at IS NOT NULL AS stopping,
     coalesce(reply_to, (SELECT home_channel FROM bots WHERE bots.id = runs.bot_id)) AS "to",
-    (SELECT jsonb_build_object('to', t.spec->'to', 'say', t.spec->'say') FROM triggers t WHERE t.id = runs.trigger_id) AS wake,
+    (SELECT jsonb_build_object('to', t.spec->'to', 'say', t.spec->'say', 'from', t.spec->'from') FROM triggers t WHERE t.id = runs.trigger_id) AS wake,
     (SELECT jsonb_build_object('name', name, 'displayName', display_name, 'icon', icon, 'avatarId', avatar_id) FROM bots WHERE bots.id = runs.bot_id) AS bot`;
   /** The channel a wake was asked for in, while the bot may write there and can keep its notes out of it. Otherwise it is for its owner alone, at the bot's home; never the other way round. */
   async function whereTo(run) {
@@ -260,6 +260,10 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     } catch (err) { log('channel not checked', dbError(err)); }
     return false;
   }
+  /** To a message somebody wrote. Good to have, no more. Ask first whether they can read it there. */
+  const linkOf = async (to) => {
+    try { return await (await surfaceOf(to))?.linkTo?.(to) ?? null; } catch (err) { log('no link for a rule', dbError(err)); return null; }
+  };
   const post = async (to, text, claim) => (await surfaceOf(to))[to.threadId ? 'reply' : to.channelId ? 'post' : 'dm'](to, text, claim);
 
   async function takeRun() {
@@ -422,7 +426,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
         }
       }
     };
-    const over = (err) => err instanceof ClaimLost || err instanceof ChannelsOver;
+    const over = (err) => err instanceof ClaimLost || err instanceof ChannelsOver || err instanceof Stopped;
     /** o: what is asked before each request (guarded below). */
     let buttons = null; // those of a reminder, in its owner's own messages
     let begun = false; // some of the answer is there, or may be
@@ -456,7 +460,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
           } };
         }
         await claim.check();
-        await (buttons ? surface.card(to, part, buttons, { ...how, single: true, last: sending }) : post(to, part, how)).catch((err) => {
+        await (buttons ? surface.card(to, part, buttons, { ...how, single: true, last: async (x) => { await sending(x); if (o !== claim) await how.last?.(x); } }) : post(to, part, how)).catch((err) => {
           if (over(err) || err.refused) throw err;
           failure ??= err;
         });
@@ -527,7 +531,13 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     const saidAt = () => (elsewhere ? placeOf(home) : place); // for what is kept of the conversation there
     if (reminder) {
       await dispatch();
-      const text = reminderText(run.event.text);
+      const words = reminderText(run.event.text);
+      // By a rule: a link to what it is about, if they can read it there now. Being able to when the rule was set off, days ago, or having written it themselves, is not enough.
+      const { from } = run.wake;
+      const open = async () => await hearsThere(from) && await readsThere(run.user_id, from);
+      const may = !!from && await open();
+      const source = from ? reminderSource({ open: may, link: may ? await linkOf(from) : null }) : '';
+      const text = `${words}${source}`;
       // Not where others could press them. Noted first: a press can come as soon as it is there.
       if (!wokenThere && run.to.externalUserId && !run.to.channelId && surface.card && fitsReminder(surface, elsewhere ? `${SAY.not_there}\n${text}` : text)) {
         const [noted] = await rows(`INSERT INTO reminder_cards (run_id, user_id, bot_id, trigger_id, words, surface, workspace_id, external_user_id, next_at)
@@ -537,9 +547,19 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
         if (!noted) throw new ClaimLost();
         buttons = reminderButtons(run.id, noted.next_at);
       }
-      const delivery = await tell(text);
-      // Kept like all it says there, so that it knows what an answer to it is about.
-      await end(run, claim, delivery ? { status: 'failed', reason: delivery } : { status: 'succeeded', reason: null, kept: { place: saidAt(), text: forTalk(text), era } });
+      // Asked again right before every request, as the last thing. If they can't any more, it comes without the link.
+      let closed = false;
+      const still = async (x) => {
+        await claim.last?.(x);
+        await claim.check();
+        if (!await open()) { closed = true; throw Object.assign(new Error('not in that channel any more'), { refused: true }); }
+        stop.throwIfAborted();
+        claim.signal.throwIfAborted();
+      };
+      let delivery = await (may ? tell(text, { ...claim, last: still }) : tell(text));
+      if (closed) delivery = await tell(`${words}${reminderSource()}`);
+      // Kept like all it says there, so that it knows what an answer to it is about. Not the link, which is only for who may read it then.
+      await end(run, claim, delivery ? { status: 'failed', reason: delivery } : { status: 'succeeded', reason: null, kept: { place: saidAt(), text: forTalk(words), era } });
       return;
     }
     if (rule) {
@@ -564,7 +584,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
           claim.signal.throwIfAborted();
         };
         const delivery = await surfaceOf(news.to).then((s) => s.reply(shownAs(news.to), spec.reply, { ...claim, last: still, under: true })).then(() => null, (err) => {
-          if (over(err) || err instanceof Stopped) throw err;
+          if (over(err)) throw err;
           log('reply not delivered', { run: run.id, ...dbError(err) });
           return 'reply not delivered';
         });
@@ -576,9 +596,19 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       const { spec, news, last } = run.event;
       // Switched off or changed since it was heard: nothing of it is told, not even that somebody wrote.
       if (!await hearsThere(news.to)) { await end(run, claim, { status: 'failed', reason: 'no longer heard there' }); return; }
+      if (spec.do === 'remind') {
+        // An ordinary reminder of theirs, set by the database in the same step that ends this: once, or not at all. It is sent when it is due, like any other,
+        // and only then is asked whether they can read where it was written.
+        const [{ status }] = await rows('SELECT status FROM rule_remind($1, $2, $3)', [run.id, claim.id, ruleReminder({ spec, news })]);
+        if (status === 'stop') { await marked(); throw new Stopped(); }
+        if (status === 'over') throw new ClaimLost();
+        if (status !== 'set') { await end(run, claim, { status: 'failed', reason: status === 'full' ? 'too many reminders by rules' : 'no reminder set' }); return; }
+        await each('afterRun', run, { status: 'succeeded', reason: null });
+        return;
+      }
       // Being the bot's owner lets nobody read a channel they aren't in. What they wrote there themselves they know.
       const shown = news.own === true || await readsThere(run.user_id, news.to);
-      const link = shown ? await (async () => await (await surfaceOf(news.to))?.linkTo?.(news.to) ?? null)().catch((err) => { log('no link for a rule', { run: run.id, ...dbError(err) }); return null; }) : null;
+      const link = shown ? await linkOf(news.to) : null;
       await dispatch(); // from here on it isn't sent again
       // Asked again right before every request, a second try as well: sending can have to wait.
       const still = async (x) => {
@@ -586,7 +616,13 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
         await claim.last?.(x);
         await claim.check();
         // Last of all, as channels can be switched off at any moment, and a claim that was just checked is held for a while. Nothing is waited for after it.
-        if (!await hearsThere(news.to)) throw Object.assign(new Error('no longer heard there'), { refused: true });
+        const off = () => Object.assign(new Error('no longer heard there'), { refused: true });
+        if (!await hearsThere(news.to)) throw off();
+        const look = await lastLook(db, { runId: run.id, claimId: claim.id, to: news.to });
+        if (!look) throw new ClaimLost();
+        if (look.stopping) { await marked(); throw new Stopped(); }
+        if (!look.channels) throw off();
+        stop.throwIfAborted();
         claim.signal.throwIfAborted();
       };
       const delivery = await tell(ruleMessage({ spec, news, last }, { shown, link }), { ...claim, last: still });

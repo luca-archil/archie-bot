@@ -304,9 +304,9 @@ test('a plain reminder is only its words, where it was asked for: no Claude, and
 });
 
 const RULE = { on: 'mention', who: 'anyone', words: ['refund'], do: 'message' };
-async function ruled(w, { last = false, to = {}, spec = RULE } = {}) {
+async function ruled(w, { last = false, to = {}, spec = RULE, own = false } = {}) {
   const id = (await one("INSERT INTO triggers (bot_id, kind, spec) VALUES ($1, 'rule', $2) RETURNING id", [w.bot, spec])).id;
-  const event = { kind: 'rule', spec, last, news: { to: { surface: 'discord', workspaceId: '1', channelId: 'c9', react: { channelId: 'c9', messageId: '5' }, ...to }, text: 'a refund, @everyone', own: false } };
+  const event = { kind: 'rule', spec, last, news: { to: { surface: 'discord', workspaceId: '1', channelId: 'c9', react: { channelId: 'c9', messageId: '5' }, ...to }, text: 'a refund, @everyone', own } };
   return { id, run: await inserted("INSERT INTO runs (user_id, bot_id, trigger_id, trigger_kind, event) VALUES ($1, $2, $3, 'rule', $4) RETURNING id", [w.user, w.bot, id, event]), missed: async () => (await createTriggerStore(asService(db, 'web')).list(w.user, 'rule', undefined, { looks: true })).find((r) => r.id === id).missedAt };
 }
 
@@ -528,6 +528,139 @@ test('a set reply that the chat app refuses is on record, and isn\'t sent to its
   assert.deepEqual(w.posted, []);
   assert.ok(await r.missed());
 });
+
+const REMIND = { ...RULE, do: 'remind', later: 'hour' };
+const setBy = (w) => db.query("SELECT id, kind, spec, enabled, next_run_at FROM triggers WHERE bot_id = $1 AND kind = 'task' AND spec ? 'rule'", [w.bot]).then((r) => r.rows);
+const LINKED = 'https://discord.com/channels/1/c9/5';
+/** A rule that reminds, in a channel the bot hears through its own app, with a service that takes cards. */
+async function reminding(t) {
+  const w = await start(t);
+  await db.query("INSERT INTO bot_discord_apps (bot_id, user_id, app_id, bot_user_id, app_name, version, status) VALUES ($1, $2, $3, $3, 'App', 1, 'ok')", [w.bot, w.user, String(Date.now()) + Math.floor(Math.random() * 1e4)]);
+  w.surface.parts = (x) => [x];
+  w.surface.ownerThere = async () => true;
+  w.surface.linkTo = async () => LINKED;
+  w.cards = [];
+  w.surface.card = async (to, text, buttons, o) => { await o.check(); await o.last?.(); w.cards.push([to.externalUserId, text, buttons.map((b) => b.label)]); return {}; };
+  w.ruled = (own = false) => ruled(w, { spec: REMIND, to: { gen: 1 }, own });
+  let ahead = 0;
+  /** Its time comes, and it is sent. */
+  w.comes = async (id) => {
+    ahead += 3700e3;
+    const now = Date.now() + ahead;
+    const later = createDuePicker({ db, clock: () => now, allowed: () => true });
+    await later.tick(); await later.tick();
+    const { rows } = await db.query('SELECT id FROM runs WHERE trigger_id = $1', [id]);
+    assert.equal(rows.length, 1);
+    await w.over(rows[0].id);
+    return rows[0].id;
+  };
+  return w;
+}
+const SAID = 'Someone wrote to me in a Discord channel, and it fits a rule you set.';
+const BUTTONS = ['In 1 hour', 'Tomorrow', 'Done'];
+const NO_LINK = " I can't link to it, as I can't make sure that you can read that channel.";
+test('a rule that reminds sets one ordinary reminder, which comes when it is due, once, with buttons and a link', async (t) => {
+  const w = await reminding(t);
+  const r = await w.ruled();
+  await w.worker.start();
+  await w.over(r.run);
+  assert.equal((await w.status(r.run)).status, 'succeeded');
+  assert.deepEqual([w.posted, w.cards, w.ran], [[], [], []], 'nothing yet');
+  const [set, ...more] = await setBy(w);
+  assert.equal(more.length, 0);
+  const from = { surface: 'discord', workspaceId: '1', channelId: 'c9', react: { channelId: 'c9', messageId: '5' }, gen: 1 };
+  assert.deepEqual(set.spec, { due: set.next_run_at.toISOString(), prompt: SAID, say: true, rule: r.id, from });
+  assert.ok(Math.abs(set.next_run_at - Date.now() - 3600e3) < 90e3);
+  assert.equal(JSON.stringify((await one('SELECT event FROM runs WHERE id = $1', [r.run])).event).includes('everyone'), false);
+  const sent = await w.comes(set.id);
+  assert.deepEqual(w.cards, [[w.who, `You asked me to remind you: ${SAID} ${LINKED}`, BUTTONS]]);
+  assert.deepEqual(w.ran, [], 'without Claude');
+  assert.equal(await r.missed(), null);
+  // Once more in an hour: it still knows where the message is, and asks again whether they can read it there. They set this one, not a rule.
+  const again = async (run) => {
+    await db.query("INSERT INTO identities (user_id, surface, workspace_id, external_user_id) SELECT user_id, surface, workspace_id, external_user_id FROM reminder_cards WHERE run_id = $1 ON CONFLICT DO NOTHING", [run]);
+    const c = await one('SELECT surface, workspace_id AS w, external_user_id AS who FROM reminder_cards WHERE run_id = $1', [run]);
+    const came = await one("SELECT status, words FROM reminder_press($1, $2, $3, $4, 'hour')", [c.surface, c.w, c.who, run]);
+    assert.deepEqual(came, { status: 'hour', words: SAID }, 'no link in what is kept');
+    return one("SELECT id, spec FROM triggers WHERE bot_id = $1 AND kind = 'task' AND next_run_at IS NOT NULL", [w.bot]);
+  };
+  const second = await again(sent);
+  assert.deepEqual([second.spec.from, 'rule' in second.spec], [from, false]);
+  w.surface.ownerThere = async () => false;
+  await w.comes(second.id);
+  assert.equal(w.cards.length, 2);
+  assert.equal(w.cards[1][1], `You asked me to remind you: ${SAID}${NO_LINK}`);
+});
+for (const [what, lose] of Object.entries({
+  'before it is due': (w) => { w.surface.ownerThere = async () => false; },
+  'or that isn\'t known': (w) => { w.surface.ownerThere = async () => { throw new Error('away'); }; },
+  'as it isn\'t heard any more': (w) => { w.surface.inChannels = async () => false; },
+  // While archie looks whether the run is still its own, which is the last it does before it asks about the channel.
+  'at the last look': (w) => {
+    const { card } = w.surface;
+    const { query } = db;
+    let last = false;
+    w.surface.card = (to, text, buttons, o) => card(to, text, buttons, { ...o, last: async () => { last = true; try { await o.last(); } finally { last = false; } } });
+    db.query = function looked(sql, ...more) { if (last && /lease_until/.test(sql)) w.surface.ownerThere = async () => false; return query.call(this, sql, ...more); };
+    w.undo = () => { db.query = query; };
+  },
+  'while the link is looked up': (w) => { w.surface.linkTo = async () => { w.surface.ownerThere = async () => false; return LINKED; }; },
+})) {
+  test(`a reminder by a rule has no link once they can't read that channel, ${what}`, async (t) => {
+    const w = await reminding(t);
+    const r = await w.ruled();
+    await w.worker.start();
+    await w.over(r.run);
+    const [set] = await setBy(w);
+    lose(w);
+    await w.comes(set.id).finally(() => w.undo?.());
+    assert.deepEqual(w.cards, [[w.who, `You asked me to remind you: ${SAID}${NO_LINK}`, BUTTONS]]);
+  });
+}
+test('a reminder about what they wrote themselves has a link only while they can read that channel, too', async (t) => {
+  for (const [there, end] of [[true, ` ${LINKED}`], [false, NO_LINK]]) {
+    const w = await reminding(t);
+    const r = await w.ruled(true);
+    await w.worker.start();
+    await w.over(r.run);
+    const [set] = await setBy(w);
+    assert.match(set.spec.prompt, /^You wrote/);
+    w.surface.ownerThere = async () => there;
+    await w.comes(set.id);
+    await w.worker.stop({ graceMs: 500 });
+    assert.deepEqual(w.cards.map(([, text]) => text), [`You asked me to remind you: ${set.spec.prompt}${end}`]);
+  }
+});
+for (const [what, off] of Object.entries({
+  'isn\'t heard any more': (w) => { w.surface.inChannels = async () => false; },
+  'gets another app at the last moment': (w) => { w.surface.inChannels = async () => { await db.query('UPDATE bot_discord_apps SET version = 2 WHERE bot_id = $1', [w.bot]); return true; }; },
+})) {
+  test(`a rule that reminds sets nothing for a channel that ${what}`, async (t) => {
+    const w = await reminding(t);
+    off(w);
+    const r = await w.ruled();
+    await w.worker.start();
+    await w.over(r.run);
+    assert.deepEqual(await setBy(w), []);
+    assert.equal((await w.status(r.run)).status, 'failed');
+    assert.ok(await r.missed());
+  });
+}
+for (const kind of ['reminder', 'message']) {
+  test(`a rule's ${kind} stopped at the last moment doesn't come`, async (t) => {
+    const w = await start(t);
+    let run; let asked = 0;
+    // For a reminder the last thing asked before it is set; for a message the last thing before it goes.
+    const stop = () => db.query('UPDATE runs SET stop_asked_at = now() WHERE id = $1', [run]);
+    w.surface.inChannels = async () => { asked += 1; if (asked === (kind === 'reminder' ? 1 : 2)) await stop(); return true; };
+    ({ run } = await ruled(w, { spec: kind === 'reminder' ? REMIND : RULE }));
+    await w.worker.start();
+    await w.over(run);
+    if (kind === 'message') assert.equal(asked, 2);
+    assert.equal((await w.status(run)).status, 'cancelled');
+    assert.deepEqual([await setBy(w), w.posted.filter((p) => /refund/.test(p.text))], [[], []]);
+  });
+}
 
 test('a rule whose message can\'t be sent says so on record, and nothing of it goes to a channel', async (t) => {
   const w = await start(t, { sending: async () => { throw Object.assign(new Error('closed'), { refused: true }); } });

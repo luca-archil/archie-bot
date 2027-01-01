@@ -314,6 +314,35 @@ test('daily enqueue and dispatch limits hold across midnight and the twentieth s
   assert.equal(notices.find(Boolean).home_channel.channelId, 'D1');
 });
 
+test('reminders by rules get only half of what a bot starts in a day, when they come due and when they start', async (t) => {
+  const f = await fixture(t);
+  const due = async (n, by, at = '2027-03-12T10:00-08:00') => {
+    for (let i = 0; i < n; i++) {
+      const { id } = await f.store.create(f.user, f.bot, 'task', { due: at, prompt: by });
+      if (by === 'rule') await f.db.query(`UPDATE triggers SET spec = spec || '{"say":true,"rule":"x"}' WHERE id = $1`, [id]);
+    }
+  };
+  const queued = async () => Object.fromEntries((await f.db.query("SELECT event->>'text' AS by, count(*)::int AS n FROM runs GROUP BY 1")).rows.map((r) => [r.by, r.n]));
+  await due(12, 'rule');
+  await due(5, 'own', '2027-03-12T10:05-08:00');
+  f.move('2027-03-12T18:10:00Z');
+  await Promise.all([f.picker().tick(), f.picker().tick()]);
+  assert.deepEqual(await queued(), { rule: 10, own: 5 });
+  await due(9, 'rule', '2027-03-13T09:00-08:00');
+  f.move('2027-03-13T18:00:00Z');
+  await f.picker().tick();
+  assert.deepEqual(await queued(), { rule: 20, own: 5 }, 'the two that waited, and eight more');
+  // None of them was started yet: today ten of those twenty can, and its owner's own all do.
+  const { rows: waiting } = await f.db.query("SELECT id, event->>'text' AS by FROM runs ORDER BY created_at, id");
+  const went = { rule: 0, own: 0 };
+  for (const { id, by } of waiting) {
+    const { rows: [run] } = await f.db.query("UPDATE runs SET status = 'running', claim_id = gen_random_uuid(), lease_until = $2 WHERE id = $1 RETURNING *", [id, new Date(f.clock() + 60_000)]);
+    if ((await createDuePicker({ db: asService(f.db, 'worker'), clock: f.clock, allowed: f.allowed }).reserveRun(run)).allowed) went[by] += 1;
+    await f.db.query("UPDATE runs SET status = 'succeeded' WHERE id = $1", [id]);
+  }
+  assert.deepEqual(went, { rule: 10, own: 5 });
+});
+
 test('chat commands dedupe an add request and scope list, pause and delete to the owner', async (t) => {
   const f = await fixture(t);
   const command = triggerCommand('schedule');

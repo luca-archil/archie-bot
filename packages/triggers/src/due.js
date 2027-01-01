@@ -9,6 +9,8 @@ import { QUIET, whatChanged } from './words.js';
 export const RUNS_PER_DAY = 20;
 /** What may come in at a bot's links in a day, and start, out of those: the rest stays for its owner's schedules, tasks and watches. */
 export const HOOKS_PER_DAY = 10;
+/** And of the reminders its owner's rules set (rule_remind): what others write can set those off. */
+const RULES_PER_DAY = 10;
 const PER_DAY = RUNS_PER_DAY;
 const MIN_CHECK_MS = 15 * 60_000;
 const LAST_DATE_MS = 8.64e15;
@@ -56,17 +58,17 @@ function eventFor(trigger, page, before) {
 // different triggers of the same bot.
 function commitSql(match) {
   return `WITH eligible AS (
-    SELECT t.id, t.bot_id, t.kind, b.user_id FROM triggers t JOIN bots b ON b.id = t.bot_id
+    SELECT t.id, t.bot_id, t.kind, b.user_id, (t.kind = 'task' AND t.spec ? 'rule')::int AS rule FROM triggers t JOIN bots b ON b.id = t.bot_id
     WHERE t.id = $1 AND ${match} AND t.enabled AND ${READY}
     FOR UPDATE OF t, b
   ), pending AS (
     SELECT 1 FROM eligible e JOIN runs r ON r.trigger_id = e.id
     WHERE e.kind <> 'task' AND r.status = 'queued'
   ), budget AS (
-    INSERT INTO background_run_days AS d (bot_id, day, enqueued)
-    SELECT bot_id, $3::date, 1 FROM eligible WHERE $4::jsonb IS NOT NULL AND NOT EXISTS (SELECT 1 FROM pending)
-    ON CONFLICT (bot_id, day) DO UPDATE SET enqueued = d.enqueued + 1
-    WHERE d.enqueued < $9 AND d.started < $9
+    INSERT INTO background_run_days AS d (bot_id, day, enqueued, rules)
+    SELECT bot_id, $3::date, 1, rule FROM eligible WHERE $4::jsonb IS NOT NULL AND NOT EXISTS (SELECT 1 FROM pending)
+    ON CONFLICT (bot_id, day) DO UPDATE SET enqueued = d.enqueued + 1, rules = d.rules + excluded.rules
+    WHERE d.enqueued < $9 AND d.started < $9 AND (excluded.rules = 0 OR d.rules < ${RULES_PER_DAY})
     RETURNING bot_id
   ), advanced AS (
     UPDATE triggers t SET
@@ -248,15 +250,16 @@ export function createDuePicker({ db, allowed = () => false, watchAllowed = allo
       const { date, reset } = localDay(user.timezone, now);
       const { rows: [result] } = await db.query(
         `WITH mine AS (
-           SELECT id, bot_id, background_budget_day, (trigger_kind = 'hook')::int AS hook FROM runs
+           SELECT id, bot_id, background_budget_day, (trigger_kind = 'hook')::int AS hook,
+             (trigger_kind = 'task' AND EXISTS (SELECT 1 FROM triggers t WHERE t.id = runs.trigger_id AND t.spec ? 'rule'))::int AS rule FROM runs
            WHERE id = $1 AND claim_id = $2 AND status = 'running' AND lease_until > $3
              AND trigger_kind IN ('schedule', 'task', 'watch', 'hook', 'event') AND reply_to IS NULL
            FOR UPDATE
          ), slot AS (
-           INSERT INTO background_run_days AS d (bot_id, day, started, hooks_started)
-           SELECT bot_id, $4::date, 1, hook FROM mine WHERE background_budget_day IS DISTINCT FROM $4::date
-           ON CONFLICT (bot_id, day) DO UPDATE SET started = d.started + 1, hooks_started = d.hooks_started + excluded.hooks_started
-             WHERE d.started < $5 AND (excluded.hooks_started = 0 OR d.hooks_started < $6)
+           INSERT INTO background_run_days AS d (bot_id, day, started, hooks_started, rules_started)
+           SELECT bot_id, $4::date, 1, hook, rule FROM mine WHERE background_budget_day IS DISTINCT FROM $4::date
+           ON CONFLICT (bot_id, day) DO UPDATE SET started = d.started + 1, hooks_started = d.hooks_started + excluded.hooks_started, rules_started = d.rules_started + excluded.rules_started
+             WHERE d.started < $5 AND (excluded.hooks_started = 0 OR d.hooks_started < $6) AND (excluded.rules_started = 0 OR d.rules_started < ${RULES_PER_DAY})
            RETURNING bot_id
          ), reserved AS (
            UPDATE runs r SET background_budget_day = $4 FROM mine JOIN slot USING (bot_id)

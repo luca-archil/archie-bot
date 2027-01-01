@@ -3214,6 +3214,9 @@ test('a rule is shown among the plans, with when one wasn’t sent, and nowhere 
   assert.match(replies, /Everyone in that channel can read it/);
   assert.doesNotMatch(replies, /messages you|send you|Arrives/);
   assert.match(there, /Arrives in your direct messages/);
+  triggers.splice(0, 1, rule('f', { missedAt: '2026-02-03T12:00:00Z' }, { words: [], do: 'remind', later: 'tomorrow' }));
+  const [reminds] = (await see({ discordApp: app('ok') })).rules;
+  assert.match(reminds, /When anyone writes to it in a channel, it reminds you the next day[^]*Couldn’t set a reminder, or held it back, on [^]*Arrives in your direct messages/);
 });
 
 test('looking for mail, reviews and meetings is shown among the plans and in what comes next, and as switched off where archie looks for none', async () => {
