@@ -45,7 +45,7 @@ async function inDiscord(get, { channelId, threadId = channelId, react }) {
   const server = ROW.test(room?.guild_id) ? room.guild_id : null;
   if (!server) return null;
   const thread = threadId === channelId ? null : await channel(threadId);
-  if (!thread && threadId !== channelId && react?.channelId === threadId) return null; // it is a thread, and nobody knows which kind
+  if (!thread && threadId !== channelId && react?.channelId !== channelId) return null; // unless it is surely a message there, it may be a thread, and nobody knows which kind
   const at = thread ?? room;
   const above = THREADS.includes(at.type) ? await channel(at.parent_id) : at;
   // Who is in a private thread isn't for its channel to say, so that one counts only when it is open to everybody.

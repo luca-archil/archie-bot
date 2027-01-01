@@ -54,7 +54,8 @@ const ALONE = `coalesce((SELECT r.reply_to->'private' = 'true'::jsonb OR (coales
             FROM runs r WHERE r.id = g.run_id), false)`;
 /** Where this grant's run answers, all that says who can read it, or null when that isn't known. */
 const TO = `(SELECT jsonb_build_object('surface', r.reply_to->'surface', 'via', r.reply_to->'via', 'workspaceId', r.reply_to->'workspaceId', 'channelId', r.reply_to->'channelId',
-              'threadId', r.reply_to->'threadId', 'externalUserId', r.reply_to->'externalUserId', 'private', r.reply_to->'private')
+              'threadId', r.reply_to->'threadId', 'externalUserId', r.reply_to->'externalUserId', 'private', r.reply_to->'private',
+              'react', jsonb_build_object('channelId', r.reply_to->'react'->'channelId'))
             FROM runs r WHERE r.id = g.run_id AND coalesce(r.reply_to->>'surface', '') <> '' AND coalesce(r.reply_to->>'channelId', '') <> '')`;
 
 /** @param {{ db: { query: Function } }} o */

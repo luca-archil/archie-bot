@@ -481,6 +481,9 @@ test('in a thread, the channel it is in is read without a card, unless only some
   const lost = start({ alone: false, to: inChannel('discord', C, { threadId: DEEP, react: { channelId: DEEP } }), answer: garden() });
   await reads(lost, C);
   assert.equal(lost.cards.length, 1, 'nobody knows what kind of thread');
+  const unsaid = start({ alone: false, to: inChannel('discord', C, { threadId: DEEP }), answer: garden() });
+  await reads(unsaid, C);
+  assert.equal(unsaid.cards.length, 1, 'nor whether it is one');
 });
 
 test('where somebody can see the answer but not what was written before, that channel is asked about too', async () => {
