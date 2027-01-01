@@ -276,7 +276,7 @@ hear of every change except things like a clock or an advertisement.
 - archie keeps the words of the page as they were at the last look, to compare them, until you delete the watch.
 
 **In fixed words, without Claude.** Say that you only want to be told: "just tell me when this page says sold out or restocked: https://…". archie then compares the page and writes to you itself. That uses none of your
-Claude plan, and nothing on the page can change what you are told. The card says so, and which words it looks for: up to 5, as whole words, capitals or not. You hear of it when a line with one of them is new or changed. Without
+Claude plan, and nothing on the page can give archie instructions: it only quotes the lines it found, always in the same form. The card says so, and which words it looks for: up to 5, as whole words, capitals or not. You hear of it when a line with one of them is new or changed, or when one of them is there more often than before. The first look also tells you if one is there already. Without
 words you hear of every change, also of a clock or a counter. To be told when words disappear, let the bot look instead. Each message counts toward the same 20 a day.
 
 On the web page, press the bot and open **Plans** to see everything set up for that bot and when each schedule runs next. **Cancel** next to one
@@ -334,9 +334,9 @@ starts when you press **Allow**. Each rule can be switched on and off, changed o
 a rule that judges uses it for every message that fits the rest, also when the answer is no.
 
 - **Only you make or change rules.** What other people write can set one off, never change one. A rule lets nobody in: somebody the bot doesn't answer still gets no answer, except your set text if the rule replies.
-- **You only see what you could read yourself.** archie asks Slack or Discord about that each time. If you can't read the channel, or that isn't known, you are only told that somebody wrote. A Slack app needs `channels:read` for it, and `groups:read` for private channels.
+- **You only see what you could read yourself.** archie asks Slack or Discord about that each time. If you can't read the channel, or that isn't known, a rule that messages you only says that somebody wrote, without the words or a link; what you wrote yourself it always shows. A rule that goes by a topic, or passes the message on, does nothing then. A Slack app needs `channels:read` for it, and `groups:read` for private channels.
 - **Every message, not only those to the bot:** a Discord app needs **Message Content Intent** (section 8). A Slack app needs what joining in needs (section 9); joining in itself can stay off. Channels shared with another company are left out in Slack.
-- **A set reply** is the same text each time, at most 500 characters, and everyone in the channel can read it. If the bot also answers that message itself, they get both. In Slack it needs the same two scopes.
+- **A set reply** is the same text each time, at most 500 characters, and everyone in the channel can read it. If the bot also answers that message itself, they get both. You don't have to be in the channel yourself, unless the rule goes by a topic. In Slack it needs the same two scopes, and nothing is sent in a channel shared with another company, or when archie can't tell whether it is; that goes for mentions too.
 - **A reminder** has a link to the message, not what it says, and is in **Plans** until it comes. It stays when you delete the rule. Rules set at most 10 a day for a bot.
 - **Passing on** is offered once **Passes work to your other bots** is on, and only if your archie asks you before each call to a connected tool. The other bot answers in your direct messages. It works without its notes, files, tools and the web, and takes at most 10 a day, counted together with its private links.
 - **Limits:** a bot can have 10 rules. A rule goes off at most 20 times an hour, and all your rules together 100 times a day. What is held back after that isn't sent later.
