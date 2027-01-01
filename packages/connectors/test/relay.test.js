@@ -728,6 +728,23 @@ test('in Slack too: nothing in the channel for a bot that can have words of mail
   await b.done;
 });
 
+test('a bot\'s own Slack app is unlinked while the card in the channel is pressed, on two connections: nothing is decided', { skip: !process.env.TEST_DATABASE_URL && 'needs two connections', timeout: 30_000 }, async (t) => {
+  const w = await inSlack(t, true);
+  const { done, id } = await w.ask();
+  await w.approvals.takeNote(['slack']);
+  const key = keyOf(await w.approvals.noteCard(id));
+  let press;
+  await w.db.transaction(async (tx) => {
+    await tx.query("UPDATE bot_slack_apps SET status = 'disabled', version = 5");
+    press = w.answer(id, true, key);
+    await new Promise((r) => { setTimeout(r, 300); });
+  });
+  assert.equal(await press, null);
+  assert.equal((await w.pending()).length, 1);
+  assert.equal(await w.press('discord', id, false), 'declined');
+  await done;
+});
+
 test('the worker posts the note under its own rights, says nothing of the request in the channel, and changes it once it is over', async (t) => {
   const w = await inRoom(t);
   const worker = asService(w.db, 'worker');
