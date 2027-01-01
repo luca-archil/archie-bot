@@ -543,7 +543,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     };
     if (stop.aborted) { await stopped(); return; }
     if (typeof decision?.reply === 'string') { await onlySay(decision.reply); return; }
-    /** From here on a wake that is cancelled isn't stopped, and one that breaks off isn't started again. */
+    /** From here on a wake that is cancelled isn't stopped (a rule's is, until it is sent: see sourceLook), and one that breaks off isn't started again. */
     const dispatch = async () => {
       await claim.check();
       const dispatched = await rows(`UPDATE runs SET wake_state = 'dispatched'
@@ -679,6 +679,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       return true;
     };
     const byRule = async () => {
+      let paused = false; // while it waited to be sent: then nothing went wrong, and the page doesn't say so
       // Where rule_fire puts the message: further in if it is to be judged first or passed on, so that no older worker takes it for an ordinary one.
       const kept = run.event.news ?? {};
       const passes = run.event.spec.do === 'pass';
@@ -704,7 +705,8 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
           const look = await sourceLook(db, { runId: run.id, claimId: claim.id, to: news.to, reader });
           if (!look) throw new ClaimLost();
           if (look.stopping) { await marked(); throw new Stopped(); }
-          if (!look.heard) throw off();
+          if (look.off) paused = true;
+          if (look.off || !look.heard) throw off();
           if (reader && !look.reads) throw gone();
           // Nothing is waited for after this.
           stop.throwIfAborted();
@@ -715,7 +717,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
           log('reply not delivered', { run: run.id, ...dbError(err) });
           return 'reply not delivered';
         });
-        await end(run, claim, delivery ? { status: 'failed', reason: delivery } : { status: 'succeeded', reason: null, ...(place === PRIVATE && { kept: { place, text: forTalk(ruleKept({ spec })), era } }) });
+        await end(run, claim, paused ? { status: 'cancelled', reason: 'the rule was switched off' } : delivery ? { status: 'failed', reason: delivery } : { status: 'succeeded', reason: null, ...(place === PRIVATE && { kept: { place, text: forTalk(ruleKept({ spec })), era } }) });
         return;
       }
       // What somebody wrote goes to the owner alone, and the bot's own conversation only gets that it happened. A link is good to have, no more.
@@ -767,13 +769,14 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
         const look = await sourceLook(db, { runId: run.id, claimId: claim.id, to: news.to, reader });
         if (!look) throw new ClaimLost();
         if (look.stopping) { await marked(); throw new Stopped(); }
-        if (!look.heard) throw off();
+        if (look.off) paused = true;
+        if (look.off || !look.heard) throw off();
         if (reader && !look.reads) throw gone();
         stop.throwIfAborted();
         claim.signal.throwIfAborted();
       };
       const delivery = await tell(ruleMessage({ spec, news, last }, { shown, link }), { ...claim, last: still });
-      await end(run, claim, delivery ? { status: 'failed', reason: delivery } : { status: 'succeeded', reason: null, kept: { place, text: forTalk(ruleKept({ spec })), era } });
+      await end(run, claim, paused ? { status: 'cancelled', reason: 'the rule was switched off' } : delivery ? { status: 'failed', reason: delivery } : { status: 'succeeded', reason: null, kept: { place, text: forTalk(ruleKept({ spec })), era } });
     };
     if (rule) { await orStopped(byRule); return; }
     // Where others can read the answer the bot works without its notes, files, logs and profile. A sandbox image that can't keep them from it

@@ -75,11 +75,11 @@ export function ownSurfaces({ db, vault, surfaces, origin, log = () => {}, make 
  * The last look at where a message that set off a rule was written, in one statement, so that no answer gets old while another is waited for: before anything of it is told or
  * answered there, and before Claude gets it. The app it came in by is that of the bot with the rule, also once it was passed on to another one (packages/db/src/rule-pass.js).
  * to: where it was written. reader: the owner's account there that can read it, as the chat app just said. None where that doesn't matter.
- * @returns {Promise<{ stopping: boolean, handing: boolean, heard: boolean, reads: boolean }|null>}   stopping: its owner asked for it to be stopped. handing: the bot with the rule may still hand work over, and that wasn't off in between. heard: it
+ * @returns {Promise<{ stopping: boolean, off: boolean, handing: boolean, heard: boolean, reads: boolean }|null>}   stopping: its owner asked for it to be stopped. off: it is by a rule that was paused or deleted since. handing: the bot with the rule may still hand work over, and that wasn't off in between. heard: it
  *   still hears channels through the app it came in by. reads: that account is still theirs. null: the claim is over
  */
 export async function sourceLook(db, { runId, claimId, to, reader = null }) {
-  const { rows } = await db.query(`SELECT r.stop_asked_at IS NOT NULL AS stopping,
+  const { rows } = await db.query(`SELECT r.stop_asked_at IS NOT NULL AS stopping, r.trigger_kind = 'rule' AND r.wake_state IS NOT DISTINCT FROM 'cancelled' AS off,
       NOT r.handed_revoked AND EXISTS (SELECT 1 FROM bots b WHERE b.id = r.handed_path[1] AND b.user_id = r.user_id AND b.hands_off AND b.deleted_at IS NULL) AS handing,
       ${stillHeard('coalesce(r.handed_path[1], r.bot_id)', 'r.user_id', '$3::jsonb')} AND NOT quiet_there($3::jsonb) AS heard, ${stillTheirs('r.user_id', '$3::jsonb', '$4')} AS reads
     FROM runs r WHERE r.id = $1 AND r.claim_id = $2 AND r.status = 'running' AND r.lease_until > now()`, [runId, claimId, JSON.stringify(to), reader]);

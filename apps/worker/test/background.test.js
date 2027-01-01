@@ -715,6 +715,31 @@ for (const when of ['while it is being sent', 'while the switch is read', 'while
   });
 }
 
+// Once it is being sent, pausing leaves the run to its worker, which looks before each request.
+for (const [what, spec, how] of [['set reply', SET_REPLY, 'reply'], ['message to its owner', RULE, 'dm']]) for (const act of ['pause', 'delete']) for (const tried of [0, 1]) {
+  test(`a rule's ${what}: ${act} while it waits ${tried ? 'to be sent again' : 'to be sent'}, and nothing more goes out`, async (t) => {
+    const w = await start(t);
+    w.surface.inChannels = async () => true;
+    w.surface.ownerThere = async () => true;
+    let tries = 0;
+    const r = await ruled(w, { spec });
+    w.surface[how] = async (to, text, o) => {
+      if (tried) { await o.last(); tries += 1; } // that one was turned away for now
+      const store = createTriggerStore(asService(db, 'web'));
+      await (act === 'pause' ? store.pause(w.user, 'rule', r.id) : store.remove(w.user, 'rule', r.id));
+      await o.last(); tries += 1;
+      w.posted.push({ how, text });
+      return { channelId: 'c9', messageId: '1' };
+    };
+    await w.worker.start();
+    await w.over(r.run);
+    assert.deepEqual([tries, w.posted], [tried, []]);
+    const run = await one('SELECT status, error, event FROM runs WHERE id = $1', [r.run]);
+    assert.deepEqual([run.status, run.error, run.event.news], ['cancelled', 'the rule was switched off', undefined]);
+    if (act === 'pause') assert.equal(await r.missed(), null, 'nothing went wrong, so the page does not say so');
+  });
+}
+
 test('the last look at where a message was written tells at once of a stop, the switch, a changed app, an unlinked account and a lost claim', async (t) => {
   const w = await start(t);
   const to = { surface: 'slack', workspaceId: 'T1', gen: 1 };
@@ -722,13 +747,15 @@ test('the last look at where a message was written tells at once of a stop, the 
   const claimId = (await one("UPDATE runs SET status = 'running', claim_id = gen_random_uuid(), lease_until = now() + interval '1 minute' WHERE id = $1 RETURNING claim_id", [run])).claim_id;
   await db.query("INSERT INTO identities (user_id, surface, workspace_id, external_user_id) VALUES ($1, 'slack', 'T1', 'ULOOK')", [w.user]);
   const look = (o = {}) => sourceLook(asService(db, 'worker'), { runId: run, claimId, to, reader: 'ULOOK', ...o });
-  const fine = { stopping: false, handing: false, heard: true, reads: true };
+  const fine = { stopping: false, off: false, handing: false, heard: true, reads: true };
   assert.deepEqual([await look(), await look({ reader: undefined })], [fine, { ...fine, reads: false }]);
   assert.equal((await look({ to: { ...to, gen: 2 } })).heard, false);
   await db.query('UPDATE bot_slack_apps SET channels = false WHERE bot_id = $1', [w.bot]);
   await db.query("DELETE FROM identities WHERE external_user_id = 'ULOOK'");
   await db.query('UPDATE runs SET stop_asked_at = now() WHERE id = $1', [run]);
-  assert.deepEqual(await look(), { stopping: true, handing: false, heard: false, reads: false });
+  assert.deepEqual(await look(), { stopping: true, off: false, handing: false, heard: false, reads: false });
+  await db.query("UPDATE runs SET wake_state = 'cancelled' WHERE id = $1", [run]);
+  assert.equal((await look()).off, true);
   assert.equal(await look({ claimId: randomUUID() }), null);
   await db.query("UPDATE runs SET lease_until = now() - interval '1 second' WHERE id = $1", [run]);
   assert.equal(await look(), null);
