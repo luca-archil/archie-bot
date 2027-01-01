@@ -19,7 +19,8 @@ export { RULE_LIMITS, RULE_ROUTINES, rulesSql, rulesUndoSql } from './rules.js';
 export { joinsSql, slackJoinsSql, JOIN_LIMITS } from './joins.js';
 export { GUEST_TOOLS, GUEST_TOOL_HOSTS, guestLinearSql } from './guest-tools.js';
 export { BOT_SWITCHES_ROUTINES, botSwitchesSql } from './bot-switches.js';
-export { BOT_TOOLS_ROUTINES, botToolsSql, KEYLESS_52, KEYLESS_76, KEYLESS_TOOLS, MOST_TOOLS } from './bot-tools.js';
+export { holdOwnApp, ownAppsOf } from './own-apps-of.js';
+export { BOT_TOOLS_ROUTINES, botToolsSql, KEYLESS_52, KEYLESS_76, KEYLESS_TOOLS, MOST_TOOLS, OWN_APP_ROUTINES, ownAppHoldSql } from './bot-tools.js';
 export { EDITABLE, editableFields, EDIT_APPROVALS_ROUTINES, editApprovalsSql } from './edit-approvals.js';
 export { ASKS_EACH_TIME, covered, FOR_GOOD, MAY_STAND_ROUTINES, mayStand, mayStandSql, READING, ruleStands, STANDING, STANDING_ROUTINES, standingSql } from './standing-approvals.js';
 export { talkPageSql, talkSearchSql, talkSql, TALK_LIMITS, TALK_PAGE_ROUTINES, TALK_SEARCH_ROUTINES, TALK_SHOWN } from './talk.js';
@@ -28,5 +29,5 @@ export { askedFewLooksSql, askedFewRulesSql, askedOwnerFirstSql, askedPersonaSql
 export { ASKED_PRACTICE_ROUTINES, askedPracticeSql, askedPracticeUndoSql, canPractise } from './asked-practice.js';
 export { quietSql, whyOf, WHY } from './quiet.js';
 export { levelsSql, LEVELS, JOIN_LEVELS, GUEST_LEVELS } from './levels.js';
-export { slackAppTablesSql, slackAppRoutinesSql, slackChannelsSql } from './slack-apps.js';
+export { SLACK_ATTACH_ROUTINES, slackAppTablesSql, slackAppRoutinesSql, slackAttachSql, slackChannelsSql } from './slack-apps.js';
 export { ACCOUNTS_ROUTINES, accountsSql, accountsUndoSql, peopleOwnerSql, peopleSql, placesSql, placesUndoSql, createPeople, startPeople } from './people.js';

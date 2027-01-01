@@ -1,6 +1,7 @@
 // The outside tools (MCP servers) a person connected, and which of their bots may use each. Keys and sign-ins are
 // sealed in the vault; they leave it only for the network rules of the person's own sandbox (forSandbox).
 import { randomUUID } from 'node:crypto';
+import { holdOwnApp, ownAppsOf } from '@archie/db';
 import { notInAddress, toolKey, toolName, ToolError, toolUrl } from './address.js';
 import { EVERYDAY, lookUpAt, lookUpHost, lookUpOf } from './everyday.js';
 import { appId, ownAppOf } from './own-app.js';
@@ -54,6 +55,13 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
   const turnOn = (q, userId, botId, id) => q.query(`WITH had AS (UPDATE bots SET had_tools = true WHERE id = $2 AND user_id = $1 AND deleted_at IS NULL AND NOT had_tools)
     INSERT INTO bot_connections (user_id, bot_id, connection_id, with_approval) SELECT user_id, id, $3, $4 FROM bots WHERE id = $2 AND user_id = $1 AND deleted_at IS NULL
     ON CONFLICT (bot_id, connection_id) DO UPDATE SET with_approval = true WHERE EXCLUDED.with_approval AND NOT bot_connections.with_approval`, [userId, botId, id, !!relay?.url]);
+
+  /** What a bot does in Discord or Slack itself goes through its own app there: without one that works it isn't turned on. The relay looks again at each call.
+   * hold: in a transaction, the app stays as it is until that is over. Before the connection, as bot_tools_set takes them. */
+  async function needsItsApp(q, userId, botId, url, { hold = false } = {}) {
+    const own = lookUpAt(url);
+    if (own?.acts && !(hold ? await holdOwnApp(q, { userId, botId, service: own.acts }) : (await ownAppsOf(q, userId)).get(botId)?.has(own.acts))) throw new ToolError('needs_own_app', `That works only for a bot with its own ${own.label} app. Set that up for this bot first.`);
+  }
 
   /** A connection as it was then: another key, sign-in, address or state is another one (migration 0020). */
   const MARK = (c) => `${c}.id::text || '.' || ${c}.conn_gen`;
@@ -145,9 +153,11 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
     try {
       saved = (!ref || await write(ref, secret, may)) && await db.transaction(async (tx) => {
         await may(tx);
+        // It was asked before, but its app may be gone since. Then the tool is connected all the same, as its other bots may use it, and not turned on for this one.
+        const not = bot && await needsItsApp(tx, userId, bot, url.href, { hold: true }).then(() => null, (err) => { if (err.code !== 'needs_own_app') throw err; return err; });
         const on = await tx.query("UPDATE connections SET status = 'active' WHERE id = $1 AND secret_ref IS NOT DISTINCT FROM $2 AND status = 'error' RETURNING id", [row.id, ref]);
-        if (bot && on.rows.length) await turnOn(tx, userId, bot, row.id); // this very connection, or none
-        return on;
+        if (bot && !not && on.rows.length) await turnOn(tx, userId, bot, row.id); // this very connection, or none
+        return { ...on, not };
       });
     } catch (err) {
       // Never switched on, so nothing may keep the key.
@@ -156,6 +166,7 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
     }
     await sweep(userId);
     if (!saved || !saved.rows.length) throw new ToolError('changed', 'Something changed in the meantime. Try again.');
+    if (saved.not) throw saved.not;
     return { name, auth };
   }
 
@@ -219,7 +230,7 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
       .map((p) => (redirectUri && p.how === 'app' ? { ...p, back: wayBack(redirectUri, ownAppOf(new URL(p.url).hostname).issuer) } : p)),
 
     /** archie's own look-ups, for the page. */
-    everyday: () => (relay?.url ? everyday : []).map(({ name, label, url, about, sends }) => ({ name, label, url, about, sends })),
+    everyday: () => (relay?.url ? everyday.filter((e) => !e.acts) : []).map(({ name, label, url, about, sends }) => ({ name, label, url, about, sends })),
 
     /** For the page and for /archie: no key, no vault entry. mark: this very connection, for allow(). off: connected, but no bot can use any tool now (as in forSandbox). asks: each call waits for the owner. everyday: archie looks it up itself and no call waits; what it says is what is sent where. */
     async list(userId) {
@@ -228,7 +239,7 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
         FROM connections c WHERE c.user_id = $1 AND c.provider LIKE 'mcp:%' ORDER BY c.name`, [userId, !!relay?.url]);
       return rows.map((r) => ({ name: r.name, url: r.url, auth: r.auth, bots: r.bots, mark: r.mark,
         state: r.status !== 'revoked' && offHere(r.host) ? 'off' : r.status !== 'revoked' && unshown(r.url) ? 'address' : { active: 'ready', error: r.auth === 'sign_in' ? 'sign_in_again' : 'failed', revoked: 'removing' }[r.status],
-        ...(relay && !relay.url && { off: true }), ...(lookUpOf(r) ? { everyday: lookUpOf(r).sends } : relay?.url && { asks: true }) }));
+        ...(relay && !relay.url && { off: true }), ...(lookUpOf(r) && !lookUpOf(r).acts ? { everyday: lookUpOf(r).sends } : relay?.url && { asks: true }) }));
     },
 
     /**
@@ -256,6 +267,7 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
       const place = await check(userId, name, url);
       if (onlyNew && place.id) throw new ToolError('name_taken', `You already have a tool called ${name}. Disconnect it first or pick another name.`);
       const instead = onlyNew ? place : null; // of nothing: one that is connected meanwhile stays as it is
+      if (own && bot) await needsItsApp(db, userId, bot, own.url);
       if (own) return save(userId, { name, url, auth: 'none', bot, was, place: instead }, claim); // no server to ask, and it takes no key
       if (key) {
         const access = toolKey(key);
@@ -302,8 +314,10 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
       if (!bot) throw new ToolError('no_such_bot', "You don't have a bot with that name.");
       if (on) {
         await onlyIfOpen(userId);
+        if (lookUpAt(t.url)?.acts && offHere(new URL(t.url).hostname)) throw new ToolError('not_yet', "That tool can't be turned on here yet.");
         if (unshown(t.url)) throw new ToolError(...EXTRA);
         await db.transaction(async (tx) => {
+          await needsItsApp(tx, userId, bot.id, t.url, { hold: true });
           const { rows } = await tx.query(`SELECT 1 FROM connections c WHERE c.id = $1 AND c.user_id = $2 AND ($3::text IS NULL OR ${MARK('c')} = $3) FOR SHARE`, [t.id, userId, mark]);
           if (!rows.length || (botId !== null && botId !== bot.id)) throw new ToolError('changed', 'Something changed in the meantime. Try again.');
           await turnOn(tx, userId, bot.id, t.id);
@@ -332,7 +346,7 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
      * For the provisioner, while it holds the person's lock: the network rules and what to mount for each bot, with
      * tokens that last a run. Only tools some bot may use.
      * @returns {Promise<{ rules: { host: string, headers: Record<string, string>|null }[], bots: Record<string, { name: string, url: string }[]>,
-     *   failed: Record<string, { name: string, why: string }[]>, idle: { name: string, bots: string[], why: string|null }[], gone: string[], taken: string[][], any: boolean, may?: boolean, relay: boolean }>}  relay: the tools are at the relay and need a grant (bots then also has each connectionId). any: they have tools, used or not. may: they can connect some. failed: tools a bot can't use, and why (WHY in provision/tool-trouble.js); idle: every tool, the bots that may use it, and why none can; gone, taken: for settled()
+     *   failed: Record<string, { name: string, why: string }[]>, idle: { name: string, bots: string[], why: string|null }[], could?: Record<string, string[]>, gone: string[], taken: string[][], any: boolean, may?: boolean, relay: boolean }>}  relay: the tools are at the relay and need a grant (bots then also has each connectionId). any: they have tools, used or not. may: they can connect some. failed: tools a bot can't use, and why (WHY in provision/tool-trouble.js); idle: every tool, the bots that may use it, and why none can; gone, taken: for settled()
      */
     async forSandbox(userId) {
       const { rows } = await db.query(`SELECT c.id, c.name, c.url, c.host, c.auth, c.secret_ref, c.status, c.expires_at, c.taken_off_at::text AS taken,
@@ -341,6 +355,12 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
       const out = { any: rows.length > 0, ...(relay ? { relay: true } : {}), rules: [], bots: {}, failed: {}, idle: [], gone: rows.filter((r) => r.status === 'revoked').map((r) => r.id), taken: rows.filter((r) => r.taken).map((r) => [r.id, r.taken]) };
       if (!await open(userId)) return out; // no keys, no tools; what's there is taken away
       out.may = true;
+      if (relay?.url && everyday.some((e) => e.acts)) { // what a bot could do with its own app, once its owner turns it on
+        for (const [bot, services] of await ownAppsOf(db, userId)) {
+          const could = everyday.filter((e) => services.has(e.acts) && !rows.some((r) => lookUpOf(r) === e && r.bots.includes(bot))).map((e) => e.label);
+          if (could.length) (out.could ??= {})[bot] = could;
+        }
+      }
       for (const r of rows) {
         if (r.status === 'revoked') continue;
         const why = relay && !relay.url ? 'off' : offHere(r.host) ? 'approvals' : unshown(r.url) ? 'address'

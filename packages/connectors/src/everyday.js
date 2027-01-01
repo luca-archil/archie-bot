@@ -202,9 +202,9 @@ export const EVERYDAY = Object.freeze([
           return pageParts(page, page.links.map((l) => `${l.words || '(no words)'}: ${l.url}`).join('\n'), from);
         } },
     } },
-  // Not look-ups of archie's: what the bot does there with its own app (relay/platform.js). acts: in which service. Not offered yet.
-  { name: 'discord', label: 'Discord', url: 'https://discord.archie-look-up/', acts: 'discord', about: 'do things in Discord with its own app: pins, roles, channels and the rest its permissions allow', sends: 'what you ask for goes to Discord through the bot\'s own app. Each change waits for your Allow.', calls: {} },
-  { name: 'slack', label: 'Slack', url: 'https://slack.archie-look-up/', acts: 'slack', about: 'do things in Slack with its own app: pins, channels, reminders and the rest its scopes allow', sends: 'what you ask for goes to Slack through the bot\'s own app. Each change waits for your Allow.', calls: {} },
+  // Not look-ups of archie's: what the bot does there with its own app (relay/platform.js). acts: in which service. Only for a bot that has one there (@archie/db: ownAppsOf).
+  { name: 'discord', label: 'Discord', url: 'https://discord.archie-look-up/', acts: 'discord', about: 'Pins, roles, channels and all else its own app may do.', sends: 'what you ask for goes to Discord through the bot\'s own app. Each change waits for your Allow.', calls: {} },
+  { name: 'slack', label: 'Slack', url: 'https://slack.archie-look-up/', acts: 'slack', about: 'Pins, channels, bookmarks and all else its own app may do.', sends: 'what you ask for goes to Slack through the bot\'s own app. Each change waits for your Allow.', calls: {} },
 ].map(Object.freeze));
 
 const HOSTS = new Set(EVERYDAY.map((e) => new URL(e.url).hostname));
@@ -219,8 +219,8 @@ export const lookUpOf = (c) => (c.auth === 'none' ? lookUpAt(c.url) : undefined)
  * nothing that could carry a login or a key fits: no name before the site, no port, nothing from a ? or # on.
  */
 export const validContact = (v) => typeof v === 'string' && v.length <= 200 && (/^[a-z0-9._+-]+@([a-z0-9-]+\.)+[a-z]{2,}$/i.test(v) || /^https:\/\/([a-z0-9-]+\.)+[a-z]{2,}(\/[a-z0-9._~%/-]*)?$/i.test(v));
-/** The look-ups there are with this contact. */
-export const offered = (contact) => EVERYDAY.filter((e) => !e.acts && (!e.named || validContact(contact)));
+/** The look-ups there are with this contact. ownApps: can bots have an app of their own here; then also what they do with it. */
+export const offered = (contact, { ownApps = false } = {}) => EVERYDAY.filter((e) => (e.acts ? ownApps : !e.named || validContact(contact)));
 
 const GAP = { met: 200, wikimedia: 400, openlibrary: 1100, tvmaze: 600, frankfurter: 200 }; // ms between two requests to one service
 

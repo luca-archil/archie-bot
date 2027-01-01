@@ -233,7 +233,7 @@ export function createProvisioner({
       Object.assign(connected, { failed: {}, idle: [] });
     }
     const logged = IMAGES_WITHOUT_CHANNELS.includes(user.sandboxImageId); // a run in a channel can read the logs of the others there
-    if (!connected.any) return connected.may ? { dir: null, note: noTools ? NO_TOOLS : toolsNote([], { othersRead, logged }), asks: false } : null;
+    if (!connected.any) return connected.may ? { dir: null, note: noTools ? NO_TOOLS : toolsNote([], { othersRead, logged, could: connected.could?.[botId] }), asks: false } : null;
     await send(() => api.updateNetwork(s.id, policy ?? {}));
     const own = {}; // tool -> this run's grant
     const refused = [];
@@ -257,7 +257,7 @@ export function createProvisioner({
     const now = down.length && connected.relay ? (await tools.forSandbox(user.id)).failed[botId] ?? [] : [];
     const trouble = [...[...down, ...refused].map((name) => now.find((x) => x.name === name) ?? { name, why: 'no_answer' }), ...(connected.failed[botId] ?? [])];
     const idle = (connected.idle ?? []).filter((x) => !x.bots.includes(botId));
-    return { dir: botId && toolsPath(botId), note: noTools ? NO_TOOLS : connected.may ? toolsNote(trouble, { othersRead, logged, idle }) : '', asks: !!connected.relay && !IMAGES_WITHOUT_RELAY.includes(user.sandboxImageId) };
+    return { dir: botId && toolsPath(botId), note: noTools ? NO_TOOLS : connected.may ? toolsNote(trouble, { othersRead, logged, idle, could: connected.could?.[botId] }) : '', asks: !!connected.relay && !IMAGES_WITHOUT_RELAY.includes(user.sandboxImageId) };
   }
   /** For an answer to somebody else that may use a tool at the relay: the relay's address and a grant, and the way there open. Null: this bot has none it may use now. Nothing is mounted. */
   async function guestTool(user, s, send, botId, mint) {

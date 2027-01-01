@@ -21,12 +21,12 @@ const id = () => String(BigInt(`0x${randomBytes(6).toString('hex')}`) + 10_000_0
 const until = async (ok) => { for (let i = 0; i < 300; i++) { if (await ok()) return; await new Promise((r) => { setTimeout(r, 10); }); } assert.fail('never happened'); };
 const ORIGIN = 'https://archie.example.com';
 
-async function start(t, { word = 'everyday', ...o } = {}) {
+async function start(t, { word = 'everyday', ownApps = false, ...o } = {}) {
   const [slack, discord] = [createFakeSlack(), createFakeDiscord()];
   const surfaces = { slack: createSlack({ ...slack, allowed: () => true }), discord: createDiscord(discord) };
   const w = { slack, discord, logged: [], may: true, mayStill: true };
   const gw = asService(db, 'gateway');
-  const route = createRouter({ db: { ...gw, transaction: (fn) => gw.transaction((tx) => fn({ query: async (sql, args) => { if (/INSERT INTO surface_events/.test(sql)) await w.beforeKept?.(tx, args); if (w.unlinked && /FROM identities/.test(sql)) return { rows: [] }; return tx.query(sql, args); } })) }, surfaces, origin: ORIGIN, botsOn: true, allowed: () => true, toolsAllowed: (m, tx) => (tx ? w.mayStill : w.may), tools: toolsFrom(word, ORIGIN), ...o });
+  const route = createRouter({ db: { ...gw, transaction: (fn) => gw.transaction((tx) => fn({ query: async (sql, args) => { if (/INSERT INTO surface_events/.test(sql)) await w.beforeKept?.(tx, args); if (w.unlinked && /FROM identities/.test(sql)) return { rows: [] }; return tx.query(sql, args); } })) }, surfaces, origin: ORIGIN, botsOn: true, allowed: () => true, toolsAllowed: (m, tx) => (tx ? w.mayStill : w.may), tools: toolsFrom(word, ORIGIN, { ownApps }), ...o });
   const server = createGateway({ missing: [] }, { surfaces, route, log: (...x) => w.logged.push(JSON.stringify(x)) });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -269,4 +269,37 @@ test('without the relay no look-up is offered and nothing says it asks first; wi
   const said = await off.toDiscord(off.discord.command(who, 'tools'));
   assert.notEqual(said.type, 9);
   assert.match(JSON.stringify(said), /switched off/);
+});
+
+test('what a bot does in Discord or Slack itself is offered only for one with its own app there, and said apart from the look-ups', async (t) => {
+  const w = await start(t, { ownApps: true });
+  const who = id();
+  const { user, bot } = await person('discord', who);
+  const open = async (from = w) => (await from.toDiscord(from.discord.command(who, 'tools notes'))).data;
+  const acts = (form) => optionsOf(form).filter((o) => /^(Discord|Slack)$/.test(o.label)).map((o) => [o.label, o.default]);
+  const note = (form) => form.components.map((c) => c.content).filter(Boolean)[0];
+  let form = await open();
+  assert.deepEqual(acts(form), []);
+  assert.doesNotMatch(note(form), /its own app/);
+  const app = id();
+  await db.query("INSERT INTO bot_discord_apps (bot_id, user_id, app_id, bot_user_id, app_name, version) VALUES ($1, $2, $3, $3, 'App', 1)", [bot, user, app]);
+  form = await open();
+  assert.deepEqual(acts(form), [['Discord', false]], 'not Slack, where it has none');
+  assert.match(note(form), /\n\nThe bot does these with its own app\. Each change waits for your Allow\. Looking something up there asks you only where others can read the answer:\nDiscord: .*Each change waits for your Allow\./);
+  assert.doesNotMatch(note(form).split('The bot does these')[0], /Discord:/);
+  assert.ok(optionsOf(form).find((o) => o.label === 'Discord').description.endsWith('.'), 'not cut off');
+  assert.deepEqual(acts(await open(await start(t))), [], 'no own apps here');
+  // Its app stopped working while the form was open.
+  await db.query("UPDATE bot_discord_apps SET status = 'broken' WHERE bot_id = $1", [bot]);
+  assert.match(await w.send(who, form, { tools: '+discord' }), /changed since you opened the form/);
+  assert.deepEqual(await onFor(bot), []);
+  await db.query("UPDATE bot_discord_apps SET status = 'ok' WHERE bot_id = $1", [bot]);
+  assert.equal(await w.send(who, await open(), { tools: '+discord' }), 'Done: Discord is on for notes.');
+  assert.deepEqual(await onFor(bot), ['discord']);
+  // On and without its app: still there, to be turned off; then it is gone.
+  await db.query("UPDATE bot_discord_apps SET status = 'broken' WHERE bot_id = $1", [bot]);
+  form = await open();
+  assert.deepEqual(acts(form), [['Discord', true]]);
+  assert.match(await w.send(who, form, { tools: '' }), /^Done: Discord is off for notes\./);
+  assert.deepEqual([await onFor(bot), acts(await open())], [[], []]);
 });

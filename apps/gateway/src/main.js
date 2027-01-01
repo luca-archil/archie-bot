@@ -52,7 +52,7 @@ if (db && scopedLogins) await requireRuntimeLogin(db, 'gateway', runtimeLogin).c
 may = accessChecks(config, config.peopleInDatabase ? createPeople(db) : null);
 const origin = config.web.origin ?? `http://localhost:${config.web.port}`;
 if (any && config.pageChat && config.peopleInDatabase && db) surfaces.web = createPageChat({ db, log });
-const route = any ? createRouter({ db, surfaces, ...may, people: config.peopleInDatabase, origin, botsOn: config.archil.ready, tools: toolsFrom(env.ARCHIE_TOOLS_HERE, config.web.origin) }) : null;
+const route = any ? createRouter({ db, surfaces, ...may, people: config.peopleInDatabase, origin, botsOn: config.archil.ready, tools: toolsFrom(env.ARCHIE_TOOLS_HERE, config.web.origin, { ownApps: ownAppsOn(env) }) }) : null;
 const server = createGateway(config, { surfaces, route, log });
 // Bots with their own Discord or Slack app: the gateway reads their tokens from the vault for own apps (its own key), read only, and nowhere else.
 // Only when the release turns own apps on and drop.js has proved this program runs as its own user: otherwise no own app connects.

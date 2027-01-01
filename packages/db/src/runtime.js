@@ -172,6 +172,7 @@ export const RUNTIME_ROUTINES = Object.freeze({
   'people_recorded(uuid)': ['web'], 'people_look(uuid, uuid)': ['web'],
   'account_disconnect(text, text, text, text)': ['web'], // the one way a chat account leaves an archie account that goes on
   'account_move(text, text, text, text, text, boolean)': ['web'],
+  'bot_own_app_hold(uuid, uuid, text)': ['web'], // migration 0082: does a bot's own app work, and it stays so until what is being turned on for it is saved
   'bots_unlimited(uuid)': ['gateway', 'web', 'worker'], // migration 0080: is this user the owner, who has no limit of bots
   'people_owner(text)': ['web'], // migration 0050: whose archie this is, for the owner's sign-in without a link
   'people_confirm(uuid, text)': ['web'], // never the gateway: it proposes, and its word is not proof of who the owner is

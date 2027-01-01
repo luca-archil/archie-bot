@@ -1,10 +1,11 @@
 // A person's outside tools in their sandbox, against the fake Archil, with the real @archie/connectors and a fake tool.
 import { test } from 'node:test';
+import { toolsNote } from '../src/tool-trouble.js';
 import assert from 'node:assert/strict';
 import { chmodSync, copyFileSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { migrateUp } from '@archie/db';
 import { openTestDb } from '../../db/test/helpers.js';
-import { createConnections } from '../../connectors/src/index.js';
+import { createConnections, EVERYDAY, offered } from '../../connectors/src/index.js';
 import { fakeTool } from '../../connectors/test/fake-tool.js';
 import { createMemoryStore, createProvisioner, DEFAULT_NETWORK, IMAGES_WITHOUT_RELAY, MachineLimitError, networkWithTools, opensOnly, ToolsNotGoneError } from '../src/index.js';
 import { createFakeArchil } from '../src/fake-archil.js';
@@ -798,4 +799,23 @@ test('what has to come last is after what is said about the tools, and is there 
     assert.equal(await w.run('scout', { ...o, note: true, last: '\n\n(archie: be yourself.)' }), `${plain}\n\n(archie: be yourself.)`);
   }
   assert.ok(await w.run('scout', { ...ALONE, note: true }), 'something is said about them');
+});
+
+test('a bot with its own app in Discord is told that acting there can be turned on, only where its owner alone reads it, until it is', async (t) => {
+  const w = await setup(t);
+  w.tools = createConnections({ db: w.db, vault: {}, open: async () => true, apply: async () => {}, relay: { url: 'https://archie.test/relay/v1' }, everyday: offered(null, { ownApps: true }) });
+  w.prov = w.make({ grants: { mint: async () => 'arg_test' } });
+  const told = async (name, o) => /asked to do something in Discord itself.*the user can turn on Discord for you with \/archie tools/.test(await w.run(name, { note: true, ...o }));
+  // Where others read the answer, nothing says which apps the bot has.
+  const ask = async (name) => { assert.doesNotMatch(await w.run(name, { note: true }), /Discord/); return told(name, ALONE); };
+  for (const o of [{ othersRead: true, logged: false }, { othersRead: true, logged: true }, { othersRead: false, logged: true }]) { // the last: a later run in a channel can read it in the log
+    for (const down of [[], [{ name: 'docs', why: 'key' }]]) assert.equal(toolsNote(down, { ...o, could: ['Discord'] }), toolsNote(down, o));
+  }
+  assert.match(toolsNote([], { othersRead: false, logged: false, could: ['Discord'] }), /turn on Discord/);
+  assert.equal(await ask('scout'), false);
+  await w.db.query("INSERT INTO bot_discord_apps (bot_id, user_id, app_id, bot_user_id, app_name, version) VALUES ($1, $2, '100', '101', 'App', 7)", [w.bot.scout, w.user]);
+  assert.deepEqual([await ask('scout'), await ask('writer')], [true, false]);
+  assert.equal(await told('scout', { noTools: true }), false, 'not in a run that is to have none');
+  await w.tools.add(w.user, { name: 'discord', url: EVERYDAY.find((e) => e.name === 'discord').url, bot: w.bot.scout }, back);
+  assert.equal(await ask('scout'), false);
 });
