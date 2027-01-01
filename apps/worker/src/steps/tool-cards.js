@@ -5,6 +5,10 @@ import { firstAllowed, SURFACES } from '@archie/core';
 import { createApprovals, closedText, ENDED } from '@archie/connectors';
 
 const EVERY_MS = 10_000;
+/** What everybody in the channel can read: never what it is about, and not what came of it either. */
+export const NOTE = Object.freeze({ waits: 'Waiting for your OK. Only the person who asked can see what it is.', over: 'No longer waiting for an OK.' });
+/** The services with a surface that has `aside` (packages/discord/src/index.js). */
+const ASIDE = ['discord'];
 
 /** @type {import('@archie/core').CreateStep} */
 export default function createToolCardsStep({ db, surfaces, surfaceOf = async () => null, log, allowed }) {
@@ -47,6 +51,31 @@ export default function createToolCardsStep({ db, surfaces, surfaceOf = async ()
     }
   }
 
+  /** A surface for that place, when it can show one person in a channel something alone. */
+  const aside = async (place) => { const s = await surfaceOf(place); return s?.aside ? s : null; };
+
+  /** Asked in a channel, its owner can answer right there: the others see only that something waits. An extra: the card in their direct messages is out already, and nothing here holds that up. */
+  async function note() {
+    for (let n; (n = await approvals.takeNote(ASIDE));) {
+      try {
+        const surface = await aside(n.place);
+        if (!surface) continue;
+        const check = async () => {
+          if (!await db.transaction(async (tx) => await allowed(n.place, tx) && await approvals.noteToSend(n.id, tx))) throw Object.assign(new Error('nothing to ask any more'), { name: 'NotOpen' });
+        };
+        const ref = await surface.card(n.place, NOTE.waits, n.buttons, { check, single: true });
+        if (!await approvals.noteSent(n.id, ref)) await surface.edit(ref, NOTE.over);
+      } catch (err) { log('note in a channel not delivered', { approval: n.id, error: err.name }); }
+    }
+    for (const n of await approvals.notesToClose()) {
+      try {
+        // Gone, or refused for good: nothing more can be done about it, and its button says that it is over.
+        await (await aside(n.place))?.edit(n.ref, NOTE.over).catch((err) => { if (!err.gone && (!err.refused || err.slow)) throw err; });
+        await approvals.noteClosed(n.id);
+      } catch (err) { log('note in a channel not closed', { approval: n.id, error: err.name }); }
+    }
+  }
+
   async function close() {
     await approvals.expire();
     for (const c of await approvals.toClose(Object.keys(surfaces).filter((name) => surfaces[name]))) {
@@ -63,7 +92,7 @@ export default function createToolCardsStep({ db, surfaces, surfaceOf = async ()
     async tick() {
       if (busy || Date.now() < at) return;
       at = Date.now() + EVERY_MS / 5;
-      busy = (async () => { await deliver(); await close(); await approvals.sweep(); })()
+      busy = (async () => { await deliver(); await close(); await note().catch((err) => log('notes in channels failed', dbError(err))); await approvals.sweep(); })()
         .catch((err) => log('tool cards failed', dbError(err)))
         .finally(() => { busy = null; });
     },

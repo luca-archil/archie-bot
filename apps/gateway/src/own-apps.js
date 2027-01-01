@@ -113,6 +113,11 @@ export function manageOwnApps({ db, vault, surfaces, route, log, allowed = () =>
     if (m.guest?.rev !== null) await hearGuest(row, m).catch((err) => log('could not take in a message from somebody else', { bot: row.bot_id, ...dbError(err) }));
     return null;
   };
+  /** A button on a message of this app was pressed, by anybody who can see it. Only those whose answer is for who pressed alone: the others are all on messages of the shared archie. */
+  const press = (row, entry) => async (m) => {
+    if (running.get(row.bot_id) !== entry || m.gen !== row.version || m.botId !== row.bot_id) return null;
+    return route.aside?.(m) ?? null;
+  };
   const joinsOf = (row) => (row.joins ? { rev: row.joins_rev } : null);
   /** Is it to be sent the words of every message? Only with a rule that needs them, and once its owner switched that on at Discord: asking without it ends the connection. */
   async function hasWords(row, surface) {
@@ -151,7 +156,7 @@ export function manageOwnApps({ db, vault, surfaces, route, log, allowed = () =>
     surfaces[`discord:${row.app_id}`] = surface;
     entry.surface = surface;
     entry.words = await hasWords(row, surface);
-    entry.stop = await surface.listen(gate(row, entry), liveSession(db, sessionId(row.app_id, row.version, entry.words)), { words: entry.words });
+    entry.stop = await surface.listen(gate(row, entry), liveSession(db, sessionId(row.app_id, row.version, entry.words)), { words: entry.words, onPress: press(row, entry) });
     log('discord app connected', { bot: row.bot_id });
   }
 

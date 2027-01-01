@@ -3,7 +3,7 @@ CREATE TABLE tool_notes (
   approval_id uuid PRIMARY KEY, -- no reference: a request goes with its tool or its bot, and the note still has to be changed then
   user_id     uuid NOT NULL REFERENCES users (id) ON DELETE CASCADE,
   created_at  timestamptz NOT NULL DEFAULT now(),
-  place       jsonb NOT NULL, -- where they asked (runs.reply_to). {} when there is no note after all: then nobody can open it
+  place       jsonb NOT NULL, -- where they asked (runs.reply_to)
   key         uuid NOT NULL DEFAULT gen_random_uuid(), -- on the buttons of the private card alone: who has it was shown what it is about
   ref         jsonb, -- the note, once it is out
   closed_at   timestamptz

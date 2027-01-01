@@ -46,6 +46,8 @@ export function createGateway(config, { surfaces = {}, route, log = () => {} } =
     }
     if (!incoming) return send(res, 200, surface.answer(null, null));
     if (!incoming.kind) return send(res, 200, incoming);
+    const alone = surface.aside && await route.aside?.(incoming);
+    if (alone) return send(res, 200, surface.aside(alone.text, alone));
     const deferred = route.opens?.(incoming) ? null : surface.defer?.(incoming);
     if (deferred) {
       // Not taken any more: the person has been told it failed, so doing it now would surprise them.

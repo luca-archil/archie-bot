@@ -470,6 +470,28 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
   const tokens = new WeakMap(); // incoming -> what lets us answer it. Kept apart, so it can't end up in a log or the database
   const remember = (incoming, token) => { tokens.set(incoming, token); return incoming; };
   const canOpen = new WeakSet(); // commands and presses: a form can only be the first answer to one of these
+  const buttonsOf = (buttons) => [{ type: 1, components: buttons.map((b) => ({ type: 2, custom_id: b.action, label: b.label, style: { primary: 1, danger: 4 }[b.style] ?? 2 })) }];
+  /** A button that was pressed, by what Discord says of it: for a request and for an event of the live connection alike. */
+  const pressOf = (i, from) => {
+    const action = i.data?.custom_id;
+    if (i.type !== 3 || i.data?.component_type !== 2 || typeof action !== 'string' || !action || action.length > ACTION_MAX || !i.message?.id || !i.message.channel_id) return null;
+    return remember({ kind: 'press', dedupeKey: `${via ?? 'discord'}:press:${i.id}`, ...from, action, message: { channelId: i.message.channel_id, messageId: i.message.id, card: true } }, i.token);
+  };
+  /** What somebody who pressed a button is shown alone, in the channel too. replace: in place of what they pressed it on, which they alone saw already. */
+  const aside = (text, { buttons, replace = false } = {}) => ({ type: replace ? 7 : 4, data: body(fit(text), { flags: NO_EMBEDS | ONLY_THEM, components: buttons?.length ? buttonsOf(buttons) : [] }) });
+  /**
+   * An app of somebody's own has no address for its presses, so they come over its live connection, and the answer goes out as a request of its own. Discord waits three seconds
+   * for it: it is given once, and a press nobody has an answer for gets none.
+   */
+  async function pressedOwn(i, onPress) {
+    const who = i?.member?.user?.id ?? i?.user?.id;
+    if (i?.application_id !== appId || !/^\d{1,20}$/.test(i.id ?? '') || !/^[\w-]+$/.test(i.token ?? '') || !who) return;
+    const pressed = pressOf(i, { surface: 'discord', workspaceId: '', externalUserId: who, via, botId: own.botId, userId: own.userId, gen: own.gen });
+    if (!pressed) return;
+    await own.fence();
+    const shown = await onPress(pressed);
+    if (shown) await call('POST', `/interactions/${i.id}/${i.token}/callback`, aside(shown.text, shown));
+  }
 
   return {
     name: 'discord',
@@ -511,14 +533,13 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
         const values = Object.fromEntries(i.data.components.map((c) => c?.component).filter((c) => [3, 4].includes(c?.type) && typeof c.custom_id === 'string').map((c) => [c.custom_id, c.type === 3 ? (c.values ?? []).join(' ') : String(c.value ?? '')]));
         return remember({ kind: 'form', dedupeKey: `discord:form:${i.id}`, ...from, form: i.data.custom_id, values }, i.token);
       }
-      const action = i.data?.custom_id;
-      if (i.type !== 3 || i.data?.component_type !== 2 || typeof action !== 'string' || !action || action.length > ACTION_MAX || !i.message?.id || !i.message.channel_id) return null;
-      const pressed = remember({ kind: 'press', dedupeKey: `discord:press:${i.id}`, ...from, action, message: { channelId: i.message.channel_id, messageId: i.message.id, card: true } }, i.token);
-      canOpen.add(pressed);
+      const pressed = pressOf(i, from);
+      if (pressed) canOpen.add(pressed);
       return pressed;
     },
     /** Only for what we ignore. The rest has three seconds to be answered, so that is done first. */
     answer: (text, incoming, errors, link) => ({ type: 4, data: body(fit(text || FAILED), { flags: NO_EMBEDS | ONLY_THEM, ...linkButton(link) }) }),
+    aside,
     opens: (incoming) => canOpen.has(incoming),
     /** A form over the chat (see apps/gateway/src/forms). Nothing is asked of Discord: the form is the answer to the command or press. */
     async open(incoming, { id: form, title, fields, note }) {
@@ -551,13 +572,17 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
     /** May it be sent the words of every message? Discord's own switch, asked each time. */
     mayRead,
 
-    /** words: also ask for the words of messages that aren't to the bot, only when mayRead() says so. */
-    listen(onIncoming, store, { words = false } = {}) {
+    /**
+     * words: also ask for the words of messages that aren't to the bot, only when mayRead() says so.
+     * onPress: for an app of somebody's own, what to show who pressed a button ({ text, buttons, replace }), or null for nothing.
+     */
+    listen(onIncoming, store, { words = false, onPress = null } = {}) {
       sentWords = words;
       // Adds /archie, or brings it up to date. Doing it again changes nothing.
       if (!own) call('POST', `/applications/${id(appId)}/commands`, COMMAND).catch((err) => log('could not set up /archie', { error: err.message }));
       return openLive({
         ...live, log, store, expectSelf: own?.botUserId, beforeSend: own?.fence, token: botToken, intents: words ? INTENTS | WORDS : INTENTS, address: async () => (await call('GET', '/gateway/bot')).url,
+        instant: (type, data) => { if (type === 'INTERACTION_CREATE' && own && onPress) pressedOwn(data, onPress).catch((err) => log('could not answer a button', { error: err.message?.startsWith('Discord ') ? err.message : err.name })); },
         handle: async (type, data, self) => {
           const m = type === 'MESSAGE_CREATE' ? await message(data, self) : null;
           if (m && own) { try { await own.fence(); } catch { return; } } // a message accepted for an installation that is over is dropped
@@ -656,9 +681,8 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
       const all = parts(text);
       if (o?.single && all.length !== 1) throw Object.assign(new TypeError('a card is one message'), { refused: true }); // before anything is sent: the buttons must be on all of it
       for (const part of all.slice(0, -1)) { await o?.check?.(); await put(body(plain(part))); }
-      const components = [{ type: 1, components: buttons.map((b) => ({ type: 2, custom_id: b.action, label: b.label, style: { primary: 1, danger: 4 }[b.style] ?? 2 })) }];
       await o?.check?.(); // immediately before the first and every later part, not only before a retry
-      return { ...await put(body(plain(all.at(-1)), { components })), card: true };
+      return { ...await put(body(plain(all.at(-1)), { components: buttonsOf(buttons) })), card: true };
     },
     async edit({ channelId, messageId, card }, text, o) {
       await call('PATCH', `/channels/${id(channelId)}/messages/${id(messageId)}`, body(fit(text), card ? { components: [] } : {}), o)
