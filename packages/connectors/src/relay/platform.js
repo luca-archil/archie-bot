@@ -3,15 +3,17 @@
 //  - Only a run that began with the owner's own message or schedule may send anything (grants.js: ownWord).
 //  - Every change waits for the owner's Allow. The card has names that were looked up here, never ones the bot gave. What one request needs can be on one card, each change in full:
 //    they go one after the other, and the first that doesn't work is the last.
-//  - Where others can read the answer, a look asks too. Names and ids (../actions/open.js) are the exception: not asked in a channel of the very Discord server they are of, whose
-//    members can see them anyway, and elsewhere asked once for the whole answer.
+//  - Where others can read the answer, a look asks too, unless all of them can open what it looks at anyway (readers.js): the messages of that channel and of those open to everybody
+//    there, and names and ids (../actions/open.js) of the same Discord server or Slack workspace. Names and ids of anywhere else are asked once for the whole answer.
 //  - What can't be undone is asked under a name of its own, FOR_GOOD. No "don't ask again" covers that, nor for now anything else here (packages/db/src/standing-approvals.js).
 import { FOR_GOOD } from '@archie/db';
 import * as actions from '../actions/index.js';
-import { PERMISSIONS } from '../actions/discord.js';
-import { isOpen, ofChannels, openly } from '../actions/open.js';
+import { inside, isOpen, ofChannels, openly } from '../actions/open.js';
 import { safeFetch } from '../safe-fetch.js';
+import { everybodySees, permissionsOf, readersOf } from './readers.js';
 import { LEFT_OUT_THERE, silentPlaces } from './silent.js';
+
+export { permissionsOf };
 
 const LABEL = Object.freeze({ discord: 'Discord', slack: 'Slack' });
 const BASE = Object.freeze({ discord: 'https://discord.com/api/v10', slack: 'https://slack.com/api' });
@@ -39,31 +41,11 @@ const CALL = { type: 'object', properties: ONE, required: ['action'], additional
 const callsOf = (service) => [
   { name: 'find', description: `Find what you can do in ${LABEL[service]} with your own app: looking things up and changing them, everything the app's permissions allow. Gives the names of actions and the fields they take. Start here.`,
     inputSchema: { type: 'object', properties: { words: text('What you want to do, in a few words, such as "pin message".') }, required: ['words'], additionalProperties: false } },
-  { name: 'look', description: `Look something up in ${LABEL[service]} with an action that changes nothing. Use it to get the ids an action needs, and only what the request needs. Where others can read your answer, servers, channels, roles and people come with names and ids only: in that same Discord server without asking, elsewhere the person is asked once. Anything else asks the person each time.`,
-    inputSchema: { ...CALL, properties: { ...ONE, all: { type: 'boolean', description: 'Everything there is, not only names and ids. Where others can read your answer, this asks the person.' } } } },
-  { name: 'act', description: `Change something in ${LABEL[service]}. The person sees exactly what and where, and it is done only if they press Allow. Do it only when they asked for it. When what they asked for takes several changes, give them all at once in "steps" (${MOST_CHANGES} at most), in order: that is one card instead of several. Look up the ids first.`,
+  { name: 'look', description: `Look something up in ${LABEL[service]} with an action that changes nothing. Use it to get the ids an action needs, and only what the request needs. Without asking the person: names and ids of servers, channels, roles, groups and people, and the messages of the channel you answer in and of every channel that everybody there can read (${service === 'discord' ? 'list_messages, guild_search' : 'conversations.history, conversations.replies'}). Anything more private asks them each time.`,
+    inputSchema: { ...CALL, properties: { ...ONE, all: { type: 'boolean', description: 'Leave this out. It interrupts the person with a question. Only when an answer said that something was left out, and the request can\'t be done without that: true gives the rest, if they allow it.' } } } },
+  { name: 'act', description: `Change something in ${LABEL[service]}. The person sees exactly what and where, and it is done only if they press Allow. Do it only when they asked for it. When what they asked for takes several changes, give them all at once in "steps" (${MOST_CHANGES} at most), in order: that is one card instead of several, and each card interrupts the person. So look up every id first, for all of them.`,
     inputSchema: { type: 'object', properties: { ...ONE, steps: { type: 'array', items: CALL, minItems: 1, maxItems: MOST_CHANGES, description: 'Instead of action and fields: several changes on one card. The first that fails ends it.' } }, additionalProperties: false } },
 ];
-
-/** What a member may do in a channel, or in the server without one, by Discord's rules. */
-export function permissionsOf(server, member, channel = null) {
-  const ALL = (1n << 64n) - 1n;
-  if (server.owner_id === member.user.id) return ALL;
-  const roles = new Set([server.id, ...member.roles]);
-  let may = server.roles.filter((r) => roles.has(r.id)).reduce((all, r) => all | BigInt(r.permissions), 0n);
-  if (may & (1n << BigInt(PERMISSIONS.ADMINISTRATOR[0]))) return ALL;
-  const own = channel?.permission_overwrites ?? [];
-  for (const step of [own.filter((x) => x.id === server.id), own.filter((x) => x.id !== server.id && roles.has(x.id)), own.filter((x) => x.id === member.user.id)]) {
-    may &= ~step.reduce((all, x) => all | BigInt(x.deny), 0n);
-    may |= step.reduce((all, x) => all | BigInt(x.allow), 0n);
-  }
-  return may;
-}
-const VIEW = 1n << BigInt(PERMISSIONS.VIEW_CHANNEL[0]);
-/** Can everybody in the server see this channel: somebody without any role can, and it is closed to no role and nobody by name. Threads and direct messages: no. roles: all of its server's, or null when they aren't known. */
-const everybodySees = (server, roles) => (c) => Array.isArray(roles) && [0, 2, 4, 5, 13, 14, 15, 16].includes(c?.type) && Array.isArray(c.permission_overwrites)
-  && !c.permission_overwrites.some((x) => x.id !== server && (BigInt(x.deny ?? 0) & VIEW) !== 0n)
-  && (permissionsOf({ id: server, roles }, { user: { id: null }, roles: [] }, c) & VIEW) !== 0n;
 
 /** What a field of Discord's holds the id of. */
 const DISCORD_KIND = (field) => (/^(guild_id)$/.test(field) ? 'guild' : /channel(_id|_ids|s)$|^parent_id$/.test(field) ? 'channel' : /role(_id|_ids|s)$|^roles$/.test(field) ? 'role'
@@ -318,6 +300,10 @@ export function createPlatform({ app, fetch = safeFetch, now = Date.now }) {
       if (!own) return no(`This bot has no working ${LABEL[service]} app of its own, and only that can do this. The person can link one in the bot's settings on archie's web page. Nothing was sent.`);
       const steps = given.map((one) => ({ action: one.action, fields: actions.effective(service, one.action, one.fields ?? {}) })); // with what is sent along, so that the card has all of it
       const naming = name === 'look' && !alone && isOpen(service, steps[0].action);
+      const into = name === 'look' && !alone ? inside(service, steps[0].action) : null; // what is in a channel
+      const searching = steps[0].action === 'guild_search';
+      let common = false; // everybody who reads this can open all it looks into
+      let narrowed = null; // a search that said nothing about where goes through these channels
       const open = naming && args.all !== true; // only names and ids come back
       let home = null; // the server whose members read this, when it is about that one
       let free = false;
@@ -342,13 +328,29 @@ export function createPlatform({ app, fetch = safeFetch, now = Date.now }) {
         `Change ${said.length + 1}: ${words}`, said.length + 1 < steps.length && 'What comes after it was not tried.'].filter(Boolean).join(' '));
       try {
         quiet = both(await own.silent());
+        const readers = () => readersOf(service, to, reader(service, own, at, MOST_PLACES)); // looked up anew each time
+        if (into && steps[0].fields.include_nsfw !== true) {
+          const who = await readers();
+          const { fields } = steps[0];
+          const given = [fields[into] ?? []].flat();
+          if (who && searching && fields.guild_id !== who.server) common = false;
+          else if (who && given.length) {
+            common = service === 'discord' || given[0] === to.channelId || await who.members();
+            for (const id of given) common &&= await who.reads(id);
+          } else if (who && searching && args.all !== true) {
+            narrowed = await who.searched((id) => quiet[0].includes(id) || (quiet[1] !== null && !quiet[1].includes(id)));
+            common = narrowed.ids.length > 0;
+            if (common) steps[0].fields = { ...fields, [into]: narrowed.ids };
+          }
+        }
         // Looked up anew each time: a webhook or an event may have been moved to another channel since.
         const placesNow = () => silentPlaces({ service, channels: quiet[0], known: quiet[1], get: reader(service, own, at, MOST_PLACES) });
         const refused = async (all) => { const places = placesNow(); for (const [i, s] of all.entries()) { const words = await places.refuses(s); if (words) return no(`${nth(i)}${words} Nothing was sent.`); } return null; };
         const not = await refused(steps);
         if (not) return not;
         let partly = false; // was anything left out of an answer?
-        if (open && yesFor && named.get(grantId) === yesFor) free = true;
+        if (common || (open && yesFor && named.get(grantId) === yesFor)) free = true;
+        else if (open && service === 'slack') free = await (await readers())?.members() === true;
         else if (open && service === 'discord' && ROW.test(room)) {
           const { action, fields } = steps[0];
           const get = reader(service, own, at);
@@ -392,7 +394,7 @@ export function createPlatform({ app, fetch = safeFetch, now = Date.now }) {
           await still(); // it may have ended, or others may have come, while we waited
           if (a.ok) continue;
           if (!a.refused) return ended(`${LABEL[service]} gave no clear answer. ${name === 'act' ? NOT_KNOWN : ''}`.trim());
-          return ended(`${await why(service, own, sent[i].action, sent[i].fields, a, at, open)} It was not done.`);
+          return ended(`${await why(service, own, sent[i].action, sent[i].fields, a, at, open || common)} It was not done.`);
         }
         if (!same(await own.silent())) { // what came back was judged by the list before
           if (name === 'look') throw moved();
@@ -400,12 +402,24 @@ export function createPlatform({ app, fetch = safeFetch, now = Date.now }) {
         }
         const note = partly || (name === 'look' && places.any) ? `\n${LEFT_OUT_THERE}` : '';
         if (name === 'look' && partly && said[0] === null) return no(LEFT_OUT_THERE);
+        if (common) { // the channel may have been closed to some while it was read
+          const who = await readers();
+          let data = said[0];
+          let can = who !== null;
+          if (searching) data = can ? await who.found(data) : null;
+          else can &&= await who.reads(sent[0].fields[into]);
+          await still();
+          if (!same(await own.silent())) throw moved();
+          if (!can) return no('Who can read that channel was changed meanwhile, and others can read this answer, so it isn\'t passed on. Look again.');
+          const where = narrowed ? `\nOnly the channels that everybody here can read were searched${narrowed.more ? `, and of those the first ${narrowed.ids.length}: name others in "channel_id"` : ''}. If it isn't there and the request needs it, "all": true searches the rest too, and asks the person first.` : '';
+          return { text: `${answer(service, data)}${where}${note}` };
+        }
         if (open) {
           const some = await forEverybody(service, sent[0], { data: said[0] }, reader(service, own, at), home);
           await still();
           if (!same(await own.silent())) throw moved(); // that looked something up too
           return some === null ? no('That isn\'t something everybody here can see, and others can read this answer. Look again with "all": true to ask the person.')
-            : { text: `${answer(service, some)}\nOthers can read your answer, so these are names and ids only, without what is private there. "all": true gets the rest, and asks the person first.${note}` };
+            : { text: `${answer(service, some)}\nOthers can read your answer, so these are names and ids only, without what is private there. That is enough to change something. Only if the request can't be done without the rest: "all": true gets it, and asks the person first.${note}` };
         }
         if (said.length === 1) return { text: `${answer(service, said[0])}${note}` };
         return { text: `All ${said.length} changes were done.\n${said.map((data, i) => `${i + 1}. ${answer(service, data, Math.floor(LONG / said.length))}`).join('\n')}${note}` };

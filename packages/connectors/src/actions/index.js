@@ -246,6 +246,8 @@ const wordsIn = (s) => s.toLowerCase().replace(/([a-z])([A-Z])/g, '$1 $2').split
 const stem = (w) => (w.length > 3 ? w.replace(/(ies|es|s)$/, '') : w);
 /** Discord says guild where people say server, and the like. */
 const ALSO = Object.freeze({ server: ['guild'], kick: ['member', 'delete'], timeout: ['member', 'update'], mute: ['member', 'update'], nickname: ['member', 'update'], history: ['message'], event: ['scheduled'], person: ['member', 'user'], people: ['member', 'user'] });
+/** And Slack's own names for what people call otherwise. Each counts as the word itself. */
+const SLACK_SAYS = Object.freeze({ message: ['history', 'replies'], messages: ['history', 'replies'], channel: ['conversations'], channels: ['conversations'], role: ['usergroups'], roles: ['usergroups'], group: ['usergroups'], groups: ['usergroups'] });
 /** The calls that fit some words best, each with what it takes, what it needs and what it does. */
 export function find(service, words) {
   const it = SERVICES[service];
@@ -253,7 +255,7 @@ export function find(service, words) {
   const scored = Object.keys(it.all).map((id) => {
     const name = new Set(wordsIn(id.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/_/g, ' ')).map(stem));
     const says = new Set(wordsIn(saysOf(service, id)).map(stem));
-    const score = asked.reduce((n, w) => n + (name.has(stem(w)) ? 3 : 0) + (says.has(stem(w)) ? 2 : 0) + ((own(ALSO, w) ?? own(ALSO, stem(w)) ?? []).filter((o) => name.has(stem(o))).length), 0);
+    const score = asked.reduce((n, w) => n + (name.has(stem(w)) || (service === 'slack' && (own(SLACK_SAYS, w) ?? []).some((o) => name.has(stem(o)))) ? 3 : 0) + (says.has(stem(w)) ? 2 : 0) + ((own(ALSO, w) ?? own(ALSO, stem(w)) ?? []).filter((o) => name.has(stem(o))).length), 0);
     return { id, score, size: name.size };
   }).filter((x) => x.score > 0).sort((a, b) => b.score - a.score || a.size - b.size || (a.id < b.id ? -1 : 1));
   return scored.slice(0, MOST_FOUND).map(({ id }) => ({
