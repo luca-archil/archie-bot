@@ -37,6 +37,8 @@ function within(ms, what) {
   return limit;
 }
 
+const A_LINE = 50; // names of migrations
+
 export async function migrateOnStart({ databaseUrl, connect, migrateUp, attempts = MIGRATION_LIMITS.attempts,
   connectTimeoutMs = MIGRATION_LIMITS.connectTimeoutMs, migrateTimeoutMs = MIGRATION_LIMITS.migrateTimeoutMs,
   closeTimeoutMs = MIGRATION_LIMITS.closeTimeoutMs, waitMs = MIGRATION_LIMITS.waitMs, sleep = delay, log = console.log }) {
@@ -55,7 +57,9 @@ export async function migrateOnStart({ databaseUrl, connect, migrateUp, attempts
       connecting.then((late) => { if (limit.fired) late?.close().catch(() => {}); }, () => {});
       db = await Promise.race([connecting, limit.expired]);
       const applied = await Promise.race([migrateUp(db), limit.expired, ...(db.lost ? [db.lost] : [])]);
-      log(`start: database schema up to date${applied.length ? `, applied ${applied.join(', ')}` : ''}`);
+      // In parts: the day log takes no line over 500 characters (disk-log.js), and a new or old database has many to go.
+      log(`start: database schema up to date${applied.length ? `, applied ${applied.slice(0, A_LINE).join(', ')}` : ''}`);
+      for (let i = A_LINE; i < applied.length; i += A_LINE) log(`start: and applied ${applied.slice(i, i + A_LINE).join(', ')}`);
       return applied;
     } catch (error) {
       failure = error;

@@ -19,6 +19,7 @@ const THERE = 'The user made you silent in that channel, so you can\'t read, cha
 const NEW = 'You are silent in channels that are new until the user lets you speak there, and that is one. So you can\'t read, change or send anything there.';
 const UNSURE = 'The user made you silent in some channels here, and it can\'t be told whether this is about one of them.';
 const SCOPE = 'The user made you silent in some channels here, so this can\'t look through all of them at once.';
+const LATER = 'The user made you silent in some channels here, and Slack would still send a planned message once you are silent there. So none can be planned in Slack: plan it here, as a schedule of your own.';
 const NAMED = 'The user made you silent in some channels here, so give a channel by its id.';
 
 /** Every text and number in it, with the field it stands in; what is in a list stands in the list's. Slack takes lists and objects as text too. */
@@ -76,6 +77,8 @@ export function silentPlaces({ service, channels, known = null, get }) {
     async refuses({ action, fields }) {
       if (!any) return null;
       if (old && TELLS_NEW.has(action)) return SCOPE;
+      // Slack sends it by itself, and nobody looks at that moment whether the bot has become silent there. With a person nobody can make it silent.
+      if (action === 'chat.scheduleMessage' && !/^[DU][A-Z0-9]+$/.test(fields.channel)) return LATER;
       if (Object.hasOwn(EVERYWHERE, action)) {
         const by = EVERYWHERE[action];
         if (!by) return SCOPE;
@@ -85,7 +88,7 @@ export function silentPlaces({ service, channels, known = null, get }) {
         if (discord) {
           if (k === 'guild_id') continue;
           if (silent.has(text.replace(/^0+/, ''))) return THERE;
-          if (!field.test(k)) continue;
+          if (!field.test(k) && !(action === 'bulk_update_guild_channels' && k === 'id')) continue; // there each channel is only called "id"
           const is = await isSilent(encodeURIComponent(text));
           if (is !== false) return why(is);
         } else {
@@ -125,7 +128,12 @@ export function silentPlaces({ service, channels, known = null, get }) {
     async without(data) {
       if (!any || data === null || typeof data !== 'object') return { data, some: false };
       const ids = new Set(silent);
+      // A forwarded message holds a copy of what was said somewhere else, and only its message_reference says where. Without knowing that it may be told, the copy is left out.
+      const copied = (v) => Array.isArray(v.message_snapshots) && v.message_snapshots.length > 0;
+      const from = (v) => v.message_reference?.channel_id;
+      const open = new Set(); // where such a copy may come from
       if (discord) {
+        const origins = new Set();
         // Threads: those it describes itself, then those it only names.
         const told = new Set(silent);
         const named = new Set();
@@ -136,15 +144,21 @@ export function silentPlaces({ service, channels, known = null, get }) {
           if (Array.isArray(v)) { for (const x of v) walk(x, at); return; }
           const is = typeof v.id === 'string' && ((typeof v.type === 'number' && v.parent_id !== undefined) || (old && (field.test(at) || (typeof v.type === 'number' && typeof v.name === 'string' && !['channel_id', 'format_type'].some((k) => k in v)))));
           if (is) { told.add(v.id); if (silent.has(v.parent_id) || isNew(v)) ids.add(v.id); }
+          if (copied(v) && typeof from(v) === 'string') origins.add(from(v));
           for (const [k, x] of Object.entries(v)) if (!POINTS.has(k)) walk(x, k);
         })(data, '');
         let n = 0;
+        for (const id of origins) if (!silent.has(id) && (old?.has(id) || ((n += 1) <= MOST && await isSilent(id) === false))) open.add(id);
         for (const id of named) if (!told.has(id) && !old?.has(id) && ((n += 1) > MOST || await isSilent(id) !== false)) ids.add(id);
       } else if (old) for (const id of newIn(data)) ids.add(id);
       let some = false;
       const walk = (v) => {
         if (v === null || typeof v !== 'object') return v;
-        if (!Array.isArray(v)) return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, walk(x)]));
+        if (!Array.isArray(v)) {
+          const shut = discord && copied(v) && !open.has(from(v));
+          some ||= shut;
+          return Object.fromEntries(Object.entries(v).filter(([k]) => !shut || !['message_snapshots', 'message_reference'].includes(k)).map(([k, x]) => [k, walk(x)]));
+        }
         return v.filter((x) => { const out = x !== null && typeof x === 'object' && within(x, ids); some ||= out; return !out; }).map(walk);
       };
       const rest = walk(data);

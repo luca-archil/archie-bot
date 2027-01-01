@@ -329,8 +329,9 @@ export function createPlatform({ app, fetch = safeFetch, now = Date.now }) {
         `Change ${said.length + 1}: ${words}`, said.length + 1 < steps.length && 'What comes after it was not tried.'].filter(Boolean).join(' '));
       try {
         quiet = both(await own.silent());
-        const places = silentPlaces({ service, channels: quiet[0], known: quiet[1], get: reader(service, own, at, MOST_PLACES) });
-        const refused = async (all) => { for (const [i, s] of all.entries()) { const words = await places.refuses(s); if (words) return no(`${nth(i)}${words} Nothing was sent.`); } return null; };
+        // Looked up anew each time: a webhook or an event may have been moved to another channel since.
+        const placesNow = () => silentPlaces({ service, channels: quiet[0], known: quiet[1], get: reader(service, own, at, MOST_PLACES) });
+        const refused = async (all) => { const places = placesNow(); for (const [i, s] of all.entries()) { const words = await places.refuses(s); if (words) return no(`${nth(i)}${words} Nothing was sent.`); } return null; };
         const not = await refused(steps);
         if (not) return not;
         let partly = false; // was anything left out of an answer?
@@ -359,7 +360,10 @@ export function createPlatform({ app, fetch = safeFetch, now = Date.now }) {
         if (made.some((m) => m.problem) || (ok && ok.tool !== (sent.some((s) => actions.forGood(service, s.action, s.fields)) ? FOR_GOOD : name))) return no('That can\'t be sent as it was allowed. Nothing was sent.');
         const notNow = ok && await refused(sent);
         if (notNow) return notNow;
+        const places = placesNow();
         for (const [i, { request }] of made.entries()) {
+          const shut = i > 0 && await placesNow().refuses(sent[i]); // the changes before it took their time
+          if (shut) return ended(shut);
           // The yes is used up once, for all of them. That it is still good is looked at before each (last).
           const a = await send(service, own, request, { ...at, go: async () => (!ok ? null : i ? ok.approval : await ok.go() && ok.approval), leaves: () => { left = true; flying = true; } });
           flying = !a.ok && !a.refused;
@@ -382,6 +386,7 @@ export function createPlatform({ app, fetch = safeFetch, now = Date.now }) {
         if (open) {
           const some = await forEverybody(service, sent[0], { data: said[0] }, reader(service, own, at), home);
           await still();
+          if (!same(await own.silent())) throw moved(); // that looked something up too
           return some === null ? no('That isn\'t something everybody here can see, and others can read this answer. Look again with "all": true to ask the person.')
             : { text: `${answer(service, some)}\nOthers can read your answer, so these are names and ids only, without what is private there. "all": true gets the rest, and asks the person first.${note}` };
         }

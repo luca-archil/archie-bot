@@ -610,6 +610,66 @@ test('silent in new channels: what isn\'t known is as good as silent, its thread
   assert.match(made.text, /^Done\./, 'under a heading, where nothing is said');
 });
 
+test('silent in new channels: each channel of a list that changes many at once is looked at', async () => {
+  const there = { [`GET /channels/${C}`]: { id: C, type: 0, name: 'general', guild_id: G }, [`GET /channels/${CAT}`]: { id: CAT, type: 4, name: 'Talk', guild_id: G } };
+  const bulk = (w, ...ids) => w.act('bulk_update_guild_channels', { guild_id: G, list: ids.map((id, position) => ({ id, position })) });
+  for (const ids of [[Q], [C, Q], [TH], ['100000000000000099']]) {
+    const w = newly({ there });
+    assert.match((await bulk(w, ...ids)).text, /silent in .*Nothing was sent\.$/, String(ids));
+    assert.deepEqual([w.cards.length, w.changes()], [0, []]);
+  }
+  const fine = newly({ there });
+  assert.match((await bulk(fine, C, CAT)).text, /^Done\./);
+  assert.equal(fine.changes().length, 1);
+});
+
+test('silent somewhere in Slack: nothing is planned there, as Slack would send it after the bot became silent', async () => {
+  const plan = (w, channel) => w.act('chat.scheduleMessage', { channel, text: 'hi', post_at: 1900000000 });
+  for (const set of [{ silent: ['C0HUSH1'] }, { known: ['C0000001'] }]) {
+    const w = Object.assign(start({ service: 'slack' }), set);
+    assert.match((await plan(w, 'C0000001')).text, /schedule of your own\. Nothing was sent\.$/);
+    assert.deepEqual([w.cards.length, w.changes()], [0, []]);
+    await plan(w, 'D0000001');
+    assert.equal(w.changes().length, 1, 'a direct message');
+  }
+  const w = start({ service: 'slack' });
+  await plan(w, 'C0000001');
+  assert.equal(w.changes().length, 1, 'silent nowhere: as before');
+});
+
+test('a forwarded message comes without its copy unless it is from where the bot isn\'t silent', async () => {
+  const other = '100000000000000097';
+  const there = { [`GET /channels/${C}`]: { id: C, type: 0, guild_id: G }, [`GET /channels/${Q}`]: { id: Q, type: 0, guild_id: G }, [`GET /channels/${TH}`]: { id: TH, type: 11, parent_id: Q }, [`GET /channels/${other}`]: { id: other, type: 11, parent_id: C } };
+  const copy = (channel_id, content) => ({ id: M, type: 0, channel_id: C, content: '', message_reference: { type: 1, channel_id, message_id: M }, message_snapshots: [{ message: { content, attachments: [{ id: M, filename: `${content}.pdf` }] } }] });
+  const all = [copy(Q, 'hidden one'), copy(TH, 'hidden two'), copy('100000000000000099', 'hidden three'), { ...copy(C, 'hidden four'), message_reference: undefined }, copy(C, 'open one'), copy(other, 'open two'),
+    { id: M, type: 19, channel_id: C, content: 'hidden answer', message_reference: { channel_id: Q, message_id: M }, referenced_message: { id: M, channel_id: Q, content: 'hidden five' } }, { id: M, type: 0, channel_id: C, content: 'plain' }];
+  for (const set of [{ silent: [Q], known: null }, { silent: [], known: [C] }, { silent: [Q], known: [C, Q] }]) {
+    const w = Object.assign(start({ answer: (what) => (what === `GET /channels/${C}/messages` ? { data: all } : what === `GET /channels/${C}/messages/${M}` ? { data: all[0] } : there[what] ? { data: there[what] } : what.startsWith('GET /channels/') ? { status: 404, data: { code: 10003 } } : undefined) }), set);
+    const { text } = await w.do('look', { action: 'list_messages', fields: { channel_id: C } });
+    for (const fine of ['open one', 'open two', 'plain']) assert.match(text, new RegExp(fine), JSON.stringify(set));
+    assert.doesNotMatch(text, /hidden/, JSON.stringify(set));
+    const one = await w.do('look', { action: 'get_message', fields: { channel_id: C, message_id: M } });
+    assert.equal(one.wrong, undefined);
+    assert.doesNotMatch(one.text, /hidden|message_snapshots/);
+  }
+});
+
+test('a webhook moved to a silent channel while its card is open, or during the change before it, isn\'t used', async () => {
+  for (const set of [{ silent: [Q], known: null }, { silent: [], known: [C] }]) {
+    let at = C;
+    const answer = (what) => (what === `GET /webhooks/${W}` ? { data: { id: W, type: 1, name: 'news', channel_id: at } } : /^GET \/channels\/\d+$/.test(what) ? { data: { id: what.split('/').at(-1), type: 0, guild_id: G } } : what.startsWith('POST') ? (at = Q, { data: { id: M, channel_id: C } }) : undefined);
+    const w = Object.assign(start({ answer }), set);
+    w.onCard = () => { at = Q; };
+    assert.match((await w.act('delete_webhook', { webhook_id: W })).text, /silent in .*Nothing was sent\.$/);
+    assert.deepEqual([w.cards.length, w.changes(), w.done], [1, [], ['not_sent']]);
+    at = C;
+    const two = Object.assign(start({ answer }), set);
+    const said = await two.do('act', { steps: [{ action: 'create_message', fields: { channel_id: C, content: 'hi' } }, { action: 'delete_webhook', fields: { webhook_id: W } }] });
+    assert.match(said.text, /Done: change 1 of 2\. Change 2: .*silent in/);
+    assert.deepEqual([two.changes().length, two.done], [1, ['unknown']]);
+  }
+});
+
 test('silent in new channels: answers about more than one channel come with the known ones alone', async () => {
   const msg = (channel_id, content, more) => ({ id: M, type: 0, channel_id, content, ...more });
   const w = newly({ there: { [`GET /guilds/${G}/messages/search`]: { total_results: 3, messages: [[msg(C, 'fine')], [msg(Q, 'hidden one')], [msg(TH, 'hidden two')]] },
@@ -644,6 +704,20 @@ test('silent in new channels in Slack: by id, by name, by file, and in lists', a
     assert.doesNotMatch(text, /hush/, action);
   }
   for (const channel of ['C0000001', 'D0000001', 'U0000001']) assert.doesNotMatch((await newly({ service: 'slack' }).act('chat.postMessage', { channel, text: 'C0HUSH1' })).text, /silent/, channel);
+});
+
+test('made silent in new channels while it is looked up what everybody can see: no name of it is told', async () => {
+  const names = [{ id: C, type: 0, name: 'general', permission_overwrites: [] }, { id: Q, type: 0, name: 'plans', permission_overwrites: [] }];
+  for (const late of [false, true]) {
+    const w = start({ alone: false, answer: (what, me) => {
+      if (what === `GET /guilds/${G}/channels`) return { data: names };
+      if (what === `GET /guilds/${G}/roles` && late) me.known = [C];
+      return undefined;
+    } });
+    w.known = [C, Q];
+    const said = await w.do('look', { action: 'list_guild_channels', fields: { guild_id: G } });
+    if (late) { assert.match(said.text, /silent was changed meanwhile/); assert.doesNotMatch(said.text, /plans/); } else assert.match(said.text, /plans/);
+  }
 });
 
 test('made silent in new channels while the card is open, or let into one while the service answers: nothing goes, and nothing is passed on', async () => {

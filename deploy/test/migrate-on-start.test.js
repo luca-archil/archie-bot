@@ -34,6 +34,20 @@ test('a reachable database is migrated once and the connection closed', async ()
   assert.deepEqual(s.lines, ['start: database schema up to date, applied 0001, 0002']);
 });
 
+test('however many there are, all of them are named in lines the day log takes', async () => {
+  const s = stand();
+  const many = Array.from({ length: 205 }, (_, i) => String(i + 1).padStart(4, '0'));
+  const connect = async () => ({ async close() {} });
+  await migrateOnStart({ ...s.options, connect, migrateUp: async () => many });
+  const { keepStartLines } = await import('../disk-log.js');
+  const { Readable } = await import('node:stream');
+  const saved = [];
+  await keepStartLines(Readable.from(s.lines.map((l) => `${l}\n`)), { log: (l) => saved.push(l), other: () => {} });
+  assert.deepEqual(saved, s.lines);
+  assert.match(saved[0], /^start: database schema up to date, applied 0001, /);
+  assert.deepEqual(saved.join(' ').match(/\b\d{4}\b/g), many);
+});
+
 test('a paused database that drops the first connections is waited for, then migrated', async () => {
   const s = stand({ failures: 2 });
   await migrateOnStart(s.options);
