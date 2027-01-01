@@ -1336,6 +1336,9 @@ test('the first card goes where it was asked and makes the one sound; the others
     const done = callOf(w);
     const { id } = await w.waitFor();
     await w.db.query('UPDATE runs SET reply_to = $2 WHERE id = (SELECT run_id FROM tool_approvals WHERE id = $1)', [id, asked && JSON.stringify({ surface: asked, workspaceId: 'any', channelId: 'C1' })]);
+    // The worker was away for a while, and they wrote to Slack meanwhile.
+    await w.db.query("UPDATE tool_approvals SET created_at = now() - interval '6 minutes', expires_at = now() + interval '7 minutes' WHERE id = $1", [id]);
+    await w.db.query("UPDATE owner_dms SET verified_at = now() WHERE surface = 'slack'");
     const went = [];
     const surfaces = Object.fromEntries(Object.entries({ slack: 'A1', discord: 'A2', web: 'page' }).map(([name, appId]) => [name, { appId, quiet: name !== 'slack',
       async card(to, text, buttons, { check, quiet }) { await check(); went.push([name, quiet]); return w.at[name].message; }, async edit() {} }]));
@@ -1348,10 +1351,10 @@ test('the first card goes where it was asked and makes the one sound; the others
     assert.deepEqual(went[0], [first, false], `asked in ${asked}`);
     assert.deepEqual(went.slice(1).sort(), ['discord', 'web'].filter((x) => x !== first).map((x) => [x, true]), 'not in Slack, which can\'t do it without a sound');
     const sent = went.length;
-    await w.db.query("UPDATE tool_approvals SET created_at = now() - interval '170 seconds', expires_at = now() + interval '7 minutes' WHERE id = $1", [id]);
+    await w.db.query("UPDATE tool_approvals SET card_after = now() - interval '110 seconds' WHERE id = $1", [id]);
     await tick();
     assert.equal(went.length, sent, 'not yet');
-    await w.db.query("UPDATE tool_approvals SET created_at = now() - interval '181 seconds' WHERE id = $1", [id]);
+    await w.db.query("UPDATE tool_approvals SET card_after = now() - interval '121 seconds' WHERE id = $1", [id]);
     await tick();
     assert.deepEqual(went.slice(sent).map(([name]) => name), first === 'slack' ? [] : ['slack'], 'nobody answered');
     assert.equal(await w.press('web', id, false), 'declined');

@@ -164,15 +164,17 @@ export const dmFits = (asked) => `(d.surface = 'web' OR NOT EXISTS (SELECT 1 FRO
 /** And of those the first: the chat they wrote to last, the page only without one. */
 export const DM_ORDER = "d.surface = 'web', d.verified_at DESC";
 /**
- * For the first card, the only one that makes a sound: where the run was asked, that service and then that workspace. Before that only where they wrote since the card was wanted:
- * it didn't go out then. asked: as for dmFits, with its created_at.
+ * For the first card, the only one that makes a sound: where the run was asked, that service and then that workspace. Once a try of it has failed, first where they wrote since.
+ * asked: as for dmFits, with its created_at and card_tries (this try counted).
  */
-export const firstDm = (asked) => `(d.surface <> 'web' AND d.verified_at > ${asked}.created_at) DESC, (SELECT (r.reply_to->>'surface' = d.surface)::int + (r.reply_to->>'surface' = d.surface AND r.reply_to->>'workspaceId' IS NOT DISTINCT FROM d.workspace_id)::int FROM runs r WHERE r.id = ${asked}.run_id) DESC NULLS LAST, ${DM_ORDER}`;
+export const firstDm = (asked) => `(${asked}.card_tries > 1 AND d.surface <> 'web' AND d.verified_at > ${asked}.created_at) DESC, (SELECT (r.reply_to->>'surface' = d.surface)::int + (r.reply_to->>'surface' = d.surface AND r.reply_to->>'workspaceId' IS NOT DISTINCT FROM d.workspace_id)::int FROM runs r WHERE r.id = ${asked}.run_id) DESC NULLS LAST, ${DM_ORDER}`;
+/** When the first card went out: each try of it puts the next one a minute off (card_after). */
+const firstOut = (asked) => `(${asked}.card_after - interval '1 minute')`;
 /**
  * The same card elsewhere may go out now: at once where a card can come without a sound (quiet: the SQL of those services, a text[], or null for all), and elsewhere only when nobody
- * has answered for a while, as the phone rings once more then. asked: as above, with created_at and expires_at; d: that direct message.
+ * has answered the first one for a while, as the phone rings once more then. asked: as above, with card_after and expires_at, once its first card is out; d: that direct message.
  */
-export const copyDue = (asked, quiet) => `(${quiet}::text[] IS NULL OR d.surface = ANY (${quiet}::text[]) OR ${asked}.created_at < now() - least(interval '3 minutes', (${asked}.expires_at - ${asked}.created_at) / 2))`;
+export const copyDue = (asked, quiet) => `(${quiet}::text[] IS NULL OR d.surface = ANY (${quiet}::text[]) OR ${firstOut(asked)} < now() - least(interval '3 minutes', (${asked}.expires_at - ${firstOut(asked)}) / 2))`;
 
 const UUID = '[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}';
 /** What the cards on the page ask about, by how the id of their first button begins. */

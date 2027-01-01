@@ -1030,9 +1030,13 @@ test('only the card where it was asked makes a sound; where it can\'t be without
   const w = await everywhere();
   await w.say('daily at 9', DAILY, { to: { surface: 'discord', workspaceId: 'G1', channelId: 'C1', externalUserId: w.actor } });
   const surfaces = { ...w.surfaces, slack: { ...w.surfaces.slack, quiet: false } };
+  // The worker was away for a while, and they wrote to Slack meanwhile.
+  await db.query("UPDATE asked_changes SET created_at = now() - interval '6 minutes' WHERE user_id = $1", [w.userId]);
+  await db.query("UPDATE owner_dms SET verified_at = now() WHERE user_id = $1 AND surface = 'slack'", [w.userId]);
+  await w.tick(surfaces);
   await w.tick(surfaces);
   assert.deepEqual(w.shown.map((c) => [c.on, c.quiet]), [['discord', false], ['web', true]], 'though they wrote to Slack last');
-  await db.query("UPDATE asked_changes SET created_at = now() - interval '4 minutes' WHERE user_id = $1", [w.userId]);
+  await db.query("UPDATE asked_changes SET card_after = card_after - interval '4 minutes' WHERE user_id = $1", [w.userId]);
   await w.tick(surfaces);
   assert.deepEqual(w.shown.map((c) => c.on), ['discord', 'web', 'slack']);
 });
