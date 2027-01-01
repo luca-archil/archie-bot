@@ -32,7 +32,7 @@ export const THEIRS = `a.id = p_approval AND a.user_id = p_user AND a.status = '
         AND d.external_user_id = a.card_actor AND d.channel_id = a.card_ref->>'channelId' AND d.verif = a.card_dm)`;
 
 /** The same on one of the other cards for that request (tool-cards.js). */
-const THEIRS_TOO = `a.id = p_approval AND a.user_id = p_user AND a.status = 'pending' AND a.expires_at > now()
+export const THEIRS_TOO = `a.id = p_approval AND a.user_id = p_user AND a.status = 'pending' AND a.expires_at > now()
       AND EXISTS (SELECT 1 FROM users u WHERE u.id = a.user_id AND u.deleting_at IS NULL)
       AND EXISTS (SELECT 1 FROM tool_cards c JOIN owner_dms d ON d.user_id = a.user_id AND d.surface = c.surface AND d.workspace_id = c.workspace_id
           AND d.external_user_id = c.actor AND d.channel_id = c.ref->>'channelId' AND d.verif = c.dm
@@ -43,6 +43,9 @@ export const editApprovalsSql = () => `-- The request that came in the place of 
 ALTER TABLE tool_approvals ADD COLUMN changed_to uuid;
 
 ${editRoutinesSql()}`;
+/** THEIRS, or on another card too. p_channel and p_message null: which card was pressed isn't known by now. */
+export const THEIRS_ANY = `(${THEIRS}
+      OR ${THEIRS_TOO.replace(/\n\s+AND \(\(p_channel IS NULL[^]*$/, ')')})`;
 /** Its two routines. copies: as since 0084. replace: routineGrantsSql has to follow. */
 export const editRoutinesSql = ({ copies = false, replace = false } = {}) => `-- What a request that still waits would send, for the one person who can answer it, where they were asked. p_channel and p_message: the card that was pressed;
 -- both null when the form that press opened is sent.
@@ -63,8 +66,8 @@ RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER AS $f$
 DECLARE old tool_approvals; v_args jsonb; c jsonb; v_path text[]; v_url text; v_new uuid := gen_random_uuid();
 BEGIN
   PERFORM pg_advisory_xact_lock(hashtextextended('tool_approvals:' || p_user::text, 0)); -- as ask_tool_approval
-${copies ? '  PERFORM tool_card_here(p_user, p_approval, p_surface, p_workspace, p_actor, NULL, NULL);\n' : ''}  SELECT a.* INTO old FROM tool_approvals a
-    WHERE ${THEIRS}
+  SELECT a.* INTO old FROM tool_approvals a
+    WHERE ${copies ? THEIRS_ANY : THEIRS}
     FOR UPDATE;
   IF NOT FOUND THEN RETURN false; END IF;
   v_args := old.args_json::jsonb;

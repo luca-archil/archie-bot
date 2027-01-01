@@ -3,7 +3,7 @@
 //  - A rule only lets a call skip the card. It still gets a row of its own in tool_approvals and passes every other check, the last one right before it is sent.
 //  - It ends by itself: after its days, or when the tool is signed in to again, moves, or is taken from the bot (access_gen and conn_gen never come back).
 // Migration 0074 is built from this text, and a test keeps them equal.
-import { EDITABLE, editableFields, THEIRS } from './edit-approvals.js';
+import { EDITABLE, editableFields, THEIRS, THEIRS_ANY } from './edit-approvals.js';
 
 /** day: how often one rule is used in a day (UTC). days: how long it may last, the first is what is offered. bot: how many one bot has at most. */
 export const STANDING = Object.freeze({ day: 20, days: Object.freeze([30, 7, 1]), bot: 20 });
@@ -67,8 +67,8 @@ DECLARE old tool_approvals; v_at record; v_args jsonb; v_free text[]; v_covers t
 BEGIN
   IF p_days IS NULL OR p_days NOT IN (${STANDING.days.join(', ')}) THEN RETURN NULL; END IF;
   PERFORM pg_advisory_xact_lock(hashtextextended('tool_approvals:' || p_user::text, 0)); -- as ask_tool_approval
-${copies ? '  PERFORM tool_card_here(p_user, p_approval, p_surface, p_workspace, p_actor, NULL, NULL);\n' : ''}  SELECT a.* INTO old FROM tool_approvals a
-    WHERE ${THEIRS}
+  SELECT a.* INTO old FROM tool_approvals a
+    WHERE ${copies ? THEIRS_ANY : THEIRS}
       AND ${mayStand('a', forGood && 'a.tool')}
     FOR UPDATE;
   IF NOT FOUND OR old.expires_at <= clock_timestamp() THEN RETURN NULL; END IF;
@@ -101,7 +101,10 @@ ${copies ? '  PERFORM tool_card_here(p_user, p_approval, p_surface, p_workspace,
     INSERT INTO standing_approvals (user_id, bot_id, connection_id, access_gen, conn_gen, url, tool, covers, args, free, expires_at)
       VALUES (old.user_id, old.bot_id, old.connection_id, v_at.access_gen, v_at.conn_gen, v_at.url, old.tool, v_covers, v_args, v_free, now() + make_interval(days => p_days));
   END IF;
-  UPDATE tool_approvals SET status = 'approved', decided_at = now() WHERE id = old.id;
+${copies ? `  -- Only now, with all of it: the card it was said on is the one that counts. If that one is no longer its owner's, the rule goes too (see the end).
+  PERFORM tool_card_here(p_user, p_approval, p_surface, p_workspace, p_actor, NULL, NULL);
+  UPDATE tool_approvals SET status = 'approved', decided_at = now() WHERE id = old.id AND card_surface = p_surface AND card_workspace = p_workspace AND card_actor = p_actor;
+  IF NOT FOUND THEN RAISE data_exception; END IF;` : "  UPDATE tool_approvals SET status = 'approved', decided_at = now() WHERE id = old.id;"}
   RETURN 'made';
 EXCEPTION WHEN data_exception THEN RETURN NULL; -- a text the database can't hold (a zero byte, half a letter): no rule for that call, its card still works
 END

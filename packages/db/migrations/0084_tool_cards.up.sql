@@ -91,13 +91,17 @@ RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER AS $f$
 DECLARE old tool_approvals; v_args jsonb; c jsonb; v_path text[]; v_url text; v_new uuid := gen_random_uuid();
 BEGIN
   PERFORM pg_advisory_xact_lock(hashtextextended('tool_approvals:' || p_user::text, 0)); -- as ask_tool_approval
-  PERFORM tool_card_here(p_user, p_approval, p_surface, p_workspace, p_actor, NULL, NULL);
   SELECT a.* INTO old FROM tool_approvals a
-    WHERE a.id = p_approval AND a.user_id = p_user AND a.status = 'pending' AND a.expires_at > now()
+    WHERE (a.id = p_approval AND a.user_id = p_user AND a.status = 'pending' AND a.expires_at > now()
       AND a.card_surface = p_surface AND a.card_workspace = p_workspace AND a.card_actor = p_actor
       AND EXISTS (SELECT 1 FROM users u WHERE u.id = a.user_id AND u.deleting_at IS NULL)
       AND EXISTS (SELECT 1 FROM owner_dms d WHERE d.user_id = a.user_id AND d.surface = a.card_surface AND d.workspace_id = a.card_workspace
         AND d.external_user_id = a.card_actor AND d.channel_id = a.card_ref->>'channelId' AND d.verif = a.card_dm)
+      OR a.id = p_approval AND a.user_id = p_user AND a.status = 'pending' AND a.expires_at > now()
+      AND EXISTS (SELECT 1 FROM users u WHERE u.id = a.user_id AND u.deleting_at IS NULL)
+      AND EXISTS (SELECT 1 FROM tool_cards c JOIN owner_dms d ON d.user_id = a.user_id AND d.surface = c.surface AND d.workspace_id = c.workspace_id
+          AND d.external_user_id = c.actor AND d.channel_id = c.ref->>'channelId' AND d.verif = c.dm
+        WHERE c.approval_id = a.id AND c.surface = p_surface AND c.workspace_id = p_workspace AND c.actor = p_actor))
     FOR UPDATE;
   IF NOT FOUND THEN RETURN false; END IF;
   v_args := old.args_json::jsonb;
@@ -141,13 +145,17 @@ DECLARE old tool_approvals; v_at record; v_args jsonb; v_free text[]; v_covers t
 BEGIN
   IF p_days IS NULL OR p_days NOT IN (30, 7, 1) THEN RETURN NULL; END IF;
   PERFORM pg_advisory_xact_lock(hashtextextended('tool_approvals:' || p_user::text, 0)); -- as ask_tool_approval
-  PERFORM tool_card_here(p_user, p_approval, p_surface, p_workspace, p_actor, NULL, NULL);
   SELECT a.* INTO old FROM tool_approvals a
-    WHERE a.id = p_approval AND a.user_id = p_user AND a.status = 'pending' AND a.expires_at > now()
+    WHERE (a.id = p_approval AND a.user_id = p_user AND a.status = 'pending' AND a.expires_at > now()
       AND a.card_surface = p_surface AND a.card_workspace = p_workspace AND a.card_actor = p_actor
       AND EXISTS (SELECT 1 FROM users u WHERE u.id = a.user_id AND u.deleting_at IS NULL)
       AND EXISTS (SELECT 1 FROM owner_dms d WHERE d.user_id = a.user_id AND d.surface = a.card_surface AND d.workspace_id = a.card_workspace
         AND d.external_user_id = a.card_actor AND d.channel_id = a.card_ref->>'channelId' AND d.verif = a.card_dm)
+      OR a.id = p_approval AND a.user_id = p_user AND a.status = 'pending' AND a.expires_at > now()
+      AND EXISTS (SELECT 1 FROM users u WHERE u.id = a.user_id AND u.deleting_at IS NULL)
+      AND EXISTS (SELECT 1 FROM tool_cards c JOIN owner_dms d ON d.user_id = a.user_id AND d.surface = c.surface AND d.workspace_id = c.workspace_id
+          AND d.external_user_id = c.actor AND d.channel_id = c.ref->>'channelId' AND d.verif = c.dm
+        WHERE c.approval_id = a.id AND c.surface = p_surface AND c.workspace_id = p_workspace AND c.actor = p_actor))
       AND (a.guest_id IS NULL
       AND a.tool <> 'act_for_good'
       AND NOT EXISTS (SELECT 1 FROM connections e WHERE e.id = a.connection_id AND e.host IN ('gmailmcp.googleapis.com', 'pages.archie-look-up', 'discord.archie-look-up', 'slack.archie-look-up'))
@@ -186,7 +194,10 @@ BEGIN
     INSERT INTO standing_approvals (user_id, bot_id, connection_id, access_gen, conn_gen, url, tool, covers, args, free, expires_at)
       VALUES (old.user_id, old.bot_id, old.connection_id, v_at.access_gen, v_at.conn_gen, v_at.url, old.tool, v_covers, v_args, v_free, now() + make_interval(days => p_days));
   END IF;
-  UPDATE tool_approvals SET status = 'approved', decided_at = now() WHERE id = old.id;
+  -- Only now, with all of it: the card it was said on is the one that counts. If that one is no longer its owner's, the rule goes too (see the end).
+  PERFORM tool_card_here(p_user, p_approval, p_surface, p_workspace, p_actor, NULL, NULL);
+  UPDATE tool_approvals SET status = 'approved', decided_at = now() WHERE id = old.id AND card_surface = p_surface AND card_workspace = p_workspace AND card_actor = p_actor;
+  IF NOT FOUND THEN RAISE data_exception; END IF;
   RETURN 'made';
 EXCEPTION WHEN data_exception THEN RETURN NULL; -- a text the database can't hold (a zero byte, half a letter): no rule for that call, its card still works
 END

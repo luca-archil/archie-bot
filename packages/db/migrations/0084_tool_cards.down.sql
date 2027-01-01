@@ -1,3 +1,13 @@
+-- Only these rows say where the other cards are, and the version before knows nothing of them: their buttons, and what was asked, would stay there for good.
+-- So this refuses while one is out or may be on its way. The worker takes them off once their request is over, ten minutes at most: try again then.
+-- A card that can't be reached any more goes with its request after a week, or by hand: UPDATE tool_cards SET closed_at = now() WHERE ...
+LOCK TABLE tool_cards IN ACCESS EXCLUSIVE MODE;
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM tool_cards WHERE closed_at IS NULL AND (ref IS NOT NULL OR after > now())) THEN
+    RAISE EXCEPTION 'approval cards are still open; let the worker close them first (see tool_cards.down.sql)';
+  END IF;
+END $$;
 -- Each request keeps the one card that counts.
 -- A press on a tool card, in one call. It counts only from the owner, on the message, service, workspace and person the card was sent
 -- to, while that is still their recorded direct message, and while the approval is pending and in time. made: this press decided. Otherwise

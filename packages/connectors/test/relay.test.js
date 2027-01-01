@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { ASKS_EACH_TIME, covered, createPeople, mayStand, migrateUp, READING, STANDING, startPeople } from '@archie/db';
 import { asService, clearOfMidnight, openTestDb } from '../../db/test/helpers.js';
+import { toolCardsUndoSql } from '@archie/db';
 import { allowList } from '@archie/core';
 import { isInvited } from '../../../apps/web/src/access.js';
 import { approveHook, changeCall, changesOf, createApprovals, createConnections, createEveryday, createGrants, createPlatform, createRelay, IN_DATABASE, cardLook, cardText, closedText, offered, openCall, openStanding, standFor, standingLook } from '../src/index.js';
@@ -619,6 +620,48 @@ test('Edit and "Don\'t ask again" work on each of the cards', async (t) => {
   assert.equal((await standing(w, row.id, '1', them)).made, 'made');
   await done;
   assert.deepEqual(sent(w).map((c) => c.m.params.arguments.title), ['Fix that']);
+});
+
+test('a change or a rule that is refused on another card leaves the card that counts as it was', async (t) => {
+  const w = await everywhere(t);
+  await toolAt(w, LINEAR);
+  await answersIn(w, DM);
+  const done = callOf(w, { title: 'Fix it', n: 1, to: ['Kim'], description: 'For Sam' }, 'save_issue');
+  const { id } = await w.waitFor();
+  await w.out();
+  const before = await w.counts();
+  const [copy] = (await w.db.query('SELECT surface FROM tool_cards WHERE approval_id = $1', [id])).rows;
+  const { surface, workspaceId, actor } = w.at[copy.surface];
+  const who = [w.sam.id, id, surface, workspaceId, actor];
+  const change = async (args, changes) => (await w.db.query('SELECT tool_approval_change($1, $2, $3, $4, $5, $6, $7) AS r', [...who, JSON.stringify(args), JSON.stringify(changes)])).rows[0].r;
+  const always = async (covers, days) => (await w.db.query('SELECT tool_approval_always($1, $2, $3, $4, $5, $6, $7) AS r', [...who, covers, days])).rows[0].r;
+  assert.equal(await change({ n: 2 }, [{ path: ['n'], value: '2' }]), false);
+  assert.equal(await always('reading', 1), null, 'not what its owner was told');
+  assert.equal(await always('words', 2), null, 'no such time');
+  assert.deepEqual(await w.counts(), before);
+  assert.equal((await w.db.query('SELECT 1 FROM standing_approvals')).rows.length, 0);
+  assert.equal(await always('words', 1), 'made');
+  assert.equal((await w.db.query('SELECT card_surface FROM tool_approvals WHERE id = $1', [id])).rows[0].card_surface, surface);
+  await done;
+});
+
+test('the undo of the other cards waits until each of them is closed: nothing else says where they are', async (t) => {
+  const w = await everywhere(t);
+  const undo = async () => {
+    try { await w.db.transaction(async (tx) => { await tx.exec?.(toolCardsUndoSql()) ?? await tx.query(toolCardsUndoSql()); throw new Error('went through'); }); } catch (err) { return err.message; }
+  };
+  const done = callOf(w);
+  const { id } = await w.waitFor();
+  assert.equal(await undo(), 'went through', 'nothing is out');
+  await w.out();
+  assert.match(await undo(), /still open/);
+  await w.press('web', id, false);
+  await done;
+  assert.match(await undo(), /still open/, 'decided, and the buttons are still there');
+  for (const c of await w.approvals.toClose()) await w.approvals.closed(c);
+  assert.equal(await undo(), 'went through');
+  await w.db.query("UPDATE tool_cards SET ref = NULL, closed_at = NULL, after = now() + interval '1 minute'");
+  assert.match(await undo(), /still open/, 'one may be on its way');
 });
 
 /** Their tool is this one, so that its calls are among those that can be changed. */
