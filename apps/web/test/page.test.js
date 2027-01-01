@@ -1480,22 +1480,22 @@ test('a bot’s page says how each thing stands, in boxes, and stays where it wa
   const inSight = () => (page.$('sheet').open ? parts().map((el, i) => (el.hidden ? null : heads()[i][0])).filter(Boolean) : []);
   const holds = (el, text) => within(el).some((x) => x.textContent === text);
   assert.deepEqual(boxes().map((el) => within(el).find((x) => ['Who it is', 'Its tools', 'Other people', 'By itself', 'Advanced'].includes(x.textContent)).textContent), ['Who it is', 'Its tools', 'Other people', 'By itself', 'Advanced']);
-  assert.deepEqual(heads(), [['Look and personality', 'Name, picture and how it talks'], ['What others can use', 'Web search'],
+  assert.deepEqual(heads(), [['Look and personality', 'Name, picture and how it talks'], ['What others can use', 'Web search'], ['Channels', 'Where it is now, and where it stays silent'],
     ['What it remembers', 'Its notes and latest conversations'], ['Undo', 'Put its memory and files back'], ['Without asking', 'Calls you told it not to ask about'], ['Everything in one list', 'Others can talk to it, it joins in'],
     ['Its own Slack app', 'Its own app'], ['Its own Discord app', 'Its own app, others can talk to it, joins in'], ['Activity', 'How much it’s used, and why it was quiet'], ['Save as a file', 'To keep, or to make another bot from'], ['Share as a template', 'A link to its job and personality'], ['Delete this bot', 'With its memory and files']]);
   assert.deepEqual(picks(), [['talk-slack', 'Only you'], ['talk-discord', `Others too, up to ${GUEST_LEVELS.normal.perOwnerDay} replies a day`], ['joins-discord', 'When it can help'], ['channels', 'No'], ['first', 'Never'], ['hands', 'No']]);
   assert.deepEqual(inSight(), [], 'it starts with the page, and nothing over it');
-  for (const [i, text] of [[2, 'See what it remembers'], [3, 'See earlier points'], [8, 'See how much it’s used'], [8, 'Why has it been quiet?']]) assert.ok(holds(parts()[i], text), text);
+  for (const [i, text] of [[2, 'See its channels'], [3, 'See what it remembers'], [4, 'See earlier points'], [9, 'See how much it’s used'], [9, 'Why has it been quiet?']]) assert.ok(holds(parts()[i], text), text);
   const folds = () => within(page.$('part-list')).filter((el) => el.className === 'more');
   assert.deepEqual(folds().map((el) => !!el.open), [false, false, false], 'explanations and what is rarely needed are folded at first');
   Object.assign(folds()[2], { open: true }).ontoggle();
 
-  list()[7].onclick();
+  list()[8].onclick();
   assert.deepEqual([inSight(), page.$('sheet-title').textContent], [['Its own Discord app'], 'Its own Discord app']);
   bot.guestTools = [];
   bot.slackApp = app({ public: true });
   await refresh(page);
-  assert.deepEqual([1, 5, 6, 7].map((i) => heads()[i][1]), ['Nothing yet, only answers', 'Others can talk to it, it joins in', 'Warning: its app is public', 'Its own app, others can talk to it, joins in']);
+  assert.deepEqual([1, 6, 7, 8].map((i) => heads()[i][1]), ['Nothing yet, only answers', 'Others can talk to it, it joins in', 'Warning: its app is public', 'Its own app, others can talk to it, joins in']);
   assert.match(textOf(boxes()[2]), /Warning: its app is public\./);
   assert.deepEqual(inSight(), ['Its own Discord app']);
   assert.deepEqual(folds().map((el) => !!el.open), [false, false, true], 'what was unfolded stays so');
@@ -1942,6 +1942,74 @@ test('what a bot may do without asking is listed in its settings, and each is st
   button('Stop this').onclick();
   await button('Yes, stop it').onclick();
   assert.match(shown(), /Nothing\. It asks you about every call/);
+});
+
+test('a bot with its own app lists its channels when that is opened; silent is saved at once, speaking there again asks first', async () => {
+  const asked = [];
+  const c = (id, name, more = {}) => ({ id, name, private: false, silent: false, ...more });
+  let services = [{ service: 'slack', state: 'ok', channels: [c('C2', '<b>launch</b>'), c('G3', 'board', { private: true }), c('C9', 'old', { silent: true })], hidden: 2, mark: 'm2', more: false, lacks: ['groups:read'] }, { service: 'discord', state: 'failed', channels: [], hidden: 1, mark: 'm1', more: false, lacks: [] }];
+  let fail = false;
+  const app = { id: 'b1', version: 7, name: 'Owl app', status: 'ok', permissions: { channels: true } };
+  let bot = { id: 'b1', name: 'owl', job: 'x', ready: true };
+  const page = await open({ state: () => { const s = stateOf('Sam'); Object.assign(s.body, { ownApps: true, bots: [bot] }); return s; }, other: (path, body) => {
+    if (!path.startsWith('/api/bots/channels')) return {};
+    asked.push([path.slice('/api/bots/channels'.length), body]);
+    if (fail) return { status: 409, body: { error: 'no_such_channel' } };
+    return { body: /silent|forget/.test(path) ? { ok: true } : structuredClone({ services }) };
+  } });
+  await settle();
+  openSettings(page);
+  assert.equal(rowOf(page, 'Where it is now'), undefined, 'nothing about channels without an app of its own');
+  bot = { ...bot, slackApp: app, discordApp: { ...app } };
+  await refresh(page);
+  assert.deepEqual(asked, [], 'only when it is opened');
+  const parts = () => page.$('bot-parts');
+  const shown = () => textOf(parts());
+  const drops = () => within(parts()).filter((el) => el.choices?.some(([one]) => one === 'silent')).map((el) => Object.assign(el, { isConnected: true, focus() {} }));
+  rowOf(page, 'Where it is now').onclick();
+  await settle();
+  assert.deepEqual(asked, [['', { id: 'b1' }]]);
+  assert.match(shown(), /3 channels, silent in 1[^]*#old[^]*It reads and says nothing there\.[^]*#<b>launch<\/b>[^]*may not list private channels\. Add groups:read[^]*also silent in 2 channels that aren’t on this list[^]*Discord didn’t give its channels just now[^]*silent in a channel that isn’t on this list/);
+  const lets = () => within(parts()).filter((el) => el.textContent === 'Let it speak there again');
+  assert.equal(lets().length, 1, 'not for the one that could not be asked');
+  const board = drops()[2];
+  board.value = 'silent';
+  await board.onchange();
+  assert.equal(page.$('ask').open, false, 'it takes something away: no question');
+  assert.equal(asked.at(-1)[0], '/silent');
+  assert.deepEqual(drops().map((el) => el.value), ['silent', 'silent', 'usual']);
+  const count = asked.length;
+  for (const [yes, sent] of [[false, 0], [true, 1]]) {
+    const old = drops()[1];
+    old.value = 'usual';
+    const done = old.onchange();
+    assert.equal(page.$('ask').open, true);
+    page.$(yes ? 'ask-yes' : 'ask-no').onclick();
+    await done;
+    assert.equal(asked.length, count + sent);
+    if (!yes) assert.equal(old.value, 'silent', 'a no leaves it as it was');
+  }
+  assert.equal(asked.at(-1)[1].silent, false);
+  for (const yes of [false, true]) {
+    const done = lets()[0].onclick();
+    page.$(yes ? 'ask-yes' : 'ask-no').onclick();
+    await done;
+    assert.equal(asked.length, count + 1 + yes);
+  }
+  assert.deepEqual(asked.at(-1), ['/forget', { id: 'b1', service: 'slack', mark: 'm2' }]);
+  assert.equal(lets().length, 0);
+  fail = true;
+  const last = drops().at(-1);
+  last.value = 'silent';
+  await last.onchange();
+  assert.equal(last.value, 'usual', 'what was not saved is not shown as saved');
+  assert.match(shown(), /couldn’t find that channel just now, so nothing was changed/);
+  page.$('sheet-close').onclick();
+  rowOf(page, 'Where it is now').onclick();
+  assert.match(shown(), /Looking them up/);
+  await settle();
+  assert.match(shown(), /so nothing was changed/);
+  assert.doesNotMatch(shown(), /Looking them up/, 'not once it failed');
 });
 
 test('reminders for others: a switch, and while it is on the list of what is waiting, cancelled after a second press', async () => {

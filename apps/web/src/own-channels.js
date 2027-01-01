@@ -1,0 +1,164 @@
+// The channels a bot's own Slack or Discord app is in, for its owner's page, and in which of them it stays silent (quiet_channels, packages/db/migrations/0090).
+// Only channels its owner can see there too are ever named, asked of the service each time as that very person. Any other it is silent in is only counted.
+// The shared archie is never looked at.
+import { createHmac, randomBytes } from 'node:crypto';
+import { createDiscord } from '@archie/discord';
+import { createSlack } from '@archie/slack';
+import { appChannels } from './discord-apps.js';
+import { Refused } from './onboarding.js';
+import { platformApps } from './platform-apps.js';
+
+const SERVICES = Object.freeze(['slack', 'discord']);
+const MAX_SILENT = 500; // channels of one bot
+const LOOK_MS = 20_000; // for one service, however many questions that takes
+const NAME_MAX = 100;
+const isId = (s) => typeof s === 'string' && /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(s);
+const named = (name, id) => [...String(name ?? '')].slice(0, NAME_MAX).join('').trim() || id;
+
+/**
+ * @param {object} o
+ * @param {object} o.db
+ * @param {{ get: (name: string) => Promise<string|null> }|null} o.vault   the one for own apps; null: there are none here
+ * @param {(account: { surface: string, externalUserId: string }, db?: object) => boolean|Promise<boolean>} o.allowed   may this chat account use archie?
+ * @param {(event: string, fields?: object) => void} [o.log]
+ * @param {typeof createSlack} [o.slack]   for tests
+ * @param {typeof createDiscord} [o.discord]
+ */
+export function createOwnChannels({ db, vault, allowed, log = () => {}, slack = createSlack, discord = createDiscord, lookMs = LOOK_MS }) {
+  const make = { slack, discord };
+  const appOf = platformApps({ db, vault });
+
+  /** The bot, if it is theirs and there: nothing is told or saved about any other. */
+  async function theirs(userId, botId, tx = db, lock = '') {
+    if (!isId(botId)) throw new Refused('no_such_bot');
+    const { rows } = await tx.query(`SELECT 1 FROM bots WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL AND ready_at IS NOT NULL ${lock}`, [botId, userId]);
+    if (!rows.length) throw new Refused('no_such_bot');
+  }
+  const nothing = (state) => ({ state, gen: null, account: null, channels: [], more: false, lacks: [] });
+
+  /**
+   * What a service said is only used in here, where it still holds: nobody is taken off the list and no account is unlinked until this is over (both take that lock alone).
+   * The session comes before the bot, as everywhere else, so that two of these never wait for each other.
+   */
+  const settled = (userId, botId, claim, run) => db.transaction(async (tx) => {
+    await tx.query("SELECT pg_advisory_xact_lock_shared('people_policy'::regclass::oid::bigint)");
+    await claim?.(tx); // asking takes a while: they may have signed out
+    await theirs(userId, botId, tx, 'FOR UPDATE'); // one at a time for a bot, and not for one that is being deleted
+    return run(tx);
+  });
+
+  /** Their account there, if they may use archie with it. There is one per service at most. An account id means somebody else in another workspace; Discord has none. */
+  async function accountOf(service, userId, app, tx = db) {
+    const { rows: [one] } = await tx.query('SELECT external_user_id AS id FROM identities WHERE user_id = $1 AND surface = $2 AND workspace_id = $3', [userId, service, app.teamId ?? '']);
+    return one && await allowed({ surface: service, externalUserId: one.id }, tx) === true ? one.id : null;
+  }
+
+  /** What is left of a look now: the same app, still let into channels, and asked with an account that is still theirs and still allowed. */
+  async function left(tx, service, userId, botId, looked) {
+    if (looked.state !== 'ok') return looked;
+    const app = await platformApps({ db: tx, vault })(service, { userId, botId });
+    if (app?.gen !== looked.gen) return nothing('failed');
+    if (service === 'slack' && !await appChannels(tx, { botId, gen: app.gen })()) return nothing('dm');
+    return await accountOf(service, userId, app, tx) === looked.account ? looked : nothing('account');
+  }
+  const silentIn = async (tx, botId, service) => (await tx.query('SELECT channel_id AS id FROM quiet_channels WHERE bot_id = $1 AND surface = $2', [botId, service])).rows.map((r) => r.id);
+  // Stands for exactly those channels, and tells nothing of them: an id could be guessed from a plain hash. Good until the program starts anew.
+  const key = randomBytes(32);
+  const markOf = (userId, botId, service, gone) => createHmac('sha256', key).update(JSON.stringify([userId, botId, service, [...gone].sort()])).digest('base64url');
+  const unseen = (quiet, channels) => quiet.filter((id) => !channels.some((c) => c.id === id));
+
+  /** Runs look with what ends it, ahead of its next question, once it takes too long: last is asked before each one, check also after a wait. */
+  async function inTime(look) {
+    let over = false;
+    let timer;
+    const late = new Promise((_, no) => { timer = setTimeout(() => { over = true; no(new Error('took too long')); }, lookMs); });
+    const go = async () => { if (over) throw new Error('took too long'); };
+    try { return await Promise.race([look({ check: go, last: go }), late]); } finally { clearTimeout(timer); }
+  }
+
+  /**
+   * What one service says. state: ok; none: no app of its own that works; dm: that app only answers in direct messages; account: its owner has no account there that the
+   * app could look for; failed: it couldn't be asked.
+   */
+  async function look(service, userId, botId) {
+    const app = vault ? await appOf(service, { userId, botId }) : null;
+    if (!app) return nothing('none');
+    const channels = service === 'slack' ? appChannels(db, { botId, gen: app.gen }) : undefined;
+    if (channels && !await channels()) return nothing('dm');
+    const account = await accountOf(service, userId, app);
+    if (!account) return nothing('account');
+    try {
+      const botToken = await app.token();
+      if (!botToken) throw new Error('no token');
+      const surface = make[service]({ appId: app.appId, ...(app.teamId ? { teamId: app.teamId } : {}), botToken, own: { botId, userId, gen: app.gen, botUserId: app.botUserId, fence: app.fence, ...(channels ? { channels } : {}) } });
+      const got = await inTime((o) => surface.channels({ surface: service, workspaceId: app.teamId ?? '', externalUserId: account, private: true }, o));
+      return {
+        state: 'ok', gen: app.gen, account, more: got.more,
+        channels: got.channels.map((c) => ({ id: c.id, name: named(c.name, c.id), ...(c.place ? { place: c.place } : {}), private: c.private })),
+        lacks: service === 'slack' ? [...got.lacks] : [], // what Discord lacks is for reading messages, not for this list
+      };
+    } catch (err) {
+      log('channels could not be listed', { bot: botId, service, why: err.fenced ? 'app changed' : String(err.message).slice(0, 200) });
+      return nothing('failed');
+    }
+  }
+
+  return {
+    /**
+     * hidden: how many more channels of that service it is silent in, which aren't on the list now. Which ones is not told: its owner may not be let into them any more.
+     * mark: stands for those, for forget.
+     * @returns {Promise<{ services: { service: string, state: string, channels: { id: string, name: string, place?: string, private: boolean, silent: boolean }[], hidden: number, mark?: string, more: boolean, lacks: string[] }[] }>}
+     */
+    async list(userId, botId, { claim } = {}) {
+      await theirs(userId, botId);
+      const looks = await Promise.all(SERVICES.map((service) => look(service, userId, botId)));
+      return settled(userId, botId, claim, async (tx) => {
+        const services = [];
+        for (const [i, service] of SERVICES.entries()) {
+          const { state, channels, more, lacks } = await left(tx, service, userId, botId, looks[i]);
+          const quiet = await silentIn(tx, botId, service);
+          const gone = unseen(quiet, channels);
+          services.push({ service, state, channels: channels.map((c) => ({ ...c, silent: quiet.includes(c.id) })), hidden: gone.length, ...(gone.length ? { mark: markOf(userId, botId, service, gone) } : {}), more, lacks });
+        }
+        return { services };
+      });
+    },
+
+    /**
+     * Makes the bot silent in a channel, from its next request on, or ends that. Only where the list shows that channel now: the name kept with it is what the
+     * service calls it, never what the page sends. Throws Refused: no_such_bot, no_such_channel, too_many_silent.
+     */
+    async silent(userId, { id: botId, service, channel, silent }, { claim } = {}) {
+      await theirs(userId, botId);
+      if (!SERVICES.includes(service) || typeof channel !== 'string' || !/^[A-Z0-9]{1,40}$/.test(channel) || typeof silent !== 'boolean') throw new Refused('bad_request');
+      const looked = await look(service, userId, botId);
+      await settled(userId, botId, claim, async (tx) => {
+        const c = (await left(tx, service, userId, botId, looked)).channels.find((one) => one.id === channel);
+        if (!c) throw new Refused('no_such_channel');
+        if (!silent) {
+          await tx.query('DELETE FROM quiet_channels WHERE bot_id = $1 AND surface = $2 AND channel_id = $3', [botId, service, channel]);
+          return;
+        }
+        const { rows: [{ n, there }] } = await tx.query('SELECT count(*)::int AS n, coalesce(bool_or(surface = $2 AND channel_id = $3), false) AS there FROM quiet_channels WHERE bot_id = $1', [botId, service, channel]);
+        if (!there && n >= MAX_SILENT) throw new Refused('too_many_silent');
+        if (!there) await tx.query('INSERT INTO quiet_channels (bot_id, surface, channel_id, name) VALUES ($1, $2, $3, $4)', [botId, service, channel, c.name]);
+      });
+    },
+
+    /**
+     * Ends the silence in every channel of a service that isn't on the list now, without telling which those are. Only if they are the very ones the page counted (mark),
+     * and not while the service can't be asked, as then none is on the list. Throws Refused: no_such_bot, channels_changed.
+     */
+    async forget(userId, { id: botId, service, mark }, { claim } = {}) {
+      await theirs(userId, botId);
+      if (!SERVICES.includes(service) || typeof mark !== 'string') throw new Refused('bad_request');
+      const looked = await look(service, userId, botId);
+      await settled(userId, botId, claim, async (tx) => {
+        const { state, channels } = await left(tx, service, userId, botId, looked);
+        const gone = unseen(await silentIn(tx, botId, service), channels);
+        if (state === 'failed' || !gone.length || markOf(userId, botId, service, gone) !== mark) throw new Refused('channels_changed');
+        await tx.query('DELETE FROM quiet_channels WHERE bot_id = $1 AND surface = $2 AND channel_id = ANY ($3)', [botId, service, gone]);
+      });
+    },
+  };
+}
