@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { ASKS_EACH_TIME, covered, createPeople, mayStand, migrateUp, READING, STANDING, startPeople } from '@archie/db';
-import { asService, openTestDb } from '../../db/test/helpers.js';
+import { asService, clearOfMidnight, openTestDb } from '../../db/test/helpers.js';
 import { allowList } from '@archie/core';
 import { isInvited } from '../../../apps/web/src/access.js';
 import { approveHook, changeCall, changesOf, createApprovals, createConnections, createEveryday, createGrants, createPlatform, createRelay, IN_DATABASE, cardLook, cardText, closedText, offered, openCall, openStanding, standFor, standingLook } from '../src/index.js';
@@ -511,6 +511,7 @@ test('a rule that is stopped while a call is on its way stops that call; one tha
 
 test('a call counted on one day is not sent on the next, so no day has more than its share; of many at once only so many go; old rules are swept', async (t) => {
   const w = await asked(t);
+  await clearOfMidnight(w.db); // before the first use is counted
   await toolAt(w, LINEAR);
   await answersIn(w, DM);
   const call = (title) => callOf(w, { title }, 'save_issue');

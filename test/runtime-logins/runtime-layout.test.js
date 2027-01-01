@@ -8,7 +8,7 @@ import { tokenName } from '@archie/discord';
 import { createConnectLink } from '../../apps/web/src/access.js';
 import { changeCall, createApprovals, openCall, openStanding, standFor } from '@archie/connectors';
 import { createTriggerStore } from '@archie/triggers';
-import { asService, openTestDb } from '../../packages/db/test/helpers.js';
+import { asService, clearOfMidnight, openTestDb } from '../../packages/db/test/helpers.js';
 
 const migrated = async () => { const db = await openTestDb(); await migrateUp(db); return db; };
 
@@ -551,6 +551,7 @@ test('only its owner, on the card that waits, says not to ask again; the rule co
     assert.equal(await use({ run: other.run, grant: at.grant }, args), null, 'the grant of another run');
     assert.equal((await rules())[0].used_total, 0, 'and none of these counts');
 
+    await clearOfMidnight(db);
     const went = await use(at, { ...args, title: 'New', description: 'other' });
     const row = await one('SELECT * FROM tool_approvals WHERE id = $1', [went]);
     assert.deepEqual([row.status, row.rule_id, row.card_ref, JSON.parse(row.args_json).title], ['approved', rule.id, null, 'New']);
