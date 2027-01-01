@@ -1980,6 +1980,8 @@ function channelsBox(card, b) {
   const list = () => ask('/api/bots/channels', { id: b.id }, ({ services }) => { found = services; typed = ''; return draw; });
   const called = (s, c) => (s.service === 'slack' || !c.place ? `#${c.name}` : `#${c.name} in ${c.place}`);
   const keyOf = (s, c) => `${s.service} ${c.id}`;
+  /** A service as it stands after a change: another tab may have changed more of it. */
+  const take = (s, { now, planned }) => Object.assign(s, { mark: undefined, listed: undefined }, now, { planned });
   async function change(s, c, pick) {
     const silent = pick.value === 'silent';
     const back = () => { if (pick.isConnected) { pick.value = silent ? 'usual' : 'silent'; pick.focus({ preventScroll: true }); } };
@@ -1990,11 +1992,9 @@ function channelsBox(card, b) {
       if (!yes || !pick.isConnected) { back(); return; }
     }
     let saved = false;
-    await ask('/api/bots/channels/silent', { id: b.id, service: s.service, channel: c.id, silent }, ({ planned }) => {
+    await ask('/api/bots/channels/silent', { id: b.id, service: s.service, channel: c.id, silent }, (answer) => {
       saved = true;
-      c.silent = silent;
-      if (!silent) c.isNew = false;
-      s.planned = planned;
+      take(s, answer);
       savedHere(b.id, 'Saved.');
       return () => draw(keyOf(s, c));
     });
@@ -2002,22 +2002,23 @@ function channelsBox(card, b) {
     if (!saved) back(); // it didn't work: nothing was drawn anew
     else if (silent && s.planned?.count) await unplan(s);
   }
-  /** Every channel that isn’t on the list as it is shown. */
+  const foundIn = (s) => (s.channels.length === 1 ? 'The channel found here stays as it is' : `The ${s.channels.length} channels found here stay as they are`);
+  const silentHere = (s) => { const n = s.channels.filter((c) => c.silent).length; return n ? `silent in ${n === s.channels.length ? (n === 1 ? 'it' : 'all of them') : n}` : 'silent in none'; };
+  /** Every channel that archie didn’t find: the list shows the first ones, and a search any of them. */
   async function changeNew(s, pick) {
+    const { listed } = s; // what they decide on
     const silent = pick.value === 'quiet';
     const back = () => { if (pick.isConnected) { pick.value = silent ? 'speak' : 'quiet'; pick.focus({ preventScroll: true }); } };
     const still = samePersonStill();
     if (!silent) {
-      const yes = await sure({ title: `Let it speak in new ${SERVICE[s.service]} channels?`, texts: ['It then answers in every channel it’s added to, and in any it’s in already that isn’t on this list, as it does in its other channels. Where this list says Silent, it stays silent.'], yes: 'Let it' });
+      const yes = await sure({ title: `Let it speak in new ${SERVICE[s.service]} channels?`, texts: [`It then answers in every channel it’s added to, and in any it’s in already that archie didn’t find here, as it does in its other channels. ${s.channels.length ? `${foundIn(s)}: ${silentHere(s)}.` : ''}`.trim()], yes: 'Let it' });
       if (!still()) return;
       if (!yes || !pick.isConnected) { back(); return; }
     }
     let saved = false;
-    await ask('/api/bots/channels/new', { id: b.id, service: s.service, silent, listed: s.listed }, ({ planned }) => {
+    await ask('/api/bots/channels/new', { id: b.id, service: s.service, silent, listed }, (answer) => {
       saved = true;
-      s.newSilent = silent;
-      if (!silent) for (const c of s.channels) c.isNew = false;
-      s.planned = planned;
+      take(s, answer);
       savedHere(b.id, 'Saved.');
       return () => draw(`${s.service} new`);
     });
@@ -2044,9 +2045,8 @@ function channelsBox(card, b) {
     const still = samePersonStill();
     const yes = await sure({ title: s.hidden === 1 ? 'Let it speak in that channel again?' : `Let it speak in those ${s.hidden} channels again?`, texts: ['archie can’t show which, as you may not be in there any more. Where the bot still is, it then answers as it does in its other channels, and its rules work there again.'], yes: 'Let it' });
     if (!yes || !still()) return;
-    await ask('/api/bots/channels/forget', { id: b.id, service: s.service, mark: s.mark }, ({ planned }) => {
-      s.hidden = 0;
-      s.planned = planned;
+    await ask('/api/bots/channels/forget', { id: b.id, service: s.service, mark: s.mark }, (answer) => {
+      take(s, answer);
       savedHere(b.id, 'Saved.');
       return () => draw();
     });
@@ -2085,8 +2085,8 @@ function channelsBox(card, b) {
           const el = add(all, 'div', 'set', '');
           const words = add(el, 'div', 'words', '');
           add(words, 'p', 'name', 'When it’s added to a new channel');
-          add(words, 'p', 'status', s.newSilent ? 'Silent in any channel that isn’t on this list, until you let it speak here.' : '');
-          const pick = dropdown(`In new ${SERVICE[s.service]} channels`, [['speak', 'As everywhere', 'It answers as it does in its other channels'], ['quiet', 'Silent', 'In every channel that isn’t on this list, until you let it speak']], s.newSilent ? 'quiet' : 'speak');
+          add(words, 'p', 'status', s.newSilent ? 'Silent in any channel not found here, until you let it speak there.' : '');
+          const pick = dropdown(`In new ${SERVICE[s.service]} channels`, [['speak', 'As everywhere', 'It answers as it does in its other channels'], ['quiet', 'Silent', `${s.channels.length ? `${foundIn(s)}. In any other it’s silent` : 'In every channel'} until you let it speak`]], s.newSilent ? 'quiet' : 'speak');
           pick.onchange = () => changeNew(s, pick);
           el.append(pick);
           picks.set(`${s.service} new`, pick);

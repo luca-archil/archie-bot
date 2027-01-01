@@ -1955,7 +1955,10 @@ test('a bot with its own app lists its channels when that is opened; silent is s
     if (!path.startsWith('/api/bots/channels')) return {};
     asked.push([path.slice('/api/bots/channels'.length), body]);
     if (fail) return { status: 409, body: { error: 'no_such_channel' } };
-    return { body: /silent|forget/.test(path) ? { ok: true } : structuredClone({ services }) };
+    const one = services.find((s) => s.service === body.service);
+    if (path.endsWith('/silent')) one.channels.find((x) => x.id === body.channel).silent = body.silent;
+    if (path.endsWith('/forget')) Object.assign(one, { hidden: 0, mark: undefined });
+    return { body: structuredClone(one ? { ok: true, now: one } : { services }) };
   } });
   await settle();
   openSettings(page);
@@ -2013,6 +2016,7 @@ test('a bot with its own app lists its channels when that is opened; silent is s
 });
 
 test('silent in new channels: chosen for the list as shown, asks only before it may speak there again', async () => {
+  const slack = { service: 'slack', state: 'ok', channels: Array.from({ length: 60 }, (_, i) => ({ id: `C${i}`, name: `room-${i}`, private: false, silent: i < 2 })), newSilent: false, listed: 'l1', hidden: 0, more: false, lacks: [] };
   const asked = [];
   let fail = false;
   const app = { id: 'b1', version: 7, name: 'Owl app', status: 'ok', permissions: { channels: true } };
@@ -2020,8 +2024,9 @@ test('silent in new channels: chosen for the list as shown, asks only before it 
     if (!path.startsWith('/api/bots/channels')) return {};
     asked.push([path.slice('/api/bots/channels'.length), body]);
     if (fail) return { status: 409, body: { error: 'channels_changed' } };
-    if (path.endsWith('/new')) return { body: { ok: true, ...(body.silent ? { planned: { count: 1, more: false, mark: 'p1' } } : {}) } };
-    return { body: { services: [{ service: 'slack', state: 'ok', channels: [], newSilent: false, listed: 'l1', hidden: 0, more: false, lacks: [] }, { service: 'discord', state: 'failed', channels: [], newSilent: true, hidden: 0, more: false, lacks: [] }] } };
+    if (path.endsWith('/new')) Object.assign(slack, { newSilent: body.silent, listed: body.silent ? 'l2' : 'l3' });
+    if (path.endsWith('/new')) return { body: structuredClone({ ok: true, now: slack, ...(body.silent ? { planned: { count: 1, more: false, mark: 'p1' } } : {}) }) };
+    return { body: { services: [structuredClone(slack), { service: 'discord', state: 'failed', channels: [], newSilent: true, hidden: 0, more: false, lacks: [] }] } };
   } });
   await settle();
   openSettings(page);
@@ -2029,7 +2034,9 @@ test('silent in new channels: chosen for the list as shown, asks only before it 
   const picks = () => within(page.$('bot-parts')).filter((el) => el.choices?.some(([one]) => one === 'quiet')).map((el) => Object.assign(el, { isConnected: true, focus() {} }));
   rowOf(page, 'Where it is now').onclick();
   await settle();
-  assert.equal(picks().length, 1, 'before it is in any, and not for a service that did not answer');
+  assert.equal(picks().length, 1, 'not for a service that did not answer');
+  assert.match(shown(), /10 more\. Type part of a name/);
+  assert.match(picks()[0].choices.find(([value]) => value === 'quiet')[2], /^The 60 channels found here stay as they are\. In any other it’s silent/, 'those only a search shows too');
   assert.match(shown(), /When it’s added to a new channel[^]*It’s silent in new channels\./);
   const choose = (value) => { const [pick] = picks(); pick.value = value; return [pick, pick.onchange()]; };
   const [, on] = choose('quiet');
@@ -2038,10 +2045,10 @@ test('silent in new channels: chosen for the list as shown, asks only before it 
   page.$('ask-no').onclick();
   await on;
   assert.deepEqual(asked.at(-1), ['/new', { id: 'b1', service: 'slack', silent: true, listed: 'l1' }]);
-  assert.match(shown(), /Silent in any channel that isn’t on this list, until you let it speak here/);
+  assert.match(shown(), /Silent in any channel not found here, until you let it speak there/);
   const count = asked.length;
   const [kept, no] = choose('speak');
-  assert.match(textOf(page.$('ask-text')), /any it’s in already that isn’t on this list/);
+  assert.match(textOf(page.$('ask-text')), /any it’s in already that archie didn’t find here[^]*The 60 channels found here stay as they are: silent in 2\./);
   page.$('ask-no').onclick();
   await no;
   assert.deepEqual([kept.value, asked.length], ['quiet', count]);
@@ -2054,7 +2061,7 @@ test('silent in new channels: chosen for the list as shown, asks only before it 
   const [, off] = choose('speak');
   page.$('ask-yes').onclick();
   await off;
-  assert.equal(asked.at(-1)[1].silent, false);
+  assert.deepEqual(asked.at(-1)[1], { id: 'b1', service: 'slack', silent: false, listed: 'l2' }, 'with the mark the change before gave');
   assert.equal(picks()[0].value, 'speak');
 });
 
