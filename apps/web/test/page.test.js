@@ -1480,7 +1480,7 @@ test('a bot’s page says how each thing stands, in boxes, and stays where it wa
   const inSight = () => (page.$('sheet').open ? parts().map((el, i) => (el.hidden ? null : heads()[i][0])).filter(Boolean) : []);
   const holds = (el, text) => within(el).some((x) => x.textContent === text);
   assert.deepEqual(boxes().map((el) => within(el).find((x) => ['Who it is', 'Its tools', 'Other people', 'By itself', 'Advanced'].includes(x.textContent)).textContent), ['Who it is', 'Its tools', 'Other people', 'By itself', 'Advanced']);
-  assert.deepEqual(heads(), [['Look and personality', 'Name, picture and how it talks'], ['What others can use', 'Web search'], ['Channels', 'Where it is now, and where it stays silent'],
+  assert.deepEqual(heads(), [['Look and personality', 'Name, picture and how it talks'], ['What others can use', 'Web search'], ['Channels', 'Where it is now, and what it does in each'],
     ['Rules', 'When this happens, do that'], ['What it remembers', 'Its notes and latest conversations'], ['Undo', 'Put its memory and files back'], ['Without asking', 'Calls you told it not to ask about'], ['Everything in one list', 'Others can talk to it, it joins in'],
     ['Its own Slack app', 'Its own app'], ['Its own Discord app', 'Its own app, others can talk to it, joins in'], ['Activity', 'How much it’s used, and why it was quiet'], ['Save as a file', 'To keep, or to make another bot from'], ['Share as a template', 'A link to its job and personality'], ['Delete this bot', 'With its memory and files']]);
   assert.deepEqual(picks(), [['talk-slack', 'Only you'], ['talk-discord', `Others too, up to ${GUEST_LEVELS.normal.perOwnerDay} replies a day`], ['joins-discord', 'When it can help'], ['channels', 'No'], ['first', 'Never'], ['hands', 'No']]);
@@ -1947,7 +1947,7 @@ test('what a bot may do without asking is listed in its settings, and each is st
 test('a bot with its own app lists its channels when that is opened; silent is saved at once, speaking there again asks first', async () => {
   const asked = [];
   const c = (id, name, more = {}) => ({ id, name, private: false, silent: false, ...more });
-  let services = [{ service: 'slack', state: 'ok', channels: [c('C2', '<b>launch</b>'), c('G3', 'board', { private: true }), c('C9', 'old', { silent: true })], hidden: 2, mark: 'm2', more: false, lacks: ['groups:read'] }, { service: 'discord', state: 'failed', channels: [], hidden: 1, mark: 'm1', more: false, lacks: [] }];
+  let services = [{ service: 'slack', state: 'ok', channels: [c('C2', '<b>launch</b>'), c('G3', 'board', { private: true }), c('C9', 'old', { silent: true, mark: 'C9 as shown' })], hidden: 2, mark: 'm2', more: false, lacks: ['groups:read'] }, { service: 'discord', state: 'failed', channels: [], hidden: 1, mark: 'm1', more: false, lacks: [] }];
   let fail = false;
   const app = { id: 'b1', version: 7, name: 'Owl app', status: 'ok', permissions: { channels: true } };
   let bot = { id: 'b1', name: 'owl', job: 'x', ready: true };
@@ -1956,7 +1956,7 @@ test('a bot with its own app lists its channels when that is opened; silent is s
     asked.push([path.slice('/api/bots/channels'.length), body]);
     if (fail) return { status: 409, body: { error: 'no_such_channel' } };
     const one = services.find((s) => s.service === body.service);
-    if (path.endsWith('/silent')) one.channels.find((x) => x.id === body.channel).silent = body.silent;
+    if (path.endsWith('/choose')) Object.assign(one.channels.find((x) => x.id === body.channel), { silent: body.choice === 'silent', only: ['owner', 'mentions'].includes(body.choice) ? body.choice : undefined });
     if (path.endsWith('/forget')) Object.assign(one, { hidden: 0, mark: undefined });
     return { body: structuredClone(one ? { ok: true, now: one } : { services }) };
   } });
@@ -1979,7 +1979,7 @@ test('a bot with its own app lists its channels when that is opened; silent is s
   board.value = 'silent';
   await board.onchange();
   assert.equal(page.$('ask').open, false, 'it takes something away: no question');
-  assert.equal(asked.at(-1)[0], '/silent');
+  assert.equal(asked.at(-1)[0], '/choose');
   assert.deepEqual(drops().map((el) => el.value), ['silent', 'silent', 'usual']);
   const count = asked.length;
   for (const [yes, sent] of [[false, 0], [true, 1]]) {
@@ -1992,7 +1992,7 @@ test('a bot with its own app lists its channels when that is opened; silent is s
     assert.equal(asked.length, count + sent);
     if (!yes) assert.equal(old.value, 'silent', 'a no leaves it as it was');
   }
-  assert.equal(asked.at(-1)[1].silent, false);
+  assert.deepEqual([asked.at(-1)[1].choice, asked.at(-1)[1].mark], ['usual', 'C9 as shown']);
   for (const yes of [false, true]) {
     const done = lets()[0].onclick();
     page.$(yes ? 'ask-yes' : 'ask-no').onclick();
@@ -2013,6 +2013,57 @@ test('a bot with its own app lists its channels when that is opened; silent is s
   await settle();
   assert.match(shown(), /so nothing was changed/);
   assert.doesNotMatch(shown(), /Looking them up/, 'not once it failed');
+});
+
+test('a channel offers only what makes a difference there, and doing more asks first while doing less does not', async () => {
+  const c = (id, more = {}) => ({ id, name: id.toLowerCase(), private: false, silent: false, mark: 'usual', ...more }); // here a mark is what was chosen
+  const slack = { service: 'slack', state: 'ok', channels: [c('C1'), c('C2', { only: 'owner' }), c('C3', { silent: true })], newSilent: false, listed: 'l1', hidden: 2, less: 1, mark: 'm1', more: false, lacks: [] };
+  const asked = [];
+  let permissions = { channels: true };
+  const page = await open({ state: () => { const s = stateOf('Sam'); Object.assign(s.body, { ownApps: true, bots: [{ id: 'b1', name: 'owl', job: 'x', ready: true, slackApp: { id: 'b1', version: 7, name: 'Owl app', status: 'ok', permissions } }] }); return s; }, other: (path, body) => {
+    if (!path.startsWith('/api/bots/channels')) return {};
+    if (!path.endsWith('/choose')) return { body: { services: [structuredClone(slack)] } };
+    asked.push([body.channel, body.mark, body.choice]);
+    Object.assign(slack.channels.find((x) => x.id === body.channel), { mark: body.choice, silent: body.choice === 'silent', only: ['owner', 'mentions'].includes(body.choice) ? body.choice : undefined });
+    return { body: structuredClone({ ok: true, now: slack }) };
+  } });
+  await settle();
+  const shown = () => textOf(page.$('bot-parts'));
+  const drops = () => Object.fromEntries(within(page.$('bot-parts')).filter((el) => el.choices?.some(([one]) => one === 'silent')).map((el) => [el.ariaLabel.slice(4), Object.assign(el, { isConnected: true, focus() {} })]));
+  const offered = (id) => drops()[id].choices.map(([one]) => one).join();
+  const look = async () => { openSettings(page); rowOf(page, 'Where it is now').onclick(); await settle(); };
+  await look();
+  assert.deepEqual([offered('c1'), offered('c2')], ['usual,silent', 'usual,owner,silent'], 'what is chosen is always there');
+  assert.match(shown(), /silent in 1, less for others in 1[^]*#c3[^]*#c2[^]*It answers only you there\. Its rules still work\.[^]*#c1[^]*also does less than elsewhere in 2 channels that aren’t on this list[^]*As everywhere there again/);
+  permissions = { channels: true, guests: true, joins: true };
+  await refresh(page);
+  await look();
+  assert.equal(offered('c1'), 'usual,mentions,owner,silent');
+  const pick = async (id, to, yes) => {
+    const el = drops()[id];
+    el.value = to;
+    const done = el.onchange();
+    const { open: asks } = page.$('ask');
+    const text = asks ? textOf(page.$('ask-text')) : '';
+    if (asks) page.$(yes ? 'ask-yes' : 'ask-no').onclick();
+    await done;
+    return [asks, text];
+  };
+  for (const to of ['mentions', 'owner', 'silent']) assert.equal((await pick('c1', to))[0], false, `${to} is less than before`);
+  assert.deepEqual(asked, [['C1', 'usual', 'mentions'], ['C1', 'mentions', 'owner'], ['C1', 'owner', 'silent']]);
+  for (const [to, says] of [['owner', /answers you there, and nobody else[^]*rules work there again/], ['mentions', /when it’s mentioned: you, and others if[^]*doesn’t join in there unasked\. Its rules still work there/], ['usual', /what it does in its other channels/]]) {
+    const was = drops().c1.value;
+    const [no] = await pick('c1', to, false);
+    assert.deepEqual([no, drops().c1.value], [true, was], 'a no leaves it');
+    const [asks, text] = await pick('c1', to, true);
+    assert.ok(asks);
+    assert.match(text, says);
+    assert.equal(/look back/.test(text), was === 'silent');
+    assert.deepEqual(asked.at(-1), ['C1', was, to]);
+  }
+  delete slack.less; // another tab made it silent in those instead
+  await pick('c1', 'mentions');
+  assert.match(shown(), /#c1[^]*doesn’t join in there unasked\. Its rules still work\.[^]*also silent in 2 channels that aren’t on this list[^]*Let it speak there again/);
 });
 
 test('silent in new channels: chosen for the list as shown, asks only before it may speak there again', async () => {
@@ -2048,7 +2099,7 @@ test('silent in new channels: chosen for the list as shown, asks only before it 
   assert.match(shown(), /Silent in any channel not found here, until you let it speak there/);
   const count = asked.length;
   const [kept, no] = choose('speak');
-  assert.match(textOf(page.$('ask-text')), /any it’s in already that archie didn’t find here[^]*The 60 channels found here stay as they are: silent in 2\./);
+  assert.match(textOf(page.$('ask-text')), /any it’s in already that archie didn’t find here[^]*The 60 channels found here stay as they are: 2 of them silent\./);
   page.$('ask-no').onclick();
   await no;
   assert.deepEqual([kept.value, asked.length], ['quiet', count]);
@@ -2126,9 +2177,9 @@ test('making a bot silent asks at once about what it planned in Slack for there,
   const page = await open({ state: () => { const s = stateOf('Sam'); Object.assign(s.body, { ownApps: true, bots: [{ id: 'b1', name: 'owl', job: 'x', ready: true, slackApp: app }] }); return s; }, other: (path, body) => {
     if (!path.startsWith('/api/bots/channels')) return {};
     asked.push([path.slice('/api/bots/channels'.length), body]);
-    if (path.endsWith('/silent')) { silent = body.silent; return { body: { ok: true, ...(silent && planned ? { planned } : {}) } }; }
+    if (path.endsWith('/choose')) { silent = body.choice === 'silent'; return { body: { ok: true, ...(silent && planned ? { planned } : {}) } }; }
     if (path.endsWith('/unplan')) { planned = body.mark === 'p2' ? { count: 1, more: false, mark: 'p1' } : undefined; return { body: { ok: true, ...(planned ? { cancelled: 1, of: 2, planned } : { cancelled: 0, of: 1 }) } }; }
-    return { body: { services: [{ service: 'slack', state: 'ok', channels: [{ id: 'C2', name: 'launch', private: false, silent }], hidden: 0, more: false, lacks: [], ...(silent && planned ? { planned } : {}) }] } };
+    return { body: { services: [{ service: 'slack', state: 'ok', channels: [{ id: 'C2', name: 'launch', private: false, silent, mark: 'mC2' }], hidden: 0, more: false, lacks: [], ...(silent && planned ? { planned } : {}) }] } };
   } });
   await settle();
   openSettings(page);
@@ -2146,7 +2197,7 @@ test('making a bot silent asks at once about what it planned in Slack for there,
   assert.match(textOf(page.$('ask-text')), /2 messages it planned in Slack will still be sent/);
   page.$('ask-no').onclick();
   await done;
-  assert.deepEqual(asked.map(([path]) => path), ['', '/silent'], 'a no cancels nothing');
+  assert.deepEqual(asked.map(([path]) => path), ['', '/choose'], 'a no cancels nothing');
   assert.match(shown(), /2 messages it planned in Slack will still be sent where it’s silent/);
   for (const mark of ['p2', 'p1']) {
     const going = cancel().onclick();
@@ -2167,7 +2218,7 @@ test('making a bot silent asks at once about what it planned in Slack for there,
   const ends = speak.onchange();
   page.$('ask-yes').onclick();
   await ends;
-  assert.deepEqual(asked.at(-1), ['/silent', { id: 'b1', service: 'slack', channel: 'C2', silent: false }]);
+  assert.deepEqual(asked.at(-1), ['/choose', { id: 'b1', service: 'slack', channel: 'C2', choice: 'usual', mark: 'mC2' }]);
   assert.doesNotMatch(shown(), /planned in Slack/, 'silent nowhere any more: nothing to say');
 });
 

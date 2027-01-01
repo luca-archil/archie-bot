@@ -1,4 +1,4 @@
-// The Channels window of a bot with its own app: what it lists, and who may make it silent where.
+// The Channels window of a bot with its own app: what it lists, and who may choose what it does where.
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { after, before, test } from 'node:test';
@@ -18,7 +18,7 @@ after(() => db.close());
 
 let n = 100;
 /** Sam, whose bot has its own app on both: in Slack both are in #launch and the private #board, the app alone in #secret, and Sam alone in #sams. */
-async function start(t, { lookMs } = {}) {
+async function start(t, { lookMs, within = async () => {} } = {}) {
   for (const table of ['bot_discord_apps', 'bot_slack_apps']) await db.query(`DELETE FROM ${table}`); // the made-up services always have the same bot user
   const [team, slackApp, discordApp] = [`T${++n}`, `A${n}`, `${n}000`];
   const one = async (sql, args) => (await db.query(sql, args)).rows[0].id;
@@ -43,7 +43,8 @@ async function start(t, { lookMs } = {}) {
     [tokenName({ userId: sam, botId: bot, appId: discordApp, gen: 8 }), discord.botToken]]);
   const w = { sam, kim, bot, slack, discord, team, refused: new Set(), logged: [], before: async () => {}, asked: 0 };
   const through = (fake) => async (url, o) => { w.asked++; await w.before(String(url)); return fake.fetch(url, o); };
-  const web = asService(db, 'web');
+  const as = asService(db, 'web');
+  const web = { ...as, transaction: (run) => as.transaction((tx) => run({ query: async (sql, args) => { await within(sql, w); return tx.query(sql, args); } })) };
   w.own = createOwnChannels({ db: web, vault: { get: async (name) => kept.get(name) ?? null }, allowed: async ({ surface, externalUserId }) => !w.refused.has(`${surface}:${externalUserId}`), log: (...a) => w.logged.push(a),
     slack: (o) => createSlack({ ...o, fetch: through(slack) }), discord: (o) => createDiscord({ ...o, fetch: through(discord) }), ...(lookMs ? { lookMs } : {}) });
   /** Another Slack app in place of the first, with a token that works. */
@@ -53,9 +54,19 @@ async function start(t, { lookMs } = {}) {
   };
   w.list = async (o) => Object.fromEntries((await w.own.list(sam, bot, o)).services.map((s) => [s.service, s]));
   w.rows = async () => (await db.query('SELECT surface, channel_id, name FROM quiet_channels WHERE bot_id = $1 ORDER BY channel_id', [bot])).rows.map((r) => `${r.surface} ${r.channel_id} ${r.name}`);
-  w.silent = (service, channel, silent = true, o) => w.own.silent(sam, { id: bot, service, channel, silent }, o);
+  w.limits = async () => (await db.query('SELECT surface, channel_id, only_for, name FROM channel_limits WHERE bot_id = $1 ORDER BY channel_id', [bot])).rows.map((r) => `${r.surface} ${r.channel_id} ${r.only_for} ${r.name}`);
+  /** A channel's mark as the page has it now, whatever a test does to what comes after. */
+  w.markOf = async (service, channel) => {
+    const { before } = w;
+    w.before = async () => {};
+    try { return (await w.list())[service]?.channels.find((c) => c.id === channel)?.mark ?? ''; } finally { w.before = before; }
+  };
+  w.choose = async (service, channel, choice, o, mark) => w.own.choose(sam, { id: bot, service, channel, choice, mark: mark ?? await w.markOf(service, channel) }, o);
+  w.silent = (service, channel, silent = true, o) => w.choose(service, channel, silent ? 'silent' : 'usual', o);
   return w;
 }
+/** As it is told, but for the marks: those are random letters, so any short id could be in one. */
+const told = (x) => JSON.stringify(x, (key, value) => (['mark', 'listed'].includes(key) && /^[\w-]{43}$/.test(value) ? undefined : value));
 const ids = (s) => s.channels.map((c) => c.id).sort();
 
 test('it lists the channels its owner and the app are both in, and no other, not even by name', async (t) => {
@@ -63,10 +74,12 @@ test('it lists the channels its owner and the app are both in, and no other, not
   const { slack, discord } = await w.list();
   assert.deepEqual(w.logged, []);
   assert.deepEqual([slack.state, discord.state], ['ok', 'ok']);
-  assert.deepEqual(slack.channels.find((c) => c.id === 'G3'), { id: 'G3', name: 'board', private: true, silent: false });
+  const { mark: its, ...board } = slack.channels.find((c) => c.id === 'G3');
+  assert.match(its, /^[\w-]{43}$/);
+  assert.deepEqual(board, { id: 'G3', name: 'board', private: true, silent: false });
   assert.deepEqual([ids(slack), ids(discord)], [['C2', 'G3'], ['300']]);
   assert.equal(discord.channels[0].place, 'Team');
-  assert.ok(!/secret|sams|:"hidden|301/.test(JSON.stringify([slack, discord])));
+  assert.ok(!/secret|sams|:"hidden|301/.test(told([slack, discord])));
 });
 
 test('silent is saved with the name the service gives, shown as such, and taken back', async (t) => {
@@ -166,9 +179,9 @@ test('what was asked with an account counts only while that account is theirs an
 test('only a channel on the list can be made silent, and only by its owner', async (t) => {
   const w = await start(t);
   for (const [service, id] of [['slack', 'G4'], ['slack', 'C5'], ['slack', 'C99'], ['discord', '301'], ['discord', 'C2']]) await assert.rejects(w.silent(service, id), { code: 'no_such_channel' });
-  for (const bad of [{ service: 'web' }, { channel: 'c 2' }, { channel: ['C2'] }, { silent: 'yes' }]) await assert.rejects(w.own.silent(w.sam, { id: w.bot, service: 'slack', channel: 'C2', silent: true, ...bad }), { code: 'bad_request' });
+  for (const bad of [{ service: 'web' }, { channel: 'c 2' }, { channel: ['C2'] }, { choice: 'all' }, { choice: undefined }, { mark: undefined }, { mark: 7 }]) await assert.rejects(w.own.choose(w.sam, { id: w.bot, service: 'slack', channel: 'C2', choice: 'silent', mark: '', ...bad }), { code: 'bad_request' });
   const asked = w.asked;
-  for (const silent of [true, false]) await assert.rejects(w.own.silent(w.kim, { id: w.bot, service: 'slack', channel: 'C2', silent }), { code: 'no_such_bot' });
+  for (const choice of ['silent', 'owner', 'mentions', 'usual']) await assert.rejects(w.own.choose(w.kim, { id: w.bot, service: 'slack', channel: 'C2', choice, mark: '' }), { code: 'no_such_bot' });
   for (const id of [w.bot, 'x', undefined, "' OR 1=1"]) await assert.rejects(w.own.list(w.kim, id), { code: 'no_such_bot' });
   assert.equal(w.asked, asked, 'nothing is asked for somebody else');
   assert.deepEqual(await w.rows(), []);
@@ -304,8 +317,9 @@ test('planned messages: signing out while Slack is asked tells nothing', async (
   const w = await start(t);
   w.slack.planned = [{ id: 'Q1', channel_id: 'C2' }];
   let out = false;
+  const mark = await w.markOf('slack', 'C2');
   w.before = async (url) => { if (/scheduledMessages/.test(url)) out = true; };
-  await assert.rejects(w.own.silent(w.sam, { id: w.bot, service: 'slack', channel: 'C2', silent: true }, { claim: async () => { if (out) throw Object.assign(new Error('over'), { code: 'signed_out' }); } }), { code: 'signed_out' });
+  await assert.rejects(w.own.choose(w.sam, { id: w.bot, service: 'slack', channel: 'C2', choice: 'silent', mark }, { claim: async () => { if (out) throw Object.assign(new Error('over'), { code: 'signed_out' }); } }), { code: 'signed_out' });
 });
 
 test('planned messages: a number for an id as in Slack\'s docs works, and what was not looked through is said', async (t) => {
@@ -353,7 +367,7 @@ test('silent in new channels: what is listed stays as it is, any other is silent
   assert.deepEqual([await there('C2'), await there('G3'), await there('G4'), await there('C77'), await there('D1')], [false, true, true, true, false]);
   const { slack, discord } = await w.list();
   assert.deepEqual([slack.newSilent, discord.newSilent, slack.hidden], [true, false, 0]);
-  assert.doesNotMatch(JSON.stringify(slack.channels), /G4|secret/);
+  assert.doesNotMatch(told(slack.channels), /G4|secret/);
   w.slack.rooms.C6 = { name: 'later' };
   w.slack.members.C6 = ['UBOT', 'U7'];
   assert.deepEqual(await silentOnes(), ['C6 new', 'G3']);
@@ -405,7 +419,7 @@ test('silent in new channels: the same channels are not enough, the app and wher
   const { slack: first } = await w.list();
   await w.replaceSlackApp();
   const { slack: second } = await w.list();
-  assert.deepEqual([second.state, second.channels], ['ok', first.channels], 'another app that is in the same ones');
+  assert.deepEqual([second.state, told(second.channels)], ['ok', told(first.channels)], 'another app that is in the same ones');
   await assert.rejects(set(true, first.listed), { code: 'channels_changed' });
   const { now } = await w.silent('slack', 'C2');
   assert.deepEqual(now, { ...(await w.list()).slack }, 'a change gives back all of it as it stands');
@@ -494,12 +508,118 @@ test('silent in new channels: ending it never makes more than 500 silent one by 
   assert.deepEqual([(await w.rows()).length, (await w.list()).slack.newSilent], [499, true]);
 });
 
+test('less for others in a channel: one choice at a time, on both services, and what nobody was asked about is not widened', async (t) => {
+  const w = await start(t);
+  const only = async (service = 'slack', id = 'C2') => { const c = (await w.list())[service].channels.find((x) => x.id === id); return [c.silent, c.only]; };
+  for (const [choice, shown, limits, quiet] of [
+    ['mentions', [false, 'mentions'], ['slack C2 mentions launch'], []],
+    ['owner', [false, 'owner'], ['slack C2 owner launch'], []],
+    ['silent', [true, undefined], [], ['slack C2 launch']],
+    ['owner', [false, 'owner'], ['slack C2 owner launch'], []],
+    ['usual', [false, undefined], [], []],
+  ]) {
+    const { now } = await w.choose('slack', 'C2', choice);
+    assert.deepEqual([await only(), await w.limits(), await w.rows()], [shown, limits, quiet], choice);
+    assert.equal(now.channels.find((c) => c.id === 'C2').only, shown[1]);
+  }
+  await w.choose('discord', '300', 'owner');
+  assert.deepEqual([await only('discord', '300'), await only()], [[false, 'owner'], [false, undefined]]);
+  const seen = await w.markOf('slack', 'C2');
+  await w.choose('slack', 'C2', 'owner');
+  await assert.rejects(w.choose('slack', 'C2', 'usual', {}, seen), { code: 'channels_changed' }, 'another tab chose since');
+  await assert.rejects(w.choose('slack', 'C2', 'usual', {}, (await w.list()).slack.channels.find((c) => c.id === 'G3').mark), { code: 'channels_changed' }, 'of another channel');
+  for (const id of ['G4', 'C5']) await assert.rejects(w.choose('slack', id, 'owner'), { code: 'no_such_channel' });
+  const claim = async () => { throw Object.assign(new Error('over'), { code: 'signed_out' }); };
+  await assert.rejects(w.choose('slack', 'C2', 'usual', { claim }), { code: 'signed_out' });
+  assert.deepEqual(await w.limits(), ['discord 300 owner plans', 'slack C2 owner launch']);
+});
+
+test('a yes to more in a channel counts only for the app and the account it was asked about', async (t) => {
+  for (const [what, change] of [
+    ['another app', (w) => w.replaceSlackApp()],
+    ['another account', async (w) => {
+      for (const id of Object.keys(w.slack.members)) w.slack.members[id] = ['UBOT', 'U70'];
+      await db.query("UPDATE identities SET external_user_id = 'U70' WHERE user_id = $1 AND surface = 'slack'", [w.sam]);
+    }],
+  ]) {
+    const w = await start(t);
+    await w.choose('slack', 'C2', 'owner');
+    const mark = await w.markOf('slack', 'C2');
+    await w.choose('slack', 'G3', 'silent');
+    assert.equal(await w.markOf('slack', 'C2'), mark, 'another channel makes no difference');
+    await change(w);
+    const c = (await w.list()).slack.channels.find((x) => x.id === 'C2');
+    assert.deepEqual([c.name, c.only], ['launch', 'owner'], `${what}: the same channel and choice`);
+    await assert.rejects(w.choose('slack', 'C2', 'usual', {}, mark), { code: 'channels_changed' }, what);
+    assert.deepEqual(await w.limits(), ['slack C2 owner launch']);
+    await w.choose('slack', 'C2', 'usual', {}, c.mark);
+    assert.deepEqual(await w.limits(), []);
+  }
+});
+
+for (const [what, when] of [['its channels are shown', /^SELECT channel_id AS id, only_for/], ['a choice is saved', /^INSERT INTO channel_limits/]]) {
+  for (const change of ['version = version + 1', 'channels = false']) test(`a bot’s own app stays as it is while ${what}: ${change} waits`, async (t) => {
+    let on = false;
+    let asked = null;
+    let done = false;
+    const w = await start(t, { within: async (sql, { bot }) => {
+      if (on && !asked && when.test(sql)) {
+        asked = db.query(`UPDATE bot_slack_apps SET ${change} WHERE bot_id = $1`, [bot]).then(() => { done = true; });
+        await new Promise((resolve) => { setTimeout(resolve, 150); });
+      }
+      if (on && asked && /^(SELECT channel_id AS id, only_for|INSERT INTO channel_limits)/.test(sql)) before.push(done);
+    } });
+    const before = [];
+    const mark = await w.markOf('slack', 'C2');
+    on = true;
+    await (what.includes('saved') ? w.choose('slack', 'C2', 'owner', {}, mark) : w.list());
+    await asked;
+    assert.deepEqual([before[0], done], [false, true]);
+  });
+}
+
+test('no longer silent in new ones: the most counts a channel once, and one has one choice', async (t) => {
+  const w = await start(t);
+  await db.query("INSERT INTO quiet_channels (bot_id, surface, channel_id, name) SELECT $1, 'slack', 'C9' || i, 'x' FROM generate_series(1, 499) i", [w.bot]);
+  await db.query("INSERT INTO channel_limits (bot_id, surface, channel_id, name, only_for) VALUES ($1, 'slack', 'C2', 'launch', 'owner')", [w.bot]);
+  await db.query("INSERT INTO quiet_new (bot_id, surface, known) VALUES ($1, 'slack', ARRAY['G3'])", [w.bot]);
+  await w.own.silentInNew(w.sam, { id: w.bot, service: 'slack', silent: false, listed: (await w.list()).slack.listed });
+  assert.deepEqual([(await w.rows()).length, (await w.rows()).includes('slack C2 launch'), await w.limits()], [500, true, []]);
+});
+
+test('less for others: channels not listed are counted without a name, let go only as counted, and a new one that was silent is known after', async (t) => {
+  const w = await start(t);
+  await w.choose('slack', 'C2', 'owner');
+  await w.silent('slack', 'G3');
+  const was = (await w.list()).slack.listed;
+  await w.choose('slack', 'C2', 'mentions');
+  await assert.rejects(w.own.silentInNew(w.sam, { id: w.bot, service: 'slack', silent: true, listed: was }), { code: 'channels_changed' }, 'the same channels, but it does more in one');
+  w.slack.members.C2 = ['UBOT'];
+  const one = (await w.list()).slack;
+  assert.deepEqual([one.hidden, one.less], [1, 1]);
+  w.slack.members.G3 = ['UBOT'];
+  const both = (await w.list()).slack;
+  assert.deepEqual([both.hidden, both.less], [2, 1]);
+  assert.doesNotMatch(told(both), /launch|board|C2|G3|mentions/);
+  await assert.rejects(w.own.forget(w.sam, { id: w.bot, service: 'slack', mark: one.mark }), { code: 'channels_changed' });
+  await w.own.forget(w.sam, { id: w.bot, service: 'slack', mark: both.mark });
+  assert.deepEqual([await w.limits(), await w.rows()], [[], []]);
+  Object.assign(w.slack.members, { C2: ['UBOT', 'U7'], G3: ['UBOT', 'U7'] });
+  await w.own.silentInNew(w.sam, { id: w.bot, service: 'slack', silent: true, listed: (await w.list()).slack.listed });
+  Object.assign(w.slack.rooms, { C6: { name: 'fresh' } });
+  w.slack.members.C6 = ['UBOT', 'U7'];
+  await w.choose('slack', 'C6', 'owner');
+  const c = (await w.list()).slack.channels.find((x) => x.id === 'C6');
+  assert.deepEqual([c.silent, c.only, c.isNew], [false, 'owner', undefined]);
+});
+
 test('500 channels are the most, and one of them can still be saved again', async (t) => {
   const w = await start(t);
   await db.query("INSERT INTO quiet_channels (bot_id, surface, channel_id, name) SELECT $1, 'slack', 'C9' || i, 'x' FROM generate_series(1, 499) i", [w.bot]);
   await w.silent('slack', 'C2');
-  await assert.rejects(w.silent('slack', 'G3'), { code: 'too_many_silent' });
-  await w.silent('slack', 'C2');
+  for (const choice of ['silent', 'owner']) await assert.rejects(w.choose('slack', 'G3', choice), { code: 'too_many_silent' });
+  for (const choice of ['silent', 'owner', 'mentions', 'silent']) await w.choose('slack', 'C2', choice);
+  assert.equal((await w.rows()).length, 500);
 });
 
 test('the page reaches both with a session of its own, from its own address only', async (t) => {
@@ -517,11 +637,11 @@ test('the page reaches both with a session of its own, from its own address only
   };
   const call = await serve(w.own);
   const [mine, theirs] = [await openSession(db, w.sam), await openSession(db, w.kim)];
-  const change = { id: w.bot, service: 'slack', channel: 'C2', silent: true };
+  const change = { id: w.bot, service: 'slack', channel: 'C2', choice: 'silent', mark: await w.markOf('slack', 'C2') };
   assert.equal((await call('/api/bots/channels', { id: w.bot }))[0], 401);
-  assert.equal((await call('/api/bots/channels/silent', change, mine, 'https://other.example'))[0], 403);
-  assert.deepEqual((await call('/api/bots/channels/silent', change, theirs))[1], { error: 'no_such_bot' });
-  assert.deepEqual(await call('/api/bots/channels/silent', change, mine), [200, { ok: true, now: (await w.list()).slack }]);
+  assert.equal((await call('/api/bots/channels/choose', change, mine, 'https://other.example'))[0], 403);
+  assert.deepEqual((await call('/api/bots/channels/choose', change, theirs))[1], { error: 'no_such_bot' });
+  assert.deepEqual(await call('/api/bots/channels/choose', change, mine), [200, { ok: true, now: (await w.list()).slack }]);
   const [status, { services }] = await call('/api/bots/channels', { id: w.bot }, mine);
   assert.deepEqual([status, services[0].channels.find((c) => c.id === 'C2').silent], [200, true]);
   const [, turned] = await call('/api/bots/channels/new', { id: w.bot, service: 'slack', silent: true, listed: services[0].listed }, mine);
