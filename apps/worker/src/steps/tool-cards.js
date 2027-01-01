@@ -19,14 +19,16 @@ export default function createToolCardsStep({ db, surfaces, surfaceOf = async ()
   async function deliver() {
     // A DM with a shared app that is not the configured one any more is no place to send anything: it is forgotten, and cards for it end.
     for (const [name, s] of Object.entries(surfaces)) if (s?.appId !== undefined && SURFACES.includes(name)) await approvals.forgetOtherApps(name, String(s.appId));
-    for (let f; (f = await approvals.takeCard(linkTo));) {
+    // The first card for each request, and then the same one in the owner's other direct messages.
+    for (let f; (f = await approvals.takeCard(linkTo) ?? await approvals.takeCopy(linkTo));) {
       const to = await firstAllowed(f.to, (who) => surfaces[who.surface] && who.app === String(surfaces[who.surface].appId ?? ''), allowed);
       if (!to || !f.text) continue;
-      const check = async () => { if (!await approvals.stillToSend(f, to) || !await allowed(to)) throw Object.assign(new Error('nothing to ask any more'), { name: 'NotOpen' }); };
+      const [still, sent] = f.copy ? [approvals.copyToSend, approvals.copySent] : [approvals.stillToSend, approvals.cardSent];
+      const check = async () => { if (!await still(f, to) || !await allowed(to)) throw Object.assign(new Error('nothing to ask any more'), { name: 'NotOpen' }); };
       try {
-        // Only into the direct message the person started (owner_dms), never one we open and never a channel of the run.
-        const ref = await surfaces[to.surface].card({ workspaceId: to.workspaceId, channelId: to.channelId, externalUserId: to.externalUserId }, f.text, f.buttons, { check, single: true, look: f.look });
-        if (ref?.channelId !== to.channelId || !await approvals.cardSent(f.id, f.try, { surface: to.surface, workspaceId: to.workspaceId, actor: to.externalUserId, app: to.app, verif: to.verif }, ref)) await surfaces[to.surface].edit(ref, ENDED.over).catch(() => {});
+        // Only into the direct message the person started (owner_dms), never one we open and never a channel of the run. On the page, in the chat with that bot.
+        const ref = await surfaces[to.surface].card({ workspaceId: to.workspaceId, channelId: to.channelId, externalUserId: to.externalUserId, bot: f.botId }, f.text, f.buttons, { check, single: true, look: f.look });
+        if (ref?.channelId !== to.channelId || !await sent(f.id, f.try, { surface: to.surface, workspaceId: to.workspaceId, actor: to.externalUserId, app: to.app, verif: to.verif }, ref)) await surfaces[to.surface].edit(ref, ENDED.over).catch(() => {});
       } catch (err) { log('tool card not delivered', { approval: f.id, error: err.name }); }
     }
   }
@@ -36,7 +38,7 @@ export default function createToolCardsStep({ db, surfaces, surfaceOf = async ()
     for (const c of await approvals.toClose()) {
       try {
         await surfaces[c.surface]?.edit(c.ref, closedText(c)).catch((err) => { if (!err.gone) throw err; });
-        await approvals.closed(c.id);
+        await approvals.closed(c);
       } catch (err) { log('tool card not closed', { approval: c.id, error: err.name }); }
     }
     await endLeftCards(db, 'tool');

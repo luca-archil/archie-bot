@@ -1018,6 +1018,19 @@ test('no card on the page keeps what it asked once that is over, also one that n
       for (const status of ['approved', 'consumed']) assert.deepEqual(await left(status, { ref: true }), ['Allowed.', 'Allowed.'], 'also while it is still being sent');
       assert.deepEqual(await left('consumed', { ref: true, outcome: 'sent' }), ['Allowed.', 'Allowed.']);
     }
+    if (kind === 'tool') {
+      // The card is also on the page, next to the one in another direct message: it stays while the question does.
+      const { rows: [m] } = await db.query("INSERT INTO page_messages (user_id, text, buttons) VALUES ($1, 'secret', $2) RETURNING id::text", [w.userId, JSON.stringify([{ action: `tool:ok:${id}` }])]);
+      await db.query("UPDATE tool_approvals SET status = 'pending', outcome = NULL, expires_at = now() + interval '1 hour', card_ref = '{\"messageId\":\"M1\"}', card_surface = 'slack' WHERE id = $1", [id]);
+      const text = async (ref) => {
+        await worker.query(`INSERT INTO tool_cards (approval_id, surface, workspace_id, actor, dm, after, ref) VALUES ($1, 'web', '', 'x', gen_random_uuid(), now(), $2)
+          ON CONFLICT (approval_id, surface, workspace_id) DO UPDATE SET ref = excluded.ref`, [id, ref && JSON.stringify(ref)]);
+        await endLeftCards(worker, kind);
+        return (await db.query('SELECT text FROM page_messages WHERE id = $1', [m.id])).rows[0].text;
+      };
+      assert.deepEqual([await text(null), await text({ messageId: m.id }), await text({ messageId: 'x' })], ['secret', 'secret', 'This was asked again on another card.']);
+      await db.query('DELETE FROM page_messages WHERE id = $1', [m.id]);
+    }
     // And the step does it: the question is gone altogether.
     await db.query(`DELETE FROM ${tables[kind]} WHERE id = $1`, [id]);
   }

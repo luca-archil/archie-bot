@@ -26,7 +26,7 @@ const GRANTS = {
     usage_events: 'I', bots: 'IU', runs: 'IU', threads: 'U', surface_events: 'D', connect_links: 'ID',
     relay_grants: 'IUD', connection_secrets: 'UD', machine_slots: 'IUD', run_launches: 'ID',
     user_locks: 'IU', triggers: 'U', background_run_days: 'IU', profile_facts: 'IUD', profiles: 'IU', tool_approvals: 'IUD',
-    owner_dms: 'ID', connections: 'UD', guest_messages: 'UD', join_looks: 'UD', talk: 'ID', asked_changes: 'UD', guest_reminders: 'UD', guest_days: 'IUD', page_messages: 'ID', push_notices: 'ID', reminder_cards: 'I', digest_answers: 'ID',
+    owner_dms: 'ID', connections: 'UD', guest_messages: 'UD', join_looks: 'UD', talk: 'ID', asked_changes: 'UD', guest_reminders: 'UD', guest_days: 'IUD', page_messages: 'ID', push_notices: 'ID', reminder_cards: 'I', digest_answers: 'ID', tool_cards: 'IU',
   },
 };
 // What the gateway, the program that listens to the outside, can read: these tables, and of most only the columns its own statements name.
@@ -157,6 +157,7 @@ export const RUNTIME_ROUTINES = Object.freeze({
   'discord_app_sync_note(uuid, integer, text)': ['gateway'],
   ...SLACK_APP_ROUTINES, // migrations 0032 to 0036
   'tool_approval_press(uuid, uuid, boolean, text, text, text, text, text)': ['gateway'],
+  'tool_card_here(uuid, uuid, text, text, text, text, text)': [], // migration 0084: only what an answer calls first
   // migration 0062: the text of a call, for its owner to change before they allow it: in a form in chat, or on the page
   'tool_approval_open(uuid, uuid, text, text, text, text, text)': ['gateway', 'web'], 'tool_approval_change(uuid, uuid, text, text, text, text, jsonb)': ['gateway', 'web'],
   // migration 0074: a call its owner doesn't want to be asked about again, from the card of one; and the one way such a call goes without a card
@@ -180,14 +181,15 @@ export const RUNTIME_ROUTINES = Object.freeze({
 });
 
 /** The one way the gateway reaches an approval: the owner's press on the card that was sent for it. Migration 0028. */
-export function toolApprovalPressSql() {
+/** copies: as since 0084, also on one of the other cards for the same request (tool-cards.js). */
+export function toolApprovalPressSql({ copies = false, replace = false } = {}) {
   return `-- A press on a tool card, in one call. It counts only from the owner, on the message, service, workspace and person the card was sent
 -- to, while that is still their recorded direct message, and while the approval is pending and in time. made: this press decided. Otherwise
 -- what the approval came to, for the same person on the same card; no row for anybody else. Never the call, its text or its grant.
-CREATE FUNCTION tool_approval_press(p_user uuid, p_approval uuid, p_yes boolean, p_surface text, p_workspace text, p_actor text, p_channel text, p_message text)
+${replace ? 'CREATE OR REPLACE' : 'CREATE'} FUNCTION tool_approval_press(p_user uuid, p_approval uuid, p_yes boolean, p_surface text, p_workspace text, p_actor text, p_channel text, p_message text)
 RETURNS TABLE (status text, outcome text, made boolean) LANGUAGE plpgsql SECURITY DEFINER AS $f$
 BEGIN
-  RETURN QUERY UPDATE tool_approvals a SET status = CASE WHEN p_yes THEN 'approved' ELSE 'declined' END, decided_at = now()
+${copies ? '  PERFORM tool_card_here(p_user, p_approval, p_surface, p_workspace, p_actor, p_channel, p_message);\n' : ''}  RETURN QUERY UPDATE tool_approvals a SET status = CASE WHEN p_yes THEN 'approved' ELSE 'declined' END, decided_at = now()
     WHERE a.id = p_approval AND a.user_id = p_user AND a.status = 'pending' AND a.expires_at > now()
       AND a.card_surface = p_surface AND a.card_workspace = p_workspace AND a.card_actor = p_actor
       AND a.card_ref->>'channelId' = p_channel AND a.card_ref->>'messageId' = p_message
@@ -196,8 +198,10 @@ BEGIN
     RETURNING a.status, NULL::text, true;
   IF FOUND THEN RETURN; END IF;
   RETURN QUERY SELECT CASE WHEN a.status = 'approved' AND a.expires_at < now() THEN 'expired' ELSE a.status END, a.outcome, false FROM tool_approvals a
-    WHERE a.id = p_approval AND a.user_id = p_user AND a.card_surface = p_surface AND a.card_workspace = p_workspace AND a.card_actor = p_actor
-      AND a.card_ref->>'channelId' = p_channel AND a.card_ref->>'messageId' = p_message;
+    WHERE a.id = p_approval AND a.user_id = p_user AND ${copies ? '(' : ''}a.card_surface = p_surface AND a.card_workspace = p_workspace AND a.card_actor = p_actor
+      AND a.card_ref->>'channelId' = p_channel AND a.card_ref->>'messageId' = p_message${copies ? `
+      OR EXISTS (SELECT 1 FROM tool_cards c WHERE c.approval_id = a.id AND c.surface = p_surface AND c.workspace_id = p_workspace AND c.actor = p_actor
+        AND c.ref->>'channelId' = p_channel AND c.ref->>'messageId' = p_message))` : ''};
 END
 $f$;
 `;

@@ -10,7 +10,7 @@
 import { createHash } from 'node:crypto';
 import { dmFits, DM_ORDER, mayStand, ruleStands } from '@archie/db';
 import { editable } from './edit.js';
-import { GOING, listedSql, listParams, RECIPIENT } from './grants.js';
+import { GOING, listedSql, listParams, readsMailSql, RECIPIENT } from './grants.js';
 
 /** The same things the relay's own grant check needs, so a card is only sent while the approval could still be used. */
 const LIVE = (a) => `EXISTS (SELECT 1 FROM relay_grants g
@@ -20,6 +20,20 @@ const LIVE = (a) => `EXISTS (SELECT 1 FROM relay_grants g
     WHERE g.id = ${a}.grant_id AND g.run_id IS NOT DISTINCT FROM ${a}.run_id AND g.guest_id IS NOT DISTINCT FROM ${a}.guest_id AND g.revoked_at IS NULL AND g.expires_at > now() AND ${GOING})`;
 /** Allowed on its card, or by a rule that still stands now: one that was stopped stops this call too. */
 const ALLOWED = (a) => `(${RECIPIENT(a)} OR ${ruleStands(a)})`;
+/** Can what this asks about have words of its owner's mail? */
+const mail = (a) => readsMailSql({ userId: `${a}.user_id`, botId: `${a}.bot_id`, runId: `${a}.run_id` });
+/** What a card is made of, and a direct message it can go to. */
+const CARD_OF = `a.id, a.bot_id, ${mayStand('a')} AS stands, a.tool, a.args_json, a.shown AS connection, a.guest_id IS NOT NULL AS guest, (SELECT m.reply_to || jsonb_build_object('botId', m.bot_id, 'userId', m.user_id, 'gen', m.gen) FROM guest_messages m WHERE m.id = a.guest_id) AS place,
+          (SELECT name FROM bots WHERE id = a.bot_id) AS bot, (EXTRACT(EPOCH FROM a.expires_at - now()) * 1000)::float8 AS left_ms`;
+const DM = "jsonb_build_object('surface', d.surface, 'workspaceId', d.workspace_id, 'externalUserId', d.external_user_id, 'channelId', d.channel_id, 'app', d.app, 'verif', d.verif)";
+/** linkTo: see takeCard. */
+async function cardOf(r, linkTo) {
+  const where = r.place && await linkTo(r.place).catch(() => null);
+  const known = !r.guest || (typeof where === 'string' && where.length <= LONGEST.length && LINK.test(where));
+  const call = { tool: r.tool, args: JSON.parse(r.args_json), bot: r.bot, connection: r.connection, where, leftMs: r.left_ms };
+  const text = known ? cardText(call) : null;
+  return { id: r.id, botId: r.bot_id, text, look: text === null ? null : cardLook(call), buttons: cardButtons(r.id, call, r.stands) };
+}
 export const WAIT_MS = 10 * 60_000;
 export const GUEST_WAIT_MS = 4 * 60_000; // somebody waits in a channel, and the owner's other bots answer nobody else meanwhile
 export const MAX_PENDING = 5;          // per person
@@ -260,17 +274,42 @@ export function createApprovals({ db, eligible = async () => true, lists = [], s
           WHERE p.status = 'pending' AND p.card_ref IS NULL AND p.card_after <= now() AND p.card_tries < 5 AND p.expires_at > now()
             AND ${LIVE('p')} AND p.shown IS NOT NULL
           ORDER BY p.created_at LIMIT 1 FOR UPDATE OF p SKIP LOCKED)
-        RETURNING a.id, ${mayStand('a')} AS stands, a.card_tries AS try, a.tool, a.args_json, a.shown AS connection, a.guest_id IS NOT NULL AS guest, (SELECT m.reply_to || jsonb_build_object('botId', m.bot_id, 'userId', m.user_id, 'gen', m.gen) FROM guest_messages m WHERE m.id = a.guest_id) AS place,
-          (SELECT name FROM bots WHERE id = a.bot_id) AS bot, (EXTRACT(EPOCH FROM a.expires_at - now()) * 1000)::float8 AS left_ms,
-          (SELECT jsonb_agg(jsonb_build_object('surface', d.surface, 'workspaceId', d.workspace_id, 'externalUserId', d.external_user_id, 'channelId', d.channel_id, 'app', d.app, 'verif', d.verif) ORDER BY ${DM_ORDER})
+        RETURNING ${CARD_OF}, a.card_tries AS try, ${mail('a')} AS mail,
+          (SELECT jsonb_agg(${DM} ORDER BY ${DM_ORDER})
              FROM owner_dms d WHERE d.user_id = a.user_id AND ${dmFits('a')}) AS "to"`);
       if (!r) return null;
-      const where = r.place && await linkTo(r.place).catch(() => null);
-      const known = !r.guest || (typeof where === 'string' && where.length <= LONGEST.length && LINK.test(where));
-      const call = { tool: r.tool, args: JSON.parse(r.args_json), bot: r.bot, connection: r.connection, where, leftMs: r.left_ms };
-      const text = known ? cardText(call) : null;
-      return { id: r.id, try: r.try, to: r.to ?? [], text, look: text === null ? null : cardLook(call), buttons: cardButtons(r.id, call, r.stands) };
+      const to = r.to ?? [];
+      // Where it didn't go out, another one of their direct messages is next. What may have words of their mail stays with the first.
+      const from = r.mail || !to.length ? 0 : (r.try - 1) % to.length;
+      return { ...await cardOf(r, linkTo), try: r.try, to: [...to.slice(from), ...to.slice(0, from)] };
     },
+    /**
+     * For the worker: the next one of the other cards. A request that is out is asked in every other direct message of its owner's too, until one is answered. Not when the
+     * bot can have words of their mail: that stays in the one place it was asked in. to has that direct message alone.
+     */
+    async takeCopy(linkTo = async () => null) {
+      const [r] = await rows(`WITH next AS (SELECT p.id, d.surface, d.workspace_id, d.external_user_id, d.verif FROM tool_approvals p
+          JOIN users u ON u.id = p.user_id AND u.deleting_at IS NULL JOIN owner_dms d ON d.user_id = p.user_id
+          LEFT JOIN tool_cards c ON c.approval_id = p.id AND c.surface = d.surface AND c.workspace_id = d.workspace_id
+          WHERE p.status = 'pending' AND p.card_ref IS NOT NULL AND p.expires_at > now() AND NOT (d.surface = p.card_surface AND d.workspace_id = p.card_workspace)
+            AND (c.approval_id IS NULL OR c.ref IS NULL AND c.after <= now() AND c.tries < 5) AND ${LIVE('p')} AND p.shown IS NOT NULL AND NOT ${mail('p')}
+          ORDER BY p.created_at, ${DM_ORDER} LIMIT 1),
+        taken AS (INSERT INTO tool_cards AS c (approval_id, surface, workspace_id, actor, dm, after) SELECT id, surface, workspace_id, external_user_id, verif, now() + interval '1 minute' FROM next
+          ON CONFLICT (approval_id, surface, workspace_id) DO UPDATE SET actor = excluded.actor, dm = excluded.dm, tries = c.tries + 1, after = excluded.after
+            WHERE c.ref IS NULL AND c.after <= now() RETURNING *)
+        SELECT ${CARD_OF}, taken.tries AS try, ${DM} AS "to" FROM taken JOIN tool_approvals a ON a.id = taken.approval_id
+          JOIN owner_dms d ON d.user_id = a.user_id AND d.surface = taken.surface AND d.workspace_id = taken.workspace_id AND d.verif = taken.dm`);
+      return r ? { ...await cardOf(r, linkTo), try: r.try, to: [r.to], copy: true } : null;
+    },
+    /** As stillToSend, for one of those. */
+    copyToSend: async ({ id, try: n }, to) => (await rows(`SELECT 1 FROM tool_approvals a JOIN users u ON u.id = a.user_id AND u.deleting_at IS NULL
+        JOIN tool_cards c ON c.approval_id = a.id AND c.surface = $3 AND c.workspace_id = $4 AND c.tries = $2 AND c.ref IS NULL
+      WHERE a.id = $1 AND a.status = 'pending' AND a.expires_at > now() AND ${LIVE('a')} AND NOT ${mail('a')}
+      AND EXISTS (SELECT 1 FROM owner_dms d WHERE d.user_id = a.user_id AND d.surface = $3 AND d.workspace_id = $4 AND d.external_user_id = $5 AND d.channel_id = $6 AND d.app = $7 AND d.verif = $8 AND d.verif = c.dm)`, [id, n, to.surface, String(to.workspaceId ?? ''), to.externalUserId, to.channelId, String(to.app ?? ''), to.verif])).length > 0,
+    /** It is out. Also when the request was answered or ended meanwhile: then toClose says on it how. False: nobody will, so whoever sent it has to end it. */
+    copySent: async (id, n, { surface, workspaceId, actor, verif }, ref) => (await rows(`UPDATE tool_cards SET ref = $6
+      WHERE approval_id = $1 AND surface = $3 AND workspace_id = $4 AND actor = $5 AND dm = $7 AND tries = $2 AND ref IS NULL RETURNING approval_id`,
+    [id, n, surface, String(workspaceId ?? ''), String(actor ?? ''), JSON.stringify(ref), verif])).length > 0,
     /** Still pending, and this is the latest try? An older one that hung must not add a second card. */
     stillToSend: async ({ id, try: n }, to) => (await rows(`SELECT 1 FROM tool_approvals a JOIN users u ON u.id = a.user_id AND u.deleting_at IS NULL WHERE a.id = $1 AND a.card_tries = $2 AND a.card_ref IS NULL AND a.status = 'pending' AND a.expires_at > now() AND ${LIVE('a')}
       AND EXISTS (SELECT 1 FROM owner_dms d WHERE d.user_id = a.user_id AND d.surface = $3 AND d.workspace_id = $4 AND d.external_user_id = $5 AND d.channel_id = $6 AND d.app = $7 AND d.verif = $8)`, [id, n, to.surface, String(to.workspaceId ?? ''), to.externalUserId, to.channelId, String(to.app ?? ''), to.verif])).length > 0,
@@ -279,11 +318,15 @@ export function createApprovals({ db, eligible = async () => true, lists = [], s
       AND EXISTS (SELECT 1 FROM owner_dms d WHERE d.user_id = tool_approvals.user_id AND d.surface = $3 AND d.workspace_id = $4 AND d.external_user_id = $5 AND d.channel_id = $6::jsonb->>'channelId' AND d.app = $7 AND d.verif = $8)
       AND ${LIVE('tool_approvals')} AND EXISTS (SELECT 1 FROM users u WHERE u.id = tool_approvals.user_id AND u.deleting_at IS NULL) RETURNING id`, [id, n, surface, String(workspaceId ?? ''), String(actor ?? ''), JSON.stringify(ref), String(app ?? ''), verif])).length > 0,
 
-    /** Cards whose request is over but still show buttons. @returns {Promise<{ id: string, surface: string, ref: object, status: string }[]>} */
+    /** Cards whose request is over but still show buttons. at: of the other cards, the workspace it is in. @returns {Promise<{ id: string, surface: string, at: string|null, ref: object, status: string }[]>} */
     async toClose() {
-      return (await rows("SELECT id, card_surface AS surface, card_ref AS ref, status, outcome, changed_to IS NOT NULL AS changed FROM tool_approvals WHERE card_ref IS NOT NULL AND card_closed_at IS NULL AND (status IN ('expired', 'cancelled', 'declined') OR (status = 'consumed' AND outcome IS NOT NULL) OR (status = 'approved' AND expires_at < now())) LIMIT 20"));
+      const over = "(a.status IN ('expired', 'cancelled', 'declined') OR (a.status = 'consumed' AND a.outcome IS NOT NULL) OR (a.status = 'approved' AND a.expires_at < now()))";
+      const how = 'a.status, a.outcome, a.changed_to IS NOT NULL AS changed FROM tool_approvals a';
+      return rows(`(SELECT a.id, a.card_surface AS surface, NULL AS at, a.card_ref AS ref, ${how} WHERE a.card_ref IS NOT NULL AND a.card_closed_at IS NULL AND ${over} LIMIT 20)
+        UNION ALL (SELECT a.id, c.surface, c.workspace_id, c.ref, ${how} JOIN tool_cards c ON c.approval_id = a.id WHERE c.ref IS NOT NULL AND c.closed_at IS NULL AND ${over} LIMIT 20)`);
     },
-    closed: (id) => rows('UPDATE tool_approvals SET card_closed_at = now() WHERE id = $1', [id]),
+    closed: ({ id, surface, at }) => (at === null ? rows('UPDATE tool_approvals SET card_closed_at = now() WHERE id = $1', [id])
+      : rows('UPDATE tool_cards SET closed_at = now() WHERE approval_id = $1 AND surface = $2 AND workspace_id = $3', [id, surface, at])),
     /** Old rows go. */
     async sweep() {
       // What was asked is not kept once it is over; the rest, who and what happened, goes after a week.
@@ -308,8 +351,8 @@ export const ENDED = {
   over: 'That request is over. Nothing was sent.',
 };
 
-/** The ENDED key for a used-up approval, by what happened to it; null for anything else. */
-const endedKey = ({ status, outcome }) => (status === 'consumed' ? outcome ?? 'approved' : status === 'approved' ? 'approved' : null);
+/** The ENDED key for an answered approval, by what happened to it; null for anything else. */
+const endedKey = ({ status, outcome }) => (status === 'consumed' ? outcome ?? 'approved' : ['approved', 'declined'].includes(status) ? status : null);
 /** What a card says once it is over, by how it ended. */
 export const closedText = ({ status, outcome, changed }) => ENDED[changed ? 'changed' : endedKey({ status, outcome }) ?? status] ?? ENDED.over;
 

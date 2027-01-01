@@ -11,6 +11,7 @@ import { events } from '../src/relay/upstream.js';
 import { readRequest, strictJson } from '../src/relay/protocol.js';
 import { fakeTool } from './fake-tool.js';
 import { PRESETS } from '../src/presets.js';
+import createToolCards from '../../../apps/worker/src/steps/tool-cards.js';
 
 const back = { redirectUri: 'https://archie.test/tools/back' };
 const KEYED = { name: 'keyed', url: 'https://keyed.docs.dev/mcp', key: 'key-of-sam' };
@@ -288,7 +289,7 @@ async function asked(t, o = {}) {
 }
 const onPage = (w) => w.db.query("UPDATE runs SET reply_to = '{\"surface\":\"web\"}' WHERE id = $1", [w.runId]);
 
-test('a call for something said on the page is asked only there: not in Slack, and not at all without a place on the page', async (t) => {
+test('a call for something said on the page is asked there first, and not at all without a place on the page', async (t) => {
   const w = await asked(t);
   await onPage(w);
   assert.match(JSON.stringify(await callOf(w)), /nowhere safe to ask/);
@@ -333,6 +334,224 @@ test('a write waits for the owner, shows the exact arguments, goes once, and onl
   assert.equal((await w.db.query('SELECT outcome FROM tool_approvals WHERE id = $1', [row.id])).rows[0].outcome, 'sent');
 });
 
+/** Sam is also on Discord and on the page, and every card that is due goes out. Returns the places, in order. */
+const PLACES = {
+  slack: { surface: 'slack', workspaceId: 'T1', actor: 'USAM', message: msg },
+  discord: { surface: 'discord', workspaceId: 'G0', actor: 'DSAM', message: { channelId: 'D2', messageId: 'M2' } },
+};
+async function everywhere(t, o) {
+  const w = await asked(t, o);
+  const at = { ...PLACES, web: { surface: 'web', workspaceId: '', actor: w.sam.id, message: { channelId: w.sam.id, messageId: '7' } } };
+  for (const [p, app] of [[at.discord, 'A2'], [at.web, 'page']]) {
+    await w.db.query('INSERT INTO identities (user_id, surface, workspace_id, external_user_id) VALUES ($1, $2, $3, $4)', [w.sam.id, p.surface, p.workspaceId, p.actor]);
+    await w.db.query('INSERT INTO owner_dms (user_id, surface, workspace_id, external_user_id, channel_id, app) VALUES ($1, $2, $3, $4, $5, $6)', [w.sam.id, p.surface, p.workspaceId, p.actor, p.message.channelId, app]);
+  }
+  w.at = at;
+  w.out = async () => {
+    const went = [];
+    for (let c; (c = await w.approvals.takeCard() ?? await w.approvals.takeCopy());) {
+      const [to] = c.to;
+      const [still, done] = c.copy ? [w.approvals.copyToSend, w.approvals.copySent] : [w.approvals.stillToSend, w.approvals.cardSent];
+      assert.ok(await still(c, to));
+      assert.ok(await done(c.id, c.try, { surface: to.surface, workspaceId: to.workspaceId, actor: to.externalUserId, app: to.app, verif: to.verif }, at[to.surface].message));
+      went.push([to.surface, c.text, c.buttons.length]);
+    }
+    return went;
+  };
+  w.press = (place, id, yes, o = {}) => w.approvals.decide({ userId: w.sam.id, id, yes, ...at[place], ...o });
+  return w;
+}
+
+test('a waiting call is asked in every direct message of its owner, and the first answer counts, once, wherever it is given', async (t) => {
+  const w = await everywhere(t);
+  for (const place of ['web', 'discord', 'slack']) {
+    w.server.calls.length = 0;
+    const done = callOf(w);
+    const { id } = await w.waitFor();
+    const went = await w.out();
+    assert.deepEqual(went.map(([to]) => to).sort(), ['discord', 'slack', 'web']);
+    assert.ok(went.every(([, text, n]) => text === went[0][1] && n === went[0][2]), 'the same card');
+    assert.deepEqual(await w.out(), [], 'each once');
+    for (const no of [{ userId: w.kim.id }, { actor: 'UKIM' }, { workspaceId: 'T9' }, { surface: 'telegram' }, { message: { ...w.at[place].message, messageId: 'other' } }, { message: { ...w.at[place].message, channelId: 'C9' } }])
+      assert.equal(await w.press(place, id, true, no), null, JSON.stringify(no));
+    assert.equal(sent(w).length, 0);
+    // Three answers at the same moment from three places: one counts.
+    const order = [place, ...Object.keys(w.at).filter((p) => p !== place)];
+    assert.equal(await w.press(place, id, true), 'approved');
+    await done;
+    for (const other of order) assert.equal(await w.press(other, id, false), 'sent', `${other}: it says what was decided, and changes nothing`);
+    assert.equal(sent(w).length, 1);
+    const over = await w.approvals.toClose();
+    assert.deepEqual(over.map((c) => c.surface).sort(), ['discord', 'slack', 'web'], 'every card is told');
+    for (const c of over) {
+      assert.deepEqual([c.ref, c.status, c.outcome], [w.at[c.surface].message, 'consumed', 'sent']);
+      await w.approvals.closed(c);
+    }
+    assert.deepEqual(await w.approvals.toClose(), []);
+  }
+});
+
+test('of answers given at once in several places one counts', async (t) => {
+  const w = await everywhere(t);
+  for (let i = 0; i < 4; i++) {
+    w.server.calls.length = 0;
+    const done = callOf(w);
+    const { id } = await w.waitFor();
+    await w.out();
+    const got = await Promise.all([w.press('web', id, true), w.press('slack', id, false), w.press('discord', id, true)]);
+    await done;
+    const { rows: [r] } = await w.db.query('SELECT status FROM tool_approvals WHERE id = $1', [id]);
+    assert.ok(['declined', 'consumed'].includes(r.status));
+    assert.equal(sent(w).length, r.status === 'consumed' ? 1 : 0);
+    assert.ok(got.every((x) => (r.status === 'declined' ? x === 'declined' : ['approved', 'sent', 'sending'].includes(x))), `${r.status}: ${got}`);
+  }
+});
+
+test('a No on another card than the first is a No, and it is said on all', async (t) => {
+  const w = await everywhere(t);
+  const done = callOf(w);
+  const { id } = await w.waitFor();
+  await w.out();
+  assert.equal(await w.press('discord', id, false), 'declined');
+  await done;
+  assert.equal(sent(w).length, 0);
+  assert.equal(await w.press('web', id, true), 'declined');
+  assert.deepEqual((await w.approvals.toClose()).map((c) => [c.status]), [['declined'], ['declined'], ['declined']]);
+});
+
+test('a card in a direct message that is not its owner\'s any more answers nothing', async (t) => {
+  const w = await everywhere(t);
+  const done = callOf(w);
+  const { id } = await w.waitFor();
+  await w.out();
+  const copy = (await w.db.query('SELECT surface FROM tool_cards WHERE approval_id = $1', [id])).rows.map((r) => r.surface);
+  assert.equal(copy.length, 2);
+  await w.db.query('UPDATE owner_dms SET verif = gen_random_uuid() WHERE surface = $1', [copy[0]]);
+  assert.equal(await w.press(copy[0], id, true), 'over', 'seen again since: the card is from before');
+  await w.db.query('DELETE FROM owner_dms WHERE surface = $1', [copy[1]]);
+  assert.equal(await w.press(copy[1], id, true), 'over');
+  assert.equal((await w.pending()).length, 1);
+  await w.approvals.cancel(id);
+  await done;
+  assert.equal(sent(w).length, 0);
+});
+
+test('what may have words of their mail is asked in one place, as before', async (t) => {
+  const w = await everywhere(t);
+  await w.db.query('UPDATE runs SET had_mail = true WHERE id = $1', [w.runId]);
+  const done = callOf(w);
+  const { id } = await w.waitFor();
+  const went = await w.out();
+  assert.equal(went.length, 1);
+  for (const place of Object.keys(w.at).filter((p) => p !== went[0][0])) assert.equal(await w.press(place, id, true), null);
+  assert.equal(await w.press(went[0][0], id, false), 'declined');
+  await done;
+  // It read mail between two cards: no more go out.
+  await w.db.query('UPDATE runs SET had_mail = false WHERE id = $1', [w.runId]);
+  const again = callOf(w);
+  const { id: next } = await w.waitFor();
+  const first = await w.approvals.takeCard();
+  await w.approvals.cardSent(next, first.try, { surface: first.to[0].surface, workspaceId: first.to[0].workspaceId, actor: first.to[0].externalUserId, app: first.to[0].app, verif: first.to[0].verif }, w.at[first.to[0].surface].message);
+  const copy = await w.approvals.takeCopy();
+  assert.ok(await w.approvals.copyToSend(copy, copy.to[0]));
+  await w.db.query('UPDATE runs SET had_mail = true WHERE id = $1', [w.runId]);
+  assert.equal(await w.approvals.copyToSend(copy, copy.to[0]), false);
+  assert.equal(await w.approvals.takeCopy(), null);
+  await w.approvals.cancel(next);
+  await again;
+});
+
+test('where the first card does not go out the next place is tried, and another card that fails is tried again, five times at most', async (t) => {
+  const w = await everywhere(t);
+  const done = callOf(w);
+  const { id } = await w.waitFor();
+  const later = () => w.db.query("UPDATE tool_approvals SET card_after = now() WHERE id = $1", [id]);
+  const firsts = [];
+  for (let i = 0; i < 3; i++) { const c = await w.approvals.takeCard(); firsts.push(c.to[0].surface); assert.equal(c.to.length, 3); assert.equal(await w.approvals.takeCopy(), null, 'not before the first is out'); await later(); }
+  assert.deepEqual([...firsts].sort(), ['discord', 'slack', 'web']);
+  const c = await w.approvals.takeCard();
+  const [to] = c.to;
+  await w.approvals.cardSent(id, c.try, { surface: to.surface, workspaceId: to.workspaceId, actor: to.externalUserId, app: to.app, verif: to.verif }, w.at[to.surface].message);
+  const tries = [];
+  for (let i = 0; i < 6; i++) {
+    for (let x; (x = await w.approvals.takeCopy());) tries.push(x);
+    await w.db.query('UPDATE tool_cards SET after = now()');
+  }
+  assert.equal(tries.length, 10, 'two others, five times each');
+  const [old] = tries;
+  const who = { ...old.to[0], actor: old.to[0].externalUserId };
+  assert.equal(await w.approvals.copyToSend(old, old.to[0]), false, 'an older try sends nothing');
+  assert.equal(await w.approvals.copySent(id, 1, who, { channelId: 'x' }), false);
+  // It was answered while the last one was on its way: that card is told too.
+  assert.equal(await w.press(to.surface, id, false), 'declined');
+  assert.equal(await w.approvals.copyToSend({ id, try: 5 }, old.to[0]), false);
+  assert.equal(await w.approvals.copySent(id, 5, who, w.at[who.surface].message), true);
+  assert.deepEqual((await w.approvals.toClose()).map((x) => x.surface).sort(), [to.surface, who.surface].sort());
+  await done;
+});
+
+test('the worker sends the card to each place under its own rights, also when one is broken or not on the list, and writes on all how it ended', async (t) => {
+  const w = await everywhere(t);
+  const [worker, gateway] = ['worker', 'gateway'].map((who) => asService(w.db, who));
+  const shown = {};
+  const logged = [];
+  let broken = null;
+  const surfaces = Object.fromEntries(Object.entries({ slack: 'A1', discord: 'A2', web: 'page' }).map(([name, appId]) => [name, { appId,
+    async card(to, text, buttons, { check }) { await check(); if (broken === name) throw new Error('down'); shown[name] = { to: to.channelId, text, buttons }; return w.at[name].message; },
+    async edit(ref, text) { assert.deepEqual(ref, w.at[name].message); shown[name].text = text; } }]));
+  const tick = async (refused) => {
+    await new Promise((resolve, reject) => {
+      const through = () => { clearTimeout(late); resolve(); };
+      const late = setTimeout(() => reject(new Error('the step is not through')), 20_000);
+      createToolCards({ surfaces, allowed: async (who) => who.surface !== refused, log: (...a) => { logged.push(a); if (a[0] === 'tool cards failed') through(); },
+        db: { ...worker, query: async (sql, params) => { const r = await worker.query(sql, params); if (sql.startsWith('DELETE FROM tool_approvals')) through(); return r; } } }).tick();
+    });
+  };
+  const done = callOf(w);
+  const { id } = await w.waitFor();
+  broken = 'discord';
+  await tick();
+  if (!Object.keys(shown).length) { await w.db.query('UPDATE tool_approvals SET card_after = now()'); await tick(); } // the broken one was the first to be tried
+  assert.deepEqual(Object.keys(shown).sort(), ['slack', 'web']);
+  broken = null;
+  await w.db.query('UPDATE tool_cards SET after = now()');
+  await tick('discord');
+  assert.deepEqual(Object.keys(shown).sort(), ['slack', 'web'], 'that account is not on the list');
+  await w.db.query('UPDATE tool_cards SET after = now()');
+  await tick();
+  assert.deepEqual(Object.entries(shown).map(([name, c]) => [name, c.to, c.buttons.length]).sort(), ['discord', 'slack', 'web'].map((name) => [name, w.at[name].message.channelId, shown.slack.buttons.length]));
+  assert.ok(Object.values(shown).every((c) => c.text === shown.slack.text && /Fix it/.test(c.text)));
+  assert.equal(await createApprovals({ db: gateway }).decide({ userId: w.sam.id, id, yes: true, ...w.at.discord }), 'approved');
+  await done;
+  await tick();
+  assert.deepEqual(Object.values(shown).map((c) => c.text), Array(3).fill('Allowed. It was sent once.'));
+  assert.ok(logged.every(([what]) => what === 'tool card not delivered'), JSON.stringify(logged));
+  assert.equal(sent(w).length, 1);
+});
+
+test('Edit and "Don\'t ask again" work on each of the cards', async (t) => {
+  const w = await everywhere(t);
+  await toolAt(w, LINEAR);
+  await answersIn(w, DM);
+  const done = callOf(w, { title: 'Fix it', n: 1, to: ['Kim'], description: 'For Sam' }, 'save_issue');
+  const { id } = await w.waitFor();
+  await w.out();
+  const [copy] = (await w.db.query('SELECT surface FROM tool_cards WHERE approval_id = $1', [id])).rows;
+  const who = w.at[copy.surface];
+  for (const no of [{ actor: 'x' }, { message: { ...who.message, messageId: 'x' } }]) assert.ok(!await openCall(w.db, { ...who, ...no, userId: w.sam.id, id }));
+  const changed = await editing(w, id, { a: 'Fix that' }, w.db, who);
+  assert.equal(changed, true);
+  const row = (await w.pending())[0];
+  assert.notEqual(row.id, id);
+  assert.deepEqual((await w.out()).map(([to]) => to).sort(), ['discord', 'slack', 'web'], 'the changed one is asked everywhere again');
+  assert.equal(await w.press('web', id, true), 'over', 'the old one is');
+  const [other] = (await w.db.query('SELECT surface FROM tool_cards WHERE approval_id = $1', [row.id])).rows;
+  const them = w.at[other.surface];
+  assert.equal((await standing(w, row.id, '1', them)).made, 'made');
+  await done;
+  assert.deepEqual(sent(w).map((c) => c.m.params.arguments.title), ['Fix that']);
+});
+
 /** Their tool is this one, so that its calls are among those that can be changed. */
 async function toolAt(w, host, path = '/mcp') {
   await w.db.query("UPDATE connections SET url = 'https://' || $2 || $3, host = $2 WHERE id = $1", [w.conn, host, path]);
@@ -341,9 +560,9 @@ async function toolAt(w, host, path = '/mcp') {
 const LINEAR = 'mcp.linear.app';
 
 /** What a form in chat does: opens the call on its card, and saves what was typed. */
-async function editing(w, id, values, db = w.db) {
-  const who = { userId: w.sam.id, id, surface: 'slack', workspaceId: 'T1', actor: 'USAM' };
-  const call = await openCall(db, { ...who, message: msg });
+async function editing(w, id, values, db = w.db, { message = msg, ...place } = { surface: 'slack', workspaceId: 'T1', actor: 'USAM' }) {
+  const who = { userId: w.sam.id, id, ...place };
+  const call = await openCall(db, { ...who, message });
   const to = changesOf(call, values);
   return to.errors ?? await changeCall(db, who, to);
 }
@@ -436,9 +655,9 @@ test('an edit that fits no card under a bot\'s long name is refused, and the old
 });
 
 /** What "Don't ask again" does: opens what it would cover, and says yes to that. */
-async function standing(w, id, forDays = '30') {
-  const who = { userId: w.sam.id, id, surface: 'slack', workspaceId: 'T1', actor: 'USAM' };
-  const asks = await openStanding(w.db, { ...who, message: msg });
+async function standing(w, id, forDays = '30', { message = msg, ...place } = { surface: 'slack', workspaceId: 'T1', actor: 'USAM' }) {
+  const who = { userId: w.sam.id, id, ...place };
+  const asks = await openStanding(w.db, { ...who, message });
   return asks && { ...asks, made: await standFor(w.db, who, { covers: asks.covers, forDays }) };
 }
 const ruleRows = async (w) => (await w.db.query('SELECT * FROM standing_approvals ORDER BY created_at')).rows;

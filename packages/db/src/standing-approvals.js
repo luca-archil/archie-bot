@@ -58,7 +58,7 @@ export const STANDING_ROUTINES = Object.freeze(['standing_shape(jsonb, text[])',
  * The two routines that ask whether a rule may stand. forGood: with what can't be undone left out, as since 0081. replace: they are there already, and what pins their
  * search path goes with that, so routineGrantsSql has to follow.
  */
-export const mayStandSql = ({ forGood = true, replace = false } = {}) => `-- Its owner's "don't ask again", on the card that waits: allows that request and makes the rule, both or neither. What it covers is worked out here, from the stored
+export const mayStandSql = ({ forGood = true, replace = false, copies = false } = {}) => `-- Its owner's "don't ask again", on the card that waits: allows that request and makes the rule, both or neither. What it covers is worked out here, from the stored
 -- request and the tool's own address. p_covers is what its owner was told: with anything else nothing happens. 'made'; 'many': this bot has too many already;
 -- null: it doesn't wait any more, its run or its access is over, or no rule may stand for it.
 ${replace ? 'CREATE OR REPLACE' : 'CREATE'} FUNCTION tool_approval_always(p_user uuid, p_approval uuid, p_surface text, p_workspace text, p_actor text, p_covers text, p_days integer)
@@ -67,7 +67,7 @@ DECLARE old tool_approvals; v_at record; v_args jsonb; v_free text[]; v_covers t
 BEGIN
   IF p_days IS NULL OR p_days NOT IN (${STANDING.days.join(', ')}) THEN RETURN NULL; END IF;
   PERFORM pg_advisory_xact_lock(hashtextextended('tool_approvals:' || p_user::text, 0)); -- as ask_tool_approval
-  SELECT a.* INTO old FROM tool_approvals a
+${copies ? '  PERFORM tool_card_here(p_user, p_approval, p_surface, p_workspace, p_actor, NULL, NULL);\n' : ''}  SELECT a.* INTO old FROM tool_approvals a
     WHERE ${THEIRS}
       AND ${mayStand('a', forGood && 'a.tool')}
     FOR UPDATE;

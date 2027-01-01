@@ -59,17 +59,20 @@ async function onlyOpen(tx, user, messages) {
   const ids = { tool: [], wake: [] };
   for (const m of messages) { const by = askedBy(m.buttons); if (by) ids[by.kind].push(by.id); }
   const now = (a) => `CASE WHEN ${a}.status = 'pending' AND ${a}.expires_at <= now() THEN 'expired' ELSE ${a}.status END AS status`;
-  const card = "CASE WHEN a.card_ref IS NOT NULL THEN concat(a.card_surface, ':', a.card_ref->>'messageId') END"; // where it can be answered, as the press checks it
+  // Where it can be answered, as the press checks it. One that is out but not noted down yet: null.
+  const card = "CASE WHEN a.card_ref IS NOT NULL THEN ARRAY[concat(a.card_surface, ':', a.card_ref->>'messageId')] END";
+  const cards = `CASE WHEN a.card_ref IS NOT NULL AND NOT EXISTS (SELECT 1 FROM tool_cards c WHERE c.approval_id = a.id AND c.surface = 'web' AND c.ref IS NULL)
+    THEN ${card} || ARRAY(SELECT concat(c.surface, ':', c.ref->>'messageId') FROM tool_cards c WHERE c.approval_id = a.id AND c.ref IS NOT NULL) END`;
   const found = async (list, sql) => new Map(list.length ? (await tx.query(sql, [user.id, list])).rows.map((r) => [r.id, r]) : []);
   const asked = {
-    tool: await found(ids.tool, `SELECT a.id, ${now('a')}, ${card} AS card, a.outcome, a.changed_to IS NOT NULL AS changed FROM tool_approvals a WHERE a.user_id = $1 AND a.id = ANY ($2::uuid[])`),
+    tool: await found(ids.tool, `SELECT a.id, ${now('a')}, ${cards} AS card, a.outcome, a.changed_to IS NOT NULL AS changed FROM tool_approvals a WHERE a.user_id = $1 AND a.id = ANY ($2::uuid[])`),
     wake: await found(ids.wake, `SELECT a.id, ${now('a')}, ${card} AS card, a.says, b.name AS bot FROM asked_changes a JOIN bots b ON b.id = a.bot_id WHERE a.user_id = $1 AND a.id = ANY ($2::uuid[])`),
   };
   return messages.map((m) => {
     const by = askedBy(m.buttons);
     const is = by && asked[by.kind].get(by.id);
     const open = is?.status === 'pending';
-    if (!by || open && (is.card === null || is.card === `web:${m.id}`)) return m; // null: it may be noted down in a moment
+    if (!by || open && (is.card === null || is.card.includes(`web:${m.id}`))) return m; // null: it may be in a moment
     return { ...m, text: open ? ASKED_AGAIN : (by.kind === 'tool' ? closedText : askedCardOver)(is ?? {}), buttons: [], look: null };
   });
 }
