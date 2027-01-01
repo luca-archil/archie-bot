@@ -144,8 +144,8 @@ const slim = (v) => (Array.isArray(v) ? v.map(slim) : v === null || typeof v !==
 
 /**
  * @param {object} o
- * @param {(service: string, of: { userId: string, botId: string }) => Promise<{ botUserId: string, gen: number, fence: () => Promise<void>, token: () => Promise<string|null>, silent: () => Promise<string[]> }|null>} o.app
- *   the bot's own app there, or null. fence throws once it was changed or removed. silent: the channels the bot is silent in, in order. Never the shared one
+ * @param {(service: string, of: { userId: string, botId: string }) => Promise<{ botUserId: string, gen: number, fence: () => Promise<void>, token: () => Promise<string|null>, silent: () => Promise<{ silent: string[], known: string[]|null }> }|null>} o.app
+ *   the bot's own app there, or null. fence throws once it was changed or removed. silent: the channels the bot is silent in, in order, and, when it is silent in new ones, those that aren't new (known). Never the shared one
  * @param {typeof safeFetch} [o.fetch]
  */
 export function createPlatform({ app, fetch = safeFetch, now = Date.now }) {
@@ -274,7 +274,7 @@ export function createPlatform({ app, fetch = safeFetch, now = Date.now }) {
      * @param {object|null} [o.to]   where it answers (grants.js), null when that isn't known
      * @param {string} o.grantId   for this run and this service alone
      * @param {() => Promise<{ alone: boolean, to?: object|null }>} o.live   throws once the run or the tool is over
-     * @param {(of: { gen: number, approval: string|null }) => Promise<{ alone: boolean, to?: object|null, silent: string[] }|{ busy: true }|null>} o.last   the same, the app and the yes, all at once, and where the bot is silent; null once any is over
+     * @param {(of: { gen: number, approval: string|null }) => Promise<{ alone: boolean, to?: object|null, silent: string[], known?: string[]|null }|{ busy: true }|null>} o.last   the same, the app and the yes, all at once, and where the bot is silent; null once any is over
      * @param {() => Promise<boolean>} o.ownWord   did this run begin with the owner's own message or schedule?
      * @param {(call: { tool: string, args: object, does: object }) => Promise<object>} o.ask   relay.js: approve
      * @returns {Promise<{ text: string, wrong?: boolean, busy?: boolean }>}   busy: archie's own words, and asking once more whether the run goes on would only wait
@@ -319,17 +319,19 @@ export function createPlatform({ app, fetch = safeFetch, now = Date.now }) {
       const said = []; // by each change that was done
       const mine = (at) => { if (secret && at && !at.busy && at.alone !== true) throw new Say('Others can read this answer now, so nothing was looked up.'); if (name === 'look' && !alone && at && !at.busy && JSON.stringify(at.to ?? null) !== place) throw new Say('This is answered somewhere else now, so what was looked up isn\'t passed on. Look again.'); return at; };
       const still = async () => mine(await live());
-      let silent = []; // what follows is judged by this list (silent.js), and nothing goes once it is another one
-      const same = (now) => JSON.stringify(now) === JSON.stringify(silent);
+      let quiet = []; // the channels it is silent in, and those that aren't new: what follows is judged by these (silent.js), and nothing goes once they are others
+      const both = (of) => [of.silent, of.known ?? null];
+      const same = (now) => JSON.stringify(both(now)) === JSON.stringify(quiet);
       const moved = () => Object.assign(new Say(MOVED), { moved: true });
-      const at = { live: still, last: async (of) => { const now = mine(await last(of)); if (now && !now.busy && !same(now.silent)) throw moved(); return now; } };
+      const at = { live: still, last: async (of) => { const now = mine(await last(of)); if (now && !now.busy && !same(now)) throw moved(); return now; } };
       /** What the bot hears when it ends early: also what was done before, and what wasn't tried. */
       const ended = (words) => no(steps.length === 1 ? words : [said.length ? `Done: ${said.length === 1 ? 'change 1' : `changes 1 to ${said.length}`} of ${steps.length}.` : `None of the ${steps.length} changes is known to be done.`,
         `Change ${said.length + 1}: ${words}`, said.length + 1 < steps.length && 'What comes after it was not tried.'].filter(Boolean).join(' '));
       try {
-        silent = await own.silent();
-        const places = silentPlaces({ service, channels: silent, get: reader(service, own, at, MOST_PLACES) });
-        const refused = async (all) => { for (const [i, s] of all.entries()) { const words = await places.refuses(s); if (words) return no(`${nth(i)}${words} Nothing was sent.`); } return null; };
+        quiet = both(await own.silent());
+        // Looked up anew each time: a webhook or an event may have been moved to another channel since.
+        const placesNow = () => silentPlaces({ service, channels: quiet[0], known: quiet[1], get: reader(service, own, at, MOST_PLACES) });
+        const refused = async (all) => { const places = placesNow(); for (const [i, s] of all.entries()) { const words = await places.refuses(s); if (words) return no(`${nth(i)}${words} Nothing was sent.`); } return null; };
         const not = await refused(steps);
         if (not) return not;
         let partly = false; // was anything left out of an answer?
@@ -358,7 +360,10 @@ export function createPlatform({ app, fetch = safeFetch, now = Date.now }) {
         if (made.some((m) => m.problem) || (ok && ok.tool !== (sent.some((s) => actions.forGood(service, s.action, s.fields)) ? FOR_GOOD : name))) return no('That can\'t be sent as it was allowed. Nothing was sent.');
         const notNow = ok && await refused(sent);
         if (notNow) return notNow;
+        const places = placesNow();
         for (const [i, { request }] of made.entries()) {
+          const shut = made.length > 1 && await placesNow().refuses(sent[i]); // looking at the others, and the changes before it, took their time
+          if (shut) return i ? ended(shut) : no(`${nth(i)}${shut} Nothing was sent.`);
           // The yes is used up once, for all of them. That it is still good is looked at before each (last).
           const a = await send(service, own, request, { ...at, go: async () => (!ok ? null : i ? ok.approval : await ok.go() && ok.approval), leaves: () => { left = true; flying = true; } });
           flying = !a.ok && !a.refused;
@@ -376,11 +381,12 @@ export function createPlatform({ app, fetch = safeFetch, now = Date.now }) {
           if (name === 'look') throw moved();
           return { text: `${steps.length === 1 ? 'Done.' : `All ${steps.length} changes were done.`} ${MOVED} So what came back isn't passed on.` };
         }
-        const note = partly || (name === 'look' && silent.length) ? `\n${LEFT_OUT_THERE}` : '';
+        const note = partly || (name === 'look' && places.any) ? `\n${LEFT_OUT_THERE}` : '';
         if (name === 'look' && partly && said[0] === null) return no(LEFT_OUT_THERE);
         if (open) {
           const some = await forEverybody(service, sent[0], { data: said[0] }, reader(service, own, at), home);
           await still();
+          if (!same(await own.silent())) throw moved(); // that looked something up too
           return some === null ? no('That isn\'t something everybody here can see, and others can read this answer. Look again with "all": true to ask the person.')
             : { text: `${answer(service, some)}\nOthers can read your answer, so these are names and ids only, without what is private there. "all": true gets the rest, and asks the person first.${note}` };
         }

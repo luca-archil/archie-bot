@@ -89,15 +89,17 @@ function caller(botToken, fetch, fence = null) {
    * check: called before it is sent again; stops that by throwing. fence: called before every request, retries too.
    * last: as check, but before every request, and after the fence: nothing is waited for between it and the request.
    * It is told { opening: true } when that only opens a direct message and says nothing yet.
+   * json: what is sent, or a function that gives it. That one is asked last of all, so nothing is waited for after it.
    */
   return async function call(method, path, json, { check, last, once = false } = {}) {
     for (let tries = 0; ; tries++) {
       await fence?.();
       await last?.();
+      const sent = typeof json === 'function' ? await json() : json;
       const res = await fetch(API + path, {
         method, redirect: 'error', signal: AbortSignal.timeout(15_000),
-        headers: { authorization: `Bot ${botToken}`, 'user-agent': 'DiscordBot (archie, 1)', ...(json ? { 'content-type': 'application/json' } : {}) },
-        ...(json ? { body: JSON.stringify(json) } : {}),
+        headers: { authorization: `Bot ${botToken}`, 'user-agent': 'DiscordBot (archie, 1)', ...(sent ? { 'content-type': 'application/json' } : {}) },
+        ...(sent ? { body: JSON.stringify(sent) } : {}),
       });
       const answer = await res.json().catch(() => null);
       // Only "too many requests" is tried again: after any other failure the message may be there already.
@@ -523,7 +525,7 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
     await own.fence();
     const shown = await onPress(pressed);
     if (!shown) return;
-    await first(pressed, shown.later ? { type: 6 } : aside(shown.text, shown));
+    await first(pressed, shown.later ? { type: 6 } : async () => { const card = await shown.now(); return aside(card.text, card); });
     if (!shown.later) return;
     const done = await shown.later().catch((err) => { log('a button failed', { error: err.name }); return null; });
     await finish(pressed, done?.text ?? null, !done, done?.alone ? { alone: true } : { replace: true });
@@ -596,7 +598,7 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
 
     /**
      * words: also ask for the words of messages that aren't to the bot, only when mayRead() says so.
-     * onPress: for an app of somebody's own, what to show who pressed a button ({ text, buttons }, or { later } that gives it once Discord has the first answer), or null for nothing.
+     * onPress: for an app of somebody's own, what to show who pressed a button ({ now } gives { text, buttons } right before it is sent, { later } gives it once Discord has the first answer), or null for nothing.
      */
     listen(onIncoming, store, { words = false, onPress = null } = {}) {
       sentWords = words;

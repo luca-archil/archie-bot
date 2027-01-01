@@ -88,7 +88,7 @@ test('a validly signed but malformed command is ignored: no crash and nothing re
 test('a press that only who pressed is shown something for is answered at once, with that; everything else as before', async (t) => {
   const routed = [];
   let did = 0;
-  const route = Object.assign(async (m) => { routed.push(m.action); return {}; }, { aside: async (m) => ({ see: { text: 'The card', buttons: [{ action: 'yes', label: 'Allow once', style: 'primary' }] }, yes: { later: async () => { did += 1; return { text: 'Done' }; } } })[m.action] ?? null });
+  const route = Object.assign(async (m) => { routed.push(m.action); return {}; }, { aside: async (m) => ({ see: { now: async () => ({ text: 'The card', buttons: [{ action: 'yes', label: 'Allow once', style: 'primary' }] }) }, yes: { later: async () => { did += 1; return { text: 'Done' }; } } })[m.action] ?? null });
   const w = await start(t, route);
   const on = { id: '1', channel: '300' };
   const card = await w.send(w.fake.press('1', 'see', on));
