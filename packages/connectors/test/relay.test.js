@@ -358,6 +358,7 @@ async function everywhere(t, o) {
     }
     return went;
   };
+  w.counts = async () => (await w.db.query("SELECT card_surface, card_ref FROM tool_approvals WHERE status = 'pending'")).rows;
   w.press = (place, id, yes, o = {}) => w.approvals.decide({ userId: w.sam.id, id, yes, ...at[place], ...o });
   return w;
 }
@@ -369,12 +370,14 @@ test('a waiting call is asked in every direct message of its owner, and the firs
     const done = callOf(w);
     const { id } = await w.waitFor();
     const went = await w.out();
+    const counts = await w.counts();
     assert.deepEqual(went.map(([to]) => to).sort(), ['discord', 'slack', 'web']);
     assert.ok(went.every(([, text, n]) => text === went[0][1] && n === went[0][2]), 'the same card');
     assert.deepEqual(await w.out(), [], 'each once');
     for (const no of [{ userId: w.kim.id }, { actor: 'UKIM' }, { workspaceId: 'T9' }, { surface: 'telegram' }, { message: { ...w.at[place].message, messageId: 'other' } }, { message: { ...w.at[place].message, channelId: 'C9' } }])
       assert.equal(await w.press(place, id, true, no), null, JSON.stringify(no));
     assert.equal(sent(w).length, 0);
+    assert.deepEqual(await w.counts(), counts, 'nor does a wrong press change which card counts');
     // Three answers at the same moment from three places: one counts.
     const order = [place, ...Object.keys(w.at).filter((p) => p !== place)];
     assert.equal(await w.press(place, id, true), 'approved');
@@ -426,10 +429,12 @@ test('a card in a direct message that is not its owner\'s any more answers nothi
   await w.out();
   const copy = (await w.db.query('SELECT surface FROM tool_cards WHERE approval_id = $1', [id])).rows.map((r) => r.surface);
   assert.equal(copy.length, 2);
+  const counts = await w.counts();
   await w.db.query('UPDATE owner_dms SET verif = gen_random_uuid() WHERE surface = $1', [copy[0]]);
   assert.equal(await w.press(copy[0], id, true), 'over', 'seen again since: the card is from before');
   await w.db.query('DELETE FROM owner_dms WHERE surface = $1', [copy[1]]);
   assert.equal(await w.press(copy[1], id, true), 'over');
+  assert.deepEqual(await w.counts(), counts);
   assert.equal((await w.pending()).length, 1);
   await w.approvals.cancel(id);
   await done;
