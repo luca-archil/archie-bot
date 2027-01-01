@@ -9,7 +9,9 @@ const ids = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === 'string') : 
 const person = pick('id', 'username', 'global_name', 'bot');
 const member = (m) => ({ user: person(m?.user), ...pick('nick')(m), roles: ids(m?.roles) });
 const role = pick('id', 'name', 'position', 'managed');
-const channel = pick('id', 'name', 'type', 'parent_id', 'guild_id');
+const channel = pick('id', 'name', 'type', 'guild_id');
+/** Each with the category it is in, if that is one everybody sees too. */
+const channels = (all) => all.map((c) => ({ ...channel(c), ...(all.some((x) => x.id === c.parent_id) && { parent_id: c.parent_id }) }));
 
 const slackPerson = (u) => ({ ...pick('id', 'name', 'real_name', 'deleted', 'is_bot')(u), ...pick('display_name')(u?.profile) });
 const slackChannel = pick('id', 'name', 'is_archived');
@@ -23,7 +25,7 @@ const OPEN = Object.freeze({
   discord: {
     list_my_guilds: listOf(pick('id', 'name')),
     get_guild: pick('id', 'name'),
-    list_guild_channels: (v, seen) => (Array.isArray(v) ? v.filter(seen).map(channel) : null),
+    list_guild_channels: (v, seen) => (Array.isArray(v) ? channels(v.filter(seen)) : null),
     get_channel: (v, seen) => (seen(v) ? channel(v) : null),
     list_guild_roles: listOf(role),
     get_guild_role: role,

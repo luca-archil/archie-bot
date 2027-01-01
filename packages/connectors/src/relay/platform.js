@@ -229,12 +229,14 @@ export function createPlatform({ app, fetch = safeFetch, now = Date.now }) {
     } catch (err) { if (err.ended || err.fenced) throw err; return null; } // busy too: the service has already said no to the call itself, and that is what the bot hears
   }
 
-  async function why(service, own, action, fields, a, at) {
+  /** bare: for where others read along: the code alone, none of the service's own words. */
+  async function why(service, own, action, fields, a, at, bare) {
     if (a.slow !== undefined) return `${LABEL[service]} asks to wait ${Math.ceil(a.slow)} seconds first.`;
     const about = service === 'discord' && [50001, 50013].includes(a.data?.code);
     const lacks = actions.missing(service, action, fields, a.data, about ? await haveThere(own, fields, reader(service, own, at)) : null);
     if (lacks) return lacks;
     const { data } = a;
+    if (bare) return `${LABEL[service]} said no${service === 'discord' ? ` (${data.code})` : /^[a-z_]{1,60}$/.test(data.error) ? `: ${data.error}` : ''}.`;
     return clip(service === 'discord' ? `Discord said no: ${data.message ?? 'no reason'} (${data.code})${data.errors ? ` ${JSON.stringify(data.errors)}` : ''}`
       : `Slack said no: ${data.error}${data.response_metadata?.messages ? ` ${JSON.stringify(data.response_metadata.messages)}` : ''}`, 900);
   }
@@ -341,7 +343,7 @@ export function createPlatform({ app, fetch = safeFetch, now = Date.now }) {
           await still(); // it may have ended, or others may have come, while we waited
           if (a.ok) continue;
           if (!a.refused) return ended(`${LABEL[service]} gave no clear answer. ${name === 'act' ? NOT_KNOWN : ''}`.trim());
-          return ended(`${await why(service, own, sent[i].action, sent[i].fields, a, at)} It was not done.`);
+          return ended(`${await why(service, own, sent[i].action, sent[i].fields, a, at, open)} It was not done.`);
         }
         if (open) {
           const some = await forEverybody(service, sent[0], { data: said[0] }, reader(service, own, at), home);

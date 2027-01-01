@@ -299,6 +299,30 @@ test('a channel closed to one role or one person is private too', async () => {
 });
 
 const OTHER = '100000000000000009';
+test('a hidden category and the words of a refusal stay out of what others read', async () => {
+  const [OPEN_CAT, HIDDEN_CAT] = ['100000000000000071', '100000000000000072'];
+  const category = (id, deny) => ({ id, name: 'cat', type: 4, guild_id: G, permission_overwrites: [{ id: G, type: 0, allow: '0', deny }] });
+  const there = { [`GET /channels/${C}`]: { ...seen, parent_id: HIDDEN_CAT }, [`GET /guilds/${G}/roles`]: everybody('1024'),
+    [`GET /guilds/${G}/channels`]: [category(OPEN_CAT, '0'), category(HIDDEN_CAT, '1024'), { ...seen, parent_id: HIDDEN_CAT }, { ...seen, id: HID, parent_id: OPEN_CAT }] };
+  const w = start({ alone: false, answer: (what) => there[what] && { data: there[what] } });
+  const list = (await w.do('look', { action: 'list_guild_channels', fields: { guild_id: G } })).text;
+  assert.ok(list.includes(`"parent_id":"${OPEN_CAT}"`));
+  assert.ok(!list.includes(HIDDEN_CAT));
+  assert.ok(!(await w.do('look', { action: 'get_channel', fields: { channel_id: C } })).text.includes(HIDDEN_CAT));
+
+  const refused = (data) => (what) => (what === `GET /channels/${C}` ? { data: seen } : { status: 400, data });
+  const d = start({ alone: false, answer: refused({ code: 50035, message: 'secret words', errors: { x: 'more secret' } }) });
+  const said = (await d.do('look', { action: 'list_guild_roles', fields: { guild_id: G } })).text;
+  assert.match(said, /Discord said no \(50035\)/);
+  assert.doesNotMatch(said, /secret/);
+  for (const [error, heard] of [['user_not_found', /Slack said no: user_not_found\./], ['Secret words', /Slack said no\./]]) {
+    const s = start({ service: 'slack', alone: false, answer: () => ({ data: { ok: false, error, response_metadata: { messages: ['secret detail'] } } }) });
+    const text = (await s.do('look', { action: 'users.info', fields: { user: 'U123' } })).text;
+    assert.match(text, heard);
+    assert.doesNotMatch(text, /secret/i);
+  }
+});
+
 test('names from anywhere but the server it answers in are asked about once for the whole answer', async () => {
   const roles = (g) => ({ action: 'list_guild_roles', fields: { guild_id: g } });
   const there = { [`GET /channels/${C}`]: seen, [`GET /guilds/${G}/roles`]: everybody('1024'), [`GET /guilds/${OTHER}/roles`]: [{ id: OTHER, name: '@everyone', permissions: '1024' }, { id: R, name: 'Helper', permissions: '0', icon: 'x' }] };
