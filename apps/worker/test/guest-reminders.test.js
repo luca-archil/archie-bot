@@ -107,6 +107,23 @@ test('all bots of the owner paused: it waits, and goes out when they are back on
   assert.deepEqual([w.said, await w.left()], [SENT, []]);
 });
 
+test('only its owner is answered there by now, also right before it goes out: it waits, and goes out when others are answered there again', async () => {
+  const only = (w) => db.query("INSERT INTO channel_limits (bot_id, surface, channel_id, only_for, name) VALUES ($1, 'discord', 'c1', 'owner', 'general')", [w.botId]);
+  const there = (w) => db.query("UPDATE guest_reminders SET reply_to = reply_to || jsonb_build_object('surface', 'discord', 'botId', $1::text) WHERE bot_id = $1::uuid", [w.botId]);
+  for (const late of [false, true]) {
+    const w = await world({ reply: async (post, it) => { if (late && !it.was) { it.was = true; await only(it); } await post(); } });
+    await w.wait();
+    await there(w);
+    if (!late) await only(w);
+    await w.look();
+    assert.deepEqual([w.said, await w.left()], [[], [false]]);
+    await db.query("UPDATE channel_limits SET only_for = 'mentions' WHERE bot_id = $1", [w.botId]);
+    await w.later();
+    await w.look();
+    assert.deepEqual([w.said, await w.left()], [SENT, []]);
+  }
+});
+
 test('a day late by the time it is its turn: dropped, not sent', async () => {
   const w = await world({ reply: async (post) => { await db.query("UPDATE guest_reminders SET due_at = now() - interval '25 hours'"); await post(); } });
   await w.wait();

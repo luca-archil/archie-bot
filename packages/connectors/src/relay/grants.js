@@ -9,7 +9,7 @@ export const GRANT_MS = 45 * 60_000; // a run ends at 40 minutes at the latest (
 const hash = (token) => createHash('sha256').update(token).digest('hex');
 const MAIL_HOST = 'gmailmcp.googleapis.com'; // Gmail, as the Tools page connects it
 export const TOKEN = /^[A-Za-z0-9_-]{43}$/;
-/** Is what this grant (g) was made for still going on, under the claim it was made with: the run, unless its owner asked for it to be stopped, or the message from somebody else (guest_grant_live, migration 0039)? */
+/** Is what this grant (g) was made for still going on, under the claim it was made with: the run, unless its owner asked for it to be stopped, or the message from somebody else (guest_grant_live, migrations 0039 and 0097: also, do others still get an answer there)? */
 const going = (now) => `(CASE WHEN g.run_id IS NULL THEN guest_grant_live(g.id) ELSE EXISTS (SELECT 1 FROM runs r
             WHERE r.id = g.run_id AND r.user_id = g.user_id AND r.bot_id = g.bot_id AND r.status = 'running' AND r.claim_id = g.claim_id AND r.lease_until > ${now} AND r.stop_asked_at IS NULL) END)`;
 export const GOING = going('now()');
@@ -135,6 +135,7 @@ export function createGrants({ db, ttlMs = GRANT_MS, eligible = async () => true
             JOIN bot_connections bc ON bc.bot_id = m.bot_id AND bc.user_id = m.user_id AND bc.connection_id = $5
             JOIN connections c ON c.id = bc.connection_id AND c.user_id = m.user_id AND c.provider LIKE 'mcp:%' AND c.status = 'active' AND c.taken_off_at IS NULL
           WHERE m.id = $4 AND m.user_id = $2 AND m.bot_id = $3 AND m.status = 'running' AND m.claim_id = $6 AND m.lease_until > now()
+            AND only_there(m.reply_to) IS DISTINCT FROM 'owner' AND NOT quiet_there(m.reply_to)
             AND EXISTS (SELECT 1 FROM jsonb_each_text($9) t WHERE t.key = ANY (b.guest_tools) AND t.value = c.host)
           FOR SHARE OF m, c
         ON CONFLICT DO NOTHING RETURNING id`, [hash(token), userId, botId, guestId, connectionId, claimId, rev, ttlMs, JSON.stringify(GUEST_TOOL_HOSTS)]);

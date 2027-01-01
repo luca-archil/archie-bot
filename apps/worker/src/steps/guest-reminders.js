@@ -1,5 +1,6 @@
 // Sends what other people asked a bot to remind them of (guest_reminders in packages/db), when it is due: their words, for them, where they asked.
 // No Claude and no run. Only while the owner lets others talk to the bot there and lets them ask for this, through the same installation of its app.
+// Where it answers its owner alone by now, they wait, and go once they are a day late.
 import { randomUUID } from 'node:crypto';
 import { dbError, reminderApp as app, REMINDER_STANDS as SAME } from '@archie/db';
 import { isInvited } from '@archie/web/access';
@@ -11,6 +12,7 @@ const HELD = "now() + interval '10 minutes'";
 /** What can't be sent for this long is dropped: the app doesn't work, and nobody expects it any more. */
 const LATE = "interval '1 day'";
 const MAY = `r.due_at > now() - ${LATE} AND EXISTS (SELECT 1 FROM bots b JOIN users u ON u.id = b.user_id AND u.deleting_at IS NULL AND u.paused_at IS NULL WHERE b.id = r.bot_id AND b.deleted_at IS NULL AND b.guest_reminders)
+  AND only_there(r.reply_to) IS DISTINCT FROM 'owner'
   AND (${app('discord', " AND a.status = 'ok'")} OR ${app('slack', " AND a.channels AND a.status = 'ok'")})`;
 
 /** @type {import('@archie/core').CreateStep} */

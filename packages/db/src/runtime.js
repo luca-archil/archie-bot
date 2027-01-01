@@ -20,7 +20,7 @@ const GRANTS = {
     gateway_copy_ack: 'IUD', identities: 'IU', oauth_states: 'IUD', users: 'IU', web_sessions: 'IUD',
     triggers: 'IUD', background_run_days: 'IU', runs: 'IU', chores: 'IU', wake_command_results: 'IU', profiles: 'IU', profile_facts: 'IUD',
     owner_dms: 'ID', relay_grants: 'IUD', tool_approvals: 'IU', machine_slots: 'IUD', run_launches: 'IUD', user_locks: 'IU', guest_reminders: 'D', bot_check_ins: 'IU',
-    page_messages: 'ID', page_inbox: 'I', page_files: 'I', push_devices: 'ID', hooks: 'IU', standing_approvals: 'D', digests: 'IU', digest_bots: 'ID', shared_folders: 'IUD', shared_folder_bots: 'ID', folder_bots_ever: 'I', quiet_channels: 'ID', quiet_new: 'IUD',
+    page_messages: 'ID', page_inbox: 'I', page_files: 'I', push_devices: 'ID', hooks: 'IU', standing_approvals: 'D', digests: 'IU', digest_bots: 'ID', shared_folders: 'IUD', shared_folder_bots: 'ID', folder_bots_ever: 'I', quiet_channels: 'ID', quiet_new: 'IUD', channel_limits: 'IUD',
   },
   worker: {
     usage_events: 'I', bots: 'IU', runs: 'IU', threads: 'U', surface_events: 'D', connect_links: 'ID',
@@ -59,7 +59,7 @@ const READS = {
 // The other two read everything but these: tables whose rows they have no business seeing. (Secrets tables only hold vault names, never tokens.)
 const NO_READ = {
   web: ['tool_notes', 'asked_notes', 'push_notices', 'reminder_cards', 'digest_answers', 'guest_messages', 'join_looks', 'page_files', 'talk', 'people', 'people_changes', 'people_policy', 'people_proposals'],
-  worker: ['web_sessions', 'push_devices', 'hooks', 'standing_approvals', 'oauth_states', 'page_inbox', 'people', 'people_changes', 'people_policy', 'people_proposals', 'quiet_channels', 'quiet_new'],
+  worker: ['web_sessions', 'push_devices', 'hooks', 'standing_approvals', 'oauth_states', 'page_inbox', 'people', 'people_changes', 'people_policy', 'people_proposals', 'quiet_channels', 'quiet_new', 'channel_limits'],
 };
 // UPDATE on named columns only. The gateway locks the owner row (FOR NO KEY UPDATE, FOR SHARE) to serialise admissions and keep the
 // account-deletion fence, and PostgreSQL needs UPDATE on one column for either lock; created_at is the one column that means nothing.
@@ -126,6 +126,7 @@ export const RUNTIME_ROUTINES = Object.freeze({
   'discord_app_guests(uuid, uuid, integer, boolean)': ['web'],
   'discord_guest_admit(uuid, integer, integer, text, text, jsonb, text)': ['gateway'], // migration 0030: the gateway's one way to guest_messages
   'quiet_there(jsonb)': ['gateway', 'web', 'worker'], // migrations 0090 and 0093: is a bot silent in that channel? All the gateway and the worker can see of quiet_channels and quiet_new
+  'only_there(jsonb)': ['worker'], // migration 0097: does a bot do less for others in that channel? All the worker can see of channel_limits
   'quiet_forget()': [], // migration 0090: the trigger on bots, which needs nobody's right to run
   'rule_fire(uuid, text, integer, text, jsonb, text, boolean)': ['gateway'], // migration 0079: a message that fits a rule, once for each
   'discord_app_joins(uuid, uuid, integer, boolean)': ['web'],

@@ -17,13 +17,13 @@ export { UNASKED };
 
 /** @param {object} o   as for createGuests */
 export function createJoins({ rows, provisioner, surfaceOf, invited, talk, LEASE, log }) {
-  /** The bot, only while its owner lets it join in (through the installation that heard the people, and since then without a break) and their Claude plan can be used: the same as discord_join_look and slack_join_look ask, and isn't silent there. */
+  /** The bot, only while its owner lets it join in (through the installation that heard the people, and since then without a break) and their Claude plan can be used: the same as discord_join_look and slack_join_look ask, and isn't silent there or kept from joining in. */
   const botOf = async (j) => {
     const [table, on] = SWITCH[j.reply_to.via?.startsWith('slack:') ? 'slack' : 'discord'];
     return (await rows(
     `SELECT b.name, b.display_name AS "displayName", b.personality, b.greeting, b.job, a.joins_level AS "joinsLevel", ${EXAMPLES} FROM ${table} a
        JOIN bots b ON b.id = a.bot_id AND b.deleted_at IS NULL JOIN users u ON u.id = a.user_id AND u.deleting_at IS NULL AND u.paused_at IS NULL
-     WHERE a.bot_id = $1 AND a.user_id = $2 AND a.version = $3 AND a.status = 'ok' AND ${on} AND a.joins_rev = $4 AND NOT quiet_there($5::jsonb)
+     WHERE a.bot_id = $1 AND a.user_id = $2 AND a.version = $3 AND a.status = 'ok' AND ${on} AND a.joins_rev = $4 AND NOT quiet_there($5::jsonb) AND only_there($5::jsonb) IS NULL
        AND u.claude_signed_in AND u.login_expired_at IS NULL AND (u.limited_until IS NULL OR u.limited_until <= now())`, [j.bot_id, j.user_id, j.gen, j.joins_rev, JSON.stringify(j.reply_to)]))[0] ?? null;
   };
 

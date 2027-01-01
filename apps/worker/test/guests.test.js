@@ -453,3 +453,19 @@ test('silent there from the moment its channel was looked up, or while Claude th
   await late.go();
   assert.deepEqual([late.asked.length, late.said.length], [1, 0]);
 });
+
+test('only its owner is answered there from the moment a message waits, or while Claude thinks: nothing is said. Only not joining in there changes nothing', async () => {
+  const only = (w, what) => db.query("INSERT INTO channel_limits (bot_id, surface, channel_id, only_for, name) VALUES ($1, 'discord', 'c1', $2, 'general')", [w.botId, what]);
+  const at = (w) => ({ more: { surface: 'discord', botId: w.botId } });
+  for (const [what, asked, said] of [['owner', 0, 0], ['mentions', 1, 1]]) {
+    const w = await world();
+    await w.say('hi', at(w));
+    await only(w, what);
+    await w.go();
+    assert.deepEqual([w.asked.length, w.said.length], [asked, said], what);
+  }
+  const late = await world({ reply: async () => { await only(late, 'owner'); return { ok: true, reply: 'too late' }; } });
+  await late.say('hi', at(late));
+  await late.go();
+  assert.deepEqual([late.asked.length, late.said.length], [1, 0]);
+});
