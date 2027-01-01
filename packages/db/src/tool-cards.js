@@ -60,13 +60,12 @@ CREATE TRIGGER shared_folder_bots_keep AFTER INSERT ON shared_folder_bots FOR EA
 INSERT INTO folder_bots_ever (folder_id, bot_id) SELECT b.user_id, b.id FROM bots b JOIN users u ON u.id = b.user_id WHERE u.shared_disk_id IS NOT NULL
   OR EXISTS (SELECT 1 FROM shared_folders f WHERE f.user_id = b.user_id);
 INSERT INTO folder_bots_ever (folder_id, bot_id) SELECT f.id, b.id FROM shared_folders f JOIN bots b ON b.user_id = f.user_id;
--- And what a run read of somebody's mail is known since 0076 (had_mail); no version that could read Gmail was older than 0071. Where one start set up both, the version
--- before it had no Gmail and the one after it keeps the mark, so all is known: one try at a start has a minute at most for all its steps (deploy/migrate-on-start.js), and another
--- release can't come in between, as it first waits for that start and then takes a backup. Anywhere else a version without the mark may have served, and nothing
--- says until when. So there each run since 0071 counts as one that read mail, up to now. One that was over before 0071 can't have.
-UPDATE runs SET had_mail = true FROM schema_migrations gmail, schema_migrations mark
-  WHERE gmail.version = '0071' AND mark.version = '0076' AND mark.applied_at - gmail.applied_at > interval '1 minute'
-    AND (runs.finished_at IS NULL OR runs.finished_at >= gmail.applied_at) AND NOT runs.had_mail;
+-- And what a run read of somebody's mail is known since 0076 (had_mail); no version that could read Gmail was older than 0071. Nothing in here says which version served
+-- in between, or until when. So each bot with a run that wasn't over before 0071 may have read mail. That is kept apart from what is known (had_mail), so that
+-- somebody who has a record of what ran there can take it back without losing the rest. Nothing in archie does.
+ALTER TABLE bots ADD COLUMN mail_unknown boolean NOT NULL DEFAULT false;
+UPDATE bots b SET mail_unknown = true WHERE EXISTS (SELECT 1 FROM runs r, schema_migrations gmail WHERE r.bot_id = b.id AND gmail.version = '0071'
+  AND (r.finished_at IS NULL OR r.finished_at >= gmail.applied_at));
 
 DO $rights$
 BEGIN
@@ -121,4 +120,5 @@ DROP TABLE tool_cards;
 DROP TRIGGER shared_folder_bots_keep ON shared_folder_bots;
 DROP FUNCTION folder_bots_keep();
 DROP TABLE folder_bots_ever;
+ALTER TABLE bots DROP COLUMN mail_unknown;
 `;

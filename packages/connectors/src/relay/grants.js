@@ -35,7 +35,7 @@ export const readsMailSql = ({ userId, botId, runId }) => `(WITH RECURSIVE line 
           OR EXISTS (SELECT 1 FROM near JOIN bot_connections bc ON bc.bot_id = near.bot_id AND bc.user_id = ${userId} JOIN connections c ON c.id = bc.connection_id AND c.host = '${MAIL_HOST}'))`;
 /**
  * Can this bot still know something of the person's mail from before? Its conversations go on and what was said is recalled, also after Gmail was
- * turned off for it. So: Gmail is on for it or one of its runs ever got at mail, or that is so for a bot that ever handed it work or ever had a
+ * turned off for it. So: Gmail is on for it or one of its runs ever got at mail (or may have, before that was kept: mail_unknown), or that is so for a bot that ever handed it work or ever had a
  * folder it had too (folder_bots_ever: also one of them taken out since, or the folder deleted), and so on from bot to bot. For what may go to more places than the one card (approvals.js). Each is SQL for an id.
  */
 export const knowsMailSql = ({ userId, botId }) => `(WITH RECURSIVE kin AS (
@@ -44,6 +44,7 @@ export const knowsMailSql = ({ userId, botId }) => `(WITH RECURSIVE kin AS (
             SELECT f.bot_id FROM runs r JOIN runs f ON f.id = r.handed_from AND f.user_id = r.user_id WHERE r.bot_id = kin.bot_id AND r.user_id = ${userId}
             UNION ALL SELECT other.bot_id FROM folder_bots_ever mine JOIN folder_bots_ever other ON other.folder_id = mine.folder_id WHERE mine.bot_id = kin.bot_id) n)
         SELECT EXISTS (SELECT 1 FROM kin JOIN runs r ON r.bot_id = kin.bot_id AND r.user_id = ${userId} AND r.had_mail)
+          OR EXISTS (SELECT 1 FROM kin JOIN bots b ON b.id = kin.bot_id AND b.mail_unknown)
           OR EXISTS (SELECT 1 FROM kin JOIN bot_connections bc ON bc.bot_id = kin.bot_id AND bc.user_id = ${userId} JOIN connections c ON c.id = bc.connection_id AND c.host = '${MAIL_HOST}'))`;
 /** Where a bot's own app is, by service. */
 const APPS = Object.freeze({ discord: 'bot_discord_apps', slack: 'bot_slack_apps' });

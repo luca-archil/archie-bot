@@ -489,6 +489,11 @@ test('a bot that could read mail once keeps to one card, also in a later run wit
   assert.equal(await places(), 1);
   await w.db.query('UPDATE runs SET had_mail = false WHERE id = $1', [before]);
   assert.equal(await places(), 3);
+  // It may have read mail before that was kept: nobody knows, so that counts the same.
+  await w.db.query('UPDATE bots SET mail_unknown = true WHERE id = $1', [scout]);
+  assert.equal(await places(), 1);
+  await w.db.query('UPDATE bots SET mail_unknown = false WHERE id = $1', [scout]);
+  assert.equal(await places(), 3);
   // Work handed over in an earlier run, by a bot that got it from one with mail.
   const helper = await one('INSERT INTO bots (user_id, name) VALUES ($1, $2)', [w.sam.id, 'helper']);
   const handed = await ranOnce(scout, false, await ranOnce(helper, false));

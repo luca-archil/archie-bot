@@ -220,3 +220,4 @@ DROP TABLE tool_cards;
 DROP TRIGGER shared_folder_bots_keep ON shared_folder_bots;
 DROP FUNCTION folder_bots_keep();
 DROP TABLE folder_bots_ever;
+ALTER TABLE bots DROP COLUMN mail_unknown;

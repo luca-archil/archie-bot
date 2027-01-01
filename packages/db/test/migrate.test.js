@@ -238,22 +238,21 @@ test('0085 takes what nobody knows any more as known: a folder somebody had, and
       return { id, bots };
     };
     const [had, never] = [await person('dsk-1'), await person(null)];
-    await db.query(`INSERT INTO runs (bot_id, user_id, trigger_kind, status, created_at, finished_at) SELECT $1, $2, 'message', 'succeeded', now() + a::interval, now() + b::interval
-      FROM (VALUES ('-2 days', '-47 hours'), ('-40 minutes', '-20 minutes'), ('-10 minutes', '-9 minutes'), ('-1 minute', NULL), ('1 minute', '2 minutes'), ('3 minutes', '4 minutes')) v(a, b)`, [never.bots[0], never.id]);
+    // When each bot's one run was, from when 0071 was set up.
+    const when = { before: ['-2 days', '-47 hours'], across: ['-5 minutes', '5 seconds'], between: ['1 second', '2 seconds'], after: ['3 days', '4 days'], going: ['-1 minute', null], none: null };
+    for (const [name, at] of Object.entries(when)) {
+      const bot = (await one('INSERT INTO bots (user_id, name) VALUES ($1, $2) RETURNING id', [never.id, name])).id;
+      if (at) await db.query(`INSERT INTO runs (bot_id, user_id, trigger_kind, status, created_at, finished_at) SELECT $1, $2, 'message', 'succeeded', applied_at + $3::interval, applied_at + $4::interval
+        FROM schema_migrations WHERE version = '0071'`, [bot, never.id, ...at]);
+    }
     const again = async () => { await migrateDown(db, { steps: to }); await migrateUp(db); };
-    const read = async () => (await db.query('SELECT had_mail FROM runs ORDER BY created_at')).rows.map((r) => r.had_mail);
+    const unknown = async () => (await db.query('SELECT name FROM bots WHERE user_id = $1 AND mail_unknown ORDER BY name', [never.id])).rows.map((r) => r.name);
 
     await again();
     const shared = async (p) => (await one('SELECT count(*)::int AS n FROM folder_bots_ever x JOIN folder_bots_ever y USING (folder_id) WHERE x.bot_id = $1 AND y.bot_id = $2', p.bots)).n > 0;
     assert.deepEqual([await shared(had), await shared(never)], [true, false]);
-    assert.deepEqual(await read(), [false, false, false, false, false, false], 'one start set up Gmail and the mark: the version before had no Gmail, the one after keeps the mark');
-
-    for (const [apart, which] of [['2 minutes', [false, false, false, true, true, true]], ['30 minutes', [false, true, true, true, true, true]]]) {
-      await db.query('UPDATE runs SET had_mail = false');
-      await db.query("UPDATE schema_migrations g SET applied_at = m.applied_at - $1::interval FROM schema_migrations m WHERE g.version = '0071' AND m.version = '0076'", [apart]);
-      await again();
-      assert.deepEqual(await read(), which, `${apart} between them: each run since Gmail, with no end, and none that was over before`);
-    }
+    assert.deepEqual(await unknown(), ['across', 'after', 'between', 'going'], 'each that ran since Gmail, however close the steps were, and none that was over before');
+    assert.equal((await one('SELECT count(*)::int AS n FROM runs WHERE had_mail')).n, 0, 'which is not the same as known');
   } finally {
     await db.close();
   }
