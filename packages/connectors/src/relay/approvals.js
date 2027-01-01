@@ -40,6 +40,11 @@ async function cardOf(r, linkTo) {
   const text = known ? cardText(call) : null;
   return { id: r.id, botId: r.bot_id, text, look: text === null ? null : cardLook(call), buttons: cardButtons(r.id, call, r.stands) };
 }
+/** The card that who asked in a channel is shown alone there. Its buttons carry the key of the note. null: too long to be shown whole. */
+function asideCard({ id, key, tool, args_json: args, bot, connection, left_ms: leftMs }) {
+  const text = cardText({ tool, args: JSON.parse(args), bot, connection, where: null, leftMs });
+  return text === null ? null : { text, buttons: [{ action: `tool:in-ok:${id}:${key}`, label: 'Allow once', style: 'primary' }, { action: `tool:in-no:${id}:${key}`, label: 'Decline' }] };
+}
 export const WAIT_MS = 10 * 60_000;
 export const GUEST_WAIT_MS = 4 * 60_000; // somebody waits in a channel, and the owner's other bots answer nobody else meanwhile
 export const MAX_PENDING = 5;          // per person
@@ -341,6 +346,16 @@ export function createApprovals({ db, eligible = async () => true, lists = [], s
         ON CONFLICT (approval_id) DO NOTHING RETURNING approval_id AS id, place`, [services]);
       return r ? { ...r, buttons: [{ action: `tool:see:${r.id}`, label: 'Show me' }] } : null;
     },
+    /**
+     * The private card itself, for a service that shows it to who asked right away. unsure: it goes through an app whose buttons never reached us yet.
+     * @returns {Promise<{ text: string, buttons: object[], unsure: boolean }|null>}   null: it is over, or can't be shown whole. It is in their direct messages
+     */
+    async noteCard(id) {
+      const [r] = await rows(`SELECT ${CARD_OF}, n.key, n.place->>'via' IS NOT NULL AND NOT EXISTS (SELECT 1 FROM bot_slack_apps s WHERE s.bot_id = a.bot_id AND s.buttons_app = s.app_id) AS unsure
+        FROM tool_notes n JOIN tool_approvals a ON a.id = n.approval_id AND a.user_id = n.user_id WHERE a.id = $1 AND a.status = 'pending' AND a.expires_at > now()`, [id]);
+      const card = r && asideCard(r);
+      return card ? { ...card, unsure: r.unsure } : null;
+    },
     /** As stillToSend, for a note. */
     noteToSend: async (id, tx = db) => (await tx.query(`SELECT 1 ${NOTED} AND a.id = $1 AND a.expires_at > clock_timestamp() AND ${LIVE('a', BY_CLOCK)} AND EXISTS (SELECT 1 FROM tool_notes n WHERE n.approval_id = a.id AND n.ref IS NULL)`, [id])).rows.length > 0,
     /** It is out. False: nobody will take it off, so whoever sent it has to. */
@@ -357,8 +372,7 @@ export function createApprovals({ db, eligible = async () => true, lists = [], s
       const [r] = await rows('SELECT * FROM tool_note_open($1, $2, $3, $4, $5, $6, $7)', [userId, id, surface, String(workspaceId ?? ''), String(actor), via ?? null, gen ?? null]);
       if (!r) return null;
       if (!r.key) return { text: closedText(r) };
-      const text = cardText({ tool: r.tool, args: JSON.parse(r.args_json), bot: r.bot, connection: r.shown, where: null, leftMs: r.left_ms });
-      return text === null ? { text: 'I can\'t show this one here. It is in your direct messages.' } : { text, buttons: [{ action: `tool:in-ok:${id}:${r.key}`, label: 'Allow once', style: 'primary' }, { action: `tool:in-no:${id}:${r.key}`, label: 'Decline' }] };
+      return asideCard({ ...r, id, connection: r.shown }) ?? { text: 'I can\'t show this one here. It is in your direct messages.' };
     },
     /** The answer on that card. @returns {Promise<string|null>} as decide() */
     async answerNote(id, yes, key, { userId, surface, workspaceId, actor, via, gen }) {

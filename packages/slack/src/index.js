@@ -10,6 +10,9 @@ export { FILE_SCOPE, inspectTokens, OWN_SCOPES, ownAppLink, ownManifest, ownToke
 const SKEW_S = 5 * 60;
 const TEXT_IN = 20_000;
 const FAILED = 'Archie could not finish that. Try again in a moment.';
+/** In place of a private card whose button was pressed, until what it came to follows. */
+const BEGUN = 'One moment. If nothing follows here, look in your direct messages.';
+const BEGIN_MS = 2000; // Slack waits three seconds for our answer to the press, which comes after it
 /** One message. Slack takes more, but shows long ones badly. */
 export const TEXT_OUT = 3500;
 /** One block of a card. Slack takes no more. */
@@ -242,9 +245,7 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
   }
 
   /** A press of a button on one of our cards. until: how long a form can be opened over it. */
-  function press(payload, until) {
-    let p;
-    try { p = JSON.parse(payload); } catch { throw new NotFromSlack('not JSON'); }
+  function press(p, until) {
     if (p?.type === 'view_submission') return filled(p);
     const { channel_id: channelId, message_ts: messageId, thread_ts: threadId } = p?.container ?? {};
     const action = p?.actions?.length === 1 ? p.actions[0]?.action_id : null;
@@ -252,11 +253,48 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
     if (p.user.team_id && p.user.team_id !== teamId) return null;
     if (typeof action !== 'string' || !action || action.length > ACTION_MAX) return null;
     const pressed = withResponse({
-      kind: 'press', dedupeKey: `slack:press:${p.trigger_id}`, surface: 'slack', workspaceId: teamId, externalUserId: p.user.id, action,
+      kind: 'press', dedupeKey: `${own ? via : 'slack'}:press:${p.trigger_id}`, surface: 'slack', workspaceId: teamId, externalUserId: p.user.id, ...(own ? { botId: own.botId, userId: own.userId, gen: own.gen, via } : {}), action,
       message: { channelId, messageId, ...(threadId ? { threadId } : {}), card: true },
     }, p.response_url);
     triggers.set(pressed, { id: p.trigger_id, until });
     return pressed;
+  }
+
+  /**
+   * What follows on a command or a press, at the address Slack gave for it: for who did it alone. over: in place of the message with the button, which has to be one they see alone.
+   * The address is its own credential. Keep it out of routing state and logs, and send it neither the bot token nor a redirect.
+   */
+  async function follow(incoming, text, { over = false, ms = 15_000 } = {}) {
+    const body = { ...answer(text), ...(incoming.kind === 'press' && { replace_original: over }), ...(over && { blocks: sections(text) }) };
+    try {
+      const response = await fetch(responseUrls.get(incoming), {
+        method: 'POST', redirect: 'error', signal: AbortSignal.timeout(ms),
+        headers: { 'content-type': 'application/json; charset=utf-8' }, body: JSON.stringify(body),
+      });
+      await response.body?.cancel();
+      if (!response.ok) throw new Error('Slack rejected the deferred response');
+    } catch {
+      throw new Error('Slack deferred response failed');
+    }
+  }
+  /**
+   * Before a press on a card that one person sees alone decides anything: its buttons go, and only if Slack took that is it known that what it comes to can be told there. Once.
+   * Slack doesn't say whether our answer to the press itself was in time.
+   */
+  async function begin(incoming) {
+    if (!responseUrls.has(incoming)) throw new Error('Slack: no address to answer the press at');
+    await follow(incoming, BEGUN, { over: true, ms: BEGIN_MS });
+  }
+  /** A press that came over the connection of a bot's own app. onPress: as the router's aside(). */
+  async function pressedOwn(payload, onPress) {
+    const pressed = press(payload);
+    if (pressed?.kind !== 'press') return;
+    await own.fence();
+    const shown = await onPress(pressed);
+    if (!shown?.later) return;
+    await begin(pressed);
+    const done = await shown.later().catch((err) => { log?.('a button failed', { error: err.name }); return null; });
+    await follow(pressed, done?.text ?? FAILED, { over: true });
   }
 
   /** Text as blocks. Escaping can make it five times as long. */
@@ -661,7 +699,11 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
       const text = raw.toString('utf8');
       if (String(headers['content-type'] ?? '').startsWith('application/x-www-form-urlencoded')) {
         const f = new URLSearchParams(text);
-        if (f.has('payload')) return press(f.get('payload'), until);
+        if (f.has('payload')) {
+          let p;
+          try { p = JSON.parse(f.get('payload')); } catch { throw new NotFromSlack('not JSON'); }
+          return press(p, until);
+        }
         if (f.get('api_app_id') !== appId || f.get('team_id') !== teamId || f.get('command') !== '/archie' || !f.get('user_id') || !f.get('trigger_id')) return null;
         const command = withResponse({ kind: 'command', dedupeKey: `slack:command:${f.get('trigger_id')}`, surface: 'slack', workspaceId: teamId, externalUserId: f.get('user_id'), ...(f.get('channel_id') ? { channelId: f.get('channel_id') } : {}), text: unescape(f.get('text') ?? '').trim().slice(0, TEXT_IN) }, f.get('response_url'));
         triggers.set(command, { id: f.get('trigger_id'), until });
@@ -675,10 +717,11 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
 
     ...(own ? {
       /** Only for an own app: hear through a connection archie opens. Slack sends an event again until it has been handled, so nothing is kept here. */
-      listen(onIncoming) {
+      listen(onIncoming, { onPress } = {}) {
         if (!appToken) throw new TypeError('an own app needs its app token to listen');
         return openSocket({
           ...live, appId, log: log ?? (() => {}),
+          press: (payload) => { if (onPress) pressedOwn(payload, onPress).catch((err) => log?.('could not answer a button', { error: err.message?.startsWith('Slack') ? err.message : err.name })); },
           address: async () => { await installed(); return socketAddress(appToken, fetch); },
           async handle(body) {
             const type = body?.type === 'event_callback' && body.api_app_id === appId && body.team_id === teamId ? body.event?.type : null;
@@ -726,24 +769,12 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
     async finish(incoming, text, failed, o) {
       const message = failed ? FAILED : text;
       if (!message) return;
-      const url = responseUrls.get(incoming);
-      if (!url) return send(await open(incoming.externalUserId, o), null, message, o); // open() asks o.check last
-      // The callback URL is its own credential. Keep it out of routing state
-      // and logs, and send it neither the bot token nor a redirect.
-      const body = answer(message);
-      if (incoming.kind === 'press') body.replace_original = false;
-      await o?.check?.(); // outside the try: its answer is the caller's, and there is nothing to wait for after it
-      try {
-        const response = await fetch(url, {
-          method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15_000),
-          headers: { 'content-type': 'application/json; charset=utf-8' }, body: JSON.stringify(body),
-        });
-        await response.body?.cancel();
-        if (!response.ok) throw new Error('Slack rejected the deferred response');
-      } catch {
-        throw new Error('Slack deferred response failed');
-      }
+      if (!responseUrls.has(incoming)) return send(await open(incoming.externalUserId, o), null, message, o); // open() asks o.check last
+      await o?.check?.(); // outside follow(): its answer is the caller's, and there is nothing to wait for after it
+      await follow(incoming, message, { over: Boolean(o?.replace || o?.alone) }); // both only after begin()
     },
+    begin,
+    begun: 200,
     parts: (text) => slackParts(text, TEXT_OUT),
 
     /**
@@ -801,6 +832,13 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
       await o?.check?.(); // immediately before the first send, not only before a retry
       const { ts } = await send(to, channelId ? threadId : null, text, o, blocks, as);
       return { channelId: to, messageId: ts, card: true };
+    },
+    /** A card in a channel that only this person sees, if they are in it. Slack promises no delivery, keeps it only for now, and lets nobody change it but through a press of its buttons. */
+    async cardAlone({ workspaceId, channelId, threadId, externalUserId, as }, text, buttons, o) {
+      if (workspaceId !== undefined && workspaceId !== teamId) throw Object.assign(new Error('Slack: not our workspace'), { refused: true });
+      const blocks = blocksOf(text, buttons);
+      await o?.check?.();
+      await send(channelId, threadId, text, o, blocks, as, { user: externalUserId });
     },
     async edit({ channelId, messageId, card }, text, o) {
       // Without saying so, Slack keeps a card's old text and buttons.

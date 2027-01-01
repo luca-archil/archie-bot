@@ -7,8 +7,10 @@ import { createApprovals, closedText, ENDED } from '@archie/connectors';
 const EVERY_MS = 10_000;
 /** What everybody in the channel can read: never what it is about, and not what came of it either. */
 export const NOTE = Object.freeze({ waits: 'Waiting for your OK. Only the person who asked can see what it is.', over: 'No longer waiting for an OK.' });
-/** The services with a surface that has `aside` (packages/discord/src/index.js). */
-const ASIDE = ['discord'];
+/** Said under a card in a channel of Slack while no button of that app has reached us yet: Slack tells nobody whether it has that switched on. */
+export const UNSURE = 'If these buttons don\'t work, this bot\'s Slack app still needs Interactivity: switch it on once for the app at api.slack.com/apps. Until then, answer in your direct messages or on the page.';
+/** The services that can show one person in a channel something alone: Discord only when they press something (aside), Slack at once (cardAlone). */
+const ASIDE = ['discord', 'slack'];
 /** So many new ones at a time: then those that are over are changed. The rest comes at the next look. */
 const NOTES = 20;
 
@@ -55,7 +57,7 @@ export default function createToolCardsStep({ db, surfaces, surfaceOf = async ()
   }
 
   /** A surface for that place, when it can show one person in a channel something alone. */
-  const aside = async (place) => { const s = await surfaceOf(place); return s?.aside ? s : null; };
+  const aside = async (place) => { const s = await surfaceOf(place); return s?.aside || s?.cardAlone ? s : null; };
 
   /** Asked in a channel, its owner can answer right there: the others see only that something waits. An extra: the card in their direct messages is out already, and nothing here holds that up. */
   async function note() {
@@ -66,6 +68,11 @@ export default function createToolCardsStep({ db, surfaces, surfaceOf = async ()
         const check = async () => {
           if (!await db.transaction(async (tx) => await allowed(n.place, tx) && await approvals.noteToSend(n.id, tx))) throw Object.assign(new Error('nothing to ask any more'), { name: 'NotOpen' });
         };
+        if (surface.cardAlone) { // the others see nothing at all, and Slack lets nobody change it later: its buttons say then what it came to
+          const card = await approvals.noteCard(n.id);
+          if (card) await surface.cardAlone(n.place, card.unsure ? `${card.text}\n${UNSURE}` : card.text, card.buttons, { check });
+          continue;
+        }
         const ref = await surface.card(n.place, NOTE.waits, n.buttons, { check, single: true });
         if (!await approvals.noteSent(n.id, ref)) await surface.edit(ref, NOTE.over);
       } catch (err) { log('note in a channel not delivered', { approval: n.id, error: err.name }); }
