@@ -18,6 +18,9 @@ test('a bot acts with its own working app and nobody else\'s, by a sign-in read 
   const [discord, slack] = [await app('discord', { userId: sam, botId: bot }), await app('slack', { userId: sam, botId: bot })];
   assert.deepEqual([discord.botUserId, await discord.token(), slack.botUserId, await slack.token()], ['101', 'of-discord', 'UBOT', 'of-slack']);
   assert.deepEqual([await app('discord', { userId: kim, botId: bot }), await app('discord', { userId: sam, botId: other })], [null, null]);
+  assert.deepEqual([await discord.silent(), await slack.silent()], [[], []]);
+  await asService(db, 'web').query("INSERT INTO quiet_channels (bot_id, surface, channel_id, name) VALUES ($1, 'slack', 'C2', 'x'), ($1, 'slack', 'C10', 'y'), ($2, 'slack', 'C3', 'z')", [bot, other]);
+  assert.deepEqual([await discord.silent(), await slack.silent()], [[], ['C10', 'C2']], 'this bot, this service');
   await discord.fence();
   kept.clear();
   assert.equal(await discord.token(), null, 'nothing is kept');

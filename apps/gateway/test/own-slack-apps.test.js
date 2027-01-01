@@ -422,3 +422,30 @@ test('own Slack app: its owner answers a waiting request on the card only they s
   assert.deepEqual([await status(c.id), c.card.text], ['pending', 'Fix it?'], 'the app was changed');
   assert.equal(w.heard.length, 0);
 });
+
+test('own Slack app: in a channel it is silent in nobody is heard, its owner neither; elsewhere and in their own messages it goes on', async (t) => {
+  const w = await world(t);
+  await w.m.tick();
+  await until(() => w.socket.connections() === 1, 'connected');
+  await switchOn(w, true);
+  w.slack.scopes.push('channels:read');
+  await db.query('UPDATE users SET claude_signed_in = true WHERE id = $1', [w.user.id]);
+  await db.query(`UPDATE bots SET home_channel = '{"surface":"slack"}' WHERE id = $1`, [w.bot.id]);
+  await asService(db, 'web').query('SELECT slack_app_guests($1, $2, 1, true)', [w.user.id, w.bot.id]);
+  await db.query("INSERT INTO triggers (bot_id, kind, spec) VALUES ($1, 'rule', $2)", [w.bot.id, { on: 'mention', who: 'anyone', words: ['refund'], do: 'message' }]);
+  const mention = async (who, text) => { const e = w.slack.mention(who, text); w.socket.deliver(e); await until(() => !w.socket.pending.size, `given back: ${text}`); return 'C1'; };
+  const kept = async () => (await db.query("SELECT (SELECT count(*)::int FROM runs WHERE bot_id = $1) AS runs, (SELECT count(*)::int FROM guest_messages WHERE bot_id = $1) AS guests", [w.bot.id])).rows[0];
+  const channel = await mention(w.me, 'before');
+  await mention('UANY', 'a refund');
+  const before = await kept();
+  assert.deepEqual([w.heard.length, before], [1, { runs: 1, guests: 1 }], 'control: all of them are heard');
+  await db.query("INSERT INTO quiet_channels (bot_id, surface, channel_id, name) VALUES ($1, 'slack', $2, 'general')", [w.bot.id, channel]);
+  await mention(w.me, 'my refund');
+  await mention('UANY', 'another refund');
+  assert.deepEqual([w.heard.length, await kept()], [1, before]);
+  w.socket.deliver(w.slack.dmFrom(w.me, 'in private'));
+  await until(() => w.heard.length === 2, 'direct messages');
+  await db.query('DELETE FROM quiet_channels WHERE bot_id = $1', [w.bot.id]);
+  await mention(w.me, 'after');
+  assert.equal(w.heard.length, 3);
+});

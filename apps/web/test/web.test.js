@@ -1201,9 +1201,11 @@ test('bots: deleting one from the page frees its place and name at once, and lea
   assert.equal((await bots()).length, 3);
   const jobs = async () => (await db.query("SELECT c.args, c.tell, c.status FROM chores c JOIN bots b ON b.user_id = c.user_id WHERE b.id = $1 AND c.kind = 'delete_bot' ORDER BY c.created_at", [id])).rows;
   assert.deepEqual(await jobs(), []);
+  await db.query("INSERT INTO quiet_channels (bot_id, surface, channel_id, name) VALUES ($1, 'slack', 'C1', 'general')", [id]);
   const both = await Promise.all([remove({ id }), remove({ id })]);
   assert.deepEqual(both.sort(), ['no_such_bot', 'ok'], 'pressed twice, it is deleted once');
   assert.deepEqual(await jobs(), [{ args: { botId: id, name: 'a', decided: true }, tell: { surface: 'slack', workspaceId: 'T1', externalUserId: 'UDELETES' }, status: 'queued' }]);
+  assert.equal((await db.query('SELECT 1 FROM quiet_channels WHERE bot_id = $1', [id])).rows.length, 0, 'where it was silent is forgotten');
   assert.deepEqual((await bots()).map((b) => b.name), ['b', 'c']);
   assert.equal(await make('a'), 'ok', 'its place and its name are free');
   await db.query('UPDATE bots SET ready_at = NULL WHERE id = $1', [second]);

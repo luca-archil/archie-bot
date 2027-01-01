@@ -97,7 +97,8 @@ export function manageOwnApps({ db, vault, surfaces, route, log, allowed = () =>
    */
   const gate = (row, entry) => async ({ whole, ...m }) => { // whole is for the rules alone
     if (running.get(row.bot_id) !== entry || m.gen !== row.version || m.botId !== row.bot_id) return null;
-    try { await entry.fence(); } catch { return null; }
+    // Also whether its owner made it silent in that channel: then nobody is heard there, the owner neither.
+    try { await appFence(db, { botId: row.bot_id, gen: row.version, at: m })(); } catch { return null; }
     if (m.kind === 'overheard') {
       if (m.joins) await overhear(row, m).catch((err) => log('could not ask for a look at a conversation', { bot: row.bot_id, ...dbError(err) }));
       if (m.said) { // for the rules alone: nobody is let in, and nothing of it goes anywhere else

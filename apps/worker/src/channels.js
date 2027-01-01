@@ -69,9 +69,20 @@ export async function channelReader({ rows, surface, run, to, claim, log, others
   const on = async () => (await rows('SELECT read_channels AS on FROM bots WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL', [run.bot_id, run.user_id]))[0]?.on === true;
   if (!await on()) return null;
   const sources = await others?.() ?? null;
+  // Where its owner made this bot silent it reads nothing either, whichever app could.
+  const quiet = async (name, ids) => new Set((await rows("SELECT id FROM unnest($1::text[]) id WHERE quiet_there(jsonb_build_object('botId', $2::text, 'surface', $3::text, 'channelId', id))", [ids, run.bot_id, name])).map((r) => r.id));
+  const unlessQuiet = (at, name) => {
+    const may = async (ids, refused = true) => { if ((await quiet(name, ids)).size) throw Object.assign(new Error('silent there'), { refused, tell: 'The user made you silent in that channel, so you can\'t read it.' }); };
+    return at.channels && at.readChannel && at.stillReads ? {
+      channels: async (...a) => { const got = await at.channels(...a); const silent = await quiet(name, got.channels.map((c) => c.id)); return { ...got, channels: got.channels.filter((c) => !silent.has(c.id)) }; },
+      // Also right before each request of it, tried again too: what may be read is looked up first, and that can take long. Not as refused, which a lookup takes for the service's no.
+      readChannel: async (to, id, o) => { await may([id]); const got = await at.readChannel(to, id, { ...o, last: async (x) => { await o?.last?.(x); await may([id], false); } }); await may([id]); return got; },
+      stillReads: async (to, ids, o) => { await at.stillReads(to, ids, o); await may(ids); },
+    } : at;
+  };
   // named and given: everything the bot was told of there since the last forget(), channels by name and those it read.
   const from = (sources ?? (to.externalUserId && to.channelId ? [{ surface, to }] : [])).filter((s) => s.surface.channels && s.surface.readChannel && s.surface.stillReads)
-    .map((s) => ({ ...s, named: new Set(), given: new Set() }));
+    .map((s) => ({ ...s, surface: unlessQuiet(s.surface, s.to.surface), named: new Set(), given: new Set() }));
   if (!from.length) return null;
   const check = async (s) => { await claim.check(); if (!await on()) throw Object.assign(new Error('reading channels is switched off'), { tell: OFF }); await s?.check?.(); };
   const how = (s) => ({ check: () => check(s) });

@@ -69,3 +69,32 @@ test('the surface of slack:<app> gets the bot token and the workspace, never the
   await assert.rejects(made[0].own.fence(), { fenced: true });
   assert.equal(await find(at), undefined, 'and never the shared one instead');
 });
+
+test('a channel the bot is silent in has no surface, one under way there is refused, and other channels and direct messages go on', async () => {
+  const { rows: [user] } = await db.query('INSERT INTO users DEFAULT VALUES RETURNING id');
+  const { rows: [bot] } = await db.query("INSERT INTO bots (user_id, name, job) VALUES ($1, 'quiet', 'x') RETURNING id", [user.id]);
+  await db.query("INSERT INTO bot_slack_apps (bot_id, user_id, app_id, team_id, bot_user_id, app_name, version) VALUES ($1, $2, 'A9', 'T1', 'UB', 'A', 1)", [bot.id, user.id]);
+  const surfaces = { slack: { name: 'shared' } };
+  let read = 0;
+  const vault = { get: async () => { read += 1; return packTokens({ botToken: 'bot-one', appToken: 'app-one' }); } };
+  const find = ownSurfaces({ db: asService(db, 'worker'), vault, surfaces, makeSlack: (o) => ({ o }) });
+  const at = (channelId) => ({ surface: 'slack', via: 'slack:A9', botId: bot.id, userId: user.id, gen: 1, ...(channelId && { channelId }) });
+  const [c1, c2, dm] = [await find(at('C1')), await find(at('C2')), await find(at('D1'))];
+  assert.equal(await find(at('C1')), c1, 'kept');
+  assert.equal(dm, await find(at()), 'a direct message has the app\'s own');
+  assert.equal(surfaces['slack:A9'], dm);
+  assert.notEqual(c1, c2);
+  assert.equal(read, 1, 'the token is read once');
+  await db.query("INSERT INTO quiet_channels (bot_id, surface, channel_id, name) VALUES ($1, 'slack', 'C1', 'general')", [bot.id]);
+  assert.equal(await find(at('C1')), undefined, 'and never the shared one instead');
+  await assert.rejects(c1.o.own.fence(), { fenced: true });
+  for (const other of [c2, dm]) await other.o.own.fence();
+  assert.equal(await find(at('C2')), c2);
+  assert.equal(await find(at('D1')), dm);
+  await db.query('DELETE FROM quiet_channels WHERE bot_id = $1', [bot.id]);
+  assert.equal(await find(at('C1')), c1);
+  await c1.o.own.fence();
+  await db.query('UPDATE bot_slack_apps SET version = 2 WHERE bot_id = $1', [bot.id]);
+  await assert.rejects(c1.o.own.fence(), { fenced: true });
+  assert.notEqual(await find({ ...at('C1'), gen: 2 }), c1, 'new tokens, a new one');
+});
