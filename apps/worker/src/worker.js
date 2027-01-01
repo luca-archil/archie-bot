@@ -11,7 +11,7 @@ import { randomUUID } from 'node:crypto';
 import { botIdentity, customEmoji, emojiOf, FILE_LIMITS, previewText, previewWithoutRequests, reactionNote, renderAgents, SIGN_IN_SURFACES, takeReactions } from '@archie/core';
 import { noteMail } from '@archie/connectors';
 import { ImageNotApprovedError, MachineLimitError, UnresolvedRunError } from '@archie/provision';
-import { fitsReminder, reminderButtons, reminderText, ruleKept, ruleMessage, saysNothing } from '@archie/triggers';
+import { fitsReminder, reminderButtons, reminderText, ruleKept, ruleMessage, ruleReminder, saysNothing } from '@archie/triggers';
 import { Refused } from '@archie/web';
 import { createConnectLink, isInvited, isTheirs } from '@archie/web/access';
 import { createAskedMemory, memoryNote, previewWithoutMemory, takeMemory } from './asked-memory.js';
@@ -422,7 +422,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
         }
       }
     };
-    const over = (err) => err instanceof ClaimLost || err instanceof ChannelsOver;
+    const over = (err) => err instanceof ClaimLost || err instanceof ChannelsOver || err instanceof Stopped;
     /** o: what is asked before each request (guarded below). */
     let buttons = null; // those of a reminder, in its owner's own messages
     let begun = false; // some of the answer is there, or may be
@@ -564,7 +564,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
           claim.signal.throwIfAborted();
         };
         const delivery = await surfaceOf(news.to).then((s) => s.reply(shownAs(news.to), spec.reply, { ...claim, last: still, under: true })).then(() => null, (err) => {
-          if (over(err) || err instanceof Stopped) throw err;
+          if (over(err)) throw err;
           log('reply not delivered', { run: run.id, ...dbError(err) });
           return 'reply not delivered';
         });
@@ -579,6 +579,15 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       // Being the bot's owner lets nobody read a channel they aren't in. What they wrote there themselves they know.
       const shown = news.own === true || await readsThere(run.user_id, news.to);
       const link = shown ? await (async () => await (await surfaceOf(news.to))?.linkTo?.(news.to) ?? null)().catch((err) => { log('no link for a rule', { run: run.id, ...dbError(err) }); return null; }) : null;
+      if (spec.do === 'remind') {
+        // An ordinary reminder of theirs, set by the database in the same step that ends this: once, or not at all. It is sent when it is due, like any other.
+        const [{ status }] = await rows('SELECT status FROM rule_remind($1, $2, $3)', [run.id, claim.id, ruleReminder({ spec, news }, { shown, link })]);
+        if (status === 'stop') { await marked(); throw new Stopped(); }
+        if (status === 'over') throw new ClaimLost();
+        if (status !== 'set') { await end(run, claim, { status: 'failed', reason: status === 'full' ? 'too many reminders by rules' : 'no reminder set' }); return; }
+        await each('afterRun', run, { status: 'succeeded', reason: null });
+        return;
+      }
       await dispatch(); // from here on it isn't sent again
       // Asked again right before every request, a second try as well: sending can have to wait.
       const still = async (x) => {
@@ -586,7 +595,13 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
         await claim.last?.(x);
         await claim.check();
         // Last of all, as channels can be switched off at any moment, and a claim that was just checked is held for a while. Nothing is waited for after it.
-        if (!await hearsThere(news.to)) throw Object.assign(new Error('no longer heard there'), { refused: true });
+        const off = () => Object.assign(new Error('no longer heard there'), { refused: true });
+        if (!await hearsThere(news.to)) throw off();
+        const look = await lastLook(db, { runId: run.id, claimId: claim.id, to: news.to });
+        if (!look) throw new ClaimLost();
+        if (look.stopping) { await marked(); throw new Stopped(); }
+        if (!look.channels) throw off();
+        stop.throwIfAborted();
         claim.signal.throwIfAborted();
       };
       const delivery = await tell(ruleMessage({ spec, news, last }, { shown, link }), { ...claim, last: still });

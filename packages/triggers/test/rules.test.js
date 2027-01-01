@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ruleHolds, ruleKept, ruleMessage, ruleSpec, ruleWords, TriggerError, wakeDetails } from '@archie/triggers';
+import { ruleHolds, ruleKept, ruleMessage, ruleReminder, ruleSpec, ruleWords, TriggerError, wakeDetails } from '@archie/triggers';
 import { RULE_MESSAGE, RULE_TEXT, sentLength } from '../src/rules.js';
 import { createDiscord } from '@archie/discord';
 
@@ -92,4 +92,18 @@ test('a set reply is kept to the letter, and is never one in a channel shared wi
   assert.throws(() => ruleSpec({ on: 'mention', do: 'message', reply: 'x' }), /plain text/, 'one that is never sent isn’t kept either');
   const m = { text: 'a refund', own: false, surface: 'slack' };
   assert.deepEqual([ruleHolds(spec, m), ruleHolds(spec, { ...m, shared: true }), ruleHolds({ ...spec, do: 'message' }, { ...m, shared: true })], [true, false, true]);
+});
+
+test('a rule that reminds later: one of three times, and its words hold nothing that somebody wrote', () => {
+  const spec = ruleSpec({ on: 'channel', app: 'slack', words: ['pricing'], do: 'remind', later: 'tomorrow' });
+  assert.deepEqual(spec, { on: 'channel', app: 'slack', who: 'anyone', words: ['pricing'], do: 'remind', later: 'tomorrow' });
+  assert.match(ruleWords(spec), /“pricing” in it, remind you of it the next day at the same time, with a link$/);
+  for (const later of [undefined, null, '', 'never', 'toString', 5, ['hour']]) assert.throws(() => ruleSpec({ on: 'mention', do: 'remind', later }), /an hour later, the next day or the next Monday/, String(later));
+  for (const more of [{ do: 'message', later: 'hour' }, { do: 'reply', reply: 'x', later: 'hour' }, { do: 'remind', later: 'hour', reply: 'x' }]) assert.throws(() => ruleSpec({ on: 'mention', ...more }), TriggerError);
+  const event = { spec, news: { to: { surface: 'slack' }, text: 'secret pricing @everyone', own: false } };
+  assert.equal(ruleReminder(event, { shown: true, link: 'https://x.slack.com/archives/C1/p5' }), 'Someone wrote in a Slack channel, with “pricing” in it. https://x.slack.com/archives/C1/p5');
+  assert.equal(ruleReminder(event, { shown: true, link: 'https://x.test/a b' }), 'Someone wrote in a Slack channel, with “pricing” in it.');
+  const hidden = ruleReminder(event, { shown: false, link: 'https://x.slack.com/archives/C1/p5' });
+  assert.match(hidden, /^Someone wrote in a Slack channel\. I can't link to it/);
+  assert.doesNotMatch(hidden, /pricing|https/);
 });

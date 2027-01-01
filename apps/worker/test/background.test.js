@@ -529,6 +529,66 @@ test('a set reply that the chat app refuses is on record, and isn\'t sent to its
   assert.ok(await r.missed());
 });
 
+const REMIND = { ...RULE, do: 'remind', later: 'hour' };
+const setBy = (w) => db.query("SELECT id, kind, spec, enabled, next_run_at FROM triggers WHERE bot_id = $1 AND kind = 'task' AND spec ? 'rule'", [w.bot]).then((r) => r.rows);
+test('a rule that reminds sets one ordinary reminder, which comes when it is due, once, with buttons and a link', async (t) => {
+  const w = await start(t);
+  w.surface.parts = (x) => [x];
+  w.surface.ownerThere = async () => true;
+  w.surface.linkTo = async () => 'https://discord.com/channels/1/c9/5';
+  const cards = [];
+  w.surface.card = async (to, text, buttons, o) => { await o.check(); cards.push([to.externalUserId, text, buttons.map((b) => b.label)]); return {}; };
+  const r = await ruled(w, { spec: REMIND });
+  await w.worker.start();
+  await w.over(r.run);
+  assert.equal((await w.status(r.run)).status, 'succeeded');
+  assert.deepEqual([w.posted, cards, w.ran], [[], [], []], 'nothing yet');
+  const [set, ...more] = await setBy(w);
+  assert.equal(more.length, 0);
+  const words = 'Someone wrote to me in a Discord channel, with “refund” in it. https://discord.com/channels/1/c9/5';
+  assert.deepEqual(set.spec, { due: set.next_run_at.toISOString(), prompt: words, say: true, rule: r.id });
+  assert.ok(Math.abs(set.next_run_at - Date.now() - 3600e3) < 90e3);
+  assert.equal(JSON.stringify((await one('SELECT event FROM runs WHERE id = $1', [r.run])).event).includes('everyone'), false);
+  const later = createDuePicker({ db, clock: () => Date.now() + 3700e3, allowed: () => true });
+  await later.tick(); await later.tick();
+  const { rows } = await db.query('SELECT id FROM runs WHERE trigger_id = $1', [set.id]);
+  assert.equal(rows.length, 1);
+  await w.over(rows[0].id);
+  assert.deepEqual(cards, [[w.who, `You asked me to remind you: ${words}`, ['In 1 hour', 'Tomorrow', 'Done']]]);
+  assert.deepEqual(w.ran, [], 'without Claude');
+  assert.equal(await r.missed(), null);
+});
+for (const [what, more] of Object.entries({ 'can\'t be told to be theirs to read': (w) => { w.surface.ownerThere = async () => null; }, 'isn\'t heard any more': (w) => { w.surface.inChannels = async () => false; } })) {
+  test(`a rule that reminds of a channel that ${what} gives no link to it`, async (t) => {
+    const w = await start(t);
+    w.surface.linkTo = async () => 'https://discord.com/channels/1/c9/5';
+    more(w);
+    const r = await ruled(w, { spec: REMIND });
+    await w.worker.start();
+    await w.over(r.run);
+    const set = await setBy(w);
+    if (what.includes('heard')) { assert.deepEqual(set, []); assert.ok(await r.missed()); return; }
+    assert.equal(set.length, 1);
+    assert.doesNotMatch(set[0].spec.prompt, /https|refund/);
+  });
+}
+for (const kind of ['reminder', 'message']) {
+  test(`a rule's ${kind} stopped at the last moment doesn't come`, async (t) => {
+    const w = await start(t);
+    let run; let asked = 0;
+    // For a reminder the last thing asked before it is set; for a message the last thing before it goes.
+    const stop = () => db.query('UPDATE runs SET stop_asked_at = now() WHERE id = $1', [run]);
+    if (kind === 'reminder') { w.surface.ownerThere = async () => true; w.surface.linkTo = async () => { await stop(); return null; }; }
+    else w.surface.inChannels = async () => { asked += 1; if (asked === 2) await stop(); return true; };
+    ({ run } = await ruled(w, { spec: kind === 'reminder' ? REMIND : RULE }));
+    await w.worker.start();
+    await w.over(run);
+    if (kind === 'message') assert.equal(asked, 2);
+    assert.equal((await w.status(run)).status, 'cancelled');
+    assert.deepEqual([await setBy(w), w.posted.filter((p) => /refund/.test(p.text))], [[], []]);
+  });
+}
+
 test('a rule whose message can\'t be sent says so on record, and nothing of it goes to a channel', async (t) => {
   const w = await start(t, { sending: async () => { throw Object.assign(new Error('closed'), { refused: true }); } });
   const r = await ruled(w);

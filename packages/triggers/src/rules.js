@@ -1,6 +1,7 @@
 // A rule: when this happens, do that. Saved as fixed fields, matched and carried out by archie itself: Claude helps to write one down, and its owner
 // allows it on a card, but no model decides whether it holds or does what it says. For now two kinds: somebody writes to the bot in a channel, or
-// anything at all in a Slack channel it is in, and its owner gets a message with what they wrote, or whoever wrote it a reply that is always the same. The gateway matches (apps/gateway/src/rules.js), the database takes each message once
+// anything at all in a Slack channel it is in, and its owner gets a message with what they wrote, or a reminder of it later, or whoever wrote it gets
+// a reply that is always the same. The gateway matches (apps/gateway/src/rules.js), the database takes each message once
 // (packages/db/src/rules.js) and the worker sends it (apps/worker/src/worker.js).
 import { TriggerError } from './details.js';
 
@@ -9,6 +10,8 @@ const WORDS_MAX = 5;
 const WORD_MAX = 60;
 /** Of a set reply: one message in every chat app, and short enough to be read whole on the card. */
 const REPLY_MAX = 500;
+/** When a rule reminds its owner: after an hour, or the next day or Monday at the time of day it was written (rule_remind, packages/db/src/rule-remind.js). */
+const LATER = { hour: 'an hour later', tomorrow: 'the next day at the same time', monday: 'the next Monday at the same time' };
 /** Of what somebody wrote, in the message to the owner; there is a link to the rest. */
 export const RULE_TEXT = 1200;
 /** All of that message: one message in every chat app, also with the bot's name before it (Discord takes 2000), as a block cut in two isn't one any more. */
@@ -21,14 +24,15 @@ const PART = '[\\p{L}\\p{M}\\p{N}_]';
 /**
  * What is kept of a new one. on: 'mention' is what is written to the bot, 'channel' every message in the channels it is in, in the chat app it names, so
  * that a rule never comes to read more than was allowed. words: any of them; none: every such message. who: 'others' leaves out the owner's own messages.
- * do: 'message' tells the owner, 'reply' answers under the message with the text in reply, to the letter.
+ * do: 'message' tells the owner, 'reply' answers under the message with the text in reply, to the letter, 'remind' reminds the owner of it, later.
  */
-export function ruleSpec({ on, app, who, words, do: act, reply }) {
+export function ruleSpec({ on, app, who, words, do: act, reply, later }) {
   if (!['mention', 'channel'].includes(on)) throw new TriggerError('A rule can only start when somebody writes to me in a channel, or in a channel I am in.');
   if (on === 'channel' ? !['slack', 'discord'].includes(app) : app !== undefined) throw new TriggerError('A rule for every message in a channel is for Slack or for Discord.');
-  if (!['message', 'reply'].includes(act)) throw new TriggerError('A rule can only send you a message, or reply with a text you give.');
+  if (!['message', 'reply', 'remind'].includes(act)) throw new TriggerError('A rule can only send you a message, remind you later, or reply with a text you give.');
+  if (act === 'remind' ? typeof later !== 'string' || !Object.hasOwn(LATER, later) : later !== undefined) throw new TriggerError('A rule can remind you an hour later, the next day or the next Monday.');
   const answer = typeof reply === 'string' ? reply.normalize('NFC').replace(/\s+/g, ' ').trim() : '';
-  if (act === 'message' ? reply !== undefined : !answer || answer.length > REPLY_MAX || /(?![\u200d])[\p{Cc}\p{Cf}\p{Co}\p{Cn}\p{Cs}]/u.test(answer)) throw new TriggerError(`Give the reply as plain text, at most ${REPLY_MAX} characters.`);
+  if (act !== 'reply' ? reply !== undefined : !answer || answer.length > REPLY_MAX || /(?![\u200d])[\p{Cc}\p{Cf}\p{Co}\p{Cn}\p{Cs}]/u.test(answer)) throw new TriggerError(`Give the reply as plain text, at most ${REPLY_MAX} characters.`);
   if (!['anyone', 'others'].includes(who ?? 'anyone')) throw new TriggerError('A rule is for what anyone writes, or anyone but you.');
   const list = words ?? [];
   if (!Array.isArray(list) || list.length > WORDS_MAX) throw new TriggerError(`Give at most ${WORDS_MAX} words to look for.`);
@@ -39,13 +43,13 @@ export function ruleSpec({ on, app, who, words, do: act, reply }) {
     const same = text.toLowerCase();
     if (!kept.has(same)) kept.set(same, text);
   }
-  return { on, ...(on === 'channel' && { app }), who: who ?? 'anyone', words: [...kept.values()], do: act, ...(act === 'reply' && { reply: answer }) };
+  return { on, ...(on === 'channel' && { app }), who: who ?? 'anyone', words: [...kept.values()], do: act, ...(act === 'reply' && { reply: answer }), ...(act === 'remind' && { later }) };
 }
 
 const SERVICES = { slack: 'Slack', discord: 'Discord' };
 const named = (words) => words.map((w) => `“${w}”`).join(' or ');
 /** All of it in words, from the saved fields: what the card shows is what is kept. */
-export const ruleWords = ({ on, app, who, words, do: act, reply }) => `when ${who === 'others' ? 'anyone but you' : 'anyone'} writes ${on === 'channel' ? `in a ${SERVICES[app]} channel I'm in, to me or not,` : 'to me in a channel'}${words.length ? ` with ${named(words)} in it` : ''}, ${act === 'reply' ? `reply there with “${reply}”` : 'message you what they wrote, with a link'}`;
+export const ruleWords = ({ on, app, who, words, do: act, reply, later }) => `when ${who === 'others' ? 'anyone but you' : 'anyone'} writes ${on === 'channel' ? `in a ${SERVICES[app]} channel I'm in, to me or not,` : 'to me in a channel'}${words.length ? ` with ${named(words)} in it` : ''}, ${act === 'reply' ? `reply there with “${reply}”` : act === 'remind' ? `remind you of it ${LATER[later]}, with a link` : 'message you what they wrote, with a link'}`;
 
 /** Which of its words are in there: whole words, in capitals or not. */
 function found(words, text) {
@@ -61,6 +65,15 @@ const quoted = (text) => `\`\`\`\n${text.replace(/`/g, "'").replace(/\r\n?/g, '\
 /** How long it is once it is sent: Discord's `](` gets a character more, so that it can't hide a link. */
 export const sentLength = (text) => text.length + text.split('](').length - 1;
 
+const wrote = (spec, news, hit) => `${news.own ? 'You' : 'Someone'} wrote ${spec.on === 'channel' ? '' : 'to me '}in a ${SERVICES[news.to?.surface] ?? 'chat'} channel${hit.length ? `, with ${named(hit)} in it` : ''}`;
+const LINK = /^https:\/\/[^\s<>|]+$/;
+
+/**
+ * What a reminder by a rule says. It waits for up to a week, so nothing of what somebody wrote is in it: only the owner's own words that were found, and a link.
+ * shown, link: as in ruleMessage.
+ */
+export const ruleReminder = ({ spec, news }, { shown = false, link = null } = {}) => `${wrote(spec, news, shown ? found(spec.words, String(news.text ?? '')) : [])}.${shown && LINK.test(link ?? '') ? ` ${link}` : shown ? '' : " I can't link to it, as I can't make sure that you can read that channel."}`;
+
 /**
  * The message to the owner. news: what the gateway took in; last: more of these are held back for now.
  * shown: they can read it where it was written. Without that they only learn that somebody wrote: neither what nor a link.
@@ -71,10 +84,10 @@ export function ruleMessage({ spec, news, last = false }, { shown = false, link 
   const hit = shown ? found(spec.words, text) : []; // which of the words it was is also something they wrote
   const first = [...text].slice(0, RULE_TEXT);
   const all = (what) => [
-    `${news.own ? 'You' : 'Someone'} wrote ${spec.on === 'channel' ? '' : 'to me '}in a ${SERVICES[news.to?.surface] ?? 'chat'} channel${hit.length ? `, with ${named(hit)} in it` : ''}${shown ? ':' : ', and it fits a rule you set.'}`,
+    `${wrote(spec, news, hit)}${shown ? ':' : ', and it fits a rule you set.'}`,
     ...(shown ? [text ? quoted(what) : '(no words, only a file or a mention)']
       : [`I can't show you what they wrote, as I can't make sure that you can read that channel${news.to?.surface === 'slack' ? '. My Slack app needs channels:read for that, or groups:read if it is private' : ''}.`]),
-    ...(shown && /^https:\/\/[^\s<>|]+$/.test(link ?? '') ? [link] : []),
+    ...(shown && LINK.test(link ?? '') ? [link] : []),
     ...(last ? ['That is a lot in a short time, so I hold back more of these for now. You can see on my page when that happened.'] : []),
   ].join('\n');
   let kept = first.length;
