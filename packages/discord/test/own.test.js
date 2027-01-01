@@ -611,11 +611,12 @@ test('own app: a button pressed on its messages comes over the live connection, 
   const pressed = [];
   const logged = [];
   let stuck = false;
+  let free = () => {};
   let over = false;
   let say = async () => ({ text: 'The card', buttons: [{ action: 'yes:1', label: 'Allow once', style: 'primary' }, { action: 'no:1', label: 'Decline' }] });
   const d = createDiscord({ ...fake, publicKey: undefined, log: (...a) => { if (a[0] !== 'discord connected') logged.push(JSON.stringify(a)); }, live: { waitMs: 5, tickMs: 20 }, own: own({ fence: async () => { if (over) throw Object.assign(new Error('fenced'), { refused: true }); } }) });
-  const stop = d.listen(async () => { stuck = true; await new Promise(() => {}); }, null, { onPress: async (m) => { pressed.push(m); return say(m); } });
-  t.after(() => stop());
+  const stop = d.listen(async () => { stuck = true; await new Promise((r) => { free = r; }); }, null, { onPress: async (m) => { pressed.push(m); return say(m); } });
+  t.after(() => { free(); return stop(); });
   await until(fake.connected, 'connected');
   fake.dmFrom('1', 'something that takes long');
   await until(() => stuck, 'a message that holds up those after it');
