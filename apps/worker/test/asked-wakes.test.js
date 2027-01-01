@@ -1055,11 +1055,12 @@ test('only its owner, in that very direct message, can answer on another card', 
   await w.tick();
   const card = w.at('discord');
   for (const over of [{ actor: 'somebody' }, { user: { id: other.userId } }, { user: { id: other.userId }, actor: other.actor }, { message: { channelId: 'C1', messageId: card.id } }, { message: { channelId: 'DD', messageId: 'x' } }, { surface: 'slack' }, { workspaceId: 'T9' }]) await w.press(card, true, over);
-  assert.equal((await w.waiting())[0].status, 'pending');
+  const still = async () => { const [a] = await w.waiting(); return [a.status, a.card_surface]; };
+  assert.deepEqual(await still(), ['pending', 'slack'], 'and no card changed places');
   // The same channel, verified again since (unlinked and linked): an old card there is nobody's.
   await db.query("UPDATE owner_dms SET verif = gen_random_uuid() WHERE user_id = $1 AND surface = 'discord'", [w.userId]);
   await w.press(card, true);
-  assert.deepEqual([(await w.waiting())[0].status, await w.set()], ['pending', []]);
+  assert.deepEqual([await still(), await w.set()], [['pending', 'slack'], []]);
   await w.press(w.at('slack'), true);
   assert.equal((await w.waiting())[0].status, 'done');
 });
