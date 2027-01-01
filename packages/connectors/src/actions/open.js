@@ -1,6 +1,6 @@
-// What a bot may look up without asking where others can read its answer: what it takes to find out which server, channel, role or person a request means. Of each only the
+// The names and ids a bot may look up where others can read its answer, without a card each: what it takes to find out which server, channel, role or person a request means. Of each only the
 // fields here get through, names and ids for the most part. Nothing anybody wrote, no mail addresses, and no channel that not everybody in the server or workspace can open.
-// Any other look-up, and the rest of these, asks its owner first (platform.js).
+// When nobody is asked at all, and when once for the whole answer, is in platform.js. Any other look-up, and the rest of these, asks each time.
 const plain = (v) => ['string', 'number', 'boolean'].includes(typeof v);
 const pick = (...keys) => (o) => Object.fromEntries(keys.filter((k) => plain(o?.[k])).map((k) => [k, o[k]]));
 const listOf = (one) => (v) => (Array.isArray(v) ? v.map(one) : null);

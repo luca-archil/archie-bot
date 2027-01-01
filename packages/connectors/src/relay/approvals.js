@@ -115,7 +115,7 @@ const OPENS = 'This opens the whole conversation as it is now, also mail that ca
 /** What can't be put right is said first, and there is no "don't ask again" for it. */
 const FINAL = "This can't be undone.";
 /** Something in Discord or Slack (platform.js): in words first, with the names archie looked up. They are ready to show: actions/index.js describe(). steps: several on one card, each with its own words. */
-const doesText = ({ says, notes, forGood, steps }, code) => (steps ? [`${steps.length} changes, in this order. The first that doesn't work is the last.`, ...steps.map((s, i) => `${i + 1}. ${doesText(s, code).join(' ')}`), ...notes]
+const doesText = ({ says, notes, forGood, steps }, code) => (steps ? [`${steps.length} changes, in this order. The first that doesn't work is the last.`, ...steps.map((s, i) => { const [first, ...rest] = doesText(s, code); return `${i + 1}. ${first}${s.forGood ? `\n${rest.shift()}\n` : ' '}${rest.join(' ')}`.trimEnd(); }), ...notes]
   : [says, ...(forGood ? [code ? `**${FINAL}**` : FINAL] : []), ...notes]);
 /** The same card in parts (CardLook in @archie/core), for a place that draws one itself. Only of what cardText() shows whole. */
 export function cardLook({ tool, args, bot, connection, where = null, leftMs }) {

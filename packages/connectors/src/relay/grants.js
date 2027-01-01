@@ -22,6 +22,8 @@ const APPS = Object.freeze({ discord: 'bot_discord_apps', slack: 'bot_slack_apps
 /** Does the owner alone read what this grant's run answers: a direct message (placeOf in the worker's talk.js)? False for somebody else's message and whenever it isn't known. */
 const ALONE = `coalesce((SELECT r.reply_to->'private' = 'true'::jsonb OR (coalesce(r.reply_to->>'externalUserId', '') <> '' AND coalesce(r.reply_to->>'channelId', '') = '')
             FROM runs r WHERE r.id = g.run_id), false)`;
+/** The channel of Discord's that this grant's run answers in, or null: then nobody knows here who can read it. */
+const ROOM = "(SELECT r.reply_to->>'channelId' FROM runs r WHERE r.id = g.run_id AND r.reply_to->>'surface' = 'discord')";
 
 /** @param {{ db: { query: Function } }} o */
 /**
@@ -107,10 +109,10 @@ export function createGrants({ db, ttlMs = GRANT_MS, eligible = async () => true
       return rows[0] ? { token, id: rows[0].id } : null;
     },
 
-    /** @returns {Promise<{ grantId: string, userId: string, botId: string, runId: string|null, guestId: string|null, alone: boolean, connection: object }|null>} for a run or for a message from somebody else, never both; null for every reason alike */
+    /** @returns {Promise<{ grantId: string, userId: string, botId: string, runId: string|null, guestId: string|null, alone: boolean, room: string|null, connection: object }|null>} for a run or for a message from somebody else, never both; null for every reason alike */
     async check(token) {
       if (typeof token !== 'string' || !TOKEN.test(token)) return null;
-      const { rows: [r] } = await db.query(`SELECT g.id AS grant_id, g.user_id, g.bot_id, g.run_id, g.guest_id, g.access_gen, c.conn_gen, ${ALONE} AS alone, c.id, c.name, c.url, c.host, c.auth, c.secret_ref, c.expires_at
+      const { rows: [r] } = await db.query(`SELECT g.id AS grant_id, g.user_id, g.bot_id, g.run_id, g.guest_id, g.access_gen, c.conn_gen, ${ALONE} AS alone, ${ROOM} AS room, c.id, c.name, c.url, c.host, c.auth, c.secret_ref, c.expires_at
         FROM relay_grants g
           JOIN bots b ON b.id = g.bot_id AND b.user_id = g.user_id AND b.deleted_at IS NULL
           JOIN users u ON u.id = g.user_id AND u.deleting_at IS NULL
@@ -119,7 +121,7 @@ export function createGrants({ db, ttlMs = GRANT_MS, eligible = async () => true
             AND c.secret_ref IS NOT DISTINCT FROM g.secret_ref AND c.url = g.url AND c.conn_gen = g.conn_gen
         WHERE g.token_hash = $1 AND g.revoked_at IS NULL AND g.expires_at > now() AND ${GOING}`, [hash(token)]);
       if (!r || !await eligible(r.user_id)) return null;
-      return { grantId: r.grant_id, userId: r.user_id, botId: r.bot_id, runId: r.run_id, guestId: r.guest_id, alone: r.alone === true, accessGen: r.access_gen,
+      return { grantId: r.grant_id, userId: r.user_id, botId: r.bot_id, runId: r.run_id, guestId: r.guest_id, alone: r.alone === true, room: r.room, accessGen: r.access_gen,
         connection: { id: r.id, conn_gen: r.conn_gen, name: r.name, url: r.url, host: r.host, auth: r.auth, secret_ref: r.secret_ref, expires_at: r.expires_at } };
     },
 
@@ -128,12 +130,12 @@ export function createGrants({ db, ttlMs = GRANT_MS, eligible = async () => true
      * needed. One statement that waits for nothing, so that none of them can end while another is looked at. The lists of people are in it too, and not asked about beforehand (eligible).
      * In the database, reading them takes a lock: it is only tried for, and while somebody is changing them nothing goes.
      * @param {{ token: string, userId: string, service: 'discord'|'slack', gen: number, approval?: string|null }} o   approval: already marked as going out
-     * @returns {Promise<{ alone: boolean }|{ busy: true }|null>} null: it must not go; busy: nor now, the lists are being changed
+     * @returns {Promise<{ alone: boolean, room: string|null }|{ busy: true }|null>} null: it must not go; busy: nor now, the lists are being changed
      */
     async goes({ token, userId, service, gen, approval = null }) {
       if (typeof token !== 'string' || !TOKEN.test(token) || !Object.hasOwn(APPS, service)) return null;
       const { rows: [r] } = await db.query(`WITH k AS MATERIALIZED (SELECT ${lists === IN_DATABASE ? "pg_try_advisory_xact_lock_shared('people_policy'::regclass::oid::bigint)" : 'true'} AS got)
-        SELECT ${ALONE} AS alone, k.got
+        SELECT ${ALONE} AS alone, ${ROOM} AS room, k.got
         FROM k CROSS JOIN relay_grants g
           JOIN bots b ON b.id = g.bot_id AND b.user_id = g.user_id AND b.deleted_at IS NULL
           JOIN users u ON u.id = g.user_id AND u.deleting_at IS NULL
@@ -146,7 +148,7 @@ export function createGrants({ db, ttlMs = GRANT_MS, eligible = async () => true
             AND a.dispatched_at IS NOT NULL AND a.expires_at > now() AND ${RECIPIENT('a')}))
           AND CASE WHEN k.got THEN true${listedSql('g.user_id', 5, lists)} ELSE true END`, [hash(token), userId, gen, approval, ...listParams(lists)]);
       if (r && r.got !== true) return { busy: true };
-      return r ? { alone: r.alone === true } : null;
+      return r ? { alone: r.alone === true, room: r.room } : null;
     },
 
     /**
