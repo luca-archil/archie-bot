@@ -238,8 +238,8 @@ something new you asked for in a channel also there, for you alone; one answer i
 time a clock time matters it asks which time zone you are in, and remembers that. Only what you write to the bot yourself
 counts: nobody else can set or cancel anything, and neither can something the bot reads in a channel, a file or a web page.
 
-For a schedule the bot does something for, the card also has **Try it now**. The bot does it once, right away, and the result comes under the card, in your direct message, also when the
-schedule is for a channel; a card in the channel itself doesn't have this button. Nothing is saved, and the card waits for your **Allow** as before. If the result isn't what you want, press **Decline** and ask again with what should be different.
+For a schedule the bot does something for, the card also has **Try it now**. The bot does it once, right away, and the result comes under the card you pressed, in that direct message or on the web page, also when the
+schedule is for a channel. A card shown in a channel doesn't have this button. Nothing is saved, and the card waits for your **Allow** as before. If the result isn't what you want, press **Decline** and ask again with what should be different.
 A practice run can change nothing: the bot works in an empty folder, without its notes and files and without the tools you connected, and can search the web. Where the real run would need one of
 these, it says so. It doesn't remember the practice either. While your bots are paused it waits, and runs when you turn them back on. The button is only there if your archie asks you before each call to a connected tool. It uses your Claude plan like a message, and doesn't count toward the 20 things a bot may start by itself in a day. A card that sets several things, or a plain reminder, doesn't have the button.
 
@@ -531,9 +531,10 @@ What to know:
 - **What can't be undone says so on the card**, under each change it is true for, such as a ban, a kick or anything deleted. **Don't ask again** isn't offered for anything in Discord or Slack.
 - **Looking something up** doesn't ask you where only you read the answer. Where others can read it:
   - In a channel of a Discord server, names and ids of that same server don't ask: its channels, roles, emoji and members, and which roles somebody has. The people there can see those anyway.
-  - In any other channel, one card is enough for the names and ids a bot needs in that service for one answer. In Slack those are public channels, people and user groups.
+  - In any other channel, the first such look-up asks. That **Allow** also covers the other names and ids the bot looks up in that service for the same answer, in that place, and nothing else.
+    In Slack those are public channels, people and user groups.
   - Names and ids never include a mail address, a phone number, anything somebody wrote, or a channel that isn't open to everybody.
-  - Everything else, such as messages, pins, files or the list of bans, asks each time.
+  - Everything else asks each time: messages, pins, files or the list of bans, and also the full details of a channel, role or person instead of only names and ids.
 - **If a permission is missing**, the bot tells you what to add, as far as archie can tell. Slack names the scope. Discord often only says no: then you hear which permissions it may need, or that
   its role stands too low, or just what Discord answered. In Discord you give a permission to the bot's role under **Server Settings**, **Roles**; to change a role or a person, the bot's own role
   also has to stand above theirs. In Slack you add the scope under **OAuth & Permissions** and install the app again; paste both tokens again if Slack gives you a new bot token. Give an
@@ -618,7 +619,7 @@ If you asked in a channel, you can answer there too, without the others seeing w
   tells you to answer in your direct messages or on the page.
 
 **With Gmail it stays in one place.** A bot that has Gmail on, or ever read your mail, asks for a tool in one place only, and never in a channel. So does a bot that got work from such a
-bot, or ever shared a folder with one. A schedule or watch that looks for new mail is asked in one direct message too.
+bot, or ever shared a folder with one, and a bot from before archie kept track of this, where it can't tell whether the bot read your mail. A schedule or watch that looks for new mail is asked in one direct message too.
 
 ## 8. Own Discord app for a bot (when your operator has turned it on)
 
