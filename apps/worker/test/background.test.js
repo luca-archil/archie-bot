@@ -616,6 +616,21 @@ test('a yes for a set reply: its owner leaves the channel right before it goes, 
   assert.deepEqual([n, w.posted], [2, []]);
 });
 
+for (const tries of [1, 2]) test(`a yes for a set reply: the channel is shared with another company while it is asked who is in it, at try ${tries}, and it doesn't go`, async (t) => {
+  let [n, sent, shared] = [0, 0, false];
+  const w = await judging(t, (_o, v) => {
+    v.surface.internal = async () => !shared;
+    v.surface.ownerThere = async () => { if ((n += 1) === 1 + tries) shared = true; return true; }; // the first is right after the yes
+    return 'yes';
+  }, { spec: ABOUT_REPLY });
+  const { reply } = w.surface;
+  w.surface.reply = async (to, text, o) => { for (let i = 0; i < tries; i++) { await o.last(); sent += 1; } return reply(to, text, o); };
+  await w.worker.start();
+  assert.deepEqual(await ended(w), ['failed', 'reply not delivered']);
+  assert.deepEqual([n, sent, w.posted], [1 + tries, tries - 1, []]);
+  assert.ok(await w.r.missed());
+});
+
 test('a full machine for a message from a while ago: the rule is given up, and the page shows it', async (t) => {
   const w = await judging(t, async (_o, _w, _times) => { await tenMinutes(all); throw new MachineLimitError('full'); });
   const all = w;

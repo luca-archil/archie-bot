@@ -662,14 +662,15 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
         if (!await internalThere(news.to)) { await end(run, claim, { status: 'failed', reason: 'shared with another company, or not known' }); return; }
         await dispatch(); // from here on it isn't sent again
         const still = async (x) => {
-          if (!await internalThere(news.to)) throw Object.assign(new Error('shared with another company, or not known'), { refused: true });
           await claim.last?.(x);
-          await claim.check();
-          const off = () => Object.assign(new Error('no longer heard there'), { refused: true });
-          if (!await hearsThere(news.to)) throw off();
           const gone = () => Object.assign(new Error('not in that channel any more'), { refused: true });
           const reader = spec.about ? await readsThere(run.user_id, news.to) : null;
           if (reader === false) throw gone();
+          // The last that the chat app is asked: our own database doesn't know it. What is read after it is all in there.
+          if (!await internalThere(news.to)) throw Object.assign(new Error('shared with another company, or not known'), { refused: true });
+          await claim.check();
+          const off = () => Object.assign(new Error('no longer heard there'), { refused: true });
+          if (!await hearsThere(news.to)) throw off();
           const look = await sourceLook(db, { runId: run.id, claimId: claim.id, to: news.to, reader });
           if (!look) throw new ClaimLost();
           if (look.stopping) { await marked(); throw new Stopped(); }
