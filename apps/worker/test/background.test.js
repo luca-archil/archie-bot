@@ -201,6 +201,111 @@ test('a wake asked for in a channel is posted there, for its owner by name, made
   assert.ok(kept[0].place.includes('c9') && !kept[1].place.includes('c9'));
 });
 
+test('a message from its owner, kept under what is a thread: nothing there is read or written and Claude is not started; one kept under its channel, or a direct message, is answered', async (t) => {
+  const w = await start(t);
+  const where = [];
+  w.surface.placed = async (to) => { where.push(to.channelId); return to.channelId !== 'c'; };
+  const old = await w.queue('tea', { asked: true, by: w.who });
+  const [fine, direct] = [await w.queue('milk', { asked: true, by: w.who }), await w.queue('water', { asked: true, by: w.who })];
+  await db.query("UPDATE runs SET reply_to = jsonb_set(reply_to, '{channelId}', '\"c9\"') WHERE id = $1", [fine]);
+  await db.query("UPDATE runs SET reply_to = reply_to || '{\"channelId\": \"d1\", \"threadId\": \"d1\", \"private\": true}' WHERE id = $1", [direct]);
+  await w.worker.start();
+  for (const id of [old, fine, direct]) await w.over(id);
+  const { status, error } = await w.status(old);
+  assert.deepEqual([status, error, (await w.status(fine)).status, (await w.status(direct)).status], ['cancelled', 'not clear which channel', 'succeeded', 'succeeded']);
+  assert.ok(!where.includes('d1'));
+  assert.ok(w.ran.length === 2 && w.posted.length && w.posted.every((p) => p.to !== 'c'), JSON.stringify([w.ran, w.posted]));
+});
+
+test('a message from its owner waits while Discord cannot be asked which channel it is in, and is answered after', async (t) => {
+  const w = await start(t);
+  let away = true;
+  w.surface.placed = async () => { if (away) throw new Error('away'); return true; };
+  const id = await w.queue('tea', { asked: true, by: w.who });
+  await w.worker.start();
+  await until(async () => (await w.status(id)).not_before, 'it waits');
+  const { status, attempts } = await w.status(id);
+  assert.deepEqual([status, attempts, w.posted, w.ran], ['queued', 1, [], []]);
+  away = false;
+  await db.query('UPDATE runs SET not_before = NULL WHERE id = $1', [id]);
+  await w.over(id);
+  assert.equal((await w.status(id)).status, 'succeeded');
+});
+
+test('Discord can never be asked about the channel of a message from its owner: after ten tries it is left, they are told in private, and the direct message behind it is answered', async (t) => {
+  const w = await start(t);
+  let asks = 0;
+  w.surface.placed = async () => { asks += 1; throw new Error('away'); };
+  const id = await w.queue('tea', { asked: true, by: w.who });
+  const next = await w.queue('milk', { asked: true, by: w.who });
+  await db.query("UPDATE runs SET reply_to = reply_to || '{\"channelId\": \"d1\", \"threadId\": \"d1\", \"private\": true}' WHERE id = $1", [next]);
+  await w.worker.start();
+  await until(async () => {
+    await db.query("UPDATE runs SET not_before = now() WHERE id = $1 AND status = 'queued' AND not_before > now()", [id]); // its half minute goes by
+    return (await w.status(id)).status === 'failed';
+  }, 'it is left');
+  await w.over(next);
+  await until(() => w.posted.some((p) => p.how === 'dm'), 'they are told');
+  assert.deepEqual([asks, (await w.status(id)).error, (await w.status(next)).status, w.ran.length], [10, 'channel not checked', 'succeeded', 1]);
+  assert.ok(w.posted.every((p) => p.to === (p.how === 'dm' ? w.who : 'd1')), JSON.stringify(w.posted));
+  assert.match(w.posted.filter((p) => p.how === 'dm').map((p) => p.text).join(''), /^I couldn't check which channel/);
+});
+
+test('a message from its owner stopped just as archie gives up asking Discord about its channel: it ends as stopped, and they are told nothing', async (t) => {
+  const w = await start(t);
+  w.surface.placed = async () => { throw new Error('away'); };
+  const id = await w.queue('tea', { asked: true, by: w.who });
+  await db.query('UPDATE runs SET attempts = 9 WHERE id = $1', [id]);
+  const query = db.query;
+  t.after(() => { db.query = query; });
+  let stopped = false;
+  db.query = async (...q) => {
+    if (!stopped && q[1]?.includes?.('channel not checked')) { stopped = true; await query.call(db, 'UPDATE runs SET stop_asked_at = now() WHERE id = $1', [id]); }
+    return query.apply(db, q);
+  };
+  await w.worker.start();
+  await w.over(id);
+  await pause(60);
+  const { status, error } = await w.status(id);
+  assert.deepEqual([stopped, status, error, w.posted], [true, 'cancelled', 'stopped', []]);
+});
+
+for (const when of ['while it waits', 'while Discord is asked']) test(`a message from its owner stopped ${when}, and Discord cannot be asked: it is over at once, and nothing is said there`, async (t) => {
+  const w = await start(t);
+  let asks = 0;
+  const stop = (id) => db.query('UPDATE runs SET stop_asked_at = now() WHERE id = $1', [id]);
+  const id = await w.queue('tea', { asked: true, by: w.who });
+  w.surface.placed = async () => { asks += 1; if (when.includes('asked')) await stop(id); throw new Error('away'); };
+  await w.worker.start();
+  if (when.includes('waits')) { await until(async () => (await w.status(id)).not_before, 'it waits'); await stop(id); }
+  await w.over(id);
+  await pause(60);
+  const { status, error } = await w.status(id);
+  assert.deepEqual([status, error, asks, w.posted, w.ran], ['cancelled', 'stopped', when.includes('waits') ? 2 : 1, [], []]);
+});
+
+for (const clear of [true, false]) test(`a message from its owner whose worker was lost: they are told ${clear ? 'where they asked' : 'nothing there, when that is kept under a thread'}`, async (t) => {
+  const w = await start(t);
+  w.surface.placed = async () => clear;
+  const id = await w.queue('tea', { asked: true, by: w.who });
+  await db.query("UPDATE runs SET status = 'running', claim_id = gen_random_uuid(), attempts = 1, lease_until = now() - interval '1 second' WHERE id = $1", [id]);
+  await w.worker.start();
+  await w.over(id);
+  await pause(60);
+  assert.equal((await w.status(id)).error, 'interrupted');
+  assert.deepEqual(w.posted.map((p) => p.to), clear ? ['c'] : []);
+});
+
+test('a wake asked for in what is a thread, kept as a channel, comes to its owner alone', async (t) => {
+  const w = await start(t);
+  w.surface.placed = async () => false;
+  const id = await woken(w, { to: { surface: 'discord', workspaceId: '', channelId: 'c9', externalUserId: w.who } }, 'tea');
+  await w.worker.start();
+  await w.over(id);
+  assert.ok(w.posted.every((p) => p.how === 'dm' && p.to === w.who));
+  assert.equal(w.posted.map((p) => p.text).join(''), "I can't post this where you asked for it, so here it is:\ndid tea");
+});
+
 for (const [how, stopAt, sent] of [
   ['is not stopped', null, 'That page changed: https://example.com/\nNew there:\n```\ntea\n```'],
   ['is stopped while the last look at the channel waits', 'channel', 'Stopped before I started.'],
@@ -1575,6 +1680,24 @@ async function passing(t, { spec = {}, slack = false, ...o } = {}) {
   w.ends = async () => { await w.over(w.rule.run); await until(async () => (await w.passed()).every((r) => !['queued', 'running'].includes(r.status)), 'what was passed on is over'); return w.passed(); };
   return w;
 }
+for (const [what, spec] of [['message', RULE], ['set reply', SET_REPLY], ['reminder', REMIND], ['message by topic', ABOUT], ['set reply by topic', ABOUT_REPLY], ['passing on', {}]]) {
+  test(`a rule's ${what} for what was written in what may be a thread kept as a channel: nothing comes of it, and Claude isn't asked`, async (t) => {
+    const no = async () => assert.fail('asked Claude');
+    const o = { guestReply: no, run: no };
+    const w = what === 'passing on' ? await passing(t, { ...o, spec }) : await start(t, o);
+    w.surface.ownerThere = async () => true;
+    const where = [];
+    w.surface.placed = async (to) => { where.push(to.channelId); return false; };
+    const r = w.rule ?? await ruled(w, { spec });
+    await w.worker.start();
+    if (w.rule) await w.ends(); else await w.over(r.run);
+    assert.ok(where.length && where.every((c) => c === 'c9'));
+    assert.deepEqual([w.posted.filter((p) => /refund|Ana/.test(p.text)), w.ran], [[], []]);
+    assert.equal((await one("SELECT count(*)::int AS n FROM triggers WHERE bot_id = $1 AND kind = 'reminder'", [w.bot])).n, 0);
+    assert.equal((await w.status(r.run)).status, 'failed');
+  });
+}
+
 test('a rule passes a message on once, and the other bot answers its owner alone, without tools, with a link', async (t) => {
   const plans = [];
   const w = await passing(t, { run: async (o) => { plans.push([o.noTools && o.noWeb, o.event, !!o.grants]); } });

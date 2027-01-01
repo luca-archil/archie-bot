@@ -61,7 +61,7 @@ export function createGuests({ rows, provisioner, surfaceOf, invited, talk, gran
       era = await talk.era(g.bot_id);
       const { toolsRev, reminders, ...bot } = await botOf(g) ?? {};
       const surface = bot.name && await surfaceOf(g.reply_to);
-      if (!surface) { status = 'dropped'; return; }
+      if (!surface || await surface.placed?.(g.reply_to) === false) { status = 'dropped'; return; } // before anything there is read, and before Claude
       if (!grants) bot.tools = bot.tools.filter((t) => !Object.hasOwn(GUEST_TOOL_HOSTS, t));
       if (bot.tools.length) g.toolsRev = toolsRev;
       stop = await surface.working?.(g.reply_to, { check, last: check }).catch(() => null);

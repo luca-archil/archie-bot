@@ -48,6 +48,15 @@ test('one message that says nobody asked, answering the last thing said; Claude 
   assert.ok(!/secret words|8080/.test(kept), 'nothing of it is kept or logged');
 });
 
+test('kept under what may be a thread: nothing there is read, no Claude and no message', async () => {
+  const w = await world();
+  const where = [];
+  w.real({ placed: async (to) => { where.push(to.channelId); return false; }, listenIn: async () => assert.fail('read'), reply: async () => assert.fail('said') });
+  const id = await w.due();
+  await w.go();
+  assert.deepEqual([where, w.asked, await w.row(id)], [['c1'], [], ['dropped', false]]);
+});
+
 test('quiet when it has nothing to add, when there is nothing to join in on, and whatever goes wrong', async () => {
   for (const [o, status, asked, why] of [
     [{ reply: async () => ({ ok: false, reason: 'quiet' }) }, 'done', 1, 'silent'],

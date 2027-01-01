@@ -30,6 +30,16 @@ async function world({ reply = async () => ({ ok: true, reply: 'hello you' }), i
   return Object.assign(made, { userId, botId, guests, asked, said, logged, typed, say, go, status });
 }
 
+test('kept under what may be a thread: no typing, nothing read, no Claude and no answer, for that message alone', async () => {
+  const asked = [];
+  const w = await world({ saidThere: async () => assert.fail('read'), channels: { placed: async ({ channelId }) => { asked.push(channelId); if (channelId === 'away') throw new Error('away'); return false; } } });
+  const ids = [await w.say('hi'), await w.say('hi', { channelId: 'away' })];
+  await w.go();
+  await w.go();
+  assert.deepEqual([asked, w.typed, w.asked, w.said], [['c1', 'away'], [], [], []]);
+  assert.deepEqual([await w.status(ids[0]), await w.status(ids[1])], ['dropped', 'failed']);
+});
+
 test('one answer, from the bot\'s own texts and what was said in that conversation only', async () => {
   const w = await world();
   await w.say('elsewhere', { threadId: 't2' });

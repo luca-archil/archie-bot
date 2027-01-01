@@ -79,6 +79,7 @@ const SAY = {
   no_events: 'Something you asked me to look for came up, but I can’t work on that right now, so I left it. Look in your mail, on GitHub or in your calendar yourself.',
   no_channels: "I can't answer you in channels right now. Send me a direct message instead.",
   not_there: "I can't post this where you asked for it, so here it is:",
+  unclear: "I couldn't check which channel you wrote to me in, so I left your message there unanswered. Send it again in a few minutes.",
   practice: 'A practice run, without my notes and connected tools:',
   no_passed: 'Another bot of yours passed me a message, but I can’t work on those right now, so I left it.',
   no_practice: "I can't do a practice run right now. You can still allow or decline the schedule.",
@@ -240,18 +241,20 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     if (!there || (!run.wake.say && provisioner.closesNotes !== true)) return run.to;
     return await staysThere(there) ? there : run.to;
   }
-  /** May it still go to that channel: the bot's app is there, answers in channels, and whoever asked is still in it. What can't be asked is a no: it goes to them alone. */
+  /** Is it clear which channel that is? One kept before archie was careful about it can name a Discord thread as its channel, and then what was chosen for the real one isn't found. */
+  const clearWhere = async (surface, to) => !to.channelId || to.private === true || await surface.placed?.(to) !== false;
+  /** May it still go to that channel: the bot's app is there, answers in channels, it is clear which one it is, and whoever asked is still in it. What can't be asked is a no: it goes to them alone. */
   async function staysThere(there) {
     try {
       const surface = await surfaceOf(there);
-      return !!surface && await surface.inChannels?.() !== false && await surface.ownerThere?.(there) !== false;
+      return !!surface && await surface.inChannels?.() !== false && await clearWhere(surface, there) && await surface.ownerThere?.(there) !== false;
     } catch (err) { log('channel not checked', dbError(err)); return false; }
   }
-  /** Does the bot still hear channels through the app a message came in by: that installation is there, and channels are on. What can't be told is a no. */
+  /** Does the bot still hear channels through the app a message came in by: that installation is there, channels are on, and it is clear which channel that was. What can't be told is a no. */
   async function hearsThere(to) {
     try {
       const surface = await surfaceOf(to);
-      return !!surface && await surface.inChannels?.() !== false;
+      return !!surface && await surface.inChannels?.() !== false && await clearWhere(surface, to);
     } catch (err) { log('channel not checked', dbError(err)); return false; }
   }
   /** May others be written to there, as far as the company goes? Asked now: a channel can have been shared since a message was heard. Not knowing is a no. Discord has no such channels. */
@@ -296,22 +299,26 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
   }
 
   /** Close a run without a result, and only then tell the steps: if it is someone else's by now, they do both.
-   * kept: { place, text, era }, what it said, kept by the statement that ends the run, so with the same time: that is how the page knows they belong together. */
-  async function end(run, claim, { status, reason, kept = null }) {
-    const END = "UPDATE runs SET status = $3, error = $4, finished_at = now(), lease_until = NULL WHERE id = $1 AND claim_id = $2 AND status = 'running' AND lease_until > now()";
+   * kept: { place, text, era }, what it said, kept by the statement that ends the run, so with the same time: that is how the page knows they belong together.
+   * orStopped: when its owner stopped it up to this very moment, it ends as stopped instead. Says what it ended as. */
+  async function end(run, claim, { status, reason, kept = null, orStopped = false }) {
+    const as = (n, stopped) => (orStopped ? `CASE WHEN stop_asked_at IS NULL THEN $${n} ELSE '${stopped}' END` : `$${n}`);
+    const END = `UPDATE runs SET status = ${as(3, 'cancelled')}, error = ${as(4, 'stopped')}, finished_at = now(), lease_until = NULL WHERE id = $1 AND claim_id = $2 AND status = 'running' AND lease_until > now()`;
     const ended = [run.id, claim.id, status, reason];
     const closed = await (async () => {
       if (kept) {
         try {
-          return await rows(`WITH done AS (${END} RETURNING user_id, bot_id), since AS (${botSince('(SELECT bot_id FROM done)', '$7')}),
+          return await rows(`WITH done AS (${END} RETURNING user_id, bot_id, status, error), since AS (${botSince('(SELECT bot_id FROM done)', '$7')}),
             k AS (INSERT INTO talk (user_id, bot_id, place, answer, tools) SELECT done.user_id, done.bot_id, $5, $6, since.tooled FROM done JOIN since ON since.id = done.bot_id)
-            SELECT 1 FROM done`, [...ended, kept.place, kept.text, kept.era]);
+            SELECT status, error FROM done`, [...ended, kept.place, kept.text, kept.era]);
         } catch (err) { log('reminder not kept', { run: run.id, ...dbError(err) }); }
       }
-      return rows(`${END} RETURNING 1`, ended);
+      return rows(`${END} RETURNING status, error`, ended);
     })();
     if (!closed.length) throw new ClaimLost();
-    await each('afterRun', run, { status, reason });
+    const was = { status: closed[0].status, reason: closed[0].error };
+    await each('afterRun', run, was);
+    return was;
   }
 
   /** When to ask for room again. Our own limit costs nothing to ask about; Archil is asked less and less often. */
@@ -376,6 +383,19 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     if (!surface || !await hears(run)) {
       await end(run, claim, { status: 'cancelled', reason: surface ? 'not invited' : 'no such surface' });
       return;
+    }
+    if (asked) {
+      // Before anything there is read or written. When Discord can't be asked now, what they wrote waits, but not for ever: the bot's next message waits behind it. So each time is a try, and after the last one they are told in private. Stopped, it is over, and nothing is said where it isn't clear: a stopped run doesn't wait (takeRun).
+      const clear = await clearWhere(surface, run.to).catch((err) => { log('channel not checked', dbError(err)); return null; });
+      if (clear === null) {
+        const waiting = run.attempts < MAX_TRIES && await rows(`UPDATE runs SET status = 'queued', not_before = now() + $3 * interval '1 millisecond', started_at = NULL, claim_id = NULL, lease_until = NULL
+          WHERE id = $1 AND claim_id = $2 AND status = 'running' AND stop_asked_at IS NULL RETURNING 1`, [run.id, claim.id, retryMs]);
+        if (waiting.length) return;
+        const { status } = await end(run, claim, { status: 'failed', reason: 'channel not checked', orStopped: true }); // first, so that the next one needn't wait for the telling
+        if (status === 'failed') await sayTo(run, (o) => surface.dm({ ...to, channelId: undefined, threadId: undefined }, SAY.unclear, o)).catch((err) => log('could not tell', { run: run.id, ...dbError(err) }));
+        return;
+      }
+      if (!clear) { await end(run, claim, { status: 'cancelled', reason: 'not clear which channel' }); return; }
     }
     await claim.check();
     const endOff = () => end(run, claim, { status: 'cancelled', reason: 'hand-offs switched off' });
@@ -1141,7 +1161,9 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     run.to = await whereTo(run);
     const reason = await closeCut(run, claim, run.to ? placeOf(run.to) : null, SAY.stopped);
     if (!reason) return;
-    if (await surfaceOf(run.to ?? {})) await withSent(run, SAY[reason]).then((said) => sayTo(run, (o) => post(run.to, said, o))).catch((err) => log('could not tell', { run: run.id, ...dbError(err) }));
+    const surface = await surfaceOf(run.to ?? {});
+    const clear = surface && (!run.reply_to || await clearWhere(surface, run.to).catch((err) => { log('channel not checked', dbError(err)); return false; }));
+    if (clear) await withSent(run, SAY[reason]).then((said) => sayTo(run, (o) => post(run.to, said, o))).catch((err) => log('could not tell', { run: run.id, ...dbError(err) }));
     await each('afterRun', run, { status: reason === 'stopped' ? 'cancelled' : 'failed', reason });
   }
 

@@ -210,6 +210,8 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
     channels.set(channelId, known ? { parent: thread ? c.parent_id : null } : { until: now() + UNKNOWN_MS });
     return channels.get(channelId).parent;
   }
+  /** Is that place kept under the channel it is in? One kept before archie was careful about it can name a thread as its channel, and then no choice for the real channel is found. Not knowing is a no. */
+  const placed = async ({ channelId }) => await parentOf(channelId) === null;
   const linkTo = async ({ react }) => {
     const { guild_id: server } = react ? await call('GET', `/channels/${id(react.channelId)}`) : {};
     return server ? `https://discord.com/channels/${id(server)}/${id(react.channelId)}/${id(react.messageId)}` : null;
@@ -546,7 +548,7 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
     chatUrl: ({ channelId }) => `https://discord.com/channels/@me${channelId ? `/${encodeURIComponent(channelId)}` : ''}`,
     paths: own ? [] : ['/discord/interactions'],
     via, file, filesAt,
-    ...(own ? { recent, current: async (to) => (to?.channelId && to.channelId === to.threadId ? own.fence() : current()), listenIn, linkTo, fence: own.fence } : {}), // the shared archie reads nothing by itself before a mention: Message Content is one switch for everybody's bots
+    ...(own ? { recent, current: async (to) => (to?.channelId && to.channelId === to.threadId ? own.fence() : current()), listenIn, linkTo, placed, fence: own.fence } : {}), // the shared archie reads nothing by itself before a mention: Message Content is one switch for everybody's bots
     ownerThere,
     channels: listChannels, readChannel, stillReads, // only for a bot whose owner lets it (bots.read_channels), for whoever asks
 

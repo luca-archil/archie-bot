@@ -27,6 +27,7 @@ async function world({ service = 'discord', reply = async (post) => { await post
   /** A worker that looks once. */
   const look = async () => {
     const step = createStep({ db: asService(db, 'worker'), allowed, log: (...a) => logged.push(a), surfaceOf: async () => (it.surface ? {
+      placed: async () => it.placed ?? true,
       reply: async (to, text, { last, mention, single }) => { assert.ok(single); await reply(async () => { await last(); said.push([to.threadId, mention, text]); }, it); },
     } : undefined) });
     await step.tick();
@@ -37,6 +38,18 @@ async function world({ service = 'discord', reply = async (post) => { await post
   return Object.assign(it, { userId, botId, said, logged, wait, look, left, later });
 }
 const SENT = [['t1', 'g1', 'you asked me to remind you: send the report']];
+
+test('kept under what may be a thread: it waits, and goes once it is clear that it is none', async () => {
+  const w = await world();
+  w.placed = false;
+  await w.wait();
+  await w.look();
+  assert.deepEqual([w.said, await w.left()], [[], [false]]);
+  w.placed = true;
+  await w.later();
+  await w.look();
+  assert.deepEqual([w.said, await w.left()], [SENT, []]);
+});
 
 for (const service of ['discord', 'slack']) {
   test(`${service}: when it is due and not before, once, for who asked and where; then it is gone`, async () => {
