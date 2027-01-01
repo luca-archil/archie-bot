@@ -29,13 +29,13 @@ const ASKED = '(from_tools OR EXISTS (SELECT 1 FROM tool_approvals t WHERE t.gue
  */
 export function createGuests({ rows, provisioner, surfaceOf, invited, talk, grants = null, LEASE, log }) {
   const asked = createAskedReminders({ rows, provisioner, log });
-  /** The bot, only while its owner lets others talk to it, through the installation the message came in by, and since then without a break, and isn't silent there. */
+  /** The bot, only while its owner lets others talk to it, through the installation the message came in by, and since then without a break, and neither is silent there nor answers its owner alone. */
   const botOf = async (g) => {
     const [table, on] = SWITCH[g.reply_to.via?.startsWith('slack:') ? 'slack' : 'discord'];
     return (await rows(
     `SELECT b.name, b.display_name AS "displayName", b.personality, b.greeting, b.job, CASE WHEN b.no_web THEN array_remove(b.guest_tools, 'web_search') ELSE b.guest_tools END AS tools, b.guest_tools_rev AS "toolsRev", b.guest_reminders AS reminders, ${EXAMPLES} FROM ${table} a
        JOIN bots b ON b.id = a.bot_id AND b.deleted_at IS NULL JOIN users u ON u.id = a.user_id AND u.deleting_at IS NULL AND u.paused_at IS NULL
-     WHERE a.bot_id = $1 AND a.user_id = $2 AND a.version = $3 AND a.status = 'ok' AND ${on} AND a.guests_rev = $4 AND NOT quiet_there($5::jsonb)`, [g.bot_id, g.user_id, g.gen, g.guests_rev, JSON.stringify(g.reply_to)]))[0] ?? null;
+     WHERE a.bot_id = $1 AND a.user_id = $2 AND a.version = $3 AND a.status = 'ok' AND ${on} AND a.guests_rev = $4 AND NOT quiet_there($5::jsonb) AND only_there($5::jsonb) IS DISTINCT FROM 'owner'`, [g.bot_id, g.user_id, g.gen, g.guests_rev, JSON.stringify(g.reply_to)]))[0] ?? null;
   };
 
   /** Is it still to be answered? One that was given a tool isn't once the owner turned a tool off, also when it is on again. Asked while Claude works too (wanted), which ends that. */

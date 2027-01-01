@@ -87,6 +87,25 @@ test('switched off, or off and on again, before it starts, while it thinks or ri
   }
 });
 
+test('kept from joining in there, before it starts, while it thinks or right before it speaks: nothing is said', async () => {
+  for (const what of ['mentions', 'owner']) {
+    const keep = (w) => db.query("INSERT INTO channel_limits (bot_id, surface, channel_id, only_for, name) VALUES ($1, 'discord', 'c1', $2, 'general')", [w.botId, what]);
+    const due = (w) => w.due({ to: { surface: 'discord', botId: w.botId, channelId: 'c1', threadId: 'm1' } });
+    const w = await world();
+    const id = await due(w);
+    await keep(w);
+    await w.go();
+    assert.deepEqual([w.asked.length, w.said.length, await w.row(id)], [0, 0, ['dropped', false]]);
+    const thinking = await world({ reply: async () => { await keep(thinking); return { ok: true, reply: 'late' }; } });
+    await due(thinking);
+    await thinking.go();
+    const sending = await world({ beforeSend: () => keep(sending) });
+    await due(sending);
+    await sending.go();
+    assert.deepEqual([thinking.asked.length, thinking.said, sending.asked.length, sending.said], [1, [], 1, []]);
+  }
+});
+
 test('all bots of the owner paused, before it starts, while it thinks or right before it speaks: nothing is said', async () => {
   const paused = () => db.query('UPDATE users SET paused_at = now()');
   const w = await world();

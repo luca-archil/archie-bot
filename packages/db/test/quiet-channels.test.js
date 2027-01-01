@@ -90,3 +90,32 @@ test('silent in new channels: everywhere but in those it knows, never in a direc
   await asService(db, 'worker').query('UPDATE bots SET deleted_at = now() WHERE id = $1', [w.a]);
   assert.equal((await one('SELECT count(*)::int AS n FROM quiet_new WHERE bot_id = $1', [w.a])).n, 0, 'a deleted bot is forgotten there too');
 });
+
+test('a channel where it does less for others: what they say or a look at the talk is never taken in, so it counts for nothing; its owner is heard, and only that channel is meant', async () => {
+  const w = await world();
+  const web = asService(db, 'web');
+  const gateway = asService(db, 'gateway');
+  const app = String(3n * 10n ** 17n + BigInt(Date.now()));
+  await db.query("INSERT INTO bot_discord_apps (bot_id, user_id, app_id, bot_user_id, app_name, version, guests, joins) VALUES ($1, $2, $3, $3, 'App', 1, true, true)", [w.a, w.user, app]);
+  await db.query('UPDATE users SET claude_signed_in = true WHERE id = $1', [w.user]);
+  const { guests, joins } = await one('SELECT guests_rev AS guests, joins_rev AS joins FROM bot_discord_apps WHERE bot_id = $1', [w.a]);
+  const place = (channelId) => JSON.stringify({ surface: 'discord', workspaceId: '1', channelId, threadId: 't1', via: `discord:${app}` });
+  const told = async (channelId) => (await gateway.query("SELECT discord_guest_admit($1, 1, $2, $3, 'g1', $4, 'secret words') AS q", [w.a, guests, randomUUID(), place(channelId)])).rows[0].q;
+  const joined = async (channelId) => (await gateway.query('SELECT discord_join_look($1, 1, $2, $3, $4) AS q', [w.a, joins, randomUUID(), place(channelId)])).rows[0].q;
+  await web.query("INSERT INTO channel_limits (bot_id, surface, channel_id, only_for, name) VALUES ($1, 'discord', 'c1', 'owner', 'x'), ($1, 'discord', 'c2', 'mentions', 'y'), ($1, 'slack', 'c3', 'owner', 'z'), ($2, 'discord', 'c3', 'owner', 'z')", [w.a, w.b]);
+  for (let i = 0; i < 7; i++) assert.equal(await told('c1'), false); // more than one person may say in ten minutes
+  const kept = () => one('SELECT (SELECT count(*)::int FROM guest_messages WHERE bot_id = $1) AS guests, (SELECT count(*)::int FROM join_looks WHERE bot_id = $1) AS joins', [w.a]);
+  for (const c of ['c1', 'c2']) await joined(c);
+  assert.deepEqual(await kept(), { guests: 0, joins: 0 });
+  await joined('c3');
+  assert.deepEqual([await told('c2'), await told('c3'), await kept()], [true, true, { guests: 2, joins: 1 }], 'another bot\'s row and another service\'s don\'t count');
+  assert.equal((await one("INSERT INTO runs (user_id, bot_id, trigger_kind, event, reply_to) VALUES ($1, $2, 'message', '{}', $3) RETURNING status", [w.user, w.a, JSON.stringify(w.to({ channelId: 'c1' }))])).status, 'queued', 'its owner is heard');
+  const only = async (more) => (await asService(db, 'worker').query('SELECT only_there($1) AS q', [JSON.stringify(w.to(more))])).rows[0].q;
+  assert.deepEqual([await only({ channelId: 'c1' }), await only({ channelId: 'c2' }), await only({ channelId: 'c3' }), await only({ channelId: undefined })], ['owner', 'mentions', null, null]);
+  for (const service of ['gateway', 'worker']) for (const sql of ['SELECT only_for FROM channel_limits', 'DELETE FROM channel_limits']) await assert.rejects(asService(db, service).query(sql), /permission denied/);
+  await assert.rejects(gateway.query("SELECT only_there('{}')"), /permission denied/);
+  await web.query("UPDATE channel_limits SET only_for = 'mentions' WHERE bot_id = $1 AND channel_id = 'c1'", [w.a]);
+  assert.equal(await told('c1'), true);
+  await asService(db, 'worker').query('UPDATE bots SET deleted_at = now() WHERE id = $1', [w.a]);
+  assert.deepEqual((await db.query('SELECT bot_id FROM channel_limits WHERE bot_id IN ($1, $2)', [w.a, w.b])).rows, [{ bot_id: w.b }], 'a deleted bot is forgotten there too');
+});
