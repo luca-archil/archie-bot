@@ -569,3 +569,14 @@ test('slack: a field of a form nobody touched is left out, and comparing a long 
   assert.deepEqual(await values('🎉'.repeat(300), long), { job: long });
   assert.ok(performance.now() - began < 1000);
 });
+
+test('slack: a card for one person in a channel: only they get it, not in another workspace, and not once its check fails', async () => {
+  const buttons = [{ action: 'yes', label: 'Allow once' }];
+  await slack.cardAlone({ workspaceId: 'T1', channelId: 'C7', threadId: '1.0', externalUserId: 'U7' }, 'Keep <it>?', buttons);
+  const m = fake.messages.at(-1);
+  assert.deepEqual([fake.calls.at(-1)[0], m.only, m.channel, m.thread, m.blocks.length], ['chat.postEphemeral', 'U7', 'C7', '1.0', 2]);
+  const before = fake.messages.length;
+  await assert.rejects(slack.cardAlone({ workspaceId: 'T2', channelId: 'C7', externalUserId: 'U7' }, 'x', buttons), /workspace/);
+  await assert.rejects(slack.cardAlone({ channelId: 'C7', externalUserId: 'U7' }, 'x', buttons, { check: async () => { throw new Error('over'); } }), /over/);
+  assert.equal(fake.messages.length, before);
+});

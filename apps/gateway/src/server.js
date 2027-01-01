@@ -55,7 +55,7 @@ export function createGateway(config, { surfaces = {}, route, log = () => {} } =
       const done = await alone.later().catch((err) => { log('request failed', { surface: surface.name, ...dbError(err) }); return null; });
       return surface.finish(incoming, done?.text ?? null, !done, done?.alone ? { alone: true } : { replace: true }).catch((err) => log('could not answer', dbError(err)));
     }
-    if (alone) return send(res, 200, surface.aside(alone.text, alone));
+    if (alone) return send(res, 200, surface.aside?.(alone.text, alone) ?? {}); // Slack has no note in a channel to open, so nothing to say
     const deferred = route.opens?.(incoming) ? null : surface.defer?.(incoming);
     if (deferred) {
       // Not taken any more: the person has been told it failed, so doing it now would surprise them.

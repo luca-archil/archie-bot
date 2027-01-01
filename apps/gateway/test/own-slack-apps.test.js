@@ -8,7 +8,8 @@ import { createFakeSlack } from '@archie/slack/fake';
 import { createFakeSocket } from '@archie/slack/fake-socket';
 import { asService, openTestDb } from '../../../packages/db/test/helpers.js';
 import { manageOwnSlackApps } from '../src/own-slack-apps.js';
-import { createRouter } from '../src/router.js';
+import { createRouter, NOT_YOURS } from '../src/router.js';
+import { toolPress } from '../src/presses/tool.js';
 
 let db;
 before(async () => { db = await openTestDb(); await migrateUp(db); });
@@ -34,7 +35,7 @@ async function world(t, { routed = false } = {}) {
     return k === ownTokenName({ userId: user.id, botId: bot.id, appId: slack.appId, gen: w.gen }) ? packTokens({ botToken: slack.botToken, appToken: socket.appToken }) : null;
   } };
   w.now = Date.now();
-  w.m = manageOwnSlackApps({ db: asService(db, 'gateway'), vault: w.vault, surfaces: w.surfaces, origin: 'https://archie.example', route: routed ? createRouter({ db, surfaces: w.surfaces, allowed: () => true, botsOn: true, origin: 'https://archie.example', log: () => {} }) : async (m) => { w.heard.push(m); return {}; }, log: (...a) => w.logged.push(a),
+  w.m = manageOwnSlackApps({ db: asService(db, 'gateway'), vault: w.vault, surfaces: w.surfaces, origin: 'https://archie.example', route: routed ? createRouter({ db, surfaces: w.surfaces, allowed: () => true, botsOn: true, origin: 'https://archie.example', log: () => {}, ...(Array.isArray(routed) && { presses: routed }) }) : async (m) => { w.heard.push(m); return {}; }, log: (...a) => w.logged.push(a),
     pollMs: 3_600_000, now: () => w.now, fetch: socket.fetch, live: { trusted: socket.trusted, waitMs: 5 } });
   w.status = async () => (await db.query('SELECT status FROM bot_slack_apps WHERE bot_id = $1', [bot.id])).rows[0];
   t.after(async () => { await w.m.stop(); await socket.stop(); });
@@ -371,4 +372,47 @@ test('own Slack app: a rule on every message is set off once by each, also when 
   await switchOn(w, false); // before the next look
   await deliver(say('UOTHER', 'refund'));
   assert.equal((await runs()).length, 6, 'with channels off no rule reads one');
+});
+
+test('own Slack app: its owner answers a waiting request on the card only they see in the channel; nobody else, no other button, and nothing once the app is gone', async (t) => {
+  const w = await world(t, { routed: [toolPress] });
+  await w.m.tick();
+  await until(() => w.socket.connections() === 1, 'connected');
+  const one = async (sql, p) => (await db.query(sql, p)).rows[0];
+  await db.query("INSERT INTO owner_dms (user_id, surface, workspace_id, external_user_id, channel_id, app) VALUES ($1, 'slack', 'T1', $2, 'D1', 'A')", [w.user.id, w.me]);
+  const place = { surface: 'slack', workspaceId: 'T1', externalUserId: w.me, channelId: 'C1', threadId: '1.0', via: w.via, gen: 1, botId: w.bot.id, userId: w.user.id };
+  const waiting = async () => {
+    const run = await one("INSERT INTO runs (user_id, bot_id, trigger_kind, status, reply_to) VALUES ($1, $2, 'message', 'queued', $3) RETURNING id", [w.user.id, w.bot.id, JSON.stringify(place)]);
+    const c = await one("INSERT INTO connections (user_id, provider, secret_ref) VALUES ($1, $2, 'x') RETURNING id", [w.user.id, `p${Math.random().toString(36).slice(2)}`]);
+    const a = await one(`INSERT INTO tool_approvals (user_id, bot_id, run_id, connection_id, tool, args_json, digest, expires_at, card_surface, card_workspace, card_actor, card_ref, card_dm, shown)
+      SELECT $1, $2, $3, $4, 'write_note', '{"title":"Fix it"}', 'd', now() + interval '5 minutes', 'slack', 'T1', $5, '{"channelId":"D1","messageId":"1"}', d.verif, '{"name":"keyed","host":"notes.example.com"}'
+      FROM owner_dms d WHERE d.user_id = $1 RETURNING id`, [w.user.id, w.bot.id, run.id, c.id, w.me]);
+    const { key } = await one('INSERT INTO tool_notes (approval_id, user_id, place) VALUES ($1, $2, $3) RETURNING key', [a.id, w.user.id, JSON.stringify(place)]);
+    await w.surfaces[w.via].cardAlone(place, 'Fix it?', [{ action: `tool:in-ok:${a.id}:${key}`, label: 'Allow once' }, { action: `tool:in-no:${a.id}:${key}`, label: 'Decline' }]);
+    const card = w.slack.messages.at(-1);
+    return { id: a.id, card, press: (who, what, text) => { w.socket.press(w.slack.press(who, card.blocks.at(-1).elements?.[what === 'ok' ? 0 : 1].action_id ?? what, card)); return until(() => text.test(card.text), `${what}: ${card.text}`); } };
+  };
+  const status = async (id) => (await one('SELECT status FROM tool_approvals WHERE id = $1', [id])).status;
+  for (const [what, is] of [['ok', 'approved'], ['no', 'declined']]) {
+    const a = await waiting();
+    await a.press(w.me, what, /^(?!Fix|One moment)/);
+    assert.equal(await status(a.id), is);
+  }
+  // Somebody else with archie in the same workspace.
+  const kim = `UKIM${n}`;
+  await db.query("WITH u AS (INSERT INTO users DEFAULT VALUES RETURNING id) INSERT INTO identities (user_id, surface, workspace_id, external_user_id) SELECT id, 'slack', 'T1', $1 FROM u", [kim]);
+  w.slack.press(w.me, 'x', { channel: 'C1', ts: '1' });
+  const b = await waiting();
+  await b.press(kim, 'ok', new RegExp(NOT_YOURS.slice(0, 12)));
+  assert.equal(await status(b.id), 'pending');
+  const c = await waiting();
+  w.socket.press(w.slack.press(w.me, `tool:ok:${c.id}`, c.card));
+  await until(() => !w.socket.pending.size, 'given back');
+  await new Promise((r) => { setTimeout(r, 50); });
+  assert.deepEqual([await status(c.id), c.card.text], ['pending', 'Fix it?'], 'a card of the shared archie is not answered through somebody\'s own app');
+  await db.query('UPDATE bot_slack_apps SET version = 2 WHERE bot_id = $1', [w.bot.id]);
+  w.socket.press(w.slack.press(w.me, c.card.blocks.at(-1).elements[0].action_id, c.card));
+  await new Promise((r) => { setTimeout(r, 200); });
+  assert.deepEqual([await status(c.id), c.card.text], ['pending', 'Fix it?'], 'the app was changed');
+  assert.equal(w.heard.length, 0);
 });

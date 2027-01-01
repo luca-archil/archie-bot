@@ -96,3 +96,33 @@ for (const kind of ['command', 'press']) {
     assert.deepEqual(JSON.parse(init.body), expected);
   });
 }
+
+test('Slack: a press on a card one person sees alone decides only once Slack took its buttons away, and what it came to goes in their place', async (t) => {
+  const fake = createFakeSlack();
+  const slack = createSlack({ ...fake, fetch: fake.fetch });
+  const logged = [];
+  let did = 0;
+  let during;
+  let m;
+  const route = Object.assign(async () => assert.fail('not routed'), { aside: async (p) => ({ yes: { later: async () => { did += 1; during = m.text; return { text: 'Allowed.' }; } }, see: { text: 'x' } })[p.action] ?? null });
+  const server = createGateway(loadConfig({}), { surfaces: { slack }, route, log: (...a) => logged.push(a) });
+  server.listen(0);
+  await once(server, 'listening');
+  t.after(() => server.close());
+  const send = async (action) => { const r = fake.press('U1', action, m); const res = await fetch(`http://127.0.0.1:${server.address().port}/slack/interactions`, { method: 'POST', ...r }); return [res.status, await res.text()]; };
+  const card = async () => { await slack.cardAlone({ channelId: 'C1', externalUserId: 'U1' }, 'Do it?', [{ action: 'yes', label: 'Allow once' }]); return fake.messages.at(-1); };
+  const until = async (ok) => { for (let i = 0; i < 200 && !ok(); i++) await new Promise((r) => { setTimeout(r, 10); }); assert.ok(ok()); };
+  m = await card();
+  assert.deepEqual(await send('yes'), [200, '']);
+  await until(() => m.text === 'Allowed.');
+  assert.match(during, /One moment/);
+  assert.ok(!m.blocks.some((b) => b.type === 'actions'));
+  m = await card();
+  fake.gone = true;
+  assert.deepEqual(await send('yes'), [200, '']);
+  await new Promise((r) => { setTimeout(r, 50); });
+  assert.deepEqual([did, m.text], [1, 'Do it?'], 'Slack took nothing, so nothing is decided');
+  assert.equal(logged[0][0], 'gone before it was answered');
+  assert.ok(!JSON.stringify(logged).includes('hooks.slack.com'));
+  assert.deepEqual(await send('see'), [200, '{}'], 'a button Slack never gets from us is not an error');
+});
