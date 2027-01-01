@@ -95,6 +95,11 @@ export function manageOwnSlackApps({ db, vault, surfaces, route, log, origin, po
     if (unruled) throw unruled;
     return heard;
   };
+  /** A button on a message of this app was pressed: as in own-apps.js, only those whose answer is for who pressed alone. */
+  const press = (row, entry) => async (m) => {
+    if (running.get(row.bot_id) !== entry || m.gen !== row.version || m.botId !== row.bot_id) return null;
+    return route.aside?.(m) ?? null;
+  };
   const joinsOf = (row) => (row.joins ? { rev: row.joins_rev } : null);
   async function open(row) {
     if (running.size >= MAX_APPS) { log('too many slack apps', {}); return; }
@@ -125,7 +130,7 @@ export function manageOwnSlackApps({ db, vault, surfaces, route, log, origin, po
     });
     surfaces[`slack:${row.app_id}`] = surface;
     entry.surface = surface;
-    entry.stop = await surface.listen(gate(row, entry));
+    entry.stop = await surface.listen(gate(row, entry), { onPress: press(row, entry) });
     log('slack app connected', { bot: row.bot_id });
   }
 

@@ -28,10 +28,11 @@ const mail = (a) => `(${readsMailSql({ userId: `${a}.user_id`, botId: `${a}.bot_
 const CARD_OF = `a.id, a.bot_id, ${mayStand('a')} AS stands, a.tool, a.args_json, a.shown AS connection, a.guest_id IS NOT NULL AS guest, (SELECT m.reply_to || jsonb_build_object('botId', m.bot_id, 'userId', m.user_id, 'gen', m.gen) FROM guest_messages m WHERE m.id = a.guest_id) AS place,
           (SELECT name FROM bots WHERE id = a.bot_id) AS bot, (EXTRACT(EPOCH FROM a.expires_at - now()) * 1000)::float8 AS left_ms`;
 const DM = "jsonb_build_object('surface', d.surface, 'workspaceId', d.workspace_id, 'externalUserId', d.external_user_id, 'channelId', d.channel_id, 'app', d.app, 'verif', d.verif)";
-/** A request its owner asked for themselves in a channel, which is out in a direct message of theirs and waits. */
+/** A request its owner asked for themselves in a channel, which is out in a direct message of theirs and waits. Through a bot's own Slack app: only while that app is as it was and answers in channels. */
 const NOTED = `FROM tool_approvals a JOIN users u ON u.id = a.user_id AND u.deleting_at IS NULL JOIN runs r ON r.id = a.run_id AND r.user_id = a.user_id AND r.trigger_kind = 'message'
     WHERE a.status = 'pending' AND a.card_ref IS NOT NULL AND a.guest_id IS NULL AND a.shown IS NOT NULL AND r.reply_to->>'channelId' IS NOT NULL AND r.reply_to->'private' IS DISTINCT FROM 'true'::jsonb
-      AND NOT ${mail('a')} AND EXISTS (SELECT 1 FROM identities i WHERE i.user_id = a.user_id AND i.surface = r.reply_to->>'surface' AND i.workspace_id = coalesce(r.reply_to->>'workspaceId', '') AND i.external_user_id = r.reply_to->>'externalUserId')`;
+      AND NOT ${mail('a')} AND EXISTS (SELECT 1 FROM identities i WHERE i.user_id = a.user_id AND i.surface = r.reply_to->>'surface' AND i.workspace_id = coalesce(r.reply_to->>'workspaceId', '') AND i.external_user_id = r.reply_to->>'externalUserId')
+      AND (coalesce(r.reply_to->>'via', '') NOT LIKE 'slack:%' OR EXISTS (SELECT 1 FROM bot_slack_apps s WHERE s.bot_id = a.bot_id AND s.user_id = a.user_id AND 'slack:' || s.app_id = r.reply_to->>'via' AND s.version::text = r.reply_to->>'gen' AND s.status = 'ok' AND s.channels))`;
 /** linkTo: see takeCard. */
 async function cardOf(r, linkTo) {
   const where = r.place && await linkTo(r.place).catch(() => null);
@@ -39,6 +40,11 @@ async function cardOf(r, linkTo) {
   const call = { tool: r.tool, args: JSON.parse(r.args_json), bot: r.bot, connection: r.connection, where, leftMs: r.left_ms };
   const text = known ? cardText(call) : null;
   return { id: r.id, botId: r.bot_id, text, look: text === null ? null : cardLook(call), buttons: cardButtons(r.id, call, r.stands) };
+}
+/** The card that who asked in a channel is shown alone there. Its buttons carry the key of the note. null: too long to be shown whole. */
+function asideCard({ id, key, tool, args_json: args, bot, connection, left_ms: leftMs }) {
+  const text = cardText({ tool, args: JSON.parse(args), bot, connection, where: null, leftMs });
+  return text === null ? null : { text, buttons: [{ action: `tool:in-ok:${id}:${key}`, label: 'Allow once', style: 'primary' }, { action: `tool:in-no:${id}:${key}`, label: 'Decline' }] };
 }
 export const WAIT_MS = 10 * 60_000;
 export const GUEST_WAIT_MS = 4 * 60_000; // somebody waits in a channel, and the owner's other bots answer nobody else meanwhile
@@ -341,6 +347,16 @@ export function createApprovals({ db, eligible = async () => true, lists = [], s
         ON CONFLICT (approval_id) DO NOTHING RETURNING approval_id AS id, place`, [services]);
       return r ? { ...r, buttons: [{ action: `tool:see:${r.id}`, label: 'Show me' }] } : null;
     },
+    /**
+     * The private card itself, for a service that shows it to who asked right away. unsure: it goes through an app whose buttons never reached us yet.
+     * @returns {Promise<{ text: string, buttons: object[], unsure: boolean }|null>}   null: it is over, or can't be shown whole. It is in their direct messages
+     */
+    async noteCard(id) {
+      const [r] = await rows(`SELECT ${CARD_OF}, n.key, n.place->>'via' IS NOT NULL AND NOT EXISTS (SELECT 1 FROM bot_slack_apps s WHERE s.bot_id = a.bot_id AND s.buttons_app = s.app_id) AS unsure
+        FROM tool_notes n JOIN tool_approvals a ON a.id = n.approval_id AND a.user_id = n.user_id WHERE a.id = $1 AND a.status = 'pending' AND a.expires_at > now()`, [id]);
+      const card = r && asideCard(r);
+      return card ? { ...card, unsure: r.unsure } : null;
+    },
     /** As stillToSend, for a note. */
     noteToSend: async (id, tx = db) => (await tx.query(`SELECT 1 ${NOTED} AND a.id = $1 AND a.expires_at > clock_timestamp() AND ${LIVE('a', BY_CLOCK)} AND EXISTS (SELECT 1 FROM tool_notes n WHERE n.approval_id = a.id AND n.ref IS NULL)`, [id])).rows.length > 0,
     /** It is out. False: nobody will take it off, so whoever sent it has to. */
@@ -357,8 +373,7 @@ export function createApprovals({ db, eligible = async () => true, lists = [], s
       const [r] = await rows('SELECT * FROM tool_note_open($1, $2, $3, $4, $5, $6, $7)', [userId, id, surface, String(workspaceId ?? ''), String(actor), via ?? null, gen ?? null]);
       if (!r) return null;
       if (!r.key) return { text: closedText(r) };
-      const text = cardText({ tool: r.tool, args: JSON.parse(r.args_json), bot: r.bot, connection: r.shown, where: null, leftMs: r.left_ms });
-      return text === null ? { text: 'I can\'t show this one here. It is in your direct messages.' } : { text, buttons: [{ action: `tool:in-ok:${id}:${r.key}`, label: 'Allow once', style: 'primary' }, { action: `tool:in-no:${id}:${r.key}`, label: 'Decline' }] };
+      return asideCard({ ...r, id, connection: r.shown }) ?? { text: 'I can\'t show this one here. It is in your direct messages.' };
     },
     /** The answer on that card. @returns {Promise<string|null>} as decide() */
     async answerNote(id, yes, key, { userId, surface, workspaceId, actor, via, gen }) {

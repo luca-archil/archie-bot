@@ -25,7 +25,7 @@ export function ownManifest({ name }) {
     oauth_config: { scopes: { bot: [...OWN_SCOPES, FILE_SCOPE, EMOJI_SCOPE] } },
     settings: {
       event_subscriptions: { bot_events: [...OWN_EVENTS] },
-      interactivity: { is_enabled: false },
+      interactivity: { is_enabled: true }, // the buttons of a card shown to its owner alone; they come over the same connection
       org_deploy_enabled: false,
       socket_mode_enabled: true,
       token_rotation_enabled: false,

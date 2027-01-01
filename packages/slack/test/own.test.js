@@ -456,6 +456,7 @@ test('the link opens Slack\'s page for a new app, filled in, with nothing secret
 
 test('the app asks for nothing in channels', () => {
   const a = ownManifest({ name: 'x' });
+  assert.deepEqual(a.settings.interactivity, { is_enabled: true }, 'but its buttons work');
   assert.ok(![...a.oauth_config.scopes.bot, ...a.settings.event_subscriptions.bot_events].some((s) => /mention|channels|groups|mpim/.test(s)));
 });
 
@@ -725,4 +726,90 @@ test('own app: a file in a channel is not given once channels are off or the app
     on = true;
     if (!later) assert.deepEqual(await surface.file(to, f), Buffer.from('x'), 'control');
   }
+});
+
+test('own app: a press on a card only its owner sees is given back at once, and decides only after its buttons went', async (t) => {
+  const seen = [];
+  const order = [];
+  const { slack, socket, surface, stop, logged, state } = await start(t, { listen: false });
+  const card = async () => { await surface.cardAlone({ workspaceId: 'T1', channelId: 'C1', threadId: '1.0', externalUserId: 'U7' }, 'Keep it?', [{ action: 'yes', label: 'Allow once' }]); return slack.messages.at(-1); };
+  let give = async () => ({ later: async () => { order.push(at.text); return { text: 'Kept.' }; } });
+  const end = surface.listen(async () => {}, { onPress: async (m) => { seen.push(m); return give(); } });
+  t.after(end);
+  await until(() => logged.some(([x]) => x === 'slack connected'), 'connected');
+  const at = await card();
+  assert.deepEqual([at.only, at.channel, at.thread, at.blocks.at(-1).elements[0].action_id], ['U7', 'C1', '1.0', 'yes']);
+  socket.press(slack.press('U7', 'yes', at));
+  await until(() => at.text === 'Kept.', 'told');
+  assert.equal(socket.pending.size, 0, 'given back');
+  assert.match(order[0], /One moment/, 'the buttons were gone before it was decided');
+  assert.ok(!at.blocks.some((b) => b.type === 'actions'));
+  const [m] = seen;
+  assert.deepEqual([m.kind, m.action, m.externalUserId, m.via, m.botId, m.userId, m.gen, m.message.channelId], ['press', 'yes', 'U7', 'slack:AOWN', BOT, OWNER, 3, 'C1']);
+  assert.ok(!JSON.stringify(seen).includes('hooks.slack.com') && !JSON.stringify(logged).includes('hooks.slack.com'), 'the address is a credential');
+  // Slack takes nothing at that address any more: nothing is decided.
+  const late = await card();
+  slack.gone = true;
+  socket.press(slack.press('U7', 'yes', late));
+  await until(() => logged.some(([x]) => x === 'could not answer a button'), 'logged');
+  assert.equal(order.length, 1);
+  slack.gone = false;
+  // It was pressed long ago, or doesn't say when: Slack may have shown that it failed.
+  for (const action of [{ action_ts: String(Date.now() / 1000 - 5) }, {}]) {
+    const n = logged.length;
+    socket.press(slack.press('U7', 'yes', late, { actions: [{ type: 'button', action_id: 'yes', ...action }] }));
+    await until(() => logged.slice(n).some(([x]) => x === 'a button was pressed too long ago'), 'too late');
+  }
+  assert.deepEqual([order.length, late.text], [1, 'Keep it?']);
+  // It fails: that is said, and nothing of why.
+  give = async () => ({ later: async () => { throw new Error('secret'); } });
+  socket.press(slack.press('U7', 'yes', late));
+  await until(() => /could not finish/.test(late.text), 'told that it failed');
+  // None of ours, or an installation that is over: nothing happens.
+  give = async () => null;
+  const same = await card();
+  socket.press(slack.press('U7', 'other', same));
+  await until(() => seen.length === 6 && !socket.pending.size, 'looked at');
+  state.fence = fenced();
+  socket.press(slack.press('U7', 'yes', { ...same }));
+  await until(() => logged.filter(([x]) => x === 'could not answer a button').length === 2, 'refused');
+  assert.deepEqual([seen.length, same.text], [6, 'Keep it?']);
+  assert.ok(!JSON.stringify(logged).includes('secret'));
+  await stop();
+});
+
+test('own app: a press is not held up by an event that takes long', async (t) => {
+  let go;
+  const { slack, socket, surface, logged } = await start(t, { listen: false });
+  const pressed = [];
+  t.after(surface.listen(() => new Promise((r) => { go = r; }), { onPress: async (m) => { pressed.push(m.action); return null; } }));
+  await until(() => logged.some(([x]) => x === 'slack connected'), 'connected');
+  socket.deliver(slack.dmFrom('U7', 'slow'));
+  await until(() => go, 'busy');
+  socket.press(slack.press('U7', 'yes', { channel: 'C1', ts: '1.1', only: 'U7' }));
+  await until(() => pressed.length === 1 && socket.pending.size === 1, 'pressed');
+  go();
+});
+
+test('own app: a card for one person is asked about once more after the last look at the app, before every try', async (t) => {
+  const { slack, surface, state } = await start(t, { listen: false });
+  let on = true;
+  let looks = 0;
+  const ask = async () => { if (!on) throw new Error('over'); };
+  const send = (when) => {
+    on = true;
+    looks = 0;
+    Object.defineProperty(state, 'fence', { configurable: true, get() { looks += 1; if (when(looks)) on = false; return null; } });
+    return surface.cardAlone({ workspaceId: 'T1', channelId: 'C1', externalUserId: 'U7' }, 'Keep it?', [{ action: 'yes', label: 'Allow once' }], { check: ask, last: ask });
+  };
+  const posts = () => slack.calls.filter(([m]) => m === 'chat.postEphemeral').length;
+  await send(() => false); // the first ever also asks Slack who it is
+  await send(() => false);
+  const all = looks;
+  assert.equal(posts(), 2);
+  await assert.rejects(send((n) => n === all), /over/); // switched off while that last look is on its way
+  assert.equal(posts(), 2, 'nothing was sent');
+  slack.slowDown(1);
+  await assert.rejects(send((n) => n > all), /over/); // and while Slack has it wait and try again
+  assert.equal(slack.messages.filter((m) => m.only).length, 2);
 });

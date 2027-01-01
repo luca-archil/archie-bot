@@ -13,7 +13,7 @@ import { events } from '../src/relay/upstream.js';
 import { readRequest, strictJson } from '../src/relay/protocol.js';
 import { fakeTool } from './fake-tool.js';
 import { PRESETS } from '../src/presets.js';
-import createToolCards, { NOTE } from '../../../apps/worker/src/steps/tool-cards.js';
+import createToolCards, { NOTE, UNSURE } from '../../../apps/worker/src/steps/tool-cards.js';
 
 const back = { redirectUri: 'https://archie.test/tools/back' };
 const KEYED = { name: 'keyed', url: 'https://keyed.docs.dev/mcp', key: 'key-of-sam' };
@@ -644,6 +644,108 @@ test('the channel gets no note for what may have words of mail, a private answer
   await w.approvals.cancel(b.id);
   await b.done;
   assert.equal(await w.approvals.takeNote(['discord']), null, 'over');
+});
+
+/** The same in a Slack channel: through the shared app, or one of the bot's own. */
+async function inSlack(t, own) {
+  const w = await everywhere(t);
+  const place = { surface: 'slack', workspaceId: 'T1', externalUserId: 'USAM', channelId: 'C7', threadId: '5.5', ...(own && { via: 'slack:A321', gen: 4, botId: w.sam.bots.scout, userId: w.sam.id }) };
+  await answersIn(w, place);
+  await w.db.query("INSERT INTO bot_slack_apps (bot_id, user_id, app_id, team_id, bot_user_id, app_name, version, channels) VALUES ($1, $2, 'A321', 'T1', 'UBOT', 'App', 4, $3)", [w.sam.bots.scout, w.sam.id, own]);
+  const by = { userId: w.sam.id, surface: 'slack', workspaceId: 'T1', actor: 'USAM', ...(own && { via: 'slack:A321', gen: 4 }) };
+  const gate = createApprovals({ db: asService(w.db, 'gateway') });
+  return Object.assign(w, { place, answer: (id, yes, key, no = {}) => gate.answerNote(id, yes, key, { ...by, ...no }), ask: async () => { const done = callOf(w); const { id } = await w.waitFor(); await w.out(); return { done, id }; } });
+}
+
+for (const own of [false, true]) {
+  test(`asked in a Slack channel, ${own ? 'the bot has its own app' : 'the shared app'}: who asked gets the card itself there, alone, and the first answer counts`, async (t) => {
+    const w = await inSlack(t, own);
+    const shown = [];
+    const logged = [];
+    const channels = (on) => w.db.query('UPDATE bot_slack_apps SET channels = $1', [on]);
+    let onTheWay = async () => {};
+    let allowed = true;
+    const plain = { card: async () => assert.fail('no card'), edit: async () => {} };
+    const surface = { ...plain, async cardAlone(to, text, buttons, { check, last }) { await check(); await onTheWay(); await last(); shown.push({ to, text, buttons }); } };
+    const surfaces = { slack: own ? plain : surface, discord: plain, web: plain };
+    const look = async () => { const s = createToolCards({ surfaces, surfaceOf: async (to) => (to.via === 'slack:A321' ? surface : surfaces[to.surface]), allowed: async () => allowed, log: (...a) => logged.push(a), db: asService(w.db, 'worker') }); s.tick(); await new Promise((r) => { setTimeout(r, 400); }); };
+    const unsure = [];
+    for (const yes of [true, false]) {
+      w.server.calls.length = 0;
+      shown.length = 0;
+      const { done, id } = await w.ask();
+      await look();
+      await look();
+      assert.equal(shown.length, 1, 'once');
+      const [{ to, text, buttons }] = shown;
+      assert.deepEqual([to.channelId, to.threadId, to.externalUserId], ['C7', '5.5', 'USAM']);
+      assert.match(text, /"title": "Fix it"/);
+      unsure.push(text.endsWith(UNSURE));
+      const key = keyOf({ buttons });
+      assert.deepEqual(buttons.map((b) => b.action), [`tool:in-ok:${id}:${key}`, `tool:in-no:${id}:${key}`]);
+      const wrong = [{ userId: w.kim.id }, { actor: 'UKIM' }, { workspaceId: 'T2' }, { surface: 'discord' }, { via: 'slack:A322', gen: 4 }, { via: 'discord:321', gen: 4 }, own ? { gen: 3 } : { via: 'slack:A321', gen: 4 }, ...(own ? [{ via: undefined, gen: undefined }] : [])];
+      for (const no of wrong) assert.equal(await w.answer(id, true, key, no), null, JSON.stringify(no));
+      assert.equal(await w.answer(id, true, id), null, 'without its key');
+      assert.equal((await w.pending()).length, 1);
+      assert.equal(await w.answer(id, yes, key), yes ? 'approved' : 'declined');
+      await done;
+      assert.equal(sent(w).length, yes ? 1 : 0);
+      assert.equal(await w.press('discord', id, !yes), yes ? 'sent' : 'declined');
+      assert.equal(await w.answer(id, !yes, key), yes ? 'sent' : 'declined', 'a card that is still there says what it came to');
+      assert.deepEqual(await w.approvals.notesToClose(), [], 'nothing that could be changed');
+    }
+    assert.deepEqual(unsure, [own, false], 'until a button of that app has reached us');
+    // Not where the bot may not write any more, nor for somebody who isn't on the list any more.
+    shown.length = 0;
+    const offs = [async () => { allowed = false; }];
+    if (own) offs.unshift(() => channels(false), async () => { await channels(true); onTheWay = () => channels(false); }, async () => { await channels(true); onTheWay = () => w.db.query('UPDATE bot_slack_apps SET version = 5'); }, async () => { await w.db.query('UPDATE bot_slack_apps SET version = 4'); onTheWay = async () => { allowed = false; }; }, async () => { onTheWay = async () => {}; allowed = false; });
+    for (const off of offs) {
+      await off();
+      const { done, id } = await w.ask();
+      await look();
+      assert.deepEqual(shown, []);
+      assert.equal(await w.press('discord', id, false), 'declined');
+      await done;
+    }
+  });
+}
+
+test('in Slack too: nothing in the channel for a bot that can have words of mail, and no answer there through an app that is off, changed or another bot\'s', async (t) => {
+  const w = await inSlack(t, true);
+  const key = async () => { assert.ok(await w.approvals.takeNote(['slack'])); return keyOf(await w.approvals.noteCard((await w.pending())[0].id)); };
+  const a = await w.ask();
+  const k = await key();
+  for (const [off, on] of [["status = 'broken'", "status = 'ok'"], ['version = 5', 'version = 4'], ["team_id = 'T9'", "team_id = 'T1', channels = true"], ['channels = false', 'channels = true'], [`bot_id = '${w.sam.bots.other ?? (await w.db.query("INSERT INTO bots (user_id, name, job) VALUES ($1, 'second', 'x') RETURNING id", [w.sam.id])).rows[0].id}'`, `bot_id = '${w.sam.bots.scout}'`]]) {
+    await w.db.query(`UPDATE bot_slack_apps SET ${off}`);
+    assert.equal(await w.answer(a.id, true, k), null, off);
+    await w.db.query(`UPDATE bot_slack_apps SET ${on}`);
+  }
+  assert.equal((await w.db.query('SELECT buttons_app FROM bot_slack_apps')).rows[0].buttons_app, null, 'a press that counted for nothing says nothing of the app');
+  await w.db.query('UPDATE bots SET mail_unknown = true WHERE id = $1', [w.sam.bots.scout]);
+  assert.equal(await w.answer(a.id, true, k), null, 'since then it may have mail');
+  assert.equal(await w.press((await w.counts())[0].card_surface, a.id, false), 'declined', 'on its first card it still can be');
+  await a.done;
+  const b = await w.ask();
+  assert.equal(await w.approvals.takeNote(['slack']), null);
+  assert.equal(await w.press((await w.counts())[0].card_surface, b.id, false), 'declined');
+  await b.done;
+});
+
+for (const [what, off] of [['is unlinked', "status = 'disabled', version = 5"], ['stops answering in channels', 'channels = false']]) test(`a bot's own Slack app ${what} while the card in the channel is pressed, on two connections: nothing is decided`, { skip: !process.env.TEST_DATABASE_URL && 'needs two connections', timeout: 30_000 }, async (t) => {
+  const w = await inSlack(t, true);
+  const { done, id } = await w.ask();
+  await w.approvals.takeNote(['slack']);
+  const key = keyOf(await w.approvals.noteCard(id));
+  let press;
+  await w.db.transaction(async (tx) => {
+    await tx.query(`UPDATE bot_slack_apps SET ${off}`);
+    press = w.answer(id, true, key);
+    await new Promise((r) => { setTimeout(r, 300); });
+  });
+  assert.equal(await press, null);
+  assert.equal((await w.pending()).length, 1);
+  assert.equal(await w.press('discord', id, false), 'declined');
+  await done;
 });
 
 test('the worker posts the note under its own rights, says nothing of the request in the channel, and changes it once it is over', async (t) => {
