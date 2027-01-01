@@ -533,9 +533,13 @@ test('approving in a channel with the bot\'s own Discord app: its owner alone se
       };
       for (const [kind, it] of Object.entries(open)) {
         let times = 0;
-        asLooked = async () => { if (!times++) await db.query(change, of); };
+        asLooked = () => { times += 1; };
+        assert.equal((await look(`${kind}:see:${it}`)).ids.length, 2);
+        const last = times;
+        times = 0;
+        asLooked = async () => { if (++times === last) await db.query(change, of); }; // at the last time it looks
         assert.deepEqual(await look(`${kind}:see:${it}`), nothing, `${kind}, ${what}`);
-        assert.equal(times, 1);
+        assert.ok(last && times === last);
         asLooked = null;
         await db.query(undo, of);
         assert.equal((await look(`${kind}:see:${it}`)).ids.length, 2, `${kind}, ${what}, and back`);
