@@ -1947,7 +1947,7 @@ test('what a bot may do without asking is listed in its settings, and each is st
 test('a bot with its own app lists its channels when that is opened; silent is saved at once, speaking there again asks first', async () => {
   const asked = [];
   const c = (id, name, more = {}) => ({ id, name, private: false, silent: false, ...more });
-  let services = [{ service: 'slack', state: 'ok', channels: [c('C2', '<b>launch</b>'), c('G3', 'board', { private: true }), c('C9', 'old', { silent: true })], hidden: 2, more: false, lacks: ['groups:read'] }, { service: 'discord', state: 'failed', channels: [], hidden: 1, more: false, lacks: [] }];
+  let services = [{ service: 'slack', state: 'ok', channels: [c('C2', '<b>launch</b>'), c('G3', 'board', { private: true }), c('C9', 'old', { silent: true })], hidden: 2, mark: 'm2', more: false, lacks: ['groups:read'] }, { service: 'discord', state: 'failed', channels: [], hidden: 1, mark: 'm1', more: false, lacks: [] }];
   let fail = false;
   const app = { id: 'b1', version: 7, name: 'Owl app', status: 'ok', permissions: { channels: true } };
   let bot = { id: 'b1', name: 'owl', job: 'x', ready: true };
@@ -1996,7 +1996,7 @@ test('a bot with its own app lists its channels when that is opened; silent is s
     await done;
     assert.equal(asked.length, count + 1 + yes);
   }
-  assert.deepEqual(asked.at(-1), ['/forget', { id: 'b1', service: 'slack', hidden: 2 }]);
+  assert.deepEqual(asked.at(-1), ['/forget', { id: 'b1', service: 'slack', mark: 'm2' }]);
   assert.equal(lets().length, 0);
   fail = true;
   const last = drops().at(-1);
@@ -2004,6 +2004,12 @@ test('a bot with its own app lists its channels when that is opened; silent is s
   await last.onchange();
   assert.equal(last.value, 'usual', 'what was not saved is not shown as saved');
   assert.match(shown(), /couldn’t find that channel just now, so nothing was changed/);
+  page.$('sheet-close').onclick();
+  rowOf(page, 'Where it is now').onclick();
+  assert.match(shown(), /Looking them up/);
+  await settle();
+  assert.match(shown(), /so nothing was changed/);
+  assert.doesNotMatch(shown(), /Looking them up/, 'not once it failed');
 });
 
 test('reminders for others: a switch, and while it is on the list of what is waiting, cancelled after a second press', async () => {

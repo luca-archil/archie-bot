@@ -1,6 +1,7 @@
 // The channels a bot's own Slack or Discord app is in, for its owner's page, and in which of them it stays silent (quiet_channels, packages/db/migrations/0090).
 // Only channels its owner can see there too are ever named, asked of the service each time as that very person. Any other it is silent in is only counted.
 // The shared archie is never looked at.
+import { createHmac, randomBytes } from 'node:crypto';
 import { createDiscord } from '@archie/discord';
 import { createSlack } from '@archie/slack';
 import { appChannels } from './discord-apps.js';
@@ -61,6 +62,9 @@ export function createOwnChannels({ db, vault, allowed, log = () => {}, slack = 
     return await accountOf(service, userId, app, tx) === looked.account ? looked : nothing('account');
   }
   const silentIn = async (tx, botId, service) => (await tx.query('SELECT channel_id AS id FROM quiet_channels WHERE bot_id = $1 AND surface = $2', [botId, service])).rows.map((r) => r.id);
+  // Stands for exactly those channels, and tells nothing of them: an id could be guessed from a plain hash. Good until the program starts anew.
+  const key = randomBytes(32);
+  const markOf = (userId, botId, service, gone) => createHmac('sha256', key).update(JSON.stringify([userId, botId, service, [...gone].sort()])).digest('base64url');
   const unseen = (quiet, channels) => quiet.filter((id) => !channels.some((c) => c.id === id));
 
   /** Runs look with what ends it, ahead of its next question, once it takes too long: last is asked before each one, check also after a wait. */
@@ -102,7 +106,8 @@ export function createOwnChannels({ db, vault, allowed, log = () => {}, slack = 
   return {
     /**
      * hidden: how many more channels of that service it is silent in, which aren't on the list now. Which ones is not told: its owner may not be let into them any more.
-     * @returns {Promise<{ services: { service: string, state: string, channels: { id: string, name: string, place?: string, private: boolean, silent: boolean }[], hidden: number, more: boolean, lacks: string[] }[] }>}
+     * mark: stands for those, for forget.
+     * @returns {Promise<{ services: { service: string, state: string, channels: { id: string, name: string, place?: string, private: boolean, silent: boolean }[], hidden: number, mark?: string, more: boolean, lacks: string[] }[] }>}
      */
     async list(userId, botId, { claim } = {}) {
       await theirs(userId, botId);
@@ -112,7 +117,8 @@ export function createOwnChannels({ db, vault, allowed, log = () => {}, slack = 
         for (const [i, service] of SERVICES.entries()) {
           const { state, channels, more, lacks } = await left(tx, service, userId, botId, looks[i]);
           const quiet = await silentIn(tx, botId, service);
-          services.push({ service, state, channels: channels.map((c) => ({ ...c, silent: quiet.includes(c.id) })), hidden: unseen(quiet, channels).length, more, lacks });
+          const gone = unseen(quiet, channels);
+          services.push({ service, state, channels: channels.map((c) => ({ ...c, silent: quiet.includes(c.id) })), hidden: gone.length, ...(gone.length ? { mark: markOf(userId, botId, service, gone) } : {}), more, lacks });
         }
         return { services };
       });
@@ -140,17 +146,17 @@ export function createOwnChannels({ db, vault, allowed, log = () => {}, slack = 
     },
 
     /**
-     * Ends the silence in every channel of a service that isn't on the list now, without telling which those are. Only if there are as many as the page showed (hidden),
+     * Ends the silence in every channel of a service that isn't on the list now, without telling which those are. Only if they are the very ones the page counted (mark),
      * and not while the service can't be asked, as then none is on the list. Throws Refused: no_such_bot, channels_changed.
      */
-    async forget(userId, { id: botId, service, hidden }, { claim } = {}) {
+    async forget(userId, { id: botId, service, mark }, { claim } = {}) {
       await theirs(userId, botId);
-      if (!SERVICES.includes(service) || !Number.isInteger(hidden) || hidden < 1) throw new Refused('bad_request');
+      if (!SERVICES.includes(service) || typeof mark !== 'string') throw new Refused('bad_request');
       const looked = await look(service, userId, botId);
       await settled(userId, botId, claim, async (tx) => {
         const { state, channels } = await left(tx, service, userId, botId, looked);
         const gone = unseen(await silentIn(tx, botId, service), channels);
-        if (state === 'failed' || gone.length !== hidden) throw new Refused('channels_changed');
+        if (state === 'failed' || !gone.length || markOf(userId, botId, service, gone) !== mark) throw new Refused('channels_changed');
         await tx.query('DELETE FROM quiet_channels WHERE bot_id = $1 AND surface = $2 AND channel_id = ANY ($3)', [botId, service, gone]);
       });
     },

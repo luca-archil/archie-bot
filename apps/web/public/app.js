@@ -1986,7 +1986,7 @@ function channelsBox(card, b) {
     const still = samePersonStill();
     const yes = await sure({ title: s.hidden === 1 ? 'Let it speak in that channel again?' : `Let it speak in those ${s.hidden} channels again?`, texts: ['archie can’t show which, as you may not be in there any more. Where the bot still is, it then answers as it does in its other channels, and its rules work there again.'], yes: 'Let it' });
     if (!yes || !still()) return;
-    await ask('/api/bots/channels/forget', { id: b.id, service: s.service, hidden: s.hidden }, () => {
+    await ask('/api/bots/channels/forget', { id: b.id, service: s.service, mark: s.mark }, () => {
       s.hidden = 0;
       savedHere(b.id, 'Saved.');
       return () => draw();
@@ -2045,7 +2045,12 @@ function channelsBox(card, b) {
     for (const text of ['Slack and Discord decide which channels it’s in, so you do that there.', ...b.slackApp ? ['Slack: write /invite and its name in the channel, or /remove and its name to take it out.'] : [], ...b.discordApp ? ['Discord: give its role “View Channel” in the channel’s permissions, or take that away.'] : []]) add(how, 'p', 'job', text);
     return here ? picks.get(to) ?? title : { focus() {} };
   }
-  return () => { shut(); add(box, 'p', 'job', 'Looking them up…', { role: 'status' }); return list(); };
+  return async () => {
+    shut();
+    const looking = add(box, 'p', 'job', 'Looking them up…', { role: 'status' });
+    await list();
+    looking.remove(); // when that failed: otherwise it is gone already
+  };
 }
 const POINTS = { message: 'Before a message', schedule: 'Before a schedule', task: 'Before a reminder', watch: 'Before a watch', undo: 'Before you went back' };
 /** The earlier points a bot's memory and work files can go back to, under a button, as looking wakes the machine. File names come from the bot, so they are only ever set as text. */
