@@ -228,6 +228,58 @@ test('an app that is changed, a bot that is deleted or a session that ends while
   assert.deepEqual(await w.rows(), ['slack C2 launch'], 'a yes of somebody who signed out widens nothing');
 });
 
+test('what the bot planned in Slack for where it is silent is counted once it is silent, and cancelled only as counted', async (t) => {
+  const w = await start(t);
+  const m = (id, channel_id, more) => ({ id, channel_id, ...more });
+  const left = () => w.slack.planned.map((p) => p.id);
+  const unplan = (mark, o) => w.own.unplan(w.sam, { id: w.bot, mark }, o);
+  w.slack.planned = [m('Q1', 'C2'), m('Q2', 'G3'), m('Q3', 'D7'), m('Q4', 'G4')];
+  assert.equal((await w.list()).slack.planned, undefined, 'silent nowhere');
+  assert.ok(!w.slack.calls.some(([method]) => /scheduled/i.test(method)), 'nor is Slack asked');
+  let late = true;
+  w.before = async (url) => { if (late && /scheduledMessages/.test(url)) { late = false; assert.equal((await w.rows()).length, 1, 'looked for once it is saved'); w.slack.planned.push(m('Q5', 'C2')); } };
+  const { planned } = await w.silent('slack', 'C2');
+  assert.deepEqual([planned.count, planned.more], [2, false]);
+  assert.deepEqual((await w.list()).slack.planned, planned);
+  assert.ok(!/Q1|C2/.test(JSON.stringify(planned.mark === undefined ? {} : { ...planned, mark: '' })));
+  w.slack.planned.push(m('Q6', 'C2'));
+  await assert.rejects(unplan(planned.mark), { code: 'planned_changed' }, 'one more than was counted');
+  const { mark } = (await w.list()).slack.planned;
+  for (const bad of [null, 1]) await assert.rejects(unplan(bad), { code: 'bad_request' });
+  await assert.rejects(w.own.unplan(w.kim, { id: w.bot, mark }), { code: 'no_such_bot' });
+  await assert.rejects(unplan(mark, { claim: async () => { throw Object.assign(new Error('over'), { code: 'signed_out' }); } }), { code: 'signed_out' });
+  assert.deepEqual(left(), ['Q1', 'Q2', 'Q3', 'Q4', 'Q5', 'Q6']);
+  w.slack.planned[0].stuck = true;
+  assert.equal((await unplan(mark)).planned.count, 1, 'one that is about to go out');
+  assert.deepEqual(left(), ['Q1', 'Q2', 'Q3', 'Q4']);
+  delete w.slack.planned[0].stuck;
+  assert.deepEqual(await unplan((await w.list()).slack.planned.mark), {});
+  assert.deepEqual(left(), ['Q2', 'Q3', 'Q4']);
+  await db.query("INSERT INTO quiet_new (bot_id, surface, known) VALUES ($1, 'slack', ARRAY['C2', 'G3'])", [w.bot]);
+  const fresh = (await w.list()).slack.planned;
+  assert.equal(fresh.count, 1, 'silent in new channels: the one its owner does not see either, by number only');
+  w.slack.planned.push(...Array.from({ length: 600 }, (_, i) => m(`R${i}`, 'C2')));
+  assert.deepEqual([(await w.list()).slack.planned.count, (await w.list()).slack.planned.more], [498, true]);
+});
+
+test('planned messages that can not be looked up are said to be unknown, and an app that is changed meanwhile is asked to cancel nothing', async (t) => {
+  const w = await start(t);
+  w.slack.planned = [{ id: 'Q1', channel_id: 'C2' }];
+  w.before = async (url) => { if (/scheduledMessages/.test(url)) throw new Error('away'); };
+  assert.deepEqual(await w.silent('slack', 'C2'), { planned: { count: null } });
+  assert.deepEqual(await w.rows(), ['slack C2 launch'], 'silent all the same');
+  const { slack } = await w.list();
+  assert.deepEqual([slack.state, slack.planned], ['ok', { count: null }]);
+  await assert.rejects(w.own.unplan(w.sam, { id: w.bot, mark: 'x' }), { code: 'planned_changed' });
+  w.before = async () => {};
+  const { mark } = (await w.list()).slack.planned;
+  w.before = async (url) => { if (/scheduledMessages/.test(url)) await db.query('UPDATE bot_slack_apps SET version = 70 WHERE bot_id = $1', [w.bot]); };
+  await assert.rejects(w.own.unplan(w.sam, { id: w.bot, mark }), { code: 'planned_changed' });
+  assert.equal(w.slack.planned.length, 1);
+  await db.query("UPDATE bot_slack_apps SET status = 'broken' WHERE bot_id = $1", [w.bot]);
+  assert.equal((await w.list()).slack.planned, undefined, 'no app that works: nothing to ask');
+});
+
 test('500 channels are the most, and one of them can still be saved again', async (t) => {
   const w = await start(t);
   await db.query("INSERT INTO quiet_channels (bot_id, surface, channel_id, name) SELECT $1, 'slack', 'C9' || i, 'x' FROM generate_series(1, 499) i", [w.bot]);

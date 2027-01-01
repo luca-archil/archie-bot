@@ -2012,6 +2012,46 @@ test('a bot with its own app lists its channels when that is opened; silent is s
   assert.doesNotMatch(shown(), /Looking them up/, 'not once it failed');
 });
 
+test('making a bot silent asks at once about what it planned in Slack for there, and says so for as long as there is any', async () => {
+  const asked = [];
+  let silent = false;
+  let planned = { count: 2, more: false, mark: 'p2' };
+  const app = { id: 'b1', version: 7, name: 'Owl app', status: 'ok', permissions: { channels: true } };
+  const page = await open({ state: () => { const s = stateOf('Sam'); Object.assign(s.body, { ownApps: true, bots: [{ id: 'b1', name: 'owl', job: 'x', ready: true, slackApp: app }] }); return s; }, other: (path, body) => {
+    if (!path.startsWith('/api/bots/channels')) return {};
+    asked.push([path.slice('/api/bots/channels'.length), body]);
+    if (path.endsWith('/silent')) { silent = body.silent; return { body: { ok: true, ...(silent && planned ? { planned } : {}) } }; }
+    if (path.endsWith('/unplan')) { planned = body.mark === 'p2' ? { count: 1, more: false, mark: 'p1' } : undefined; return { body: { ok: true, ...(planned ? { planned } : {}) } }; }
+    return { body: { services: [{ service: 'slack', state: 'ok', channels: [{ id: 'C2', name: 'launch', private: false, silent }], hidden: 0, more: false, lacks: [], ...(silent && planned ? { planned } : {}) }] } };
+  } });
+  await settle();
+  openSettings(page);
+  const parts = () => page.$('bot-parts');
+  const shown = () => textOf(parts());
+  const cancel = () => within(parts()).find((el) => el.textContent === 'Cancel what it planned');
+  rowOf(page, 'Where it is now').onclick();
+  await settle();
+  assert.equal(cancel(), undefined);
+  const pick = within(parts()).filter((el) => el.choices?.some(([one]) => one === 'silent')).map((el) => Object.assign(el, { isConnected: true, focus() {} }))[0];
+  pick.value = 'silent';
+  const done = pick.onchange();
+  await settle();
+  assert.equal(page.$('ask').open, true);
+  assert.match(textOf(page.$('ask-text')), /2 messages it planned in Slack will still be sent/);
+  page.$('ask-no').onclick();
+  await done;
+  assert.deepEqual(asked.map(([path]) => path), ['', '/silent'], 'a no cancels nothing');
+  assert.match(shown(), /2 messages it planned in Slack will still be sent where it’s silent/);
+  for (const mark of ['p2', 'p1']) {
+    const going = cancel().onclick();
+    page.$('ask-yes').onclick();
+    await going;
+    assert.deepEqual(asked.at(-1), ['/unplan', { id: 'b1', mark }]);
+    if (mark === 'p2') assert.match(shown(), /1 message it planned/);
+  }
+  assert.equal(cancel(), undefined);
+});
+
 test('reminders for others: a switch, and while it is on the list of what is waiting, cancelled after a second press', async () => {
   const bot = { id: 'b1', name: 'owl', job: 'x', ready: true, guestTools: ['web_search'], guestReminders: false, discordApp: { id: 'b1', version: 7, name: 'Owl app', status: 'ok', permissions: { guests: true } } };
   const asked = [];

@@ -637,6 +637,31 @@ test('silent somewhere in Slack: nothing is planned there, as Slack would send i
   assert.equal(w.changes().length, 1, 'silent nowhere: as before');
 });
 
+test('a message planned in Slack while the bot is made silent there is taken back, whatever became of the run', async () => {
+  const plan = (o, channel = 'C0000001') => {
+    const w = start({ service: 'slack', answer: (what, me) => {
+      if (what.endsWith('/chat.deleteScheduledMessage')) { if (o.stuck) return { data: { ok: false, error: 'invalid_scheduled_message_id' } }; return { data: { ok: true } }; }
+      if (!what.endsWith('/chat.scheduleMessage')) return undefined;
+      Object.assign(me, o.then);
+      return { data: { ok: true, channel, scheduled_message_id: 'Q1298393284', post_at: 1900000000 } };
+    } });
+    return w.act('chat.scheduleMessage', { channel, text: 'hi', post_at: 1900000000 }).then((said) => [w, said], (err) => [w, err]);
+  };
+  const back = (w) => w.changes().filter((s) => s.what.endsWith('deleteScheduledMessage')).map((s) => String(s.body));
+  for (const then of [{ silent: ['C0000001'] }, { known: ['C0000002'] }, { silent: ['C0000001'], ended: true }, { silent: ['C0000001'], over: true }]) {
+    const [w, said] = await plan({ then });
+    assert.deepEqual(back(w), ['channel=C0000001&scheduled_message_id=Q1298393284'], JSON.stringify(then));
+    assert.match(said.text, /was taken back, and won't be sent/);
+    assert.deepEqual(w.done, ['failed']);
+  }
+  for (const then of [{}, { silent: ['C0000002'] }, { known: ['C0000001'] }]) assert.deepEqual(back((await plan({ then }))[0]), [], JSON.stringify(then));
+  assert.deepEqual(back((await plan({ then: { known: [] } }, 'D0000001'))[0]), [], 'a direct message');
+  const [w, said] = await plan({ then: { silent: ['C0000001'] }, stuck: true });
+  assert.deepEqual([w.done, /taken back/.test(said.text)], [['sent'], false], 'not said to be gone when Slack keeps it');
+  const [gone] = await plan({ then: { silent: ['C0000001'], fence: Object.assign(new Error('gone'), { fenced: true }) } });
+  assert.deepEqual(back(gone), [], 'nothing more with an app that was unlinked');
+});
+
 test('a forwarded message comes without its copy unless it is from where the bot isn\'t silent', async () => {
   const other = '100000000000000097';
   const there = { [`GET /channels/${C}`]: { id: C, type: 0, guild_id: G }, [`GET /channels/${Q}`]: { id: Q, type: 0, guild_id: G }, [`GET /channels/${TH}`]: { id: TH, type: 11, parent_id: Q }, [`GET /channels/${other}`]: { id: other, type: 11, parent_id: C } };

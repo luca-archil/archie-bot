@@ -57,7 +57,7 @@ const written = (text) => slackText(escape(text));
 export const split = (text, max = TEXT_OUT) => cut(text, max);
 
 /** The Slack methods archie uses: none that joins a channel. */
-const METHODS = new Set(['chat.postMessage', 'chat.update', 'chat.postEphemeral', 'conversations.open', 'auth.test', 'assistant.threads.setStatus', 'reactions.add', 'emoji.list', 'conversations.history', 'conversations.info', 'conversations.replies', 'users.conversations', 'users.info', 'chat.getPermalink', 'files.info', 'views.open']);
+const METHODS = new Set(['chat.postMessage', 'chat.update', 'chat.postEphemeral', 'conversations.open', 'auth.test', 'assistant.threads.setStatus', 'reactions.add', 'emoji.list', 'conversations.history', 'conversations.info', 'conversations.replies', 'users.conversations', 'users.info', 'chat.getPermalink', 'files.info', 'views.open', 'chat.scheduledMessages.list', 'chat.deleteScheduledMessage']);
 const EMOJI_MS = 10 * 60_000;
 /** Slack takes these as a form only, not JSON. */
 const FORM = new Set(['emoji.list', 'conversations.history', 'conversations.info', 'conversations.replies', 'users.conversations', 'users.info', 'chat.getPermalink', 'files.info']);
@@ -175,7 +175,7 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
     if (!botToken) throw new Error('no Slack bot token');
     if (started && method !== 'auth.test') { await started; await check?.(); } // the startup check, and its log line, come first; then the caller's claim is looked at again before the first request
     if (!METHODS.has(method)) throw Object.assign(new Error(`Slack: archie does not call ${method}`), { refused: true });
-    if (!['conversations.open', 'auth.test', 'users.info', 'users.conversations', 'files.info', 'views.open', 'emoji.list'].includes(method) && !CONVERSATION.test(body.channel ?? body.channel_id ?? '')) throw Object.assign(new Error('Slack: not a conversation id'), { refused: true });
+    if (!['conversations.open', 'auth.test', 'users.info', 'users.conversations', 'files.info', 'views.open', 'emoji.list', 'chat.scheduledMessages.list'].includes(method) && !CONVERSATION.test(body.channel ?? body.channel_id ?? '')) throw Object.assign(new Error('Slack: not a conversation id'), { refused: true });
     for (let tries = 0; ; tries++) {
       if (own) await mayStill(check);
       await last?.();
@@ -524,6 +524,20 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
     return said.findLast((text) => text && !known(text))?.slice(0, RECENT_EACH) ?? null;
   }
 
+  /** What this app itself planned in Slack and Slack will still send, in every channel. Needs no scope. more: there are others besides. */
+  async function planned(o) {
+    const found = [];
+    let cursor = '';
+    for (let page = 0; page === 0 || (cursor && page < LIST_PAGES); page++) {
+      const got = await call('chat.scheduledMessages.list', { limit: 100, ...(cursor ? { cursor } : {}) }, o);
+      for (const m of got.scheduled_messages ?? []) if (CONVERSATION.test(m?.channel_id ?? '') && typeof m.id === 'string') found.push({ id: m.id, channelId: m.channel_id });
+      cursor = got.response_metadata?.next_cursor ?? '';
+    }
+    return { found, more: cursor !== '' };
+  }
+  /** Takes one of those back. Slack refuses that for one that is about to go out. */
+  const unplan = ({ id, channelId }, o) => call('chat.deleteScheduledMessage', { channel: channelId, scheduled_message_id: id }, o);
+
   /** Needs no scope. */
   const linkTo = async ({ react }) => (react ? (await call('chat.getPermalink', { channel: react.channelId, message_ts: react.messageId }, { once: ONCE_MS })).permalink ?? null : null);
 
@@ -823,6 +837,7 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
         : send(channelId, threadId, text, o, null, as));
       return { channelId, messageId: ts };
     },
+    ...(own && { planned, unplan }),
     /** May it write in channels at all? An own app's owner can switch that off. */
     ...(own?.channels && { inChannels: own.channels }),
     ownerThere,

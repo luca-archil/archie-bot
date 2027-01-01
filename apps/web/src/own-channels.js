@@ -67,6 +67,43 @@ export function createOwnChannels({ db, vault, allowed, log = () => {}, slack = 
   const markOf = (userId, botId, service, gone) => createHmac('sha256', key).update(JSON.stringify([userId, botId, service, [...gone].sort()])).digest('base64url');
   const unseen = (quiet, channels) => quiet.filter((id) => !channels.some((c) => c.id === id));
 
+  /**
+   * What the bot planned in Slack itself (chat.scheduleMessage), which Slack sends whether or not the bot is silent there by then. Only looked for where it is silent somewhere.
+   * Needs neither its owner's account nor channels: the app is asked about its own. all: null when it couldn't be asked.
+   */
+  async function planned(userId, botId) {
+    const { silent, known } = await quietIn(db, botId);
+    if (!vault || (!silent.length && !known)) return null;
+    const app = await appOf('slack', { userId, botId });
+    if (!app) return null; // without an app nothing can be asked or taken back
+    try {
+      const botToken = await app.token();
+      if (!botToken) throw new Error('no token');
+      const surface = slack({ appId: app.appId, teamId: app.teamId, botToken, own: { botId, userId, gen: app.gen, botUserId: app.botUserId, fence: app.fence } });
+      const { found, more } = await inTime((o) => surface.planned(o));
+      return { gen: app.gen, all: found, more, surface };
+    } catch (err) {
+      log('planned messages could not be listed', { bot: botId, why: err.fenced ? 'app changed' : String(err.message).slice(0, 200) });
+      return { gen: app.gen, all: null };
+    }
+  }
+  const quietIn = async (tx, botId) => (await tx.query(`SELECT ARRAY(SELECT channel_id FROM quiet_channels WHERE bot_id = $1 AND surface = 'slack') AS silent,
+    (SELECT known FROM quiet_new WHERE bot_id = $1 AND surface = 'slack') AS known`, [botId])).rows[0];
+  /** Those of them that are for a channel where it is silent now, as quiet_there has it. None of those channels is told, only how many messages. */
+  async function waiting(tx, userId, botId, looked) {
+    if (!looked || (await platformApps({ db: tx, vault })('slack', { userId, botId }))?.gen !== looked.gen) return [];
+    if (!looked.all) return null;
+    const { silent, known } = await quietIn(tx, botId);
+    return looked.all.filter(({ channelId: id }) => !id.startsWith('D') && (silent.includes(id) || (known && !known.includes(id))));
+  }
+  /** For the page. count: null when Slack didn't say. Nothing at all when there is nothing to say. */
+  const told = (userId, botId, looked, those) => (those === null ? { planned: { count: null } } : !those.length ? {}
+    : { planned: { count: those.length, more: looked.more, mark: markOf(userId, botId, `planned ${looked.gen}`, those.map((m) => `${m.channelId} ${m.id}`)) } });
+  async function toldNow(userId, botId) {
+    const looked = await planned(userId, botId);
+    return told(userId, botId, looked, await waiting(db, userId, botId, looked));
+  }
+
   /** Runs look with what ends it, ahead of its next question, once it takes too long: last is asked before each one, check also after a wait. */
   async function inTime(look) {
     let over = false;
@@ -107,18 +144,19 @@ export function createOwnChannels({ db, vault, allowed, log = () => {}, slack = 
     /**
      * hidden: how many more channels of that service it is silent in, which aren't on the list now. Which ones is not told: its owner may not be let into them any more.
      * mark: stands for those, for forget.
-     * @returns {Promise<{ services: { service: string, state: string, channels: { id: string, name: string, place?: string, private: boolean, silent: boolean }[], hidden: number, mark?: string, more: boolean, lacks: string[] }[] }>}
+     * planned: messages that Slack will still send to channels where the bot is silent, and a mark for unplan.
+     * @returns {Promise<{ services: { service: string, state: string, channels: { id: string, name: string, place?: string, private: boolean, silent: boolean }[], hidden: number, mark?: string, more: boolean, lacks: string[], planned?: { count: number|null, more?: boolean, mark?: string } }[] }>}
      */
     async list(userId, botId, { claim } = {}) {
       await theirs(userId, botId);
-      const looks = await Promise.all(SERVICES.map((service) => look(service, userId, botId)));
+      const [plans, ...looks] = await Promise.all([planned(userId, botId), ...SERVICES.map((service) => look(service, userId, botId))]);
       return settled(userId, botId, claim, async (tx) => {
         const services = [];
         for (const [i, service] of SERVICES.entries()) {
           const { state, channels, more, lacks } = await left(tx, service, userId, botId, looks[i]);
           const quiet = await silentIn(tx, botId, service);
           const gone = unseen(quiet, channels);
-          services.push({ service, state, channels: channels.map((c) => ({ ...c, silent: quiet.includes(c.id) })), hidden: gone.length, ...(gone.length ? { mark: markOf(userId, botId, service, gone) } : {}), more, lacks });
+          services.push({ service, state, channels: channels.map((c) => ({ ...c, silent: quiet.includes(c.id) })), hidden: gone.length, ...(gone.length ? { mark: markOf(userId, botId, service, gone) } : {}), more, lacks, ...(service === 'slack' ? told(userId, botId, plans, await waiting(tx, userId, botId, plans)) : {}) });
         }
         return { services };
       });
@@ -127,6 +165,7 @@ export function createOwnChannels({ db, vault, allowed, log = () => {}, slack = 
     /**
      * Makes the bot silent in a channel, from its next request on, or ends that. Only where the list shows that channel now: the name kept with it is what the
      * service calls it, never what the page sends. Throws Refused: no_such_bot, no_such_channel, too_many_silent.
+     * Gives back what Slack will still send to where it is silent, as list does: looked up once this is saved, so that what was planned until then is in it (and platform.js: takenBack).
      */
     async silent(userId, { id: botId, service, channel, silent }, { claim } = {}) {
       await theirs(userId, botId);
@@ -143,6 +182,26 @@ export function createOwnChannels({ db, vault, allowed, log = () => {}, slack = 
         if (!there && n >= MAX_SILENT) throw new Refused('too_many_silent');
         if (!there) await tx.query('INSERT INTO quiet_channels (bot_id, surface, channel_id, name) VALUES ($1, $2, $3, $4)', [botId, service, channel, c.name]);
       });
+      return silent && service === 'slack' ? toldNow(userId, botId) : {};
+    },
+
+    /**
+     * Takes back what the bot planned in Slack for channels where it is silent, only if those are the very messages the page counted (mark). Gives back what is left, as list does:
+     * Slack keeps one that is about to go out. Throws Refused: no_such_bot, planned_changed.
+     */
+    async unplan(userId, { id: botId, mark }, { claim } = {}) {
+      await theirs(userId, botId);
+      if (typeof mark !== 'string') throw new Refused('bad_request');
+      const looked = await planned(userId, botId);
+      const those = await settled(userId, botId, claim, async (tx) => {
+        const now = await waiting(tx, userId, botId, looked);
+        if (!now?.length || told(userId, botId, looked, now).planned.mark !== mark) throw new Refused('planned_changed');
+        return now;
+      });
+      await inTime(async (o) => {
+        for (const m of those) await looked.surface.unplan(m, o).catch((err) => { if (!err.refused) throw err; });
+      }).catch((err) => log('planned messages could not be taken back', { bot: botId, why: String(err.message).slice(0, 200) }));
+      return toldNow(userId, botId);
     },
 
     /**
