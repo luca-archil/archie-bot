@@ -43,7 +43,7 @@ INSERT INTO folder_bots_ever (folder_id, bot_id) SELECT b.user_id, b.id FROM bot
   OR EXISTS (SELECT 1 FROM shared_folders f WHERE f.user_id = b.user_id);
 INSERT INTO folder_bots_ever (folder_id, bot_id) SELECT f.id, b.id FROM shared_folders f JOIN bots b ON b.user_id = f.user_id;
 -- And what a run read of somebody's mail is known since 0076 (had_mail); no version that could read Gmail was older than 0071. Where one start set up both, the version
--- before it had no Gmail and the one after it keeps the mark, so all is known: one start has a minute at most for all its steps (deploy/migrate-on-start.js), and another
+-- before it had no Gmail and the one after it keeps the mark, so all is known: one try at a start has a minute at most for all its steps (deploy/migrate-on-start.js), and another
 -- release can't come in between, as it first waits for that start and then takes a backup. Anywhere else a version without the mark may have served, and nothing
 -- says until when. So there each run since 0071 counts as one that read mail, up to now. One that was over before 0071 can't have.
 UPDATE runs SET had_mail = true FROM schema_migrations gmail, schema_migrations mark

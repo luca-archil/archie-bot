@@ -764,6 +764,7 @@ test('a card nobody can be sure is gone keeps its own place, also when a later o
   const message = { channelId: 'DNEW', messageId: 'new' };
   assert.deepEqual([next.try, next.to[0].channelId], [2, 'DNEW']);
   assert.ok(await w.approvals.copySent(id, 2, sentAs(next.to[0]), message));
+  await w.approvals.copyOff(id, 2, next.to[0]); // it was written down after all: closing it is what ends it
   assert.deepEqual(await places(), [lostAt, { ...lostAt, try: 2, ...message }]);
   assert.ok(await w.press(to.surface, id, false, { message }));
   await done;
@@ -774,8 +775,6 @@ test('a card nobody can be sure is gone keeps its own place, also when a later o
   assert.deepEqual(known(await places()), known([lostAt, wasAt]), 'the lost one is still said to be where it went, not where the first card is');
   for (const c of await w.approvals.toClose()) await w.approvals.closed(c);
   assert.deepEqual(await places(), [lostAt], 'the others are off');
-  await w.approvals.copyOff(id, 2, to);
-  assert.deepEqual(await places(), [lostAt]);
   await w.approvals.copyOff(id, 1, to);
   assert.deepEqual(await places(), [], 'the service said no after all, late');
 });
