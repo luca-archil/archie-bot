@@ -54,9 +54,10 @@ const written = (text) => slackText(escape(text));
 export const split = (text, max = TEXT_OUT) => cut(text, max);
 
 /** The Slack methods archie uses: none that joins a channel. */
-const METHODS = new Set(['chat.postMessage', 'chat.update', 'chat.postEphemeral', 'conversations.open', 'auth.test', 'assistant.threads.setStatus', 'reactions.add', 'conversations.history', 'conversations.info', 'conversations.replies', 'users.conversations', 'users.info', 'chat.getPermalink', 'files.info', 'views.open']);
+const METHODS = new Set(['chat.postMessage', 'chat.update', 'chat.postEphemeral', 'conversations.open', 'auth.test', 'assistant.threads.setStatus', 'reactions.add', 'emoji.list', 'conversations.history', 'conversations.info', 'conversations.replies', 'users.conversations', 'users.info', 'chat.getPermalink', 'files.info', 'views.open']);
+const EMOJI_MS = 10 * 60_000;
 /** Slack takes these as a form only, not JSON. */
-const FORM = new Set(['conversations.history', 'conversations.info', 'conversations.replies', 'users.conversations', 'users.info', 'chat.getPermalink', 'files.info']);
+const FORM = new Set(['emoji.list', 'conversations.history', 'conversations.info', 'conversations.replies', 'users.conversations', 'users.info', 'chat.getPermalink', 'files.info']);
 /** How many channel messages a mentioned bot is shown; in a thread, at most THREAD_MAX of the latest. */
 export const RECENT = 20;
 const THREAD_MAX = 50;
@@ -133,6 +134,7 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
   // adapter, shared by concurrent posts; if it fails or shows no header, posts go out as archie until a later answer's
   // header says otherwise.
   let customize = null;
+  let emojis = null; // the workspace's own, and when they were asked for
   let told = false;
   let toldUnknown = false;
   let probe = null;
@@ -169,7 +171,7 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
     if (!botToken) throw new Error('no Slack bot token');
     if (started && method !== 'auth.test') { await started; await check?.(); } // the startup check, and its log line, come first; then the caller's claim is looked at again before the first request
     if (!METHODS.has(method)) throw Object.assign(new Error(`Slack: archie does not call ${method}`), { refused: true });
-    if (!['conversations.open', 'auth.test', 'users.info', 'users.conversations', 'files.info', 'views.open'].includes(method) && !CONVERSATION.test(body.channel ?? body.channel_id ?? '')) throw Object.assign(new Error('Slack: not a conversation id'), { refused: true });
+    if (!['conversations.open', 'auth.test', 'users.info', 'users.conversations', 'files.info', 'views.open', 'emoji.list'].includes(method) && !CONVERSATION.test(body.channel ?? body.channel_id ?? '')) throw Object.assign(new Error('Slack: not a conversation id'), { refused: true });
     for (let tries = 0; ; tries++) {
       if (own) await mayStill(check);
       await last?.();
@@ -743,10 +745,21 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
     },
 
     /** Post in a thread. Returns what edit() needs. */
-    /** Put an emoji on a message (the scope reactions:write; without it Slack refuses and the caller carries on). name: a Slack short name. */
+    /** Put an emoji on a message (the scope reactions:write; without it Slack refuses and the caller carries on). name: a Slack short name, or one of emojis(). */
     async react({ channelId, messageId }, name, o) {
-      if (!emojiOf(name)) throw Object.assign(new TypeError('not a standard emoji'), { refused: true });
-      await call('reactions.add', { channel: channelId, timestamp: messageId, name }, o);
+      if (typeof name === 'string' && !emojiOf(name)) throw Object.assign(new TypeError('not a standard emoji'), { refused: true });
+      await call('reactions.add', { channel: channelId, timestamp: messageId, name: name.name ?? name }, o);
+    },
+    /** The workspace's own emoji (the scope emoji:read; without it there are none, and tell says what is missing). Asked for again after EMOJI_MS. */
+    async emojis(to, o) {
+      if (emojis && now() - emojis.at < EMOJI_MS) return emojis.found;
+      const found = await call('emoji.list', {}, { ...o, once: 3000 }).then(({ emoji }) => ({ list: Object.keys(emoji ?? {}).map((name) => ({ name, shown: `:${name}:` })) }), (err) => {
+        if (!err.needed) throw err;
+        log?.('slack install', { emoji: 'no', needed: err.needed }); // the scope's name, nothing else
+        return { list: [], tell: 'You can’t use this workspace’s own emoji yet: the Slack app needs the permission emoji:read, and to be installed again after that. Say so only if they ask about those.' };
+      });
+      emojis = { at: now(), found };
+      return found;
     },
 
     /** o.small: with this line in small letters under it. o.mention: the one person whose name goes first and who is told (not with o.small). */

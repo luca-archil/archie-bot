@@ -6,7 +6,7 @@ import { createHmac, randomBytes } from 'node:crypto';
  * allowed: who archie may hear and answer, for createSlack({ ...fake }). Unless `strangers`, whoever the fake makes
  * something for is added to it, as if they were on the list; admit() adds others.
  */
-export function createFakeSlack({ scopes = ['channels:history', 'chat:write', 'chat:write.customize', 'files:read', 'groups:history', 'im:history', 'im:write', 'mpim:history', 'reactions:write', 'users:read'], allowed = [], strangers = false, appId = 'A1', teamId = 'T1', botUserId = 'UBOT', signingSecret = randomBytes(16).toString('hex'), botToken = `xoxb-${randomBytes(12).toString('hex')}` } = {}) {
+export function createFakeSlack({ scopes = ['channels:history', 'chat:write', 'chat:write.customize', 'emoji:read', 'files:read', 'groups:history', 'im:history', 'im:write', 'mpim:history', 'reactions:write', 'users:read'], allowed = [], strangers = false, appId = 'A1', teamId = 'T1', botUserId = 'UBOT', signingSecret = randomBytes(16).toString('hex'), botToken = `xoxb-${randomBytes(12).toString('hex')}` } = {}) {
   const messages = []; // { channel, ts, thread, text, only?, blocks?, edits }
   const calls = [];
   let n = 0;
@@ -162,6 +162,10 @@ export function createFakeSlack({ scopes = ['channels:history', 'chat:write', 'c
         messages.push(m);
         if (method === 'chat.postMessage' && !m.channel.startsWith('D')) slack.said.push({ channel: m.channel, ts: m.ts, ...(m.thread ? { thread_ts: m.thread } : {}), user: botUserId, app_id: appId, bot_id: 'BARCHIE', username: m.from ?? 'archie', text: m.text, ...(m.blocks ? { blocks: m.blocks } : {}) });
         return answer({ ok: true, ts: m.ts });
+      }
+      if (method === 'emoji.list') {
+        if (!slack.scopes.includes('emoji:read')) return answer({ ok: false, error: 'missing_scope', needed: 'emoji:read', provided: slack.scopes.join(',') });
+        return answer({ ok: true, emoji: slack.emoji ?? {} });
       }
       if (method === 'reactions.add') {
         if (!slack.scopes.includes('reactions:write')) return answer({ ok: false, error: 'missing_scope', needed: 'reactions:write', provided: slack.scopes.join(',') });
