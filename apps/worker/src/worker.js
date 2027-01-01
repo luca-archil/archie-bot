@@ -667,6 +667,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       if (spec.do === 'remind') {
         // An ordinary reminder of theirs, set by the database in the same step that ends this: once, or not at all. It is sent when it is due, like any other,
         // and only then is asked whether they can read where it was written.
+        if (spec.about && !await readsThere(run.user_id, news.to)) { await end(run, claim, { status: 'failed', reason: 'not heard or read there' }); return; } // last of all: that it fits tells them what it is about
         const [{ status }] = await rows('SELECT status FROM rule_remind($1, $2, $3)', [run.id, claim.id, ruleReminder({ spec, news })]);
         if (status === 'stop') { await marked(); throw new Stopped(); }
         if (status === 'over') throw new ClaimLost();

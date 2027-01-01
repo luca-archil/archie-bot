@@ -595,6 +595,14 @@ for (const [when, age] of [['before it was taken', '11 minutes'], ['while the sa
   });
 }
 
+test('a yes for a reminder: its owner leaves the channel while archie looks whether it still hears it, and none is set', async (t) => {
+  let n = 0;
+  const w = await judging(t, (_o, v) => { v.surface.ownerThere = async () => (n += 1) === 1; return 'yes'; }, { spec: { ...ABOUT, do: 'remind', later: 'hour' } });
+  await w.worker.start();
+  assert.deepEqual(await ended(w), ['failed', 'not heard or read there']);
+  assert.deepEqual([n, w.posted, await setBy(w), await placesOf(w)], [2, [], [], []]);
+});
+
 test('a yes for a set reply: its owner leaves the channel right before it goes, and it doesn\'t', async (t) => {
   let n = 0;
   const w = await judging(t, (_o, v) => { v.surface.ownerThere = async () => (n += 1) === 1; return 'yes'; }, { spec: ABOUT_REPLY });

@@ -97,13 +97,10 @@ test('the migrations leave exactly the routines and the layout that runtime.js b
     // 0077 is one more kind of trigger, with no right of its own; and Allow counts those again
     const PRESS = 'asked_changes_press(uuid,uuid,boolean,text,text,text,text,text)';
     await migrateDown(db, { steps: 1 }); // 0084: what a rule's messages are about: rule_fire sets those apart, with no right of its own
-    const FIRE = 'rule_fire(uuid,text,integer,text,jsonb,text,boolean)';
-    const without84 = await routines(db);
-    assert.ok(at83[FIRE][0].includes('unjudged') && !without84[FIRE][0].includes('unjudged'));
-    assert.deepEqual([{ ...without84, [FIRE]: at83[FIRE] }, await rights(db)], [at83, rights76], 'undoing 0084 changes only that routine, and no right');
+    assert.deepEqual([await routines(db), await rights(db)], [at83, rights76], 'undoing 0084 leaves the routines and the rights');
     await migrateDown(db, { steps: 1 }); // 0083: a rule that reminds, one routine, and a reminder's buttons keep where a message is
     const at82 = await routines(db);
-    const { 'rule_remind(uuid,uuid,text)': remind, ...before83 } = without84;
+    const { 'rule_remind(uuid,uuid,text)': remind, ...before83 } = at83;
     const PRESSED = 'reminder_press(text,text,text,uuid,text)';
     assert.ok(remind);
     assert.notDeepEqual(at82[PRESSED], at83[PRESSED]);

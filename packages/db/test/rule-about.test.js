@@ -7,7 +7,7 @@ import { openTestDb } from './helpers.js';
 
 test('0084 is what packages/db builds', () => {
   const file = (name) => readFileSync(new URL(`../migrations/${name}`, import.meta.url), 'utf8');
-  assert.deepEqual([file('0084_rule_about.up.sql'), file('0084_rule_about.down.sql')], [ruleAboutSql(), ruleAboutUndoSql()].map((sql) => `${sql}\n${routineGrantsSql(RULE_ROUTINES)}`));
+  assert.deepEqual([file('0084_rule_about.up.sql'), file('0084_rule_about.down.sql')], [`${ruleAboutSql()}\n${routineGrantsSql(RULE_ROUTINES)}`, ruleAboutUndoSql()]);
 });
 
 test('the topic is a short text or not there; going back a version takes those rules and what they had begun, and no others', async (t) => {
@@ -35,7 +35,7 @@ test('the topic is a short text or not there; going back a version takes those r
   await migrateUp(db);
 });
 
-test('going back while a message is being taken in: that one is cancelled as well', { skip: !process.env.TEST_DATABASE_URL && 'needs two connections (TEST_DATABASE_URL)' }, async (t) => {
+for (const during of ['a message is being taken in', 'a reminder is being set']) test(`going back while ${during}: neither stops the other, and that run is cancelled as well`, { skip: !process.env.TEST_DATABASE_URL && 'needs two connections (TEST_DATABASE_URL)' }, async (t) => {
   const db = await openTestDb();
   t.after(() => db.close());
   await migrateUp(db);
@@ -44,19 +44,30 @@ test('going back while a message is being taken in: that one is cancelled as wel
   const bot = (await one(`INSERT INTO bots (user_id, name, job, ready_at, home_channel) VALUES ($1, 'notes', 'x', now(), '{"surface":"slack"}') RETURNING id`, [user])).id;
   await db.query("INSERT INTO bot_slack_apps (bot_id, user_id, app_id, team_id, bot_user_id, app_name, version, channels) VALUES ($1, $2, 'AUNDO', 'T1', 'U1', 'App', 3, true)", [bot, user]);
   const rule = (await one("INSERT INTO triggers (bot_id, kind, spec) VALUES ($1, 'rule', $2) RETURNING id", [bot, { on: 'mention-about', about: 'x' }])).id;
-  const fire = (at, key) => at.query("SELECT rule_fire($1, 'slack', 3, $2, $3, 'theirs', false) AS came", [rule, key, { surface: 'slack', botId: bot, gen: 3 }]).then((r) => r.rows[0].came);
+  const fire = (at, key, id = rule) => at.query("SELECT rule_fire($1, 'slack', 3, $2, $3, 'theirs', false) AS came", [id, key, { surface: 'slack', botId: bot, gen: 3 }]).then((r) => r.rows[0].came);
   let down;
+  const reminds = during.includes('reminder');
+  if (reminds) assert.equal(await fire(db, 'a'), 'sent');
   await db.transaction(async (tx) => {
-    assert.equal(await fire(tx, 'a'), 'sent');
+    if (reminds) { // as rule_remind begins
+      await tx.query('SELECT 1 FROM users WHERE id = $1 FOR NO KEY UPDATE', [user]);
+      await tx.query('SELECT 1 FROM runs WHERE bot_id = $1 FOR UPDATE', [bot]);
+    } else assert.equal(await fire(tx, 'a'), 'sent');
     down = migrateDown(db, { steps: (await listMigrations()).filter((m) => m.version >= '0084').length });
     down.catch(() => {}); // looked at below
     for (let i = 0; ; i++) {
-      if ((await tx.query("SELECT 1 FROM pg_locks WHERE NOT granted AND relation = 'triggers'::regclass")).rows.length) break; // the other connection may be the one that waits
+      if ((await tx.query("SELECT 1 FROM pg_locks WHERE NOT granted AND relation = 'users'::regclass")).rows.length) break; // the other connection may be the one that waits
       assert.ok(i < 300, 'it never waited');
       await new Promise((r) => { setTimeout(r, 10); });
     }
+    await tx.query("SET LOCAL lock_timeout = '2s'");
+    await tx.query('SELECT count(*) FROM triggers WHERE bot_id = $1', [bot]); // and goes on
   });
   await down;
   assert.equal(await fire(db, 'b'), 'off');
   assert.deepEqual((await db.query('SELECT status, event ? \'news\' AS kept FROM runs WHERE bot_id = $1', [bot])).rows, [{ status: 'cancelled', kept: false }]);
+  // One that a program of the newer version sets even now: what comes in for it is still not where an older worker looks.
+  const again = (await one("INSERT INTO triggers (bot_id, kind, spec) VALUES ($1, 'rule', $2) RETURNING id", [bot, { on: 'mention-about', about: 'x' }])).id;
+  assert.equal(await fire(db, 'c', again), 'sent');
+  assert.deepEqual(Object.keys((await one('SELECT event FROM runs WHERE trigger_id = $1', [again])).event.news), ['unjudged']);
 });
