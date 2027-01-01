@@ -1630,6 +1630,24 @@ test('nor is one that was put back after that', async (t) => {
   const [run] = await w.ends();
   assert.deepEqual([run.status, run.error, w.ran, w.posted], ['cancelled', 'hand-offs switched off', [], []]);
 });
+// The claim is long here: left to run out, none of these would be over in time.
+for (const [what, at, spec] of [
+  ['before a message is passed on', 1, {}],
+  ['in the first look of the bot that gets it', 2, {}],
+  ['right before a rule\'s message is sent', 2, { ...RULE, on: 'mention', bot: undefined, job: undefined }],
+]) {
+  test(`stopped ${what}: it ends right then, Claude isn't started, and its owner is told`, async (t) => {
+    const w = await passing(t, { spec, leaseMs: 60_000 });
+    let asked = 0;
+    w.surface.ownerThere = async () => { asked += 1; if (asked === at) await db.query("UPDATE runs SET stop_asked_at = now() WHERE user_id = $1 AND status = 'running'", [w.user]); return true; };
+    await w.worker.start();
+    const passed = await w.ends();
+    const first = await w.status(w.rule.run);
+    const run = passed[0] ?? first;
+    assert.deepEqual([passed.length, run.status, run.error, asked, w.ran], [at === 2 && !spec.on ? 1 : 0, 'cancelled', 'stopped', at, []]);
+    assert.deepEqual(w.posted.map((p) => p.text), ['Stopped before I started.']);
+  });
+}
 for (const [what, tries] of [['before the answer to a passed message is sent', 1], ['before it is sent a second time', 2]]) {
   test(`stopped during the last check ${what}: nothing of it goes out, and its owner is told that it stopped`, async (t) => {
     const w = await passing(t, { run: async (o) => { await o.ready(); } });

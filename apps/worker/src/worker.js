@@ -529,6 +529,15 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       if (!await closeCut(run, claim, place, text)) throw new ClaimLost();
       await each('afterRun', run, { status: 'cancelled', reason: 'stopped' });
     };
+    /** For what asks about a stop itself, before Claude is started: it ends here then, and not only when the claim runs out. */
+    const orStopped = async (work) => {
+      try { return await work(); } catch (err) {
+        if (!(err instanceof Stopped)) throw err;
+        await claim.check();
+        await stopped();
+        return null;
+      }
+    };
     if (stop.aborted) { await stopped(); return; }
     if (typeof decision?.reply === 'string') { await onlySay(decision.reply); return; }
     /** From here on a wake that is cancelled isn't stopped, and one that breaks off isn't started again. */
@@ -639,7 +648,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       if (!rowCount) throw new ClaimLost();
       return true;
     };
-    if (rule) {
+    const byRule = async () => {
       // Where rule_fire puts the message: further in if it is to be judged first or passed on, so that no older worker takes it for an ordinary one.
       const kept = run.event.news ?? {};
       const passes = run.event.spec.do === 'pass';
@@ -728,8 +737,8 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       };
       const delivery = await tell(ruleMessage({ spec, news, last }, { shown, link }), { ...claim, last: still });
       await end(run, claim, delivery ? { status: 'failed', reason: delivery } : { status: 'succeeded', reason: null, kept: { place, text: forTalk(ruleKept({ spec })), era } });
-      return;
-    }
+    };
+    if (rule) { await orStopped(byRule); return; }
     // Where others can read the answer the bot works without its notes, files, logs and profile. A sandbox image that can't keep them from it
     // (after a rollback) isn't started for that at all: the logs hold what was said in direct messages.
     // The same for what came in at a bot's link: only its owner reads the answer, but anyone may have sent it, and that must not get at the notes, or into them.
@@ -753,7 +762,11 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       claim.signal.throwIfAborted();
       return look.heard && look.reads;
     };
-    if (passed && (place !== PRIVATE || !await passStands())) { await end(run, claim, { status: 'failed', reason: 'not heard or read there' }); return; }
+    if (passed) {
+      const stands = place === PRIVATE && await orStopped(passStands);
+      if (stands === null) return; // stopped meanwhile
+      if (!stands) { await end(run, claim, { status: 'failed', reason: 'not heard or read there' }); return; }
+    }
     const inChannel = practice || place !== PRIVATE || cameIn;
     // Nor at a tool that doesn't ask: only at the relay does each call wait for the owner. And what it says of it isn't told to the bot again later, when its notes are open (saidAt).
     if (inChannel && !isNew && (provisioner.closesNotes !== true || (practice && !practises) || (cameIn && !grants) || (passed && !closes))) { await onlySay(practice ? SAY.no_practice : passed ? SAY.no_passed : cameIn ? SAY.no_links : SAY.no_channels); return; }
