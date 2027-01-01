@@ -77,19 +77,20 @@ export function createOwnChannels({ db, vault, allowed, log = () => {}, slack = 
   const markOf = (userId, botId, service, gone) => createHmac('sha256', key).update(JSON.stringify([userId, botId, service, [...gone].sort()])).digest('base64url');
   const unseen = (quiet, channels) => quiet.filter((id) => !channels.some((c) => c.id === id));
   /** What the page shows of a service as it stands now. now: what left gives. 
-   * listed stands for all of it: the app, its owner's account there, every channel, and where it is silent or does less, also in those not shown and since when in new ones. mark does so for forget. */
+   * listed stands for all of it: the app, its owner's account there, every channel, and where it is silent or does less, also in those not shown and since when in new ones. mark does so for forget, and a channel's own mark for what is chosen there, by that app and account. */
   async function view(tx, userId, botId, service, now) {
     const { state, more, lacks } = now;
     const [quiet, { known, since } = {}] = [await silentIn(tx, botId, service), await newIn(tx, botId, service)];
     const limits = await limitsIn(tx, botId, service);
+    const app = await platformApps({ db: tx, vault })(service, { userId, botId }); // not now.gen: that is only there where its channels could be looked for
     const channels = now.channels.map((c) => {
       const isNew = !!known && !known.includes(c.id);
       const silent = isNew || quiet.includes(c.id);
-      return { ...c, silent, ...(isNew ? { isNew } : {}), ...(!silent && limits.has(c.id) ? { only: limits.get(c.id) } : {}) };
+      const only = silent ? undefined : limits.get(c.id);
+      return { ...c, silent, ...(isNew ? { isNew } : {}), ...(only ? { only } : {}), mark: markOf(userId, botId, `channel ${service}`, [JSON.stringify([app?.gen, now.account, c.id, silent ? 'silent' : only ?? 'usual', isNew && since])]) };
     });
     const gone = unseen([...new Set([...quiet, ...limits.keys()])], channels);
     const less = gone.filter((id) => !quiet.includes(id)).length;
-    const app = await platformApps({ db: tx, vault })(service, { userId, botId }); // not now.gen: that is only there where its channels could be looked for
     const all = JSON.stringify([state, app?.gen, now.account, more, since, [...known ?? []].sort(), [...quiet].sort(), channels.map((c) => c.id).sort(), [...limits].map((l) => l.join(' ')).sort()]);
     return { service, state, channels, newSilent: !!known, ...(state === 'ok' ? { listed: markOf(userId, botId, `listed ${service}`, [all]) } : {}), hidden: gone.length, ...(less ? { less } : {}), ...(gone.length ? { mark: markOf(userId, botId, `not listed ${service}`, [all]) } : {}), more, lacks };
   }
@@ -180,12 +181,12 @@ export function createOwnChannels({ db, vault, allowed, log = () => {}, slack = 
 
   return {
     /**
-     * only: what it does there for others, if that is less than elsewhere (see CHOICES).
+     * only: what it does there for others, if that is less than elsewhere (see CHOICES). A channel's mark: stands for that and the app and account it was seen with, for choose.
      * hidden: how many more channels of that service it is silent in or does less in (less: how many of them that is), which aren't on the list now. Which ones is not told: its owner may not be let into them any more.
      * mark: stands for those, for forget.
      * newSilent: is it silent in every channel that is new? Those among the channels here have isNew. listed: stands for all that is shown here, for silentInNew.
      * planned: messages that Slack will still send to channels where the bot is silent, and a mark for unplan (see told).
-     * @returns {Promise<{ services: { service: string, state: string, channels: { id: string, name: string, place?: string, private: boolean, silent: boolean, isNew?: boolean, only?: 'mentions'|'owner' }[], newSilent: boolean, listed?: string, hidden: number, less?: number, mark?: string, more: boolean, lacks: string[], planned?: { count: number|null, more?: boolean, mark?: string } }[] }>}
+     * @returns {Promise<{ services: { service: string, state: string, channels: { id: string, name: string, place?: string, private: boolean, silent: boolean, isNew?: boolean, only?: 'mentions'|'owner', mark: string }[], newSilent: boolean, listed?: string, hidden: number, less?: number, mark?: string, more: boolean, lacks: string[], planned?: { count: number|null, more?: boolean, mark?: string } }[] }>}
      */
     async list(userId, botId, { claim } = {}) {
       await theirs(userId, botId);
@@ -202,18 +203,19 @@ export function createOwnChannels({ db, vault, allowed, log = () => {}, slack = 
 
     /**
      * Chooses what the bot does in a channel, from its next request on (see CHOICES). It can only be as everywhere or less. Only where the list shows that channel now: the name kept with it is what the
-     * service calls it, never what the page sends. was: what the page showed, as its owner was asked, or not, going by that.
+     * service calls it, never what the page sends. mark: that channel's, as the page showed it: its owner was asked, or not,
+     * going by what was chosen there and by that app and account of theirs.
      * Throws Refused: no_such_bot, no_such_channel, channels_changed, too_many_silent.
      * Gives back that service as it stands then, as the page may have shown an older one (now), and what Slack will still send to where it is silent, as list does: looked up once this is saved, so that what was planned until then is in it (and platform.js: takenBack).
      */
-    async choose(userId, { id: botId, service, channel, choice, was }, { claim } = {}) {
+    async choose(userId, { id: botId, service, channel, choice, mark }, { claim } = {}) {
       await theirs(userId, botId);
-      if (!SERVICES.includes(service) || typeof channel !== 'string' || !/^[A-Z0-9]{1,40}$/.test(channel) || !CHOICES.includes(choice) || !CHOICES.includes(was)) throw new Refused('bad_request');
+      if (!SERVICES.includes(service) || typeof channel !== 'string' || !/^[A-Z0-9]{1,40}$/.test(channel) || !CHOICES.includes(choice) || typeof mark !== 'string') throw new Refused('bad_request');
       const looked = await look(service, userId, botId);
       await settled(userId, botId, claim, async (tx) => {
         const c = (await view(tx, userId, botId, service, await left(tx, service, userId, botId, looked))).channels.find((one) => one.id === channel);
         if (!c) throw new Refused('no_such_channel');
-        if ((c.silent ? 'silent' : c.only ?? 'usual') !== was) throw new Refused('channels_changed');
+        if (c.mark !== mark) throw new Refused('channels_changed');
         // One of the two at most, in one step: between them it would do as everywhere.
         for (const table of ['quiet_channels', 'channel_limits']) await tx.query(`DELETE FROM ${table} WHERE bot_id = $1 AND surface = $2 AND channel_id = $3`, [botId, service, channel]);
         if (choice !== 'silent') await notNew(tx, botId, service, [channel]);
@@ -244,6 +246,8 @@ export function createOwnChannels({ db, vault, allowed, log = () => {}, slack = 
         }
         const quiet = await silentIn(tx, botId, service);
         const fresh = channels.filter((c) => c.isNew && !quiet.includes(c.id));
+        // Instead of a choice they may have from before, as a channel has one at most.
+        await tx.query('DELETE FROM channel_limits WHERE bot_id = $1 AND surface = $2 AND channel_id = ANY ($3)', [botId, service, fresh.map((c) => c.id)]);
         if (fresh.length && await chosen(tx, botId) + fresh.length > MAX_SILENT) throw new Refused('too_many_silent');
         await tx.query('INSERT INTO quiet_channels (bot_id, surface, channel_id, name) SELECT $1, $2, * FROM unnest($3::text[], $4::text[])', [botId, service, fresh.map((c) => c.id), fresh.map((c) => c.name)]);
         await tx.query('DELETE FROM quiet_new WHERE bot_id = $1 AND surface = $2', [botId, service]);

@@ -2004,7 +2004,7 @@ function channelsBox(card, b) {
   /** A service as it stands after a change: another tab may have changed more of it. */
   const take = (s, { now, planned }) => Object.assign(s, { mark: undefined, listed: undefined }, now, { planned });
   async function change(s, c, pick) {
-    const [was, choice] = [chosenIn(c), pick.value];
+    const [was, choice, { mark }] = [chosenIn(c), pick.value, c]; // the mark of what they decide on
     if (choice === was) return;
     const silent = choice === 'silent';
     const back = () => { if (pick.isConnected) { pick.value = was; pick.focus({ preventScroll: true }); } };
@@ -2016,7 +2016,7 @@ function channelsBox(card, b) {
       if (!yes || !pick.isConnected) { back(); return; }
     }
     let saved = false;
-    await ask('/api/bots/channels/choose', { id: b.id, service: s.service, channel: c.id, choice, was }, (answer) => {
+    await ask('/api/bots/channels/choose', { id: b.id, service: s.service, channel: c.id, choice, mark }, (answer) => {
       saved = true;
       take(s, answer);
       savedHere(b.id, 'Saved.');

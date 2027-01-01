@@ -1947,7 +1947,7 @@ test('what a bot may do without asking is listed in its settings, and each is st
 test('a bot with its own app lists its channels when that is opened; silent is saved at once, speaking there again asks first', async () => {
   const asked = [];
   const c = (id, name, more = {}) => ({ id, name, private: false, silent: false, ...more });
-  let services = [{ service: 'slack', state: 'ok', channels: [c('C2', '<b>launch</b>'), c('G3', 'board', { private: true }), c('C9', 'old', { silent: true })], hidden: 2, mark: 'm2', more: false, lacks: ['groups:read'] }, { service: 'discord', state: 'failed', channels: [], hidden: 1, mark: 'm1', more: false, lacks: [] }];
+  let services = [{ service: 'slack', state: 'ok', channels: [c('C2', '<b>launch</b>'), c('G3', 'board', { private: true }), c('C9', 'old', { silent: true, mark: 'C9 as shown' })], hidden: 2, mark: 'm2', more: false, lacks: ['groups:read'] }, { service: 'discord', state: 'failed', channels: [], hidden: 1, mark: 'm1', more: false, lacks: [] }];
   let fail = false;
   const app = { id: 'b1', version: 7, name: 'Owl app', status: 'ok', permissions: { channels: true } };
   let bot = { id: 'b1', name: 'owl', job: 'x', ready: true };
@@ -1992,7 +1992,7 @@ test('a bot with its own app lists its channels when that is opened; silent is s
     assert.equal(asked.length, count + sent);
     if (!yes) assert.equal(old.value, 'silent', 'a no leaves it as it was');
   }
-  assert.deepEqual([asked.at(-1)[1].choice, asked.at(-1)[1].was], ['usual', 'silent']);
+  assert.deepEqual([asked.at(-1)[1].choice, asked.at(-1)[1].mark], ['usual', 'C9 as shown']);
   for (const yes of [false, true]) {
     const done = lets()[0].onclick();
     page.$(yes ? 'ask-yes' : 'ask-no').onclick();
@@ -2016,15 +2016,15 @@ test('a bot with its own app lists its channels when that is opened; silent is s
 });
 
 test('a channel offers only what makes a difference there, and doing more asks first while doing less does not', async () => {
-  const c = (id, more = {}) => ({ id, name: id.toLowerCase(), private: false, silent: false, ...more });
+  const c = (id, more = {}) => ({ id, name: id.toLowerCase(), private: false, silent: false, mark: 'usual', ...more }); // here a mark is what was chosen
   const slack = { service: 'slack', state: 'ok', channels: [c('C1'), c('C2', { only: 'owner' }), c('C3', { silent: true })], newSilent: false, listed: 'l1', hidden: 2, less: 1, mark: 'm1', more: false, lacks: [] };
   const asked = [];
   let permissions = { channels: true };
   const page = await open({ state: () => { const s = stateOf('Sam'); Object.assign(s.body, { ownApps: true, bots: [{ id: 'b1', name: 'owl', job: 'x', ready: true, slackApp: { id: 'b1', version: 7, name: 'Owl app', status: 'ok', permissions } }] }); return s; }, other: (path, body) => {
     if (!path.startsWith('/api/bots/channels')) return {};
     if (!path.endsWith('/choose')) return { body: { services: [structuredClone(slack)] } };
-    asked.push([body.channel, body.was, body.choice]);
-    Object.assign(slack.channels.find((x) => x.id === body.channel), { silent: body.choice === 'silent', only: ['owner', 'mentions'].includes(body.choice) ? body.choice : undefined });
+    asked.push([body.channel, body.mark, body.choice]);
+    Object.assign(slack.channels.find((x) => x.id === body.channel), { mark: body.choice, silent: body.choice === 'silent', only: ['owner', 'mentions'].includes(body.choice) ? body.choice : undefined });
     return { body: structuredClone({ ok: true, now: slack }) };
   } });
   await settle();
@@ -2176,7 +2176,7 @@ test('making a bot silent asks at once about what it planned in Slack for there,
     asked.push([path.slice('/api/bots/channels'.length), body]);
     if (path.endsWith('/choose')) { silent = body.choice === 'silent'; return { body: { ok: true, ...(silent && planned ? { planned } : {}) } }; }
     if (path.endsWith('/unplan')) { planned = body.mark === 'p2' ? { count: 1, more: false, mark: 'p1' } : undefined; return { body: { ok: true, ...(planned ? { cancelled: 1, of: 2, planned } : { cancelled: 0, of: 1 }) } }; }
-    return { body: { services: [{ service: 'slack', state: 'ok', channels: [{ id: 'C2', name: 'launch', private: false, silent }], hidden: 0, more: false, lacks: [], ...(silent && planned ? { planned } : {}) }] } };
+    return { body: { services: [{ service: 'slack', state: 'ok', channels: [{ id: 'C2', name: 'launch', private: false, silent, mark: 'mC2' }], hidden: 0, more: false, lacks: [], ...(silent && planned ? { planned } : {}) }] } };
   } });
   await settle();
   openSettings(page);
@@ -2215,7 +2215,7 @@ test('making a bot silent asks at once about what it planned in Slack for there,
   const ends = speak.onchange();
   page.$('ask-yes').onclick();
   await ends;
-  assert.deepEqual(asked.at(-1), ['/choose', { id: 'b1', service: 'slack', channel: 'C2', choice: 'usual', was: 'silent' }]);
+  assert.deepEqual(asked.at(-1), ['/choose', { id: 'b1', service: 'slack', channel: 'C2', choice: 'usual', mark: 'mC2' }]);
   assert.doesNotMatch(shown(), /planned in Slack/, 'silent nowhere any more: nothing to say');
 });
 
