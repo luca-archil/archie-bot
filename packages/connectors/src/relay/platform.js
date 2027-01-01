@@ -144,8 +144,8 @@ const slim = (v) => (Array.isArray(v) ? v.map(slim) : v === null || typeof v !==
 
 /**
  * @param {object} o
- * @param {(service: string, of: { userId: string, botId: string }) => Promise<{ botUserId: string, gen: number, fence: () => Promise<void>, token: () => Promise<string|null>, silent: () => Promise<{ silent: string[], known: string[]|null }> }|null>} o.app
- *   the bot's own app there, or null. fence throws once it was changed or removed. silent: the channels the bot is silent in, in order, and, when it is silent in new ones, those that aren't new (known). Never the shared one
+ * @param {(service: string, of: { userId: string, botId: string }) => Promise<{ botUserId: string, gen: number, fence: () => Promise<void>, token: () => Promise<string|null>, silent: () => Promise<{ silent: string[], known: string[]|null }>, goes: () => Promise<{ silent: string[], known: string[]|null }|null> }|null>} o.app
+ *   the bot's own app there, or null. fence throws once it was changed or removed. silent: the channels the bot is silent in, in order, and, when it is silent in new ones, those that aren't new (known). goes: the same right before a request, null once the app, the bot or its owner isn't as it was. Never the shared one
  * @param {typeof safeFetch} [o.fetch]
  */
 export function createPlatform({ app, fetch = safeFetch, now = Date.now }) {
@@ -192,11 +192,11 @@ export function createPlatform({ app, fetch = safeFetch, now = Date.now }) {
    * Who makes a bot silent looks for planned ones after that is saved (own-channels.js): either that look finds this one, or this look finds the bot silent.
    */
   async function takenBack(own, planned, get) {
-    const silentThere = async () => { const now = await own.silent(); return silentPlaces({ service: 'slack', channels: now.silent, known: now.known ?? null, get }).inSlack(planned?.channel); };
+    const silentThere = (now) => !!now && silentPlaces({ service: 'slack', channels: now.silent, known: now.known ?? null, get }).inSlack(planned?.channel);
     try {
-      if (!await silentThere()) return false;
+      if (!silentThere(await own.goes())) return false;
       const request = { method: 'POST', path: '/chat.deleteScheduledMessage', query: [], body: [['channel', planned.channel], ['scheduled_message_id', planned.scheduled_message_id]] };
-      return (await send('slack', own, request, { live: async () => {}, last: async () => { await own.fence(); return await silentThere() ? { alone: true } : null; } })).ok;
+      return (await send('slack', own, request, { live: async () => {}, last: async () => (silentThere(await own.goes()) ? { alone: true } : null) })).ok;
     } catch { return false; } // the bot's page still shows that it is planned
   }
 

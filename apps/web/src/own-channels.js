@@ -92,8 +92,10 @@ export function createOwnChannels({ db, vault, allowed, log = () => {}, slack = 
   /** Those of them that are for a channel where it is silent now, as quiet_there has it. None of those channels is told, only how many messages. null: not known, also when the app is another by now. */
   async function waiting(tx, userId, botId, looked) {
     if (!looked) return [];
-    if (!looked.all || (await platformApps({ db: tx, vault })('slack', { userId, botId }))?.gen !== looked.gen) return null;
-    const { silent, known } = await quietIn(tx, botId);
+    const app = looked.all && await platformApps({ db: tx, vault })('slack', { userId, botId });
+    const now = app && app.gen === looked.gen ? await app.goes() : null; // the app and the silence in one look
+    if (!now) return null;
+    const { silent, known } = now;
     return looked.all.filter(({ channelId: id }) => !id.startsWith('D') && (silent.includes(id) || (known && !known.includes(id))));
   }
   /** For the page. count: null when Slack didn't say. 0 with more: none among those looked through, but there are others. Nothing at all when there is nothing to say. */

@@ -22,7 +22,7 @@ function start({ answer = () => undefined, own = true, yes = true, alone = true,
   const w = { to, silent: [], known: null, gen: 7, grantId: 'g1', sent: [], cards: [], done: [], order: [], fence: null, ended: false, alone, token: TOKEN, now: 0, go: true, use: (call) => call };
   const platform = createPlatform({
     now: () => w.now,
-    app: async (s, who) => { w.asked = [s, who]; return own ? { botUserId: ME, gen: w.gen, fence: async () => { w.order.push('fence'); if (w.fence) throw w.fence; }, token: async () => { w.order.push('token'); return w.token; }, silent: async () => ({ silent: w.silent, known: w.known }) } : null; },
+    app: async (s, who) => { w.asked = [s, who]; return own ? { botUserId: ME, gen: w.gen, fence: async () => { w.order.push('fence'); if (w.fence) throw w.fence; }, token: async () => { w.order.push('token'); return w.token; }, silent: async () => ({ silent: w.silent, known: w.known }), goes: async () => { w.looks = (w.looks ?? 0) + 1; w.onLook?.(w); return w.fence ? null : { silent: w.silent, known: w.known }; } } : null; },
     fetch: async (url, o) => {
       const what = `${o.method} ${new URL(url).pathname.replace(/^\/api(\/v10)?/, '')}`;
       w.order.push('sent');
@@ -658,9 +658,10 @@ test('a message planned in Slack while the bot is made silent there is taken bac
   assert.deepEqual(back((await plan({ then: { known: [] } }, 'D0000001'))[0]), [], 'a direct message');
   const [w, said] = await plan({ then: { silent: ['C0000001'] }, stuck: true });
   assert.deepEqual([w.done, /taken back/.test(said.text)], [['sent'], false], 'not said to be gone when Slack keeps it');
-  const quick = start({ service: 'slack', answer: (what, me) => { if (!what.endsWith('/chat.scheduleMessage')) return undefined; let n = 0; Object.defineProperty(me, 'silent', { configurable: true, get: () => ((n += 1) === 1 ? ['C0000001'] : []) }); return { data: { ok: true, channel: 'C0000001', scheduled_message_id: 'Q1', post_at: 1900000000 } }; } });
-  await quick.act('chat.scheduleMessage', { channel: 'C0000001', text: 'hi', post_at: 1900000000 }).catch(() => {});
-  assert.deepEqual(back(quick), [], 'it may speak there again by the time the request would leave');
+  for (const [change, why] of [[(w) => { w.silent = []; }, 'it may speak there again'], [(w) => { w.fence = Object.assign(new Error('gone'), { fenced: true }); }, 'the app was changed']]) {
+    const [late] = await plan({ then: { silent: ['C0000001'], onLook: (w) => { if (w.looks === 2) change(w); } } });
+    assert.deepEqual([late.looks, back(late)], [2, []], `${why} during the very last look`);
+  }
   const [gone] = await plan({ then: { silent: ['C0000001'], fence: Object.assign(new Error('gone'), { fenced: true }) } });
   assert.deepEqual(back(gone), [], 'nothing more with an app that was unlinked');
 });
