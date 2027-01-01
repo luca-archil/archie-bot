@@ -1134,6 +1134,7 @@ test('answered, out of time, unlinked or no longer allowed while another card is
     answered: (w) => db.query("UPDATE asked_changes SET status = 'declined' WHERE user_id = $1", [w.userId]),
     'out of time': (w) => db.query('UPDATE asked_changes SET expires_at = clock_timestamp() WHERE user_id = $1', [w.userId]),
     unlinked: (w) => db.query("DELETE FROM owner_dms WHERE user_id = $1 AND surface = 'discord'", [w.userId]),
+    'unlinked and linked again': (w) => db.query("UPDATE owner_dms SET verif = gen_random_uuid() WHERE user_id = $1 AND surface = 'discord'", [w.userId]),
     'the bot is gone': (w) => db.query('UPDATE bots SET deleted_at = now() WHERE user_id = $1', [w.userId]),
     'the account is going': (w) => db.query('UPDATE users SET deleting_at = now() WHERE id = $1', [w.userId]),
   };
