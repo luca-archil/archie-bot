@@ -36,7 +36,7 @@ if (db && scopedLogins) await requireRuntimeLogin(db, 'web', runtimeLogin).catch
   process.exit(1);
 });
 const people = config.peopleInDatabase ? createPeople(db) : null;
-const { vault, discordVault, provisioner, onboarding, connections, discordApps, slackApps, ownChannels, relay } = await createMachines({ config, env, db, log, serves: true, people });
+const { vault, discordVault, provisioner, onboarding, connections, discordApps, slackApps, ownChannels, ownRules, relay } = await createMachines({ config, env, db, log, serves: true, people });
 
 // The owner is on record only with the list of people in the database.
 const owner = config.ownerSignIn && people ? createOwnerSignIn(db, { slackTeam: config.slack.teamId }) : null;
@@ -57,7 +57,7 @@ const server = createWeb({
     slack: { clientId: config.slack.clientId, clientSecret: env.SLACK_CLIENT_SECRET },
     discord: { clientId: config.discord.appId, clientSecret: env.DISCORD_CLIENT_SECRET },
   }),
-  onboarding, connections, discordApps, slackApps, ownChannels, relay,
+  onboarding, connections, discordApps, slackApps, ownChannels, ownRules, relay,
   allowed,
   people: people && createPeopleChange(db),
   owner,

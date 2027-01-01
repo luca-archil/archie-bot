@@ -579,4 +579,14 @@ test('in a channel it is silent in nobody is heard, its threads too: no rule, no
   await all({ channelId: '556' });
   const { runs, guests, joins } = await kept();
   assert.ok(runs && guests && joins && routed.length, `control: elsewhere all of them are heard (${[runs, guests, joins, routed.length]})`);
+  // Silent in new ones: the same, but for those it knows and direct messages.
+  await db.query('DELETE FROM quiet_channels WHERE bot_id = $1', [w.bot.id]);
+  await db.query("INSERT INTO quiet_new (bot_id, surface, known) VALUES ($1, 'discord', '{555}')", [w.bot.id]);
+  const [before, heard] = [await kept(), routed.length];
+  await all({ channelId: '556' });
+  assert.deepEqual([await kept(), routed.length], [before, heard], 'a new channel');
+  await say({ guest: undefined, externalUserId: `90000${n}`, channelId: '600', threadId: '600', private: true });
+  assert.equal(routed.length, heard + 1, 'a direct message');
+  await all();
+  assert.ok(routed.length > heard + 1 && (await kept()).guests > before.guests, 'one it knows');
 });

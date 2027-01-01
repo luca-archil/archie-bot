@@ -448,4 +448,15 @@ test('own Slack app: in a channel it is silent in nobody is heard, its owner nei
   await db.query('DELETE FROM quiet_channels WHERE bot_id = $1', [w.bot.id]);
   await mention(w.me, 'after');
   assert.equal(w.heard.length, 3);
+  // Silent in new ones: the same, until its owner lets it into that one.
+  await db.query("INSERT INTO quiet_new (bot_id, surface, known) VALUES ($1, 'slack', '{C77}')", [w.bot.id]);
+  const then = await kept();
+  await mention(w.me, 'a new channel');
+  await mention('UANY', 'a refund in a new channel');
+  assert.deepEqual([w.heard.length, await kept()], [3, then]);
+  w.socket.deliver(w.slack.dmFrom(w.me, 'in private again'));
+  await until(() => w.heard.length === 4, 'direct messages');
+  await db.query('UPDATE quiet_new SET known = known || $2::text WHERE bot_id = $1', [w.bot.id, channel]);
+  await mention(w.me, 'let in');
+  assert.equal(w.heard.length, 5);
 });

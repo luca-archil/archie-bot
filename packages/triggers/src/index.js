@@ -8,7 +8,7 @@ export { fitsReminder, reminderButtons, reminderOver, reminderPress, reminderTex
 export { triggerRoutes } from './routes.js';
 export { accessOf, pageOf } from './details.js';
 export { isPlain, plainKept, plainMessage } from './plain-news.js';
-export { passedOn, passText, ruleHearsAll, ruleHolds, ruleKept, ruleMessage, ruleReminder, reminderSource, ruleSpec, RULES_PER_BOT, ruleWords } from './rules.js';
+export { passedOn, passText, ruleHearsAll, ruleHolds, ruleKept, ruleKey, ruleMessage, ruleReminder, reminderSource, ruleSpec, RULES_PER_BOT, ruleWords } from './rules.js';
 export { createTriggerStore, TriggerError, wakeDetails } from './store.js';
 export { clockAt, dayAndTime, momentOf, zoneOf } from './time.js';
 export { createWakeStep } from './worker.js';

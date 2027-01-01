@@ -69,6 +69,9 @@ export function ruleSpec({ on, app, who, words, about, do: act, reply, later, bo
   return { on: act === 'pass' ? `${on}-pass` : topic ? `${on}-about` : on, ...(on === 'channel' && { app }), who: who ?? 'anyone', words: list, ...(topic && { about: topic }), do: act, ...(act === 'reply' && { reply: answer }), ...(act === 'remind' && { later }), ...(act === 'pass' && { bot: { id: bot.id, name: plain(bot.name) }, ...(task && { job: task }) }) };
 }
 
+/** The same for two rules that do the same thing: whatever the order or capitals of their words, and whatever the bot it goes to was called then. */
+export const ruleKey = ({ on, app, who, words, about, do: act, reply, later, bot, job }) => JSON.stringify([on, app, who ?? 'anyone', [...new Set((words ?? []).map((w) => tidy(w).toLowerCase()))].sort(), about, act, reply, later, bot?.id, job].map((v) => v ?? null));
+
 /** Is it for every message in the channels the bot is in, and not only for what is written to it? */
 export const ruleHearsAll = ({ on }) => ['channel', 'channel-about', 'channel-pass'].includes(on);
 

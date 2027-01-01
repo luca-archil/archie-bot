@@ -24,7 +24,7 @@ const REST = {
 };
 /** The other tables with something of a bot's. No switches in them: bot_connections has a row only for a tool its owner gave it, bot_check_ins one
  * for a bot whose owner was at that switch, which lets nobody else do anything (check-ins.test.js), and the rest is work, records and grants. */
-const TABLES = `asked_changes background_run_days bot_check_ins bot_connections digest_answers digest_bots discord_unlinks folder_bots_ever guest_days guest_messages guest_reminders join_looks page_messages profile_facts quiet_channels relay_grants reminder_cards run_launches runs shared_folder_bots slack_managed_approvals slack_managed_children
+const TABLES = `asked_changes background_run_days bot_check_ins bot_connections digest_answers digest_bots discord_unlinks folder_bots_ever guest_days guest_messages guest_reminders join_looks page_messages profile_facts quiet_channels quiet_new relay_grants reminder_cards run_launches runs shared_folder_bots slack_managed_approvals slack_managed_children
   slack_managed_intents slack_managed_routes slack_unlinks standing_approvals talk threads tool_approvals triggers usage_events`;
 
 async function world() {

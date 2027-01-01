@@ -21,7 +21,8 @@ export const platformApps = ({ db, vault }) => async (service, { userId, botId }
     botUserId: app.bot_user_id,
     gen: app.version,
     fence: appFence(db, { surface: service, botId, gen: app.version }),
-    silent: async () => (await db.query('SELECT channel_id FROM quiet_channels WHERE bot_id = $1 AND surface = $2 ORDER BY channel_id COLLATE "C"', [botId, service])).rows.map((r) => r.channel_id),
+    silent: async () => (await db.query(`SELECT ARRAY(SELECT channel_id FROM quiet_channels WHERE bot_id = $1 AND surface = $2 ORDER BY channel_id COLLATE "C") AS silent,
+      (SELECT known FROM quiet_new WHERE bot_id = $1 AND surface = $2) AS known`, [botId, service])).rows[0],
     // Read each time, and kept nowhere.
     token: async () => { const secret = await vault.get(kind.ref({ userId, botId, appId: app.app_id, gen: app.version })).catch(() => null); return secret ? kind.token(secret) : null; },
   };

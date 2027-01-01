@@ -67,3 +67,26 @@ test('somebody else\'s message and a look at the talk are dropped there, and onl
   assert.equal((await guest(w.to({ channelId: 'c8' }))).text, 'secret words');
   assert.deepEqual([(await join(w.to())).status, (await join(w.to({ channelId: 'c8' }))).status], ['dropped', 'queued']);
 });
+
+test('silent in new channels: everywhere but in those it knows, never in a direct message, and only that bot and that service', async () => {
+  const w = await world();
+  const web = asService(db, 'web');
+  await web.query("INSERT INTO quiet_new (bot_id, surface, known) VALUES ($1, 'discord', '{c8,c9}'), ($1, 'slack', '{C8}')", [w.a]);
+  for (const service of ['gateway', 'web', 'worker']) {
+    const quiet = async (more) => (await asService(db, service).query('SELECT quiet_there($1) AS q', [JSON.stringify(w.to(more))])).rows[0].q;
+    for (const [more, is, why] of [
+      [{ channelId: 'c7' }, true, 'a new one'], [{ channelId: 'c7', private: false }, true, 'a new one, said to be no direct message'], [{ channelId: 'c7', private: 'true' }, true, 'nor is that one'],
+      [{ channelId: 'c7', threadId: undefined }, true, 'a new one, and no thread is told'], [{ channelId: 'c8' }, false, 'one it knows'], [{}, true, 'one it knows and is silent in'],
+      [{ channelId: 'd1', threadId: 'd1' }, false, 'a direct message'], [{ channelId: 'd1', private: true }, false, 'a direct message'], [{ channelId: undefined }, false, 'no channel'], [{ channelId: 'c7', botId: w.b }, false, 'another bot'],
+      [{ surface: 'slack', channelId: 'C7' }, true, 'a new one in Slack'], [{ surface: 'slack', channelId: 'C7', threadId: 'C7' }, true, 'what only tells a direct message in Discord'],
+      [{ surface: 'slack', channelId: 'C8' }, false, 'one it knows in Slack'], [{ surface: 'slack', channelId: 'D7' }, false, 'a direct message in Slack'], [{ surface: 'web', channelId: 'c7' }, false, 'the page']]) assert.equal(await quiet(more), is, `${service}: ${why}`);
+  }
+  for (const service of ['gateway', 'worker']) await assert.rejects(asService(db, service).query('SELECT known FROM quiet_new'), /permission denied/);
+  for (const sql of ["UPDATE quiet_new SET known = '{c7}'", 'DELETE FROM quiet_new']) await assert.rejects(asService(db, 'worker').query(sql), /permission denied/);
+  const run = await one("INSERT INTO runs (user_id, bot_id, trigger_kind, event, reply_to) VALUES ($1, $2, 'message', '{\"text\":\"secret words\"}', $3) RETURNING status, event", [w.user, w.a, JSON.stringify(w.to({ channelId: 'c7' }))]);
+  assert.deepEqual([run.status, run.event], ['cancelled', {}], 'what is let in there all the same is over at once');
+  await web.query("UPDATE quiet_new SET known = known || 'c7'::text WHERE bot_id = $1 AND surface = 'discord'", [w.a]);
+  assert.equal((await one('SELECT quiet_there($1) AS q', [JSON.stringify(w.to({ channelId: 'c7' }))])).q, false);
+  await asService(db, 'worker').query('UPDATE bots SET deleted_at = now() WHERE id = $1', [w.a]);
+  assert.equal((await one('SELECT count(*)::int AS n FROM quiet_new WHERE bot_id = $1', [w.a])).n, 0, 'a deleted bot is forgotten there too');
+});
