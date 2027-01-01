@@ -178,8 +178,8 @@ for (const way of ['up', 'down']) for (const [what, [first, then]] of Object.ent
     await tx.query(first, [id]);
     moved = way === 'up' ? migrateUp(own) : migrateDown(own, { steps });
     moved.catch(() => {}); // looked at below
-    for (let i = 0; !(await tx.query("SELECT 1 FROM pg_locks WHERE NOT granted AND relation IN ('triggers'::regclass, 'runs'::regclass)")).rows.length; i++) {
-      assert.ok(i < 300, 'it never waited');
+    for (const since = Date.now(); !(await tx.query("SELECT 1 FROM pg_locks WHERE NOT granted AND relation IN ('triggers'::regclass, 'runs'::regclass)")).rows.length;) {
+      assert.ok(Date.now() - since < 20_000, 'it never waited'); // every later migration is undone before it gets there
       await new Promise((r) => { setTimeout(r, 5); });
     }
     await tx.query(then, [id]);

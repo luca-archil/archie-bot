@@ -23,6 +23,7 @@ export { RULE_REMIND_ROUTINES, RULE_REMINDERS, ruleRemindSql, ruleRemindUndoSql 
 export { ruleAboutSql, ruleAboutUndoSql } from './rule-about.js';
 export { RULE_PASS_ROUTINES, RULE_PASSES, rulePassSql, rulePassUndoSql, stillHeard, stillTheirs } from './rule-pass.js';
 export { ruleFirstSql, ruleFirstUndoSql } from './rule-first.js';
+export { RULE_SKIP_ROUTINES, ruleSkipsSql, ruleSkipsUndoSql } from './rule-skips.js';
 export { RULE_LIMITS, RULE_ROUTINES, ruleFireSql, rulesSql, rulesUndoSql } from './rules.js';
 export { joinsSql, slackJoinsSql, JOIN_LIMITS } from './joins.js';
 export { GUEST_TOOLS, GUEST_TOOL_HOSTS, guestLinearSql } from './guest-tools.js';
