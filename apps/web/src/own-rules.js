@@ -13,7 +13,8 @@ const isId = (s) => typeof s === 'string' && /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9
 export function createOwnRules({ db, passes = false }) {
   /**
    * What a rule says never changes (0079_rules): a new one takes the place of the old one, both or neither. So nothing that fitted the old one is ever done
-   * by the new one, and what still waits by the old one is called off, as when it is deleted. old: the id of that one; undefined: none, this one comes on top.
+   * by the new one, and what still waits by the old one is called off, as when it is deleted. What the old one has done counts for it (first_id).
+   * old: the id of that one, and enabled: whether it was on when its owner said yes to this; undefined: none, this one comes on top.
    */
   async function save(userId, old, { botId, pass, on, app, who, words, about, do: act, reply, later, job }, { claim } = {}) {
     if (!isId(botId)) throw new Refused('no_such_bot');
@@ -48,17 +49,18 @@ export function createOwnRules({ db, passes = false }) {
       }
       const spec = ruleSpec({ on, app, who, words, about, do: act, reply, later, job, bot: to && { id: to.id, name: to.name } });
       // Held, all of them: none is turned on or off or goes off in between. By its id it is exactly the one that was on the page, as each change gives a new one.
-      const { rows: all } = await tx.query("SELECT id, spec, spec = $2::jsonb AS same, enabled, created_at::text AS since FROM triggers WHERE bot_id = $1 AND kind = 'rule' ORDER BY id FOR UPDATE", [botId, JSON.stringify(spec)]);
-      const was = all.find((t) => t.id === old);
+      const { rows: all } = await tx.query("SELECT id, spec, spec = $2::jsonb AS same, coalesce(first_id, id) AS first, enabled, created_at::text AS since FROM triggers WHERE bot_id = $1 AND kind = 'rule' ORDER BY id FOR UPDATE", [botId, JSON.stringify(spec)]);
+      const was = all.find((t) => t.id === old?.id);
       if (old !== undefined && !was) throw new Refused('rule_gone');
+      if (was && was.enabled !== old.enabled) throw new Refused('rule_turned'); // its owner was told that it stays off, say
       const has = all.filter((t) => t !== was);
       if (has.some((t) => ruleKey(t.spec) === ruleKey(spec))) throw new Refused('same_rule'); // also when the answer to the first try got lost: everything would come twice
       if (has.length >= RULES_PER_BOT) throw new Refused('too_many_rules');
       if (was?.same) return was.id;
       if (was) await createTriggerStore(tx).remove(userId, 'rule', was.id);
       // All of the above may have waited. A sign-out waits for this, but time doesn't: by the clock, not by when this began.
-      const { rows: [made] } = await tx.query(`INSERT INTO triggers (bot_id, kind, spec, enabled, created_at) SELECT $1, 'rule', $2::jsonb, $4, coalesce($5::timestamptz, now()) WHERE $3::timestamptz IS NULL OR $3::timestamptz > clock_timestamp()
-        RETURNING id`, [botId, JSON.stringify(spec), session ? new Date(session.expiresAt) : null, was?.enabled ?? true, was?.since ?? null]);
+      const { rows: [made] } = await tx.query(`INSERT INTO triggers (bot_id, kind, spec, enabled, created_at, first_id) SELECT $1, 'rule', $2::jsonb, $4, coalesce($5::timestamptz, now()), $6 WHERE $3::timestamptz IS NULL OR $3::timestamptz > clock_timestamp()
+        RETURNING id`, [botId, JSON.stringify(spec), session ? new Date(session.expiresAt) : null, was?.enabled ?? true, was?.since ?? null, was?.first ?? null]);
       if (!made) throw new Refused('signed_out');
       return made.id;
     });
@@ -69,10 +71,12 @@ export function createOwnRules({ db, passes = false }) {
      * wrong with a text, or Refused: bad_request, no_such_bot, no_home, rule_app, rule_slack, rule_discord, pass_not_here, pass_off, pass_which, pass_home, too_many_rules, same_rule.
      */
     make: (userId, rule, o) => save(userId, undefined, rule, o),
-    /** Puts it in the place of the one with this id, on or off as that one is, and as far up the list. Gives its new id. As make, or rule_gone: that one was changed or deleted in the meantime. */
-    async change(userId, { id, ...rule }, o) {
+    /** Puts it in the place of the one with this id, on or off as that one is, and as far up the list. Gives its new id. enabled: whether that one is on, as its owner sees it.
+     * As make, or rule_gone: that one was changed or deleted in the meantime, or rule_turned: it was turned on or off. */
+    async change(userId, { id, enabled, ...rule }, o) {
+      if (typeof enabled !== 'boolean') throw new Refused('bad_request');
       if (!isId(id)) throw new Refused('rule_gone');
-      return save(userId, id, rule, o);
+      return save(userId, { id, enabled }, rule, o);
     },
   };
 }

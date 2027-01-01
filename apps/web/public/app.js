@@ -70,6 +70,7 @@ const PROBLEMS = {
   pass_home: 'The bot it should go to doesn’t answer you in direct messages, so nothing from a channel can go there.',
   too_many_rules: 'It has 10 rules already, which is the most. Delete one first.',
   rule_gone: 'That rule was changed or deleted in the meantime, so nothing was saved.',
+  rule_turned: 'That rule was turned on or off in the meantime, so nothing was saved. Look at it again.',
   same_rule: 'It has exactly this rule already. It’s on the list, on or off.',
   no_such_channel: 'archie couldn’t find that channel just now, so nothing was changed. Close this and open it again to see the channels as they are.',
   channels_changed: 'archie couldn’t check its channels just now, or they have changed, so nothing was changed. Close this and open it again to see them as they are.',
@@ -2685,25 +2686,34 @@ function rulesBox(card, b) {
     let id = null;
     saved();
     await act(async () => {
-      const answer = await call(`/api/rules/${old ? 'change' : 'create'}`, old ? { id: old.id, ...body } : body);
+      const answer = await (old ? replace(old.id, old.enabled, body) : call('/api/rules/create', body)).catch((err) => {
+        if (err.code !== 'rule_turned' || mine.old !== old) throw err;
+        mine.old = { ...old, enabled: !old.enabled }; // what is said, and asked, goes by that from now on
+        return { message: PROBLEMS.rule_turned };
+      });
       if (answer.ok) { id = answer.id; if (old) swapped(old.id, id, body); mine.draft = mine.old = null; } else mine.wrong = answer.message ?? PROBLEMS.failed;
     });
     if (!still()) return;
     mine.draw(true);
     if (!id) { back(); return; }
-    savedHere(b.id, !old ? 'The rule is on.' : old.enabled ? 'The rule is changed.' : 'The rule is changed, and still off.', () => (old ? putBack(id, old.body) : change({ id }, 'delete', 'Taken back.')));
+    savedHere(b.id, !old ? 'The rule is on.' : old.enabled ? 'The rule is changed.' : 'The rule is changed, and still off.', () => (old ? putBack(id, old.enabled, old.body) : change({ id }, 'delete', 'Taken back.')));
     mine.fresh = id;
     toFresh();
   }
   /** The list has the new one at once, in the place of the old one, until it is looked up again. */
   const swapped = (from, id, body) => { wakes = wakes && wakes.map((w) => (w.id === from ? { ...w, id, spec: specOf(body), missedAt: null } : w)); delete list.dataset.drawn; };
-  /** What it was before is what its owner had already, so nothing is asked. */
-  async function putBack(from, body) {
+  /** on: whether it is on, as its owner was told. If that isn't so any more, nothing is saved and the list shows how it is. */
+  const replace = (id, on, body) => call('/api/rules/change', { id, enabled: on, ...body }).catch((err) => {
+    if (err.code === 'rule_turned') { wakes = wakes && wakes.map((w) => (w.id === id ? { ...w, enabled: !on } : w)); delete list.dataset.drawn; }
+    throw err;
+  });
+  /** What it was before is what its owner had already, so nothing is asked: only while it is on or off as it was then. */
+  async function putBack(from, on, body) {
     const still = samePersonStill();
     let id = null;
     let wrong = '';
     await savedBy(async () => {
-      const answer = await call('/api/rules/change', { id: from, ...body });
+      const answer = await replace(from, on, body);
       if (answer.ok) { id = answer.id; swapped(from, id, body); } else wrong = answer.message ?? PROBLEMS.failed;
     }, () => wrong || 'Put back.', null);
     if (!still() || !id) return;

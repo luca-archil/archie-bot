@@ -30,7 +30,7 @@ async function start(t, { passes = true, slack = true, discord = true } = {}) {
   if (discord) await db.query("INSERT INTO bot_discord_apps (bot_id, user_id, app_id, bot_user_id, app_name, version) VALUES ($1, $2, $3, $4, 'App', 8)", [w.scout, sam, `${n}000`, `${n}001`]);
   const rules = createOwnRules({ db: asService(db, 'web'), passes });
   w.make = (more, o, user = sam) => rules.make(user, { botId: w.scout, on: 'mention', who: 'anyone', words: ['refund'], do: 'message', ...more }, o);
-  w.change = (id, more, o, user = sam) => rules.change(user, { id, botId: w.scout, on: 'mention', who: 'anyone', words: ['refund'], do: 'message', ...more }, o);
+  w.change = (id, more, o, user = sam) => rules.change(user, { id, enabled: true, botId: w.scout, on: 'mention', who: 'anyone', words: ['refund'], do: 'message', ...more }, o);
   w.fire = async (id, key) => (await asService(db, 'gateway').query("SELECT rule_fire($1, 'slack', 7, $2, $3, 'a refund please', false) AS came", [id, key, JSON.stringify({ surface: 'slack', botId: w.scout, gen: 7 })])).rows[0].came;
   w.rows = async (bot = w.scout) => (await db.query("SELECT id, spec, enabled, next_run_at FROM triggers WHERE bot_id = $1 AND kind = 'rule' ORDER BY created_at, id", [bot])).rows;
   w.no = (code, more, o, user) => assert.rejects(w.make(more, o, user), { code }, JSON.stringify(more));
@@ -151,12 +151,45 @@ test('a change puts a new one in its place: as far up the list, on or off as it 
   assert.deepEqual(rows[0].spec, ruleSpec({ on: 'mention', who: 'anyone', words: ['a'], do: 'reply', reply: 'Hello.' }));
   assert.deepEqual([await w.fire(a, 'slack:C1:1'), await w.fire(a2, 'slack:C1:1')], ['off', 'sent']);
   await db.query('UPDATE triggers SET enabled = false WHERE id = $1', [b]);
-  const b2 = await w.change(b, { words: ['c'] });
+  const b2 = await w.change(b, { enabled: false, words: ['c'] });
   rows = await w.rows();
   assert.deepEqual(rows.map((r) => [r.id, r.enabled]), [[a2, true], [b2, false]]);
   // The same again changes nothing, its id neither.
-  assert.equal(await w.change(b2, { words: ['c'] }), b2);
+  assert.equal(await w.change(b2, { enabled: false, words: ['c'] }), b2);
   assert.deepEqual(await w.rows(), rows);
+});
+
+test('one that was turned on or off meanwhile isn’t changed: its owner was told otherwise', async (t) => {
+  const w = await start(t);
+  const id = await w.make();
+  const before = await w.rows();
+  const reply = { do: 'reply', reply: 'Hello.' };
+  await assert.rejects(w.change(id, { ...reply, enabled: false }), { code: 'rule_turned' });
+  for (const enabled of [undefined, null, 'true', 1]) await assert.rejects(w.change(id, { ...reply, enabled }), { code: 'bad_request' });
+  assert.deepEqual(await w.rows(), before);
+  await db.query('UPDATE triggers SET enabled = false WHERE id = $1', [id]);
+  await assert.rejects(w.change(id, reply), { code: 'rule_turned' });
+  await assert.rejects(w.change(id, {}), { code: 'rule_turned' }, 'also when nothing else would change');
+  await w.change(id, { ...reply, enabled: false });
+  assert.deepEqual((await w.rows()).map((r) => [r.spec.do, r.enabled]), [['reply', false]]);
+});
+
+test('what the old rule has done counts for the one in its place: no message twice, and the same 20 an hour', async (t) => {
+  const w = await start(t);
+  let id = await w.make();
+  assert.equal(await w.fire(id, 'slack:C1:0'), 'sent');
+  for (const more of [{ do: 'reply', reply: 'Hello.' }, {}]) { // changed, and put back
+    id = await w.change(id, more);
+    assert.equal(await w.fire(id, 'slack:C1:0'), 'seen', 'Slack sent it again');
+  }
+  const came = [];
+  for (let i = 1; i <= 20; i += 1) {
+    if (i === 10) id = await w.change(id, { words: ['invoice'] });
+    came.push(await w.fire(id, `slack:C1:${i}`));
+  }
+  assert.deepEqual(came, [...Array(19).fill('sent'), 'held']);
+  // Another one has its own.
+  assert.equal(await w.fire(await w.make({ words: ['else'] }), 'slack:C1:0'), 'sent');
 });
 
 test('what still waits by the old rule is called off, as when it is deleted', async (t) => {
@@ -288,7 +321,7 @@ test('a message that comes as a rule is changed goes by the old one or the new o
   let there;
   const reached = new Promise((ok) => { there = ok; });
   const slow = { query: (...a) => db.query(...a), transaction: (fn) => db.transaction(async (tx) => { const out = await fn(tx); there(); await held; return out; }) };
-  const changed = createOwnRules({ db: slow }).change(w.sam, { id, botId: w.scout, on: 'mention', who: 'anyone', words: ['please'], do: 'message' });
+  const changed = createOwnRules({ db: slow }).change(w.sam, { id, enabled: true, botId: w.scout, on: 'mention', who: 'anyone', words: ['please'], do: 'message' });
   await reached;
   const fired = w.fire(id, 'slack:C1:1');
   await waiting();
@@ -334,7 +367,7 @@ test('the page makes one with a session of its own, from its own address only, a
   const [status, { ok, id }] = await call(rule, mine);
   assert.deepEqual([status, ok, (await w.rows()).map((r) => r.id)], [200, true, [id]]);
   // And changes it, under the same conditions.
-  const change = (more, ...o) => call({ ...rule, id, words: ['invoice'], ...more }, ...o);
+  const change = (more, ...o) => call({ ...rule, id, enabled: true, words: ['invoice'], ...more }, ...o);
   assert.equal((await change({}, undefined, origin, 'change'))[0], 401);
   assert.equal((await change({}, mine, 'https://other.example', 'change'))[0], 403);
   assert.deepEqual(await change({}, theirs, origin, 'change'), [409, { error: 'no_such_bot' }]);

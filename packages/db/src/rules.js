@@ -10,30 +10,31 @@ export const RULE_LIMITS = Object.freeze({ perRuleHour: 20, perOwnerDay: 100, te
 export const RULE_ROUTINES = Object.freeze(['rule_fire(uuid, text, integer, text, jsonb, text, boolean)']);
 
 /** judged: as 0084 made it. What has to be judged first is one step further in, so that a worker from before that, which wouldn't ask, finds no place it came from and does nothing.
- * passes: as 0086 made it. The same for what is passed on to another bot, in a place of its own, judged or not: a worker from before that would message the owner. */
-export const ruleFireSql = (L = RULE_LIMITS, { judged = false, passes = false } = {}) => {
+ * passes: as 0086 made it. The same for what is passed on to another bot, in a place of its own, judged or not: a worker from before that would message the owner.
+ * firsts: as 0095 made it. A rule that took another's place goes by what that one has done: no message twice, and the same 20 an hour. */
+export const ruleFireSql = (L = RULE_LIMITS, { judged = false, passes = false, firsts = false } = {}) => {
   const news = `jsonb_build_object('to', p_to, 'text', left(p_text, ${L.text}), 'own', p_own)`;
   return `CREATE FUNCTION rule_fire(p_rule uuid, p_surface text, p_gen integer, p_key text, p_to jsonb, p_text text, p_own boolean) RETURNS text
 LANGUAGE plpgsql SECURITY DEFINER AS $f$
 DECLARE r record; n integer; d integer;
 BEGIN
   PERFORM 1 FROM users u JOIN bots b ON b.user_id = u.id JOIN triggers t ON t.bot_id = b.id WHERE t.id = p_rule FOR NO KEY UPDATE OF u;
-  SELECT t.id, t.spec, t.bot_id, b.user_id INTO r FROM triggers t JOIN bots b ON b.id = t.bot_id JOIN users u ON u.id = b.user_id
+  SELECT t.id, t.spec, t.bot_id, b.user_id${firsts ? ', coalesce(t.first_id, t.id) AS first' : ''} INTO r FROM triggers t JOIN bots b ON b.id = t.bot_id JOIN users u ON u.id = b.user_id
    WHERE t.id = p_rule AND p_to->>'surface' = p_surface AND p_to->>'botId' = b.id::text AND p_to->>'gen' = p_gen::text AND t.kind = 'rule' AND t.enabled AND b.deleted_at IS NULL AND b.ready_at IS NOT NULL AND b.home_channel IS NOT NULL AND u.deleting_at IS NULL AND u.paused_at IS NULL
      AND (p_surface = 'slack' AND EXISTS (SELECT 1 FROM bot_slack_apps a WHERE a.bot_id = b.id AND a.user_id = u.id AND a.version = p_gen AND a.status = 'ok' AND a.channels)
        OR p_surface = 'discord' AND EXISTS (SELECT 1 FROM bot_discord_apps a WHERE a.bot_id = b.id AND a.user_id = u.id AND a.version = p_gen AND a.status = 'ok'))
    FOR UPDATE OF t;
   IF NOT FOUND THEN RETURN 'off'; END IF;
-  INSERT INTO surface_events (dedupe_key, user_id) VALUES ('rule:' || p_rule || ':' || p_key, r.user_id) ON CONFLICT (dedupe_key) DO NOTHING;
+  INSERT INTO surface_events (dedupe_key, user_id) VALUES ('rule:' || ${firsts ? 'r.first' : 'p_rule'} || ':' || p_key, r.user_id) ON CONFLICT (dedupe_key) DO NOTHING;
   IF NOT FOUND THEN RETURN 'seen'; END IF;
-  n := (SELECT count(*) FROM runs WHERE user_id = r.user_id AND trigger_kind = 'rule' AND trigger_id = p_rule AND created_at > now() - interval '1 hour');
+  n := (SELECT count(*) FROM runs WHERE user_id = r.user_id AND trigger_kind = 'rule' AND ${firsts ? "(trigger_id = p_rule OR event->>'first' = r.first::text)" : 'trigger_id = p_rule'} AND created_at > now() - interval '1 hour');
   d := (SELECT count(*) FROM runs WHERE user_id = r.user_id AND trigger_kind = 'rule' AND created_at > now() - interval '1 day');
   IF n >= ${L.perRuleHour} OR d >= ${L.perOwnerDay} THEN
     UPDATE triggers SET missed_at = now() WHERE id = p_rule;
     RETURN 'held';
   END IF;
   INSERT INTO runs (user_id, bot_id, trigger_id, trigger_kind, event) VALUES (r.user_id, r.bot_id, p_rule, 'rule',
-    jsonb_build_object('kind', 'rule', 'spec', r.spec, 'last', n + 1 >= ${L.perRuleHour} OR d + 1 >= ${L.perOwnerDay}, 'news', ${judged ? `CASE ${passes ? `WHEN r.spec->>'do' = 'pass' THEN jsonb_build_object('passing', ${news}) ` : ''}WHEN r.spec ? 'about' THEN jsonb_build_object('unjudged', ${news}) ELSE ${news} END` : news}));
+    jsonb_build_object('kind', 'rule', ${firsts ? "'first', r.first, " : ''}'spec', r.spec, 'last', n + 1 >= ${L.perRuleHour} OR d + 1 >= ${L.perOwnerDay}, 'news', ${judged ? `CASE ${passes ? `WHEN r.spec->>'do' = 'pass' THEN jsonb_build_object('passing', ${news}) ` : ''}WHEN r.spec ? 'about' THEN jsonb_build_object('unjudged', ${news}) ELSE ${news} END` : news}));
   RETURN 'sent';
 END
 $f$;`;

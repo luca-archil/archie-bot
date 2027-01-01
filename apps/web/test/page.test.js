@@ -3539,9 +3539,10 @@ const ruleThere = (spec, more) => ({ id: 'r1', botId: 'b-notes', botName: 'notes
 async function changing(rule, o = {}) {
   const triggers = [rule];
   let n = 1;
-  const f = await ruleForm({ ...o, triggers, answer: o.answer ?? (({ id, pass, ...spec }) => {
+  const f = await ruleForm({ ...o, triggers, answer: o.answer ?? (({ id, enabled, pass, ...spec }) => {
     const at = triggers.findIndex((t) => t.id === id);
     if (at < 0) return { error: 'rule_gone' };
+    if (triggers[at].enabled !== enabled) return { error: 'rule_turned' };
     n += 1;
     triggers[at] = { ...triggers[at], id: `r${n}`, spec: { ...spec, ...(pass && { bot: { id: pass, name: 'ledger' } }) } };
     return { ok: true, id: `r${n}` };
@@ -3566,12 +3567,12 @@ test('a rule is changed in the form it is made in, filled in as it is, and the n
   await f.send();
   await settle();
   assert.equal(f.page.$('ask').open ?? false, false, 'its owner alone sees what comes of it');
-  assert.deepEqual(f.asked, [['/api/rules/change', { id: 'r1', botId: 'b-notes', on: 'mention', who: 'others', words: ['invoice'], do: 'message' }]]);
+  assert.deepEqual(f.asked, [['/api/rules/change', { id: 'r1', enabled: true, botId: 'b-notes', on: 'mention', who: 'others', words: ['invoice'], do: 'message' }]]);
   assert.match(textOf(f.page.$('saved')), /The rule is changed\.[^]*Undo/);
   assert.match(textOf(f.list()), /“invoice”/);
   assert.doesNotMatch(textOf(f.list()), /refund/);
   await f.undo();
-  assert.deepEqual(f.asked.at(-1), ['/api/rules/change', { id: 'r2', botId: 'b-notes', on: 'mention', who: 'others', words: ['refund', '<b>price</b>'], do: 'message' }]);
+  assert.deepEqual(f.asked.at(-1), ['/api/rules/change', { id: 'r2', enabled: true, botId: 'b-notes', on: 'mention', who: 'others', words: ['refund', '<b>price</b>'], do: 'message' }]);
   assert.match(textOf(f.page.$('saved')), /Put back/);
   assert.ok(f.button('change r3'));
 });
@@ -3595,7 +3596,7 @@ test('every kind of rule comes into the form as it was saved, and goes out the s
     }
     await sending;
     await settle();
-    assert.deepEqual(f.asked, [['/api/rules/change', { id: 'r1', botId: 'b-notes', who: 'others', ...sends }]]);
+    assert.deepEqual(f.asked, [['/api/rules/change', { id: 'r1', enabled: true, botId: 'b-notes', who: 'others', ...sends }]]);
   }
 });
 
@@ -3620,6 +3621,44 @@ test('a rule that is off stays off when it is changed, and one that is gone by t
   const deaf = await changing(ruleThere(), { bot: { slackApp: undefined } });
   assert.ok(deaf.button('delete r1'));
   assert.equal(deaf.button('change r1'), undefined);
+});
+
+test('a rule turned on elsewhere while its change is asked about isn’t changed: what is said goes by that, and it asks again', async () => {
+  const f = await changing(ruleThere({}, { enabled: false }));
+  f.button('change r1').onclick();
+  f.pick('do', 'reply');
+  f.write('reply', 'Hello');
+  const first = f.send();
+  assert.match(textOf(f.page.$('ask-text')), /stays off/);
+  f.triggers[0].enabled = true;
+  f.page.$('ask-yes').onclick();
+  await first;
+  await settle();
+  assert.match(f.text(), /turned on or off in the meantime/);
+  assert.doesNotMatch(f.says(), /stays off/);
+  assert.equal(f.part('reply').value, 'Hello', 'what was typed is still there');
+  assert.equal(f.triggers[0].id, 'r1');
+  const again = f.send();
+  assert.equal(f.page.$('ask').open, true);
+  assert.doesNotMatch(textOf(f.page.$('ask-text')), /stays off/);
+  f.page.$('ask-yes').onclick();
+  await again;
+  await settle();
+  assert.deepEqual(f.asked.map(([, { id, enabled }]) => [id, enabled]), [['r1', false], ['r1', true]]);
+  assert.match(textOf(f.page.$('saved')), /The rule is changed\./);
+});
+
+test('Undo of a change puts nothing back once the rule was turned on elsewhere, and the list shows that it is on', async () => {
+  const f = await changing(ruleThere({ do: 'reply', reply: 'Hello' }, { enabled: false }));
+  f.button('change r1').onclick();
+  f.pick('do', 'message');
+  await f.send();
+  await settle();
+  f.triggers[0].enabled = true;
+  await f.undo();
+  assert.match(f.page.$('notice').textContent, /turned on or off in the meantime/);
+  assert.doesNotMatch(textOf(f.page.$('saved')), /Put back/);
+  assert.deepEqual([f.triggers[0].id, f.triggers[0].spec.do, f.button('on r2').value], ['r2', 'message', 'on']);
 });
 
 test('a rule that is being changed leaves the page when it is out of sight, and for good after another sign-in', async () => {

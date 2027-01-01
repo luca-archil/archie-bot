@@ -40,7 +40,7 @@ test('a message sets a rule off once, however often it comes in, and each rule b
   assert.equal(await w.fire('slack:C1:2'), 'sent');
   const runs = await w.runs();
   assert.equal(runs.length, 3);
-  assert.deepEqual(runs[0].event, { kind: 'rule', spec: SPEC, last: false, news: { to: { surface: 'slack', botId: w.botId, gen: 3 }, text: 'a refund', own: false } });
+  assert.deepEqual(runs[0].event, { kind: 'rule', first: w.id, spec: SPEC, last: false, news: { to: { surface: 'slack', botId: w.botId, gen: 3 }, text: 'a refund', own: false } });
   assert.equal((await db.query('SELECT next_run_at FROM triggers WHERE id = $1', [w.id])).rows[0].next_run_at, null, 'it never comes due by the clock');
   await w.fire('slack:C1:3', { text: 'x'.repeat(9000) });
   assert.equal((await w.runs()).at(-1).event.news.text.length, RULE_LIMITS.text);
