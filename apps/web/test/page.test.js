@@ -3204,6 +3204,10 @@ test('a rule is shown among the plans, with when one wasn’t sent, and nowhere 
   const [there] = (await see({ discordApp: app('ok') })).rules;
   assert.match(there, /Needs Message Content Intent/);
   assert.doesNotMatch(there, /Can’t hear|Slack/);
+  triggers.splice(0, 1, rule('e', { missedAt: '2026-02-03T12:00:00Z' }, { words: ['refund'], do: 'reply', reply: 'Write to <b>Ana</b>' }));
+  const [replies] = (await see({ discordApp: app('ok') })).rules;
+  assert.match(replies, /When anyone writes to it in a channel with “refund” in it, it replies there with “Write to <b>Ana<\/b>”[^]*Couldn’t send a reply, or held it back, on /);
+  assert.doesNotMatch(replies, /messages you|send you/);
 });
 
 test('looking for mail, reviews and meetings is shown among the plans and in what comes next, and as switched off where archie looks for none', async () => {
