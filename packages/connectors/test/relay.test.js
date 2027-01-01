@@ -398,12 +398,13 @@ test('a waiting call is asked in every direct message of its owner, and the firs
 });
 
 /** Sam asked in a Discord channel, and the card is out in their direct messages. Like everywhere(), with what the channel gets. */
-const ROOM = { surface: 'discord', workspaceId: 'G0', externalUserId: 'DSAM', channelId: 'C7', threadId: '55', via: 'discord:321', react: { channelId: 'C7', messageId: '55' } };
+const ROOM = { surface: 'discord', workspaceId: 'G0', externalUserId: 'DSAM', channelId: 'C7', threadId: '55', via: 'discord:321', gen: 4, react: { channelId: 'C7', messageId: '55' } };
 const NOTE_REF = { channelId: 'C7', messageId: 'N1', card: true };
 const SEEN_BY = { surface: 'discord', workspaceId: 'G0', actor: 'DSAM', via: 'discord:321', gen: 4 };
 async function inRoom(t, o = {}) {
   const w = await everywhere(t, o);
-  await answersIn(w, o.place ?? ROOM);
+  w.room = { ...ROOM, botId: w.sam.bots.scout };
+  await answersIn(w, o.place ?? w.room);
   await w.db.query("INSERT INTO bot_discord_apps (bot_id, user_id, app_id, bot_user_id, app_name, version) VALUES ($1, $2, '321', '321', 'App', 4)", [w.sam.bots.scout, w.sam.id]);
   w.open = (id, no = {}) => w.approvals.openNote(id, { userId: w.sam.id, ...SEEN_BY, ...no });
   w.answer = (id, yes, key, no = {}) => w.approvals.answerNote(id, yes, key, { userId: w.sam.id, ...SEEN_BY, ...no });
@@ -421,7 +422,7 @@ test('asked in a channel: a note once the card is out, and who asked sees and an
     await w.out();
     assert.equal(await w.approvals.takeNote(['slack']), null, 'not where nobody can be shown it alone');
     const note = await w.approvals.takeNote(['discord']);
-    assert.deepEqual(note, { id, place: ROOM, buttons: [{ action: `tool:see:${id}`, label: 'Show me' }] });
+    assert.deepEqual(note, { id, place: w.room, buttons: [{ action: `tool:see:${id}`, label: 'Show me' }] });
     assert.equal(await w.approvals.takeNote(['discord']), null, 'one note');
     assert.equal(await w.approvals.noteToSend(id), true);
     assert.equal(await w.approvals.noteSent(id, NOTE_REF), true);
@@ -449,7 +450,7 @@ test('asked in a channel: a note once the card is out, and who asked sees and an
     assert.ok(later.text && !later.buttons && !/Fix it|create_note/.test(later.text), 'over: only what it came to');
     assert.equal((await w.approvals.toClose()).length, 3, 'the cards in the direct messages are told');
     for (const c of await w.approvals.toClose()) await w.approvals.closed(c);
-    assert.deepEqual(await w.approvals.notesToClose(), [{ id, place: ROOM, ref: NOTE_REF }]);
+    assert.deepEqual(await w.approvals.notesToClose(), [{ id, place: w.room, ref: NOTE_REF }]);
     await w.approvals.noteClosed(id);
     assert.deepEqual(await w.approvals.notesToClose(), []);
   }
@@ -544,6 +545,7 @@ test('a note that is out does nothing any more once its bot can have words of ma
     'Gmail on': [gmail(w.sam.bots.scout), noGmail],
     'a folder with one that has Gmail': [[...both, ...gmail(w.sam.bots.writer)], noGmail],
     'a new token': [[['UPDATE bot_discord_apps SET version = 5 WHERE bot_id = $1', scout]], [['UPDATE bot_discord_apps SET version = 4 WHERE bot_id = $1', scout]]],
+    silent: [[["INSERT INTO quiet_channels (bot_id, surface, channel_id, name) VALUES ($1, 'discord', 'C7', 'x')", scout]], [['DELETE FROM quiet_channels WHERE bot_id = $1', scout]]],
     'the app is off': [[["UPDATE bot_discord_apps SET status = 'broken' WHERE bot_id = $1", scout]], [["UPDATE bot_discord_apps SET status = 'ok' WHERE bot_id = $1", scout]]],
   };
   for (const [what, [on, off]] of Object.entries(changes)) {
@@ -552,6 +554,12 @@ test('a note that is out does nothing any more once its bot can have words of ma
     for (const q of off) await w.db.query(...q);
     assert.ok((await w.open(id)).buttons, `${what}, and back`);
   }
+  // The same app with a new token, and pressed through that one: what was asked through the old one is answered elsewhere.
+  await w.db.query('UPDATE bot_discord_apps SET version = 5');
+  assert.deepEqual([await w.open(id, { gen: 5 }), await w.answer(id, true, key, { gen: 5 }), await w.answer(id, false, key, { gen: 5 })], [null, null, null]);
+  await w.db.query('UPDATE bot_discord_apps SET version = 4');
+  await w.db.query("INSERT INTO quiet_channels (bot_id, surface, channel_id, name) VALUES ($1, 'discord', 'C8', 'x')", scout);
+  assert.ok((await w.open(id)).buttons, 'silent in another channel');
   await startPeople(w.db, { owner: 'slack:UOWNER', workspaceId: 'T1', app: 'A1', generation: 'g1', first: { people: ['slack:USAM'], tools: ['slack:USAM'] } });
   await w.db.query("DELETE FROM people WHERE person = 'slack:USAM'");
   assert.equal(await w.answer(id, true, key), null, 'taken off the list');
@@ -574,7 +582,8 @@ test('access ends, the app changes or Gmail is turned on as a private card is pr
   const ways = {
     'taken off the list': [["SELECT pg_advisory_xact_lock('people_policy'::regclass::oid::bigint)", []], ["DELETE FROM people WHERE person = 'slack:USAM'", []], ["INSERT INTO people (person, tools) VALUES ('slack:USAM', true)", []]],
     'a new token': [['SELECT 1 FROM bot_discord_apps WHERE bot_id = $1 FOR UPDATE', [scout]], ['UPDATE bot_discord_apps SET version = 5 WHERE bot_id = $1', [scout]], ['UPDATE bot_discord_apps SET version = 4 WHERE bot_id = $1', [scout]]],
-    mail: [null, ['UPDATE bots SET mail_unknown = true WHERE id = $1', [scout]], ['UPDATE bots SET mail_unknown = false WHERE id = $1', [scout]]],
+    'made silent there': [['SELECT 1 FROM bots WHERE id = $1 FOR UPDATE', [scout]], ["INSERT INTO quiet_channels (bot_id, surface, channel_id, name) VALUES ($1, 'discord', 'C7', 'x')", [scout]], ['DELETE FROM quiet_channels WHERE bot_id = $1', [scout]]],
+    mail: [null, ['UPDATE runs SET had_mail = true WHERE id = $1', [w.runId]], ['UPDATE runs SET had_mail = false WHERE id = $1', [w.runId]]],
   };
   for (const [what, [lock, change, undo]] of Object.entries(ways)) {
     const { done, id } = await w.ask();
@@ -721,6 +730,12 @@ test('in Slack too: nothing in the channel for a bot that can have words of mail
     assert.equal(await w.answer(a.id, true, k), null, off);
     await w.db.query(`UPDATE bot_slack_apps SET ${on}`);
   }
+  await w.db.query('UPDATE bot_slack_apps SET version = 5');
+  assert.equal(await w.answer(a.id, true, k, { gen: 5 }), null, 'a new token since, and pressed through that one');
+  await w.db.query('UPDATE bot_slack_apps SET version = 4');
+  await w.db.query("INSERT INTO quiet_channels (bot_id, surface, channel_id, name) VALUES ($1, 'slack', 'C7', 'x')", [w.sam.bots.scout]);
+  assert.equal(await w.answer(a.id, true, k), null, 'made silent there since');
+  await w.db.query('DELETE FROM quiet_channels');
   assert.equal((await w.db.query('SELECT buttons_app FROM bot_slack_apps')).rows[0].buttons_app, null, 'a press that counted for nothing says nothing of the app');
   await w.db.query('UPDATE bots SET mail_unknown = true WHERE id = $1', [w.sam.bots.scout]);
   assert.equal(await w.answer(a.id, true, k), null, 'since then it may have mail');
@@ -771,7 +786,7 @@ test('the worker posts the note under its own rights, says nothing of the reques
   await tick();
   await tick();
   assert.deepEqual(logged, []);
-  assert.deepEqual(room, [['card', ROOM, NOTE.waits, [{ action: `tool:see:${id}`, label: 'Show me' }]]]);
+  assert.deepEqual(room, [['card', w.room, NOTE.waits, [{ action: `tool:see:${id}`, label: 'Show me' }]]]);
   assert.ok(!/create_note|Fix it|keyed|scout/i.test(NOTE.waits + NOTE.over));
   assert.equal(await w.press('slack', id, true), 'approved');
   await done;

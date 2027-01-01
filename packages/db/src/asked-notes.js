@@ -1,13 +1,11 @@
 import { asksOfMail } from './asked-cards.js';
 import { routineGrantsSql } from './runtime.js';
-import { APP, askerSql, pressBeginsSql, SLACK, WORKS } from './tool-notes.js';
+import { APP, askerSql, pressBeginsSql, SLACK, STILL, WORKS } from './tool-notes.js';
 
 // An owner who asks for a schedule, a task or a watch in a channel can answer the card right there too, without the others seeing what it is about: as for a tool's request
 // (tool-notes.js). The cards in their direct messages stay as they are, and the answer here counts for the same change, so the first one is the only one.
 
-// Through a bot's own app: also the one it was asked through, and not only the one there is now. With a new token it is another one. And not in a channel its owner made the bot
-// silent in since (quiet_there, 0090). The cards elsewhere stay.
-const ASKER = `${askerSql('asked_id', 'p_id')} AND (p_via IS NULL OR n.place->>'gen' = p_gen::text) AND NOT quiet_there(n.place)`;
+const ASKER = `${askerSql('asked_id', 'p_id')} AND ${STILL}`;
 const NOTES = `asked_notes n JOIN asked_changes a ON a.id = n.asked_id AND a.user_id = n.user_id`;
 export const ASKED_NOTES_ROUTINES = Object.freeze(['asked_note_open(uuid, uuid, text, text, text, text, integer)', 'asked_note_press(uuid, uuid, boolean, text, text, text, text, text, integer)']);
 
