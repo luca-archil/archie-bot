@@ -79,6 +79,7 @@ const SAY = {
   no_events: 'Something you asked me to look for came up, but I can’t work on that right now, so I left it. Look in your mail, on GitHub or in your calendar yourself.',
   no_channels: "I can't answer you in channels right now. Send me a direct message instead.",
   not_there: "I can't post this where you asked for it, so here it is:",
+  unclear: "I couldn't check which channel you wrote to me in, so I left your message there unanswered. Send it again in a few minutes.",
   practice: 'A practice run, without my notes and connected tools:',
   no_passed: 'Another bot of yours passed me a message, but I can’t work on those right now, so I left it.',
   no_practice: "I can't do a practice run right now. You can still allow or decline the schedule.",
@@ -380,12 +381,16 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       return;
     }
     if (asked) {
-      // Before anything there is read or written. When Discord can't be asked now, what they wrote waits: that isn't a try. Stopped, it is over, and nothing is said where it isn't clear: a stopped run doesn't wait (takeRun).
+      // Before anything there is read or written. When Discord can't be asked now, what they wrote waits, but not for ever: the bot's next message waits behind it. So each time is a try, and after the last one they are told in private. Stopped, it is over, and nothing is said where it isn't clear: a stopped run doesn't wait (takeRun).
       const clear = await clearWhere(surface, run.to).catch((err) => { log('channel not checked', dbError(err)); return null; });
       if (clear === null) {
-        const waiting = await rows(`UPDATE runs SET status = 'queued', not_before = now() + $3 * interval '1 millisecond', attempts = attempts - 1, started_at = NULL, claim_id = NULL, lease_until = NULL
+        const waiting = run.attempts < MAX_TRIES && await rows(`UPDATE runs SET status = 'queued', not_before = now() + $3 * interval '1 millisecond', started_at = NULL, claim_id = NULL, lease_until = NULL
           WHERE id = $1 AND claim_id = $2 AND status = 'running' AND stop_asked_at IS NULL RETURNING 1`, [run.id, claim.id, retryMs]);
-        if (!waiting.length) await end(run, claim, { status: 'cancelled', reason: 'stopped' });
+        if (waiting.length) return;
+        await marked();
+        if (stop.aborted) { await end(run, claim, { status: 'cancelled', reason: 'stopped' }); return; }
+        await end(run, claim, { status: 'failed', reason: 'channel not checked' }); // first, so that the next one needn't wait for the telling
+        await sayTo(run, (o) => surface.dm({ ...to, channelId: undefined, threadId: undefined }, SAY.unclear, o)).catch((err) => log('could not tell', { run: run.id, ...dbError(err) }));
         return;
       }
       if (!clear) { await end(run, claim, { status: 'cancelled', reason: 'not clear which channel' }); return; }

@@ -217,7 +217,7 @@ test('a message from its owner, kept under what is a thread: nothing there is re
   assert.ok(w.ran.length === 2 && w.posted.length && w.posted.every((p) => p.to !== 'c'), JSON.stringify([w.ran, w.posted]));
 });
 
-test('a message from its owner waits while Discord cannot be asked which channel it is in, without using up a try, and is answered after', async (t) => {
+test('a message from its owner waits while Discord cannot be asked which channel it is in, and is answered after', async (t) => {
   const w = await start(t);
   let away = true;
   w.surface.placed = async () => { if (away) throw new Error('away'); return true; };
@@ -225,11 +225,30 @@ test('a message from its owner waits while Discord cannot be asked which channel
   await w.worker.start();
   await until(async () => (await w.status(id)).not_before, 'it waits');
   const { status, attempts } = await w.status(id);
-  assert.deepEqual([status, attempts, w.posted, w.ran], ['queued', 0, [], []]);
+  assert.deepEqual([status, attempts, w.posted, w.ran], ['queued', 1, [], []]);
   away = false;
   await db.query('UPDATE runs SET not_before = NULL WHERE id = $1', [id]);
   await w.over(id);
   assert.equal((await w.status(id)).status, 'succeeded');
+});
+
+test('Discord can never be asked about the channel of a message from its owner: after ten tries it is left, they are told in private, and the direct message behind it is answered', async (t) => {
+  const w = await start(t);
+  let asks = 0;
+  w.surface.placed = async () => { asks += 1; throw new Error('away'); };
+  const id = await w.queue('tea', { asked: true, by: w.who });
+  const next = await w.queue('milk', { asked: true, by: w.who });
+  await db.query("UPDATE runs SET reply_to = reply_to || '{\"channelId\": \"d1\", \"threadId\": \"d1\", \"private\": true}' WHERE id = $1", [next]);
+  await w.worker.start();
+  await until(async () => {
+    await db.query("UPDATE runs SET not_before = now() WHERE id = $1 AND status = 'queued' AND not_before > now()", [id]); // its half minute goes by
+    return (await w.status(id)).status === 'failed';
+  }, 'it is left');
+  await w.over(next);
+  await until(() => w.posted.some((p) => p.how === 'dm'), 'they are told');
+  assert.deepEqual([asks, (await w.status(id)).error, (await w.status(next)).status, w.ran.length], [10, 'channel not checked', 'succeeded', 1]);
+  assert.ok(w.posted.every((p) => p.to === (p.how === 'dm' ? w.who : 'd1')), JSON.stringify(w.posted));
+  assert.match(w.posted.filter((p) => p.how === 'dm').map((p) => p.text).join(''), /^I couldn't check which channel/);
 });
 
 for (const when of ['while it waits', 'while Discord is asked']) test(`a message from its owner stopped ${when}, and Discord cannot be asked: it is over at once, and nothing is said there`, async (t) => {
