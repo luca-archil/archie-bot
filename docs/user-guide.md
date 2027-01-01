@@ -48,10 +48,10 @@ sign in first and add it then: a recent iPhone takes that sign-in along. After t
 there: this is most useful where the page itself has a sign-in button.
 
 **Notifications on your phone or computer.** On archie's web page, open **Settings** and press **Notifications on this device**. Your browser asks whether that is
-fine. From then on you hear when a bot needs your OK, and when a bot writes to you by itself (its check-ins). The notification says which bot it is, never what it
+fine. From then on you hear when a bot needs your OK and its first card is on this page (so for what you asked here), and when a bot writes to you by itself (its check-ins). The notification says which bot it is, never what it
 asks or wrote; press it to go to that chat. On an iPhone they work only from the home screen: put archie there first, open it from its icon, and switch them on there.
-Switch them on once on each device. They stop when you sign out there, or when you haven't opened the page for 30 days. If Slack or Discord also notifies you on
-that device, you hear about the same thing twice.
+Switch them on once on each device. They stop when you sign out there, or when you haven't opened the page for 30 days. The first card for what you asked in
+Slack or Discord normally goes there, and can notify you there instead. If one of those also notifies you on that device, you hear about a check-in twice.
 
 ## 2. Make and talk to a bot
 
@@ -560,12 +560,19 @@ What to know:
 - **One card can hold up to 5 changes**, numbered, each in full. One **Allow** is for all of them. They are done in that order, and the first that doesn't work is the last. Where a change needs
   something the one before it makes, such as giving a role that doesn't exist yet, you get a second card.
 - **What can't be undone says so on the card**, under each change it is true for, such as a ban, a kick or anything deleted. **Don't ask again** isn't offered for anything in Discord or Slack.
-- **Looking something up** doesn't ask you where only you read the answer. Where others can read it:
-  - In a channel of a Discord server, names and ids of that same server don't ask: its channels, roles, emoji and members, and which roles somebody has. The people there can see those anyway.
-  - In any other channel, the first such look-up asks. That **Allow** also covers the other names and ids the bot looks up in that service for the same answer, in that place, and nothing else.
-    In Slack those are public channels, people and user groups.
-  - Names and ids never include a mail address, a phone number, anything somebody wrote, or a channel that isn't open to everybody.
-  - Everything else asks each time: messages, pins, files or the list of bans, and also the full details of a channel, role or person instead of only names and ids.
+- **Looking something up** doesn't ask you where only you read the answer. Where others can read it, it doesn't ask for what they can see there anyway:
+  - **The channel or thread you asked in:** its messages and pins, also when it is private. In Discord only if everybody who can see it can also read its older messages. In Slack also who is in it, and
+    it makes no difference whether there are guests.
+  - **Other channels of the same Discord server:** messages and pins, if everybody in the server can see the channel and read its older messages, and it isn't for adults only. Their public threads too. A
+    search of the server goes through these channels only; one that should cover more asks.
+  - **Other public channels in Slack:** messages, pins and who is in them, if everybody in the channel you asked in is a full member of the same workspace. With a guest or another company in it, or
+    with too many people to tell (more than 1,000 in the channel, or about 2,000 in the workspace), it asks.
+  - **Names and ids:** in a Discord server those of its channels, roles, emoji and members, and which roles somebody has. In Slack those of public channels, people and user groups, under the same
+    condition as other public channels. Anywhere else the first such look-up asks, and that **Allow** also covers the other names and ids the bot looks up in that service for the same answer, in that
+    place, and nothing else. They never include a mail address, a phone number, anything somebody wrote, or a channel that isn't open to everybody.
+  - **Everything else asks:** other private channels and threads, direct messages, another server, files, the list of bans, and the full details of a channel, role or person. So does anything in
+    Discord when you asked in Slack, and the other way round.
+  - archie looks at who is there when it looks something up. Somebody who joins later, such as a guest in Slack, may be able to read the answer there too, with what it took from another channel.
 - **If a permission is missing**, the bot tells you what to add, as far as archie can tell. Slack names the scope. Discord often only says no: then you hear which permissions it may need, or that
   its role stands too low, or just what Discord answered. In Discord you give a permission to the bot's role under **Server Settings**, **Roles**; to change a role or a person, the bot's own role
   also has to stand above theirs. In Slack you add the scope under **OAuth & Permissions** and install the app again; paste both tokens again if Slack gives you a new bot token. Give an
@@ -635,7 +642,15 @@ can't tell if it went through. In that last case, check the tool before you try 
 ### Where you can answer a card
 
 Wherever you like: a card comes in your direct messages with archie in Slack and in Discord, and on the web page. Your first answer counts, once, and the other cards then say what
-became of it. What you ask on the page is asked there first.
+became of it.
+
+**The first card normally comes where you asked, and can notify you there.** On the web page that takes about 15 seconds, and only on devices where you switched notifications on. The copies elsewhere don't all ring as well:
+
+- **Discord** gets its copy without a notification: it only shows as unread.
+- **The web page** shows its copy, and sends no notification to your phone.
+- **Slack** has no silent messages that we know of, so its copy comes only if you haven't answered a few minutes after the first card. It works as a reminder: it can notify you too.
+
+If you have no direct messages with archie where you asked, the first card goes where you wrote to it last, which can be the web page. If it can't be delivered, another place is tried, and that one can notify you.
 
 If you asked in a channel, you can answer there too, without the others seeing what it is about:
 
