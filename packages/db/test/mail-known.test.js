@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { knowsMailSql } from '../../connectors/src/relay/grants.js';
+import { serviceMark } from '../../../deploy/migrate-on-start.js';
 import { listMigrations, migrateDown, migrateUp } from '../src/index.js';
 import { openTestDb } from './helpers.js';
 
@@ -9,8 +10,13 @@ const from = async (version) => (await listMigrations()).filter((m) => m.version
 /** When live got its migrations, by the record of releases 20 to 23. [up to, at] */
 const LIVE = [['0059', '2026-12-29 00:06Z'], ['0077', '2026-12-31 00:01Z'], ['0078', '2026-12-31 18:08Z'], ['0082', '2027-01-01 02:38Z']];
 
-for (const [what, times, kept] of [
+/** What the release step says of live's own service, and nothing else does (0096). */
+const SERVICE = '3c89d9eec3313e3179c24a79699d3a787fac79087fac752fec03c83fd7b85a23';
+
+for (const [what, times, kept, service = SERVICE] of [
   ['as live', LIVE, false],
+  ['a copy of live in another service', LIVE, true, serviceMark('https://archie.example.com')],
+  ['a copy of live where nothing says which service it is', LIVE, true, null],
   ['all in one update, but somewhere else', [['0082', '2026-12-30 12:00Z']], true],
   ['at its own times', [], true],
   ['Gmail before its record', [LIVE[0], ['0075', '2026-12-30 18:00Z'], ...LIVE.slice(1)], true],
@@ -51,6 +57,7 @@ for (const [what, times, kept] of [
     const knows = async () => { const out = []; for (const [name, id] of Object.entries(bots)) if ((await one(`SELECT ${knowsMailSql({ userId: 'b.user_id', botId: 'b.id' })} AS yes FROM bots b WHERE b.id = $1`, [id])).yes) out.push(name); return out.sort(); };
     const ran = Object.keys(bots).filter((n) => n !== 'no-run').sort();
     const known = ['folder', 'folder-mail', 'handed', 'mail-on', 'read-mail'];
+    if (service) await db.query("SELECT set_config('archie.service', $1, false)", [service]);
     await migrateUp(db);
     assert.deepEqual([await marked(), await knows()], kept ? [ran, ran] : [[], known]);
     await migrateDown(db, { steps: await from('0096') });

@@ -4,6 +4,7 @@
 // own transaction, so two instances starting together, or a retry after a dropped connection, are safe.
 // A paused database wakes on the first connection, so connecting may take a while. After the last failed attempt this
 // throws, the process exits with an error and the host starts it again.
+import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 
 import { dbError } from '@archie/db';
@@ -47,7 +48,10 @@ export function ranges(ids) {
   return runs.map((run) => (run.length > 2 ? `${run[0]} to ${run.at(-1)}` : run.join(', '))).join(', ');
 }
 
-export async function migrateOnStart({ databaseUrl, connect, migrateUp, attempts = MIGRATION_LIMITS.attempts,
+/** Which service this is, for a migration that is for one service only (0096): the SHA-256 of its address, as the repository is public. */
+export const serviceMark = (address) => createHash('sha256').update(address).digest('hex');
+
+export async function migrateOnStart({ databaseUrl, address, connect, migrateUp, attempts = MIGRATION_LIMITS.attempts,
   connectTimeoutMs = MIGRATION_LIMITS.connectTimeoutMs, migrateTimeoutMs = MIGRATION_LIMITS.migrateTimeoutMs,
   closeTimeoutMs = MIGRATION_LIMITS.closeTimeoutMs, waitMs = MIGRATION_LIMITS.waitMs, sleep = delay, log = console.log }) {
   if (!databaseUrl) throw new Error('DATABASE_URL is required');
@@ -64,6 +68,8 @@ export async function migrateOnStart({ databaseUrl, connect, migrateUp, attempts
       // A connection that only opens after the limit is closed at once instead of being left open.
       connecting.then((late) => { if (limit.fired) late?.close().catch(() => {}); }, () => {});
       db = await Promise.race([connecting, limit.expired]);
+      // For this session only, and from the service's own environment: nothing of it is in the database, or in a copy of that.
+      if (address) await Promise.race([db.query("SELECT set_config('archie.service', $1, false)", [serviceMark(address)]), limit.expired, ...(db.lost ? [db.lost] : [])]);
       const applied = await Promise.race([migrateUp(db), limit.expired, ...(db.lost ? [db.lost] : [])]);
       log(`start: database schema up to date${applied.length ? `, applied ${ranges(applied)}` : ''}`);
       return applied;
