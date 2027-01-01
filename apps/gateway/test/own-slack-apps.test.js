@@ -343,13 +343,15 @@ test('own Slack app: a rule on every message is set off once by each, also when 
   w.heard.length = 0;
   await db.query('DELETE FROM runs WHERE trigger_id = $1', [kim]);
   await db.query('DELETE FROM triggers WHERE id = $1', [kim]);
-  // In a channel shared with another company neither way of hearing it sets this one off; the rule on what is written to the bot is as before.
+  // In a channel shared with another company neither way of hearing it sets this one off; the rule on what is written to the bot is as before, and a set reply is never sent there.
+  const { rows: [{ id: answers }] } = await db.query("INSERT INTO triggers (bot_id, kind, spec) VALUES ($1, 'rule', $2) RETURNING id", [w.bot.id, { on: 'mention', who: 'anyone', words: ['refund'], do: 'reply', reply: 'Write to Ana' }]);
   const [shared, before] = [w.slack.ts(), (await runs()).length];
   const inShared = (e) => w.slack.event({ channel: 'C1', user: 'UOTHER', user_team: 'T1', text: '<@UOWN> refund', ts: shared, ...e }, { is_ext_shared_channel: true });
   await deliver(inShared({ type: 'message', channel_type: 'channel', text: 'refund' }));
   assert.equal((await runs()).length, before);
   await deliver(inShared({ type: 'app_mention' }));
   assert.deepEqual((await runs()).slice(before).map((r) => r.trigger_id), [mention]);
+  await db.query('DELETE FROM triggers WHERE id = $1', [answers]);
   assert.equal(w.heard.length + w.dms.length + w.slack.messages.length, 0, 'nobody is let in or answered');
   assert.equal((await db.query('SELECT 1 FROM guest_messages WHERE bot_id = $1', [w.bot.id])).rows.length, 0);
   await switchOn(w, false); // before the next look

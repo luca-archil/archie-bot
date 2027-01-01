@@ -26,7 +26,7 @@ import { keepForDigest } from './digest.js';
 import { createEventAnswers } from './event-answers.js';
 import { createGuests } from './guests.js';
 import { createJoins } from './joins.js';
-import { ownSurfaces } from './own-surfaces.js';
+import { lastLook, ownSurfaces } from './own-surfaces.js';
 import { createDeleteAccount } from './steps/delete-account.js';
 import { botSince, createTalk, keep as forTalk, placeOf, sessionSince, PRIVATE, RECALL, talkContext, threadOf } from './talk.js';
 import { STEPS } from './steps/index.js';
@@ -242,6 +242,13 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     try {
       const surface = await surfaceOf(to);
       return !!surface && await surface.inChannels?.() !== false;
+    } catch (err) { log('channel not checked', dbError(err)); return false; }
+  }
+  /** May others be written to there, as far as the company goes? Asked now: a channel can have been shared since a message was heard. Not knowing is a no. Discord has no such channels. */
+  async function internalThere(to) {
+    try {
+      const surface = await surfaceOf(to);
+      return !!surface && (!surface.internal || await surface.internal(to) === true);
     } catch (err) { log('channel not checked', dbError(err)); return false; }
   }
   /** Can that person read the channel or thread a message was written in, with any account of theirs there? Only a clear yes is one, for an account that is still theirs once it comes. */
@@ -536,6 +543,34 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       return;
     }
     if (rule) {
+      if (run.event.spec.do === 'reply') {
+        // A text its owner allowed, to the letter, under the message that set it off. What was written there goes nowhere.
+        const { spec, news } = run.event;
+        if (!await hearsThere(news.to)) { await end(run, claim, { status: 'failed', reason: 'no longer heard there' }); return; }
+        if (!await internalThere(news.to)) { await end(run, claim, { status: 'failed', reason: 'shared with another company, or not known' }); return; }
+        await dispatch(); // from here on it isn't sent again
+        const still = async (x) => {
+          if (!await internalThere(news.to)) throw Object.assign(new Error('shared with another company, or not known'), { refused: true });
+          await claim.last?.(x);
+          await claim.check();
+          const off = () => Object.assign(new Error('no longer heard there'), { refused: true });
+          if (!await hearsThere(news.to)) throw off();
+          const look = await lastLook(db, { runId: run.id, claimId: claim.id, to: news.to });
+          if (!look) throw new ClaimLost();
+          if (look.stopping) { await marked(); throw new Stopped(); }
+          if (!look.channels) throw off();
+          // Nothing is waited for after this.
+          stop.throwIfAborted();
+          claim.signal.throwIfAborted();
+        };
+        const delivery = await surfaceOf(news.to).then((s) => s.reply(shownAs(news.to), spec.reply, { ...claim, last: still, under: true })).then(() => null, (err) => {
+          if (over(err) || err instanceof Stopped) throw err;
+          log('reply not delivered', { run: run.id, ...dbError(err) });
+          return 'reply not delivered';
+        });
+        await end(run, claim, delivery ? { status: 'failed', reason: delivery } : { status: 'succeeded', reason: null, ...(place === PRIVATE && { kept: { place, text: forTalk(ruleKept({ spec })), era } }) });
+        return;
+      }
       // What somebody wrote goes to the owner alone, and the bot's own conversation only gets that it happened. A link is good to have, no more.
       if (place !== PRIVATE) { await end(run, claim, { status: 'failed', reason: 'no direct message' }); return; }
       const { spec, news, last } = run.event;

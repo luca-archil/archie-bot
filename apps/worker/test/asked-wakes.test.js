@@ -1134,6 +1134,23 @@ test('a rule on every message in Discord: for the app they name or the only one 
   assert.deepEqual((await w.set()).map((r) => r.spec), [{ on: 'channel', app: 'discord', who: 'anyone', words: ['refund'], do: 'message' }]);
 });
 
+test('a rule with a set reply: the card shows the whole text and who can read it, and nothing says that it arrives with them', async () => {
+  const w = await world();
+  await db.query("INSERT INTO bot_discord_apps (bot_id, user_id, app_id, bot_user_id, app_name, version) VALUES ($1, $2, $3, $3, 'App', 1)", [w.botId, w.userId, String(n += 1)]);
+  const rule = { add: 'rule', words: ['refund'], reply: 'Write to Ana, please.' };
+  const asked = 'when somebody asks for a refund, reply: Write to Ana, please.';
+  assert.match(await w.say(asked, { ...none, do: [{ ...rule, reply: '' }] }), /Give the reply as plain text/);
+  assert.match(await w.say(asked, { ...none, do: [{ ...rule, reply: 'x'.repeat(501) }] }), /at most 500/);
+  const done = await w.allow(asked, { ...none, do: [rule] });
+  assert.match(done, /Set: when anyone writes to me in a channel with “refund” in it, reply there with “Write to Ana, please\.”/);
+  assert.match(done, /Everyone in that channel can read it[^]*isn't shared with another company: the bot's app needs channels:read/);
+  assert.doesNotMatch(done, /arrives|direct messages|What they wrote/);
+  assert.deepEqual((await w.set()).map((r) => r.spec), [{ on: 'mention', who: 'anyone', words: ['refund'], do: 'reply', reply: 'Write to Ana, please.' }]);
+  const both = await w.allow('and tell me too', { ...none, do: [{ add: 'rule', words: [] }, { ...rule, reply: 'y'.repeat(500) }] });
+  assert.match(both, /message you what they wrote, with a link\. It arrives in your direct messages/);
+  assert.match(both, /What they wrote is shown only if[^]*Everyone in that channel can read it/);
+});
+
 test('a rule: asked for in chat, saved as the fields on the card, and only where it can work', async () => {
   const w = await world();
   const rule = { add: 'rule', words: ['refund', 'price list'], who: 'anyone' };

@@ -125,6 +125,18 @@ test('own app: what names no bot is said with the bot\'s own picture, and withou
   assert.deepEqual(slack.calls.filter(([m]) => m === 'chat.postMessage').map(([, b]) => [b.icon_url, b.username]), [['https://a.example/x.png', undefined], ['https://a.example/x.png', undefined], [undefined, undefined]]);
 });
 
+test('own app: a channel is the company\'s alone only when Slack clearly says so, asked anew each time', async (t) => {
+  const { slack, surface } = await start(t, { own: { channels: async () => true } });
+  const internal = () => surface.internal({ channelId: 'C2' });
+  assert.equal(await internal(), false, 'without the scope it can\'t be told');
+  slack.scopes.push('channels:read');
+  const plain = { is_ext_shared: false, is_pending_ext_shared: false };
+  for (const [room, yes] of [[plain, true], [{ is_ext_shared: true }, false], [{ ...plain, is_pending_ext_shared: true }, false], [{ ...plain, is_ext_shared: undefined }, false], [{ ...plain, is_pending_ext_shared: undefined }, false], [{ ...plain, is_pending_ext_shared: 'no' }, false], [{ ...plain, pending_shared: ['T9'] }, false], [{ ...plain, pending_connected_team_ids: ['T9'] }, false], [{ ...plain, pending_shared: 'T9' }, false], [{ ...plain, pending_shared: [], pending_connected_team_ids: [] }, true], [{ ...plain, is_mpim: true }, false], [{ ...plain, id: 'C9' }, false], [plain, true]]) {
+    slack.rooms.C2 = room;
+    assert.equal(await internal(), yes, JSON.stringify(room));
+  }
+});
+
 test('own app: somebody else is never heard in a group\'s direct messages, nor where Slack won\'t say what it is', async (t) => {
   const { slack, socket, heard, logged } = await start(t, { own: { hears: async (id) => (id === 'U7' ? 'owner' : { rev: 4 }), channels: async () => true } });
   const infos = () => slack.calls.filter(([m]) => m === 'conversations.info').length;

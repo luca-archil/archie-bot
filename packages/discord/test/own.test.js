@@ -180,6 +180,25 @@ test('own app: every answer is a reply to the message it answers, not to the one
   assert.equal(fake.messages.at(-1).answers, undefined, 'a direct message is one conversation of two');
 });
 
+test('own app: what may only be a reply to one message is never posted on its own', async () => {
+  const { fake, d } = reader();
+  fake.channels.set('301', { id: '301', type: 11, parent_id: '300' });
+  const places = [{ channelId: '300', threadId: '70', react: { channelId: '300', messageId: '70' } }, { channelId: '300', threadId: '301', react: { channelId: '301', messageId: '70' } }];
+  for (const to of places) {
+    await d.reply(to, 'under it', { under: true });
+    assert.deepEqual([fake.messages.at(-1).channel, fake.messages.at(-1).answers], [to.react.channelId, '70']);
+  }
+  const refused = (to) => assert.rejects(d.reply(to, 'alone', { under: true }), (e) => e.refused === true);
+  fake.gone = '70';
+  for (const to of places) await refused(to);
+  fake.gone = null;
+  fake.noHistory = true;
+  for (const to of places) await refused(to);
+  await refused({ channelId: '300', threadId: '70' });
+  await refused({ ...places[0], react: { channelId: '999', messageId: '70' } });
+  assert.equal(fake.messages.length, 2);
+});
+
 test('own app: when the owner replies to a message, the bot is told which one, also when it is long past or in a direct message', async () => {
   const { fake, d, at } = reader();
   const about = (text) => text?.split("The user's message is a reply to this one")[1]?.split('\n').at(-2);
