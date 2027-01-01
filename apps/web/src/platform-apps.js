@@ -5,17 +5,19 @@ import { appFence } from './discord-apps.js';
 
 // Per service: where its apps are, the name of the secret in the vault, and the token in it that acts.
 const KINDS = Object.freeze({
-  discord: { table: 'bot_discord_apps', ref: tokenName, token: (secret) => secret },
-  slack: { table: 'bot_slack_apps', ref: ownTokenName, token: (secret) => unpackTokens(secret)?.botToken ?? null },
+  discord: { table: 'bot_discord_apps', team: '', ref: tokenName, token: (secret) => secret },
+  slack: { table: 'bot_slack_apps', team: ', a.team_id', ref: ownTokenName, token: (secret) => unpackTokens(secret)?.botToken ?? null },
 });
 
 /** @param {{ db: { query: Function }, vault: { get: (name: string) => Promise<string|null> } }} o   vault: the one for own apps */
 export const platformApps = ({ db, vault }) => async (service, { userId, botId }) => {
   const kind = KINDS[service];
-  const { rows: [app] } = await db.query(`SELECT a.app_id, a.bot_user_id, a.version FROM ${kind.table} a JOIN bots b ON b.id = a.bot_id AND b.user_id = a.user_id AND b.deleted_at IS NULL
+  const { rows: [app] } = await db.query(`SELECT a.app_id, a.bot_user_id, a.version${kind.team} FROM ${kind.table} a JOIN bots b ON b.id = a.bot_id AND b.user_id = a.user_id AND b.deleted_at IS NULL
     WHERE a.bot_id = $1 AND a.user_id = $2 AND a.status = 'ok'`, [botId, userId]);
   if (!app) return null;
   return {
+    appId: app.app_id,
+    ...(app.team_id ? { teamId: app.team_id } : {}),
     botUserId: app.bot_user_id,
     gen: app.version,
     fence: appFence(db, { surface: service, botId, gen: app.version }),

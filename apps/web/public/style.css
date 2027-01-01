@@ -370,6 +370,7 @@ main #saved button:focus-visible { outline-color: currentColor; }
   .panel { padding: 18px 18px 20px; }
   .set { grid-template-columns: 1fr; padding: 13px 22px 15px; }
   .set > .small { justify-self: start; }
+  .channel-list .set { grid-template-columns: 1fr; }
   .sum { font-size: 20px; }
   #memory-text { font-size: 18px; }
 }
@@ -400,6 +401,11 @@ main .persona input, main .persona textarea { width: 100%; box-sizing: border-bo
 #claude-use .from { font-weight: 700; overflow-wrap: anywhere; }
 #claude-use .bot-memory button { margin-top: 12px; }
 #bot-parts .bot-memory { width: 100%; max-width: 34em; margin-top: 10px; }
+#bot-parts .bot-memory:has(.channel-list) { max-width: none; }
+.channel-list { margin-top: 12px; }
+.channel-list .set { min-height: 0; padding: 12px 0; grid-template-columns: minmax(0, 1fr) minmax(0, 210px); }
+.channel-list .name { overflow-wrap: anywhere; }
+.channel-list .job { margin: 10px 0; }
 #bot-parts .bot-memory h3 { font-size: 18px; margin: 14px 0 10px; }
 #bot-parts .bot-memory h4 { font-size: 16px; margin: 18px 0 8px; overflow-wrap: anywhere; }
 #bot-parts .bot-memory section { margin-bottom: 14px; }
