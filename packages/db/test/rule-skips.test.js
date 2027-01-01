@@ -104,6 +104,21 @@ test('a message that comes in while it is switched off there waits, and then fin
   assert.equal((await w.runs()).length, 0);
 });
 
+for (const first of ['the choice', 'the deletion']) test(`a choice saved while its bot is deleted, ${first} first: nothing of it is left`, { skip: !process.env.TEST_DATABASE_URL && 'needs two connections (TEST_DATABASE_URL)' }, async () => {
+  const w = await world();
+  const id = await w.rule();
+  const remove = (by) => by.query('UPDATE bots SET deleted_at = now() WHERE id = $1', [w.bot]);
+  const [one, two] = first === 'the choice' ? [(by) => w.skip(id, 'C1', { by }), remove] : [remove, (by) => w.skip(id, 'C1', { by })];
+  let second;
+  await asService(db, 'web').transaction(async (tx) => {
+    await one(tx);
+    second = two(asService(db, 'web')).then(() => 'done', (err) => err.code);
+    assert.equal(await Promise.race([second, new Promise((r) => { setTimeout(r, 300, 'waits'); })]), 'waits');
+  });
+  assert.equal(await second, first === 'the choice' ? 'done' : '23503');
+  assert.deepEqual(await w.skips(), []);
+});
+
 test('no way back to the version before while a rule is off somewhere; without one, every rule stays', async (t) => {
   const own = await openTestDb();
   t.after(() => own.close());

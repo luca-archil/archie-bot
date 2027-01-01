@@ -24,13 +24,14 @@ CREATE TABLE rule_skips (
 );
 CREATE INDEX rule_skips_bot_idx ON rule_skips (bot_id);
 
--- The owner's row first and then the rule, as rule_fire does: a message is either taken before this, and then ended here as pausing the rule would, or it finds the row. One that is already being sent goes out.
+-- The bot is held too, so that it isn't deleted before this is saved: what goes with it would miss this row. The owner's row comes first and the rule last, as in rule_fire: a message is either taken before this, and then ended here as pausing the rule would, or it finds the row. One that is already being sent goes out.
 CREATE FUNCTION rule_skip_add() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER AS $f$
 DECLARE rule uuid;
 BEGIN
   PERFORM 1 FROM users u JOIN bots b ON b.user_id = u.id WHERE b.id = NEW.bot_id FOR NO KEY UPDATE OF u;
-  SELECT t.id INTO rule FROM triggers t JOIN bots b ON b.id = t.bot_id WHERE t.bot_id = NEW.bot_id AND t.kind = 'rule' AND coalesce(t.first_id, t.id) = NEW.rule_id AND b.deleted_at IS NULL FOR UPDATE OF t;
-  IF NOT FOUND THEN RAISE EXCEPTION 'this bot has no such rule' USING ERRCODE = 'foreign_key_violation'; END IF;
+  PERFORM 1 FROM bots b WHERE b.id = NEW.bot_id AND b.deleted_at IS NULL FOR SHARE;
+  IF FOUND THEN SELECT t.id INTO rule FROM triggers t WHERE t.bot_id = NEW.bot_id AND t.kind = 'rule' AND coalesce(t.first_id, t.id) = NEW.rule_id FOR UPDATE; END IF;
+  IF rule IS NULL THEN RAISE EXCEPTION 'this bot has no such rule' USING ERRCODE = 'foreign_key_violation'; END IF;
   UPDATE runs SET wake_state = 'cancelled',
       status = CASE WHEN wake_state = 'dispatched' THEN status ELSE 'cancelled' END,
       finished_at = CASE WHEN wake_state = 'dispatched' THEN finished_at ELSE now() END,
