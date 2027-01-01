@@ -186,13 +186,14 @@ export const endLeftCards = (db, kind) => db.query(`UPDATE page_messages m SET b
       WHEN EXISTS (SELECT 1 FROM ${ASKED[kind]} a WHERE a.id::text = right(m.buttons->0->>'action', 36) AND a.status = 'pending' AND a.expires_at > now()) THEN '${ASKED_AGAIN}' ELSE 'That request is over.' END
   WHERE m.buttons <> '[]' AND m.buttons->0->>'action' ~ '^${kind}:ok:${UUID}$' AND NOT EXISTS (SELECT 1 FROM ${ASKED[kind]} a WHERE a.id::text = right(m.buttons->0->>'action', 36)
     AND a.status = 'pending' AND a.expires_at > now() AND (a.card_ref IS NULL OR a.card_surface = 'web' AND a.card_ref->>'messageId' = m.id::text
-      OR EXISTS (SELECT 1 FROM ${OTHERS[kind][0]} c WHERE c.${OTHERS[kind][1]} = a.id AND c.surface = 'web' AND (c.ref IS NULL OR c.ref->>'messageId' = m.id::text))))`);
+      OR EXISTS (SELECT 1 FROM ${OTHERS[kind][0]} c WHERE c.${OTHERS[kind][1]} = a.id AND c.surface = 'web' AND (c.ref IS NULL AND c.tries > 0 OR c.ref->>'messageId' = m.id::text))))`);
 
 const OVER = 'This ended when the chat on this page was turned off.';
 /**
  * For the worker while the chat is off: what was asked on the page is over, also what was allowed there but not used yet, and no card keeps its buttons or
- * what it asked; a reminder keeps its words. A press that still waits finds the buttons gone (page_inbox_take), so switching the chat on again brings nothing back.
+ * what it asked, whichever of its cards counts by now; a reminder keeps its words. A press that still waits finds the buttons gone (page_inbox_take), so switching the chat on again brings nothing back.
  */
 export const endPageCards = (db) => db.query(`WITH tools AS (UPDATE tool_approvals SET status = 'cancelled' WHERE card_surface = 'web' AND status IN ('pending', 'approved')),
-    changes AS (UPDATE asked_changes SET status = 'expired' WHERE card_surface = 'web' AND status = 'pending')
+    changes AS (UPDATE asked_changes SET status = 'expired' WHERE status = 'pending'
+      AND (card_surface = 'web' OR EXISTS (SELECT 1 FROM runs r WHERE r.id = run_id AND r.reply_to->>'surface' = 'web')))
   UPDATE page_messages SET text = CASE WHEN buttons->0->>'action' LIKE 'remind:%' THEN text ELSE $1 END, buttons = '[]', changed_at = now() WHERE buttons <> '[]'`, [OVER]);

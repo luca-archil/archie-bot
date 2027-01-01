@@ -1,17 +1,17 @@
 -- The other cards for a change that waits for its owner (asked_changes), one for each direct message of theirs. ref: null until it is out.
 CREATE TABLE asked_cards (
   asked_id     uuid NOT NULL, -- no reference: a change goes with its bot or its run, and the card can still be there then
-  user_id      uuid NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+  user_id      uuid REFERENCES users (id) ON DELETE SET NULL, -- an account that is deleted: its cards still have to come off, and only this row says where they are
   created_at   timestamptz NOT NULL DEFAULT now(),
   surface      text NOT NULL,
   workspace_id text NOT NULL,
   actor        text NOT NULL,
   dm           uuid NOT NULL, -- the exact DM verification it goes through (owner_dms)
   ref          jsonb,
-  tries        integer NOT NULL DEFAULT 1,
+  tries        integer NOT NULL DEFAULT 1, -- 0: so far only the first card was tried here, the one that counts
   after        timestamptz NOT NULL,
   closed_at    timestamptz,
-  -- Where what was asked may still show, as in tool_cards: each try with its place, and the card itself (ref) once that is known. One goes only when it is sure that nothing shows there.
+  -- Where what was asked may still show, as in tool_cards: each try with its place, also of the first card (first), and the card itself (ref) once that is known. One goes only when it is sure that nothing shows there.
   showing      jsonb NOT NULL DEFAULT '[]' CHECK (jsonb_typeof(showing) = 'array'),
   PRIMARY KEY (asked_id, surface, workspace_id)
 );
@@ -28,7 +28,7 @@ $rights$;
 -- none is lost. Nothing for any other card. Whoever calls this has the owner locked already, and the change stays locked until they are done.
 CREATE FUNCTION asked_card_here(p_user uuid, p_id uuid, p_surface text, p_workspace text, p_actor text, p_channel text, p_message text)
 RETURNS void LANGUAGE plpgsql SECURITY DEFINER AS $f$
-DECLARE was asked_changes; here asked_cards;
+DECLARE was asked_changes; here asked_cards; tried jsonb;
 BEGIN
   SELECT a.* INTO was FROM asked_changes a WHERE a.id = p_id AND a.user_id = p_user AND a.status = 'pending' AND a.card_ref IS NOT NULL FOR UPDATE;
   IF NOT FOUND THEN RETURN; END IF;
@@ -37,8 +37,12 @@ BEGIN
     WHERE c.asked_id = p_id AND c.surface = p_surface AND c.workspace_id = p_workspace AND c.actor = p_actor AND c.ref->>'channelId' = p_channel AND c.ref->>'messageId' = p_message
     FOR UPDATE OF c;
   IF NOT FOUND THEN RETURN; END IF;
+  -- What the tries of the first card left at the place the other one goes to.
+  DELETE FROM asked_cards c WHERE c.asked_id = p_id AND c.surface = was.card_surface AND c.workspace_id = was.card_workspace AND (c.surface, c.workspace_id) <> (here.surface, here.workspace_id)
+    RETURNING c.showing INTO tried;
+  here.showing := here.showing || coalesce(tried, '[]');
   UPDATE asked_cards c SET surface = was.card_surface, workspace_id = was.card_workspace, actor = was.card_actor, dm = was.card_dm, ref = was.card_ref,
-      showing = c.showing || CASE WHEN c.showing @> jsonb_build_array(jsonb_build_object('surface', was.card_surface, 'workspaceId', was.card_workspace, 'messageId', was.card_ref->>'messageId')) THEN '[]'
+      showing = here.showing || CASE WHEN here.showing @> jsonb_build_array(jsonb_build_object('surface', was.card_surface, 'workspaceId', was.card_workspace, 'messageId', was.card_ref->>'messageId')) THEN '[]'
         ELSE jsonb_build_array(jsonb_build_object('surface', was.card_surface, 'workspaceId', was.card_workspace, 'actor', was.card_actor, 'channelId', was.card_ref->>'channelId',
           'messageId', was.card_ref->>'messageId', 'ref', was.card_ref)) END
     WHERE c.asked_id = here.asked_id AND c.surface = here.surface AND c.workspace_id = here.workspace_id;

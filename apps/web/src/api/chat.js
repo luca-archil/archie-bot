@@ -61,7 +61,7 @@ async function onlyOpen(tx, user, messages) {
   const now = (a) => `CASE WHEN ${a}.status = 'pending' AND ${a}.expires_at <= now() THEN 'expired' ELSE ${a}.status END AS status`;
   // Where it can be answered, as the press checks it. One that is out but not noted down yet: null.
   const card = "CASE WHEN a.card_ref IS NOT NULL THEN ARRAY[concat(a.card_surface, ':', a.card_ref->>'messageId')] END";
-  const cards = (others, of) => `CASE WHEN a.card_ref IS NOT NULL AND NOT EXISTS (SELECT 1 FROM ${others} c WHERE c.${of} = a.id AND c.surface = 'web' AND c.ref IS NULL)
+  const cards = (others, of) => `CASE WHEN a.card_ref IS NOT NULL AND NOT EXISTS (SELECT 1 FROM ${others} c WHERE c.${of} = a.id AND c.surface = 'web' AND c.ref IS NULL AND c.tries > 0)
     THEN ${card} || ARRAY(SELECT concat(c.surface, ':', c.ref->>'messageId') FROM ${others} c WHERE c.${of} = a.id AND c.ref IS NOT NULL) END`;
   const found = async (list, sql) => new Map(list.length ? (await tx.query(sql, [user.id, list])).rows.map((r) => [r.id, r]) : []);
   const asked = {

@@ -2630,6 +2630,9 @@ test('asked in a direct message in Slack: it reads a Discord channel too, and th
 
 test('asked in a channel in Slack, where others read the answer: nothing of Discord is looked up or named', async (t) => {
   const { w, who, discord } = await readingFromPage(t, byTurn('[channels]\n[read: 30200]', 'I found nothing.'));
+  // Cards that earlier tests left open in Discord would be closed now that it is there.
+  await db.query('DELETE FROM asked_cards');
+  await db.query('UPDATE asked_changes SET card_closed_at = now() WHERE card_closed_at IS NULL');
   const before = discord.calls?.length;
   await w.send(w.fake.mention(who, 'when is lunch?', { ts: '6.1' }));
   await until(() => w.runs.length === 2);

@@ -3,7 +3,7 @@ import { firstAllowed } from '@archie/core';
 // The cards that ask a bot's owner before a schedule, task or watch they asked for in chat is saved, and the closing of them. The press itself does
 // the change, in the database (asked_changes_press in packages/db). See ../asked-wakes.js, and ../asked-cards.js for the same card in their other direct messages.
 import { askedCard, askedCardOver } from '@archie/triggers';
-import { CARD_OF, createAskedCards, DM } from '../asked-cards.js';
+import { CARD_OF, createAskedCards, DM, STAYS } from '../asked-cards.js';
 import { clearAsked } from '../examples.js';
 
 const EVERY_MS = 2000;
@@ -26,14 +26,14 @@ export default function createWakeCardsStep({ db, surfaces, log, allowed, practi
       WHERE p.status = 'pending' AND p.card_ref IS NULL AND p.card_after <= now() AND p.card_tries < 5 AND p.expires_at > now() ORDER BY p.created_at LIMIT 1 FOR UPDATE OF p SKIP LOCKED)
     RETURNING ${CARD_OF}, a.card_tries AS try, ${asksOfMail('a.changes')} AS mail,
       (SELECT jsonb_agg(${DM} ORDER BY ${DM_ORDER})
-         FROM owner_dms d WHERE d.user_id = a.user_id AND ${dmFits('a')}) AS "to"`))[0];
+         FROM owner_dms d WHERE d.user_id = a.user_id AND ${dmFits('a')} AND ${STAYS}) AS "to"`))[0];
 
   async function deliver() {
     for (let c; (c = await next() ?? await others.take());) {
       // Where it didn't go out, another one of their direct messages is next. What may say something of their mail stays with the first.
       const all = c.to ?? [];
       const from = c.copy || c.mail || !all.length ? 0 : (c.try - 1) % all.length;
-      const none = () => c.copy && others.off(c, all[0]).catch((err) => log('wake card not noted', dbError(err)));
+      const none = (where = all[0]) => where && others.off(c, where).catch((err) => log('wake card not noted', dbError(err)));
       const to = await firstAllowed([...all.slice(from), ...all.slice(0, from)], (who) => surfaces[who.surface] && who.app === String(surfaces[who.surface].appId ?? ''), allowed);
       const card = askedCard({ ...c, practice: c.practice && practises, places: c.places.filter((p) => p.surface === to?.surface) }); // Slack can't show a Discord channel, nor the other way round
       if (!to || !card) { await none(); continue; }
@@ -42,28 +42,30 @@ export default function createWakeCardsStep({ db, surfaces, log, allowed, practi
       // Answered, over, sent by a later try, or their account is going, while the chat service made us wait.
       const check = async () => {
         // The list of people first: the database keeps it as it is until this is over, so all the rest is looked at last.
-        const open = await db.transaction(async (tx) => await allowed(to, tx) && (c.copy ? others.toSend(c, to, tx)
-          : (await tx.query(`SELECT 1 FROM asked_changes a JOIN owner_dms d ON d.user_id = a.user_id AND ${SAME_DM} WHERE a.id = $1 AND ${OPEN} AND ${OWNER}`, dm)).rows.length > 0));
+        const open = await db.transaction(async (tx) => await allowed(to, tx) && others[c.copy ? 'toSend' : 'begin'](c, to, tx));
         if (!open) throw Object.assign(new Error('nothing to ask any more'), { name: 'NotOpen' });
         passed = true;
       };
       try {
         // Only into the direct message the person started (owner_dms), never one we open and never the channel they asked in.
         const ref = await surfaces[to.surface].card({ workspaceId: to.workspaceId, channelId: to.channelId, externalUserId: to.externalUserId, bot: c.bot_id }, card.text, card.buttons, { check, single: true, channels: card.channels, look: card.look });
-        const over = () => surfaces[to.surface].edit(ref, askedCardOver({})).catch((err) => { if (!err.gone) throw err; }).then(none, () => {});
+        const over = () => surfaces[to.surface].edit(ref, askedCardOver({})).catch((err) => { if (!err.gone) throw err; })
+          .then(async () => { await none(to); if (!c.copy) await others.closed({ id: c.id, surface: to.surface, at: to.workspaceId, ref }); }).catch(() => {});
+        if (!c.copy) await others.known(c, to, ref);
         const note = async () => (c.copy ? others.sent(c, to, ref) : (await rows(`UPDATE asked_changes a SET card_surface = $3, card_workspace = $4, card_actor = $5, card_dm = $8, card_ref = $9
           WHERE a.id = $1 AND ${OPEN} AND ${OWNER} AND EXISTS (SELECT 1 FROM owner_dms d WHERE d.user_id = a.user_id AND ${SAME_DM}) RETURNING a.id`, [...dm, JSON.stringify(ref)])).length > 0);
         // Where another card is can't be written down: nothing would ever take it off, so it goes now. The same is asked elsewhere still.
         if (ref?.channelId !== to.channelId || !await note().catch(async (err) => { if (c.copy) await over(); throw err; })) await over();
       } catch (err) {
         // Refused: the service itself said no, so nothing is there. After any other error it may be, and nobody can say: that stays written down.
-        if (!passed || err.refused || err.name === 'NotOpen') await none();
+        if (!passed || err.refused || err.name === 'NotOpen') await none(to);
         log('wake card not delivered', { asked: c.id, error: err.name });
       }
     }
   }
 
-  async function close() {
+  /** First of all: what was asked on the page is over while the chat there is off, and then no card of it goes anywhere. */
+  async function tidy() {
     if (Date.now() >= pageAt) {
       // Every card on archie's page, also the tool cards: without the chat nobody else can end what they still show. Not only once, for a worker that was slower to stop.
       if (!surfaces.web) await endPageCards(db);
@@ -71,8 +73,11 @@ export default function createWakeCardsStep({ db, surfaces, log, allowed, practi
       await rows('SELECT page_texts_sweep()');
       pageAt = Date.now() + PAGE_MS;
     }
+  }
+
+  async function close() {
     await rows("UPDATE asked_changes SET status = 'expired' WHERE status = 'pending' AND expires_at <= now()");
-    for (const c of await others.toClose(Object.keys(surfaces).filter((name) => surfaces[name]))) {
+    for (const c of await others.toClose([...Object.keys(surfaces).filter((name) => surfaces[name]), ...(surfaces.web ? [] : ['web'])])) { // without the chat its cards have ended already
       try {
         await surfaces[c.surface]?.edit(c.ref, askedCardOver(c)).catch((err) => { if (!err.gone) throw err; });
         await others.closed(c);
@@ -88,7 +93,7 @@ export default function createWakeCardsStep({ db, surfaces, log, allowed, practi
     async tick() {
       if (busy || Date.now() < at) return;
       at = Date.now() + EVERY_MS;
-      busy = (async () => { await deliver(); await close(); })().catch((err) => log('wake cards failed', dbError(err))).finally(() => { busy = null; });
+      busy = (async () => { await tidy(); await deliver(); await close(); })().catch((err) => log('wake cards failed', dbError(err))).finally(() => { busy = null; });
     },
   };
 }

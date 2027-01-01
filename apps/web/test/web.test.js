@@ -3220,6 +3220,8 @@ test('the page is told what a bot is doing: of a run of this chat that is runnin
         ON CONFLICT (${of}, surface, workspace_id) DO UPDATE SET ref = $1`, [ref && JSON.stringify(ref)]);
       assert.equal((await owner.open(since)).messages[k].buttons.length, n, `${others} ${JSON.stringify(ref)}`);
     }
+    await db.query(`UPDATE ${others} SET ref = NULL, tries = 0`);
+    assert.equal((await owner.open(since)).messages[k].buttons.length, 0, 'only the first card was tried here, and it is another one that counts');
   }
   await db.query('DELETE FROM tool_approvals');
   assert.deepEqual((await owner.open()).messages.find((m) => m.bot === null).text, 'That request is over. Nothing was sent.');
