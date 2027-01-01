@@ -74,7 +74,12 @@ export function createFakeDiscord({ appId = '100', self = '200', botToken = rand
     ping: () => sign(JSON.stringify({ application_id: appId, id: next(), type: 1 })),
     command: (user, text, more) => interaction(user, { type: 2, data: { type: 1, name: 'archie', options: text ? [{ name: 'text', type: 3, value: text }] : [] }, ...more }),
     /** card: a message in `messages`. */
-    press: (user, action, card, more) => interaction(user, { type: 3, data: { component_type: 2, custom_id: action }, message: { id: card.id, channel_id: card.channel }, ...more }),
+    press(user, action, card, more) {
+      const request = interaction(user, { type: 3, data: { component_type: 2, custom_id: action }, message: { id: card.id, channel_id: card.channel }, ...more });
+      const { id, token } = JSON.parse(request.body);
+      waits.set(id, token); // it can be answered by a request of its own too
+      return request;
+    },
 
     /** Sends a form (the data a command was answered with) with these words in it; a field that isn't given is sent as it was. */
     /** The same for an app with no address of its own: Discord sends it over the live connection, whatever it asked to hear. Gives what answerTo() and buttonsOf() take. */

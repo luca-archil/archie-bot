@@ -468,6 +468,7 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
   }
 
   const tokens = new WeakMap(); // incoming -> what lets us answer it. Kept apart, so it can't end up in a log or the database
+  const presses = new WeakMap(); // the same, for a press: the address its first answer can be given at
   const remember = (incoming, token) => { tokens.set(incoming, token); return incoming; };
   const canOpen = new WeakSet(); // commands and presses: a form can only be the first answer to one of these
   const buttonsOf = (buttons) => [{ type: 1, components: buttons.map((b) => ({ type: 2, custom_id: b.action, label: b.label, style: { primary: 1, danger: 4 }[b.style] ?? 2 })) }];
@@ -475,8 +476,18 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
   const pressOf = (i, from) => {
     const action = i.data?.custom_id;
     if (i.type !== 3 || i.data?.component_type !== 2 || typeof action !== 'string' || !action || action.length > ACTION_MAX || !i.message?.id || !i.message.channel_id) return null;
-    return remember({ kind: 'press', dedupeKey: `${via ?? 'discord'}:press:${i.id}`, ...from, action, message: { channelId: i.message.channel_id, messageId: i.message.id, card: true } }, i.token);
+    const press = remember({ kind: 'press', dedupeKey: `${via ?? 'discord'}:press:${i.id}`, ...from, action, message: { channelId: i.message.channel_id, messageId: i.message.id, card: true } }, i.token);
+    if (/^\d{1,20}$/.test(i.id ?? '') && /^[\w-]+$/.test(i.token ?? '')) presses.set(press, `/interactions/${i.id}/${i.token}/callback`);
+    return press;
   };
+  /**
+   * The first answer to a press, as a request of its own: only so is it known that Discord took it, whichever way the press came. After three seconds it doesn't, and has told them
+   * that it failed. Once, as a second try could come too late. Throws when it wasn't taken, or that isn't known.
+   */
+  async function first(press, answer) {
+    if (!presses.has(press)) throw new TypeError('no press to answer');
+    await call('POST', presses.get(press), answer, { once: true });
+  }
   /** What somebody who pressed a button is shown alone, in the channel too. */
   const aside = (text, { buttons } = {}) => ({ type: 4, data: body(fit(text), { flags: NO_EMBEDS | ONLY_THEM, components: buttons?.length ? buttonsOf(buttons) : [] }) });
   /** What came of a command or press, after its first answer. o.replace: in place of the private card that was pressed, which loses its buttons. o.alone: what was pressed stays
@@ -512,7 +523,7 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
     await own.fence();
     const shown = await onPress(pressed);
     if (!shown) return;
-    await call('POST', `/interactions/${i.id}/${i.token}/callback`, shown.later ? { type: 6 } : aside(shown.text, shown), { once: true });
+    await first(pressed, shown.later ? { type: 6 } : aside(shown.text, shown));
     if (!shown.later) return;
     const done = await shown.later().catch((err) => { log('a button failed', { error: err.name }); return null; });
     await finish(pressed, done?.text ?? null, !done, done?.alone ? { alone: true } : { replace: true });
@@ -576,6 +587,7 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
       })), ...(note ? [{ type: 10, content: note }] : [])] } };
     },
     defer: (incoming) => (incoming.kind === 'press' ? { type: 6 } : { type: 5, data: { flags: ONLY_THEM } }),
+    begin: (incoming) => first(incoming, { type: 6 }),
     finish,
 
 

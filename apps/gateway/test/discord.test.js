@@ -94,7 +94,8 @@ test('a press that only who pressed is shown something for is answered at once, 
   const card = await w.send(w.fake.press('1', 'see', on));
   assert.deepEqual([card.type, card.data.flags & 64, card.data.content, card.data.components[0].components.map((b) => b.custom_id)], [4, 64, 'The card', ['yes']]);
   const yes = w.fake.press('1', 'yes', on);
-  assert.deepEqual(await w.send(yes), { type: 6 });
+  const back = await fetch(w.url, { ...yes, signal: AbortSignal.timeout(2000) });
+  assert.deepEqual([back.status, await back.text()], [202, ''], 'the answer went as a request of its own');
   await until(() => w.fake.answerTo(yes));
   assert.deepEqual([w.fake.answerTo(yes), w.fake.buttonsOf(yes), did, routed], ['Done', [], 1, []]);
   assert.deepEqual(await w.send(w.fake.press('1', 'another', on)), { type: 6 });
@@ -102,20 +103,19 @@ test('a press that only who pressed is shown something for is answered at once, 
   assert.deepEqual(routed, ['another']);
 });
 
-test('a private answer is not acted on once Discord has given up on the press', async (t) => {
-  let held;
-  let go;
+test('a private answer is acted on only once Discord took ours: not when it is late, too busy or unclear, though the request is still open', async (t) => {
   let did = 0;
-  const route = Object.assign(async () => ({}), { aside: () => new Promise((r) => { held = true; go = () => r({ later: async () => { did += 1; return { text: 'x' }; } }); }) });
+  const route = Object.assign(async () => ({}), { aside: async () => ({ later: async () => { did += 1; return { text: 'x' }; } }) });
   const w = await start(t, route);
-  const r = w.fake.press('1', 'yes', { id: '1', channel: '300' });
-  const req = http.request(w.url, { method: 'POST', headers: r.headers });
-  req.on('error', () => {});
-  req.end(r.body);
-  await until(() => held);
-  req.destroy();
-  await new Promise((x) => { setTimeout(x, 100); });
-  go();
-  await until(() => w.logged.length);
-  assert.deepEqual([did, w.logged], [0, ['gone before it was answered']]);
+  const ends = { late: (r) => w.fake.tooLate(r), busy: () => w.fake.slowDown(1) };
+  for (const [what, end] of Object.entries(ends)) {
+    const r = w.fake.press('1', 'yes', { id: '1', channel: '300' });
+    end(r);
+    w.logged.length = 0;
+    const before = w.fake.calls.length;
+    assert.equal((await fetch(w.url, { ...r, signal: AbortSignal.timeout(2000) })).status, 202, what);
+    await new Promise((x) => { setTimeout(x, 50); });
+    assert.deepEqual([did, w.logged, w.fake.answerTo(r)], [0, ['gone before it was answered'], null], what);
+    assert.ok(w.fake.calls.length - before <= 1, `${what}: tried once`);
+  }
 });

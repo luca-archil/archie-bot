@@ -48,7 +48,10 @@ export function createGateway(config, { surfaces = {}, route, log = () => {} } =
     if (!incoming.kind) return send(res, 200, incoming);
     const alone = surface.aside && await route.aside?.(incoming);
     if (alone?.later) {
-      if (!await sent(res, surface.defer(incoming))) return log('gone before it was answered', { surface: surface.name });
+      // It decides something, so our answer goes as a request of its own: that this one was written doesn't say that the service took it in time. This one then has no words.
+      const taken = await surface.begin(incoming).then(() => true, (err) => { log('gone before it was answered', { surface: surface.name, ...dbError(err) }); return false; });
+      res.writeHead(202).end();
+      if (!taken) return;
       const done = await alone.later().catch((err) => { log('request failed', { surface: surface.name, ...dbError(err) }); return null; });
       return surface.finish(incoming, done?.text ?? null, !done, done?.alone ? { alone: true } : { replace: true }).catch((err) => log('could not answer', dbError(err)));
     }
