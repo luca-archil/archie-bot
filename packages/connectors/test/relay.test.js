@@ -2267,13 +2267,15 @@ test('Discord: somebody taken off a list right before the last look, or while th
     'the settings\' lists: that account is gone': [(w) => w.db.query("DELETE FROM identities WHERE user_id = $1 AND surface = 'slack'", [w.sam.id]), 0, [SLACK, SLACK]],
   };
   await Promise.all(Object.entries(ends).map(([what, [change, goes, lists = IN_DATABASE]]) => t.test(what, { skip: what === 'the list is being changed' && !process.env.TEST_DATABASE_URL && 'needs two connections' }, async (tt) => {
-    for (const act of [true, false]) {
+    const busy = what === 'the list is being changed';
+    for (const when of ['sending', 'looking', ...(busy ? ['naming'] : [])]) { // naming: what the card is to say
+      const act = when !== 'looking';
       const w = await withDiscord(tt, { lists });
       if (lists === IN_DATABASE) await startPeople(w.db, { owner: 'slack:UOWNER', workspaceId: 'T1', app: 'A1', generation: 'g1', first });
       let done = false;
-      w.pause = async ({ approval }) => { if (!done && Boolean(approval) === act) { done = true; await change(w, tt); } }; // after all that is asked beforehand, right before the statement
+      w.pause = async ({ approval }) => { if (!done && Boolean(approval) === (when === 'sending')) { done = true; await change(w, tt); } }; // after all that is asked beforehand, right before the statement
       const said = act ? w.use('act', PIN) : w.use('look', { action: 'get_channel', fields: { channel_id: CHANNEL } });
-      if (act) await w.press(true);
+      if (when === 'sending') await w.press(true);
       const before = act ? 0 : w.sentTo.length;
       const late = setTimeout(() => w.free?.(), 5000); // had it waited, this would let it go on
       const at = Date.now();
@@ -2281,7 +2283,8 @@ test('Discord: somebody taken off a list right before the last look, or while th
       clearTimeout(late);
       assert.ok(Date.now() - at < 4000, 'it waits for nobody');
       await w.free?.();
-      if (what === 'the list is being changed') {
+      if (busy) {
+        if (when === 'naming') assert.deepEqual([w.sentTo, (await w.db.query('SELECT 1 FROM tool_approvals')).rows], [[], []], 'and nobody is asked');
         assert.ok(w.held, 'somebody really held it');
         assert.match(answer.content[0].text, /was being changed at that very moment\. Try again\. Nothing was sent\.$/);
       }

@@ -178,7 +178,7 @@ export function createPlatform({ app, fetch = safeFetch, now = Date.now }) {
         have.set(k, (async () => {
           if ((n += 1) > MOST_NAMES) return null;
           const request = service === 'discord' ? { method: 'GET', path: what[0], query: [] } : { method: 'POST', path: `/${what[0]}`, query: [], body: Object.entries(what[1]).map(([f, v]) => [f, String(v)]) };
-          return send(service, own, request, at).then((a) => (a.ok ? a.data : null), (err) => { if (err.ended || err.fenced) throw err; return null; }); // anything else only leaves out a name
+          return send(service, own, request, at).then((a) => (a.ok ? a.data : null), (err) => { if (err.ended || err.fenced || err.busy) throw err; return null; }); // anything else only leaves out a name
         })());
       }
       return have.get(k);
@@ -210,7 +210,7 @@ export function createPlatform({ app, fetch = safeFetch, now = Date.now }) {
       const server = g && await get(`/guilds/${g}`);
       const member = server && await get(`/guilds/${g}/members/${own.botUserId}`);
       return member ? permissionsOf(server, member, channel) : null;
-    } catch (err) { if (err.ended || err.fenced) throw err; return null; }
+    } catch (err) { if (err.ended || err.fenced) throw err; return null; } // busy too: the service has already said no to the call itself, and that is what the bot hears
   }
 
   async function why(service, own, action, fields, a, at) {

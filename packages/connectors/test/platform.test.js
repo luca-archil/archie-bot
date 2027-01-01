@@ -32,7 +32,7 @@ function start({ answer = () => undefined, own = true, yes = true, alone = true,
   });
   w.do = (name, args) => platform.call({ service, userId: 'u', botId: 'b', name, args, alone,
     live: async () => { w.order.push('live'); if (w.ended) throw Object.assign(new Error('ended'), { ended: true }); return { alone: w.alone }; },
-    last: async (of) => { w.order.push('last'); w.before?.(w); w.last = of; return w.ended || w.fence || w.over ? null : { alone: w.alone }; }, ownWord: async () => ownWord,
+    last: async (of) => { w.order.push('last'); w.before?.(w); w.last = of; return w.busy ? { busy: true } : w.ended || w.fence || w.over ? null : { alone: w.alone }; }, ownWord: async () => ownWord,
     ask: async (call) => { w.cards.push(call); const c = w.use(call); return yes ? { ok: true, tool: c.tool, args: c.args, approval: 'the-yes', go: async () => { w.order.push('go'); return w.go; }, done: async (how) => { w.done.push(how); } } : { ok: false, message: 'The person declined. Nothing was sent.' }; } });
   w.act = (action, fields) => w.do('act', { action, fields });
   w.changes = () => w.sent.filter((s) => (service === 'discord' ? s.method !== 'GET' : !/\.info$|history$|replies$|list$/.test(s.what)));
@@ -139,6 +139,18 @@ test('an app that was changed, a run that ended or a yes that ran out stops it b
   names.before = (x) => { x.fence = fenced(); };
   assert.match((await names.act(...PIN)).text, /changed or removed meanwhile/);
   assert.deepEqual([names.sent, names.cards], [[], []]);
+  // The lists of people are being changed: refused at once, and nobody is asked.
+  const busy = start();
+  busy.busy = true;
+  const no = await busy.act(...PIN);
+  assert.deepEqual([no.busy, no.wrong, busy.sent, busy.cards, busy.order.filter((x) => x === 'live')], [true, true, [], [], []]);
+  assert.match(no.text, /being changed at that very moment\. Try again\. Nothing was sent\.$/);
+  // Only once Discord had refused, while looking up what the bot lacks: then that is what is said.
+  const after = start({ answer: (what) => { if (!/^PUT/.test(what)) return undefined; after.busy = true; return { status: 403, data: { code: 50013, message: 'Missing Permissions' } }; } });
+  const refused = await after.act(...PIN);
+  assert.match(refused.text, /It was not done\.$/);
+  assert.doesNotMatch(refused.text, /Nothing was sent|very moment/);
+  assert.deepEqual([refused.busy, after.changes().length, after.done], [undefined, 1, ['failed']]);
   const w = start();
   w.use = (c) => { w.ended = true; return c; };
   await assert.rejects(w.act(...PIN), (err) => err.ended);
