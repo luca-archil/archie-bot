@@ -804,7 +804,8 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
     },
     async edit({ channelId, messageId, card }, text, o) {
       // Without saying so, Slack keeps a card's old text and buttons.
-      await call('chat.update', { channel: channelId, ts: messageId, text: card ? escape(text) : written(text), ...(card ? { blocks: [] } : {}) }, o);
+      await call('chat.update', { channel: channelId, ts: messageId, text: card ? escape(text) : written(text), ...(card ? { blocks: [] } : {}) }, o)
+        .catch((err) => { throw err.code === 'message_not_found' ? Object.assign(err, { gone: true }) : err; }); // somebody deleted it
     },
     /** Only this person sees it, in the thread they wrote in. */
     async whisper({ channelId, threadId, externalUserId }, text, o) {

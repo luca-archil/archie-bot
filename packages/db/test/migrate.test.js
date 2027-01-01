@@ -238,18 +238,20 @@ test('0085 takes what nobody knows any more as known: a folder somebody had, and
       return { id, bots };
     };
     const [had, never] = [await person('dsk-1'), await person(null)];
-    await db.query("INSERT INTO runs (bot_id, user_id, trigger_kind, status, created_at) VALUES ($1, $2, 'message', 'succeeded', now() - interval '2 days'), ($1, $2, 'message', 'succeeded', now() + interval '1 minute')", [never.bots[0], never.id]);
+    await db.query(`INSERT INTO runs (bot_id, user_id, trigger_kind, status, created_at, finished_at) SELECT $1, $2, 'message', 'succeeded', now() + a::interval, now() + b::interval
+      FROM (VALUES ('-2 days', '-47 hours'), ('-40 minutes', '-20 minutes'), ('-10 minutes', '-9 minutes'), ('-1 minute', NULL), ('1 minute', '2 minutes'), ('3 minutes', '4 minutes')) v(a, b)`, [never.bots[0], never.id]);
     const again = async () => { await migrateDown(db, { steps: to }); await migrateUp(db); };
     const read = async () => (await db.query('SELECT had_mail FROM runs ORDER BY created_at')).rows.map((r) => r.had_mail);
 
     await again();
     const shared = async (p) => (await one('SELECT count(*)::int AS n FROM folder_bots_ever x JOIN folder_bots_ever y USING (folder_id) WHERE x.bot_id = $1 AND y.bot_id = $2', p.bots)).n > 0;
     assert.deepEqual([await shared(had), await shared(never)], [true, false]);
-    assert.deepEqual(await read(), [false, false], 'Gmail and the mark were set up together');
+    assert.deepEqual(await read(), [false, false, false, true, true, false], 'Gmail and the mark were set up together: only what was there just then');
 
-    await db.query("UPDATE schema_migrations SET applied_at = applied_at - interval '1 day' WHERE version <= '0071'");
+    await db.query("UPDATE runs SET had_mail = false");
+    await db.query("UPDATE schema_migrations SET applied_at = applied_at - interval '30 minutes' WHERE version <= '0071'");
     await again();
-    assert.deepEqual(await read(), [true, false], 'only a run from before the mark');
+    assert.deepEqual(await read(), [false, true, true, true, true, false], 'half an hour between them: each run that was there then, and none that was over before');
   } finally {
     await db.close();
   }

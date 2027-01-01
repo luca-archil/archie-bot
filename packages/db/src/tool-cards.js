@@ -24,6 +24,7 @@ CREATE TABLE tool_cards (
   tries        integer NOT NULL DEFAULT 1,
   after        timestamptz NOT NULL,
   closed_at    timestamptz,
+  showing      integer NOT NULL DEFAULT 1 CHECK (showing >= 0), -- how many tries to send it may still show what was asked: one less only when it is sure that nothing does
   PRIMARY KEY (approval_id, surface, workspace_id)
 );
 CREATE INDEX tool_cards_open_idx ON tool_cards (approval_id) WHERE ref IS NOT NULL AND closed_at IS NULL;
@@ -54,10 +55,12 @@ CREATE TRIGGER shared_folder_bots_keep AFTER INSERT ON shared_folder_bots FOR EA
 INSERT INTO folder_bots_ever (folder_id, bot_id) SELECT b.user_id, b.id FROM bots b JOIN users u ON u.id = b.user_id WHERE u.shared_disk_id IS NOT NULL
   OR EXISTS (SELECT 1 FROM shared_folders f WHERE f.user_id = b.user_id);
 INSERT INTO folder_bots_ever (folder_id, bot_id) SELECT f.id, b.id FROM shared_folders f JOIN bots b ON b.user_id = f.user_id;
--- And what a run read of somebody's mail is known since 0076 (had_mail); Gmail came with the version that had 0071 as its newest. Where the two were set up at
--- different times, that version may have run in between, so each run from before 0076 counts as one that read mail. Set up together, none could have.
+-- And what a run read of somebody's mail is known since 0076 (had_mail); no version that could read Gmail was older than 0071. What ran
+-- between the two isn't known, however short that was: each run that was there in that time counts as one that read mail. One that was over before 0071 can't have. The
+-- two minutes: the version before goes on for up to half a minute after the new one has started.
 UPDATE runs SET had_mail = true FROM schema_migrations gmail, schema_migrations mark
-  WHERE gmail.version = '0071' AND mark.version = '0076' AND mark.applied_at > gmail.applied_at + interval '1 hour' AND runs.created_at < mark.applied_at AND NOT runs.had_mail;
+  WHERE gmail.version = '0071' AND mark.version = '0076' AND runs.created_at < mark.applied_at + interval '2 minutes'
+    AND (runs.finished_at IS NULL OR runs.finished_at >= gmail.applied_at) AND NOT runs.had_mail;
 
 DO $rights$
 BEGIN
@@ -90,14 +93,14 @@ ${routines(true)}
 ${routineGrantsSql(['tool_card_here(uuid, uuid, text, text, text, text, text)', ...REPLACED])}`;
 
 export const toolCardsUndoSql = () => `-- Only these rows say where the other cards are, and the version before knows nothing of them: their buttons, and what was asked, would stay there for good.
--- So this refuses while one is out or was ever taken to be sent: how long the chat service takes isn't known. The worker takes them off once their request is over,
--- and lets go of one it never heard of again a quarter of an hour after its last try. Stop new requests (the relay), and try again then.
--- A card that can't be reached any more goes with its request after a week, or by hand: UPDATE tool_cards SET closed_at = now() WHERE ...
+-- So this refuses while one may still show (showing). The worker takes them off once their request is over: stop new requests (the relay), and try again then.
+-- What stays is what nobody knows: a card whose sending got no answer, or in a service that is switched off or doesn't let it be changed. Those rows are kept, also
+-- after the week a request is. Look in those direct messages, delete what is there, and only then: UPDATE tool_cards SET showing = 0 WHERE approval_id = ...
 LOCK TABLE tool_cards IN ACCESS EXCLUSIVE MODE;
 DO $$
 BEGIN
-  IF EXISTS (SELECT 1 FROM tool_cards WHERE closed_at IS NULL) THEN
-    RAISE EXCEPTION 'approval cards are still open; let the worker close them first (see tool_cards.down.sql)';
+  IF EXISTS (SELECT 1 FROM tool_cards WHERE showing > 0) THEN
+    RAISE EXCEPTION 'approval cards may still be open; let the worker close them first (see tool_cards.down.sql)';
   END IF;
 END $$;
 -- Each request keeps the one card that counts.

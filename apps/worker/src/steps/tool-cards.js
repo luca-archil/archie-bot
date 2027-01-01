@@ -22,27 +22,34 @@ export default function createToolCardsStep({ db, surfaces, surfaceOf = async ()
     // The first card for each request, and then the same one in the owner's other direct messages.
     for (let f; (f = await approvals.takeCard(linkTo) ?? await approvals.takeCopy(linkTo));) {
       const to = await firstAllowed(f.to, (who) => surfaces[who.surface] && who.app === String(surfaces[who.surface].appId ?? ''), allowed);
-      if (!to || !f.text) continue;
+      const none = (ref) => f.copy && approvals.copyOff(f.id, f.to[0], ref).catch((err) => log('tool card not noted', dbError(err)));
+      if (!to || !f.text) { await none(); continue; }
+      let passed = false; // before that nothing was sent
       const [still, sent] = f.copy ? [approvals.copyToSend, approvals.copySent] : [approvals.stillToSend, approvals.cardSent];
       // The list of people first: the database keeps it as it is until this is over, so all the rest is looked at last, and nothing is waited for after it.
       const check = async () => {
         if (!await db.transaction(async (tx) => await allowed(to, tx) && await still(f, to, tx))) throw Object.assign(new Error('nothing to ask any more'), { name: 'NotOpen' });
+        passed = true;
       };
       try {
         // Only into the direct message the person started (owner_dms), never one we open and never a channel of the run. On the page, in the chat with that bot.
         const ref = await surfaces[to.surface].card({ workspaceId: to.workspaceId, channelId: to.channelId, externalUserId: to.externalUserId, bot: f.botId }, f.text, f.buttons, { check, single: true, look: f.look });
-        const over = () => surfaces[to.surface].edit(ref, ENDED.over).catch(() => {});
+        const over = () => surfaces[to.surface].edit(ref, ENDED.over).catch((err) => { if (!err.gone) throw err; }).then(() => none(ref), () => {});
         // Where another card is can't be written down: nothing would ever take it off, so it goes now. The same is asked elsewhere still.
         const known = ref?.channelId === to.channelId && await sent(f.id, f.try, { surface: to.surface, workspaceId: to.workspaceId, actor: to.externalUserId, app: to.app, verif: to.verif }, ref)
           .catch(async (err) => { if (f.copy) await over(); throw err; });
         if (!known) await over();
-      } catch (err) { log('tool card not delivered', { approval: f.id, error: err.name }); }
+      } catch (err) {
+        // Refused: the service itself said no, so nothing is there. After any other error it may be, and nobody can say: that stays written down.
+        if (!passed || err.refused || err.name === 'NotOpen') await none();
+        log('tool card not delivered', { approval: f.id, error: err.name });
+      }
     }
   }
 
   async function close() {
     await approvals.expire();
-    for (const c of await approvals.toClose()) {
+    for (const c of await approvals.toClose(Object.keys(surfaces).filter((name) => surfaces[name]))) {
       try {
         await surfaces[c.surface]?.edit(c.ref, closedText(c)).catch((err) => { if (!err.gone) throw err; });
         await approvals.closed(c);

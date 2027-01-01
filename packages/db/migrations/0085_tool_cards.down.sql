@@ -1,12 +1,12 @@
 -- Only these rows say where the other cards are, and the version before knows nothing of them: their buttons, and what was asked, would stay there for good.
--- So this refuses while one is out or was ever taken to be sent: how long the chat service takes isn't known. The worker takes them off once their request is over,
--- and lets go of one it never heard of again a quarter of an hour after its last try. Stop new requests (the relay), and try again then.
--- A card that can't be reached any more goes with its request after a week, or by hand: UPDATE tool_cards SET closed_at = now() WHERE ...
+-- So this refuses while one may still show (showing). The worker takes them off once their request is over: stop new requests (the relay), and try again then.
+-- What stays is what nobody knows: a card whose sending got no answer, or in a service that is switched off or doesn't let it be changed. Those rows are kept, also
+-- after the week a request is. Look in those direct messages, delete what is there, and only then: UPDATE tool_cards SET showing = 0 WHERE approval_id = ...
 LOCK TABLE tool_cards IN ACCESS EXCLUSIVE MODE;
 DO $$
 BEGIN
-  IF EXISTS (SELECT 1 FROM tool_cards WHERE closed_at IS NULL) THEN
-    RAISE EXCEPTION 'approval cards are still open; let the worker close them first (see tool_cards.down.sql)';
+  IF EXISTS (SELECT 1 FROM tool_cards WHERE showing > 0) THEN
+    RAISE EXCEPTION 'approval cards may still be open; let the worker close them first (see tool_cards.down.sql)';
   END IF;
 END $$;
 -- Each request keeps the one card that counts.
