@@ -1092,6 +1092,11 @@ test('asked in a channel, in Discord: a note that says nothing of it, a card for
     for (const over of [{ user: { id: stranger.userId } }, { user: { id: stranger.userId }, actor: stranger.actor }, { actor: stranger.actor }, { surface: 'slack', workspaceId: 'T1' }, { workspaceId: 'T1' }, { via: 'discord:A9', gen: 1 }, { via: 'slack:A9', gen: 1 }]) {
       for (const action of [`wake:see:${w.id}`, ok, no]) assert.equal(await w.aside(action, over), null, JSON.stringify([action.slice(0, 11), over]));
     }
+    const moved = `U${randomUUID()}`; // they connect another account there: the note is for the one they asked with
+    const be = (from, to) => db.query("UPDATE identities SET external_user_id = $3 WHERE user_id = $1 AND surface = 'discord' AND external_user_id = $2", [w.userId, from, to]);
+    await be(w.actor, moved);
+    for (const action of [`wake:see:${w.id}`, ok, no]) for (const actor of [moved, w.actor]) assert.equal(await w.aside(action, { actor }), null);
+    await be(moved, w.actor);
     assert.equal(await w.aside(ok.replace(await w.key(), randomUUID())), null, 'who has not seen it cannot answer it');
     assert.equal((await w.waiting())[0].status, 'pending');
     const over = await w.aside(yes ? ok : no);
