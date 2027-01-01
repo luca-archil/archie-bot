@@ -63,12 +63,13 @@ export function createOwnChannels({ db, vault, allowed, log = () => {}, slack = 
   const silentIn = async (tx, botId, service) => (await tx.query('SELECT channel_id AS id FROM quiet_channels WHERE bot_id = $1 AND surface = $2', [botId, service])).rows.map((r) => r.id);
   const unseen = (quiet, channels) => quiet.filter((id) => !channels.some((c) => c.id === id));
 
-  /** Runs look with a check that ends it, ahead of its next question, once it takes too long. */
+  /** Runs look with what ends it, ahead of its next question, once it takes too long: last is asked before each one, check also after a wait. */
   async function inTime(look) {
     let over = false;
     let timer;
     const late = new Promise((_, no) => { timer = setTimeout(() => { over = true; no(new Error('took too long')); }, lookMs); });
-    try { return await Promise.race([look({ check: async () => { if (over) throw new Error('took too long'); } }), late]); } finally { clearTimeout(timer); }
+    const go = async () => { if (over) throw new Error('took too long'); };
+    try { return await Promise.race([look({ check: go, last: go }), late]); } finally { clearTimeout(timer); }
   }
 
   /**

@@ -180,17 +180,21 @@ test('each service says why it has no list, and the other still has its own', as
   assert.deepEqual([slack.state, slack.lacks, ids(slack)], ['ok', ['groups:read'], ['C2']]);
 });
 
-test('a service that takes too long is given up on, and is asked nothing more', async (t) => {
-  const w = await start(t, { lookMs: 150 });
-  let go;
-  const held = new Promise((resolve) => { go = resolve; });
-  let slackAsked = 0;
-  w.before = async (url) => { if (/slack/.test(url)) { slackAsked++; await held; } };
-  const { slack } = await w.list();
-  assert.equal(slack.state, 'failed');
-  go();
-  await new Promise((resolve) => { setTimeout(resolve, 50); });
-  assert.equal(slackAsked, 1);
+test('a service that takes too long is given up on, and is asked nothing more once its late answer comes', async (t) => {
+  for (const [service, other] of [['slack', 'discord'], ['discord', 'slack']]) {
+    const w = await start(t, { lookMs: 400 });
+    let go;
+    const held = new Promise((resolve) => { go = resolve; });
+    let asked = 0;
+    w.before = async (url) => { if (url.includes(service)) { asked++; await held; } };
+    const got = await w.list();
+    assert.deepEqual([got[service].state, got[other].state], ['failed', 'ok']);
+    const then = asked;
+    assert.ok(then > 0);
+    go();
+    await new Promise((resolve) => { setTimeout(resolve, 100); });
+    assert.equal(asked, then, service);
+  }
 });
 
 test('an app that is changed, a bot that is deleted or a session that ends while the service is asked: nothing is told or saved', async (t) => {
