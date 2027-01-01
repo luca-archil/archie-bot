@@ -1,0 +1,31 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { migrateUp } from '@archie/db';
+import { asService, openTestDb } from '../../../packages/db/test/helpers.js';
+import { platformApps } from '../src/platform-apps.js';
+
+test('a bot acts with its own working app and nobody else\'s, by a sign-in read each time', async (t) => {
+  const db = await openTestDb();
+  t.after(() => db.close());
+  await migrateUp(db);
+  const one = async (sql, args) => (await db.query(sql, args)).rows[0].id;
+  const [sam, kim] = [await one("INSERT INTO users (display_name) VALUES ('Sam') RETURNING id"), await one("INSERT INTO users (display_name) VALUES ('Kim') RETURNING id")];
+  const [bot, other] = [await one("INSERT INTO bots (user_id, name) VALUES ($1, 'scout') RETURNING id", [sam]), await one("INSERT INTO bots (user_id, name) VALUES ($1, 'writer') RETURNING id", [sam])];
+  await db.query("INSERT INTO bot_discord_apps (bot_id, user_id, app_id, bot_user_id, app_name, version) VALUES ($1, $2, '100', '101', 'App', 7)", [bot, sam]);
+  await db.query("INSERT INTO bot_slack_apps (bot_id, user_id, app_id, team_id, bot_user_id, app_name, version) VALUES ($1, $2, 'A1', 'T1', 'UBOT', 'App', 8)", [bot, sam]);
+  const kept = new Map([[`discord/${sam}/${bot}/100/7`, 'of-discord'], [`slack/${sam}/${bot}/A1/8`, JSON.stringify({ bot: 'of-slack', app: 'listens' })]]);
+  const app = platformApps({ db: asService(db, 'web'), vault: { get: async (name) => kept.get(name) ?? null } });
+  const [discord, slack] = [await app('discord', { userId: sam, botId: bot }), await app('slack', { userId: sam, botId: bot })];
+  assert.deepEqual([discord.botUserId, await discord.token(), slack.botUserId, await slack.token()], ['101', 'of-discord', 'UBOT', 'of-slack']);
+  assert.deepEqual([await app('discord', { userId: kim, botId: bot }), await app('discord', { userId: sam, botId: other })], [null, null]);
+  await discord.fence();
+  kept.clear();
+  assert.equal(await discord.token(), null, 'nothing is kept');
+  await db.query('UPDATE bot_discord_apps SET version = 9');
+  await assert.rejects(discord.fence(), (err) => err.fenced === true);
+  await db.query("UPDATE bot_slack_apps SET status = 'broken'");
+  await assert.rejects(slack.fence());
+  assert.equal(await app('slack', { userId: sam, botId: bot }), null);
+  await db.query('UPDATE bots SET deleted_at = now() WHERE id = $1', [bot]);
+  assert.equal(await app('discord', { userId: sam, botId: bot }), null);
+});
