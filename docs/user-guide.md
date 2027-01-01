@@ -225,7 +225,7 @@ app's own icon, on its profile and in the sidebar, is yours to set, in Slack.
 ## 4. Reactions
 
 A bot may react to the message that started its run, the way a person would, with up to two emoji: any standard one, or one that the Discord
-server or Slack workspace you are in has added itself. A reply that is only a reaction shows as just the emoji. You don't turn this on or off; the bot
+server or Slack workspace you are in has added itself, if the bot may use it. In a direct message in Discord it can be one from a server you and the bot are both in. A reply that is only a reaction shows as just the emoji. You don't turn this on or off; the bot
 decides when a reaction fits. For a workspace's own emoji the Slack app needs the bot token scope `emoji:read`: add it under **OAuth & Permissions** and
 reinstall the app.
 
@@ -512,7 +512,7 @@ Frankfurter. archie doesn't add your name or account, but whatever is in the wor
 if you put it there. To stop it, remove the look-up on a bot's page, or disconnect it under **Tools**. Weather goes up to 9 days ahead, exchange rates are reference
 rates and not what your bank charges, and your bots can't use look-ups for other people. They don't count towards the 8 tools you can connect.
 
-**Do things in Discord and Slack.** A bot with its own Discord or Slack app (sections 8 and 9) can do there what that app is allowed to do: pin a message, give somebody a role, make
+**Do things in Discord and Slack.** A bot with its own Discord or Slack app (sections 8 and 9) can do most of what an app can do there, as far as you allow that app to: pin a message, give somebody a role, make
 or rename a channel, start a thread, plan an event, and so on. It is off for every bot until you turn it on: type `/archie tools <bot>` and pick **Discord** or **Slack**, or on the web page open
 the bot's **About** and pick it under **Its tools** at **Add a tool**. It is only offered for a bot whose own app works, and once your operator has turned approvals on. Then ask, for example:
 
@@ -527,7 +527,8 @@ What to know:
   message the bot has read can still talk it into asking for something you didn't want.
 - **What can't be undone says so on the card**, such as a ban, a kick or anything deleted. **Don't ask again** isn't offered for anything in Discord or Slack.
 - **Looking something up**, such as who has a role, doesn't ask you where only you read the answer. Where others can read it, it asks first.
-- **If a permission is missing**, the bot says which one. In Discord you give it to the bot's role under **Server Settings**, **Roles**; to change a role or a person, the bot's own role
+- **If a permission is missing**, the bot tells you what to add, as far as archie can tell. Slack names the scope. Discord often only says no: then you hear which permissions it may need, or that
+  its role stands too low, or just what Discord answered. In Discord you give a permission to the bot's role under **Server Settings**, **Roles**; to change a role or a person, the bot's own role
   also has to stand above theirs. In Slack you add the scope under **OAuth & Permissions** and install the app again; paste both tokens again if Slack gives you a new bot token. Give an
   app only what you want the bot to be able to do.
 - It always acts as its own app, so that is the name others see. The shared archie can't do any of this.
@@ -578,7 +579,7 @@ What the card covers, exactly:
   starts at midnight UTC). It first says what will no longer be asked, and does nothing until you confirm; that also allows the call that waits.
   It covers one bot, one tool and one kind of call. For the look-ups of GitHub, Notion and Google Calendar that is the call with whatever it asks for.
   For anything else, everything stays as on the card, and only the text that **Edit** could change may differ; where there is no **Edit**, only the
-  identical call is covered. Gmail can't be allowed this way, and neither can anything in Discord or Slack: each has its card every time.
+  identical call is covered. Gmail can't be allowed this way, and neither can anything in Discord or Slack: every change there, and every look-up whose answer others can read, has its own card each time.
   You still get a card when somebody else asked, when others can read the answer, when another bot handed the work over, and when the days or the 20 times are used up. Signing in to the tool again, moving it, or taking it from the bot ends it.
   Each answer says what was sent without asking. To see or stop these, open the bot's settings on archie's page: **Without asking**.
   Know the risk: something the bot reads, such as a web page, can talk it into a call you allowed this way.
@@ -790,5 +791,5 @@ The app needs permission for it, and the bot says so if one is missing:
 - archie never asks for a key in a chat message. If something asks, don't send it.
 - A connect link works once. Don't forward it.
 - With chatting on the web page switched on, a device that is signed in there can also approve what your bots ask. Keep it locked.
-- Before you let a bot do things in Discord or Slack, look at what its app may do there. An app that is an administrator can do nearly everything, and only the card stands in between.
+- Before you let a bot do things in Discord or Slack, look at what its app may do there. With an app that is an administrator it can ask you for nearly everything on archie's list, bans and deleting channels included, so read each card.
 - Bot text is escaped, so it can't ping people or hide a link.
