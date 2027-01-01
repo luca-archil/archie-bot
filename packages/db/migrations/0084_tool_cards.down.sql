@@ -1,10 +1,11 @@
 -- Only these rows say where the other cards are, and the version before knows nothing of them: their buttons, and what was asked, would stay there for good.
--- So this refuses while one is out or may be on its way. The worker takes them off once their request is over, ten minutes at most: try again then.
+-- So this refuses while one is out or was ever taken to be sent: how long the chat service takes isn't known. The worker takes them off once their request is over,
+-- and lets go of one it never heard of again a quarter of an hour after its last try. Stop new requests (the relay), and try again then.
 -- A card that can't be reached any more goes with its request after a week, or by hand: UPDATE tool_cards SET closed_at = now() WHERE ...
 LOCK TABLE tool_cards IN ACCESS EXCLUSIVE MODE;
 DO $$
 BEGIN
-  IF EXISTS (SELECT 1 FROM tool_cards WHERE closed_at IS NULL AND (ref IS NOT NULL OR after > now())) THEN
+  IF EXISTS (SELECT 1 FROM tool_cards WHERE closed_at IS NULL) THEN
     RAISE EXCEPTION 'approval cards are still open; let the worker close them first (see tool_cards.down.sql)';
   END IF;
 END $$;
@@ -215,3 +216,6 @@ $grants$;
 
 DROP FUNCTION tool_card_here(uuid, uuid, text, text, text, text, text);
 DROP TABLE tool_cards;
+DROP TRIGGER shared_folder_bots_keep ON shared_folder_bots;
+DROP FUNCTION folder_bots_keep();
+DROP TABLE folder_bots_ever;

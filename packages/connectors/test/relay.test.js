@@ -501,15 +501,26 @@ test('a bot that could read mail once keeps to one card, also in a later run wit
   const folder = await one('INSERT INTO shared_folders (user_id, name, deleted_at) VALUES ($1, $2, now())', [w.sam.id, 'plans']);
   for (const bot of [scout, writer]) await w.db.query('INSERT INTO shared_folder_bots (folder_id, bot_id, user_id) VALUES ($1, $2, $3)', [folder, bot, w.sam.id]);
   assert.equal(await places(), 1);
+  // And taken out of it, and the folder gone altogether: what it read there it may still know.
+  await w.db.query('DELETE FROM shared_folder_bots WHERE bot_id = $1', [writer]);
+  assert.equal(await places(), 1);
+  await w.db.query('DELETE FROM shared_folders');
+  assert.equal(await places(), 1);
 });
 
 test('what changes while the list of people is asked about still stops another card: an answer, an unlinked account, mail', async (t) => {
-  for (const [what, change] of [
+  const CHANGES = [
     ['answered', (w, tx, id) => tx.query("UPDATE tool_approvals SET status = 'declined' WHERE id = $1", [id])],
     ['unlinked', (w, tx, id, who) => tx.query('DELETE FROM owner_dms WHERE surface = $1', [who.surface])],
     ['mail', (w, tx) => tx.query('UPDATE runs SET had_mail = true WHERE id = $1', [w.runId])],
+    // Over since this began, and by now() it isn't.
+    ['too late', (w, tx, id) => tx.query('UPDATE tool_approvals SET expires_at = clock_timestamp() WHERE id = $1', [id])],
+    ['its access is over', (w, tx) => tx.query('UPDATE relay_grants SET expires_at = clock_timestamp()')],
+    ['its run is over', (w, tx) => tx.query('UPDATE runs SET lease_until = clock_timestamp() WHERE id = $1', [w.runId])],
     ['nothing', async () => {}],
-  ]) {
+  ];
+  // nth: which card waits. The deadlines are the first one's too.
+  for (const [what, change, nth] of [...CHANGES.map((c) => [...c, 1]), ...CHANGES.filter(([what]) => /too late|is over/.test(what)).map((c) => [...c, 0])]) {
     const w = await everywhere(t);
     const shown = [];
     let sending = false;
@@ -522,10 +533,10 @@ test('what changes while the list of people is asked about still stops another c
       const late = setTimeout(() => reject(new Error('the step is not through')), 20_000);
       const through = () => { clearTimeout(late); resolve(); };
       createToolCards({ surfaces, log: (event) => { if (event === 'tool cards failed') reject(new Error(event)); },
-        allowed: async (who, tx = w.db) => { if (sending && shown.length) await change(w, tx, id, who); return true; },
+        allowed: async (who, tx = w.db) => { if (sending && shown.length === nth) await change(w, tx, id, who); return true; },
         db: { transaction: (fn) => w.db.transaction(fn), query: async (sql, params) => { const r = await w.db.query(sql, params); if (sql.startsWith('DELETE FROM tool_approvals')) through(); return r; } } }).tick();
     });
-    assert.equal(shown.length, what === 'nothing' ? 3 : 1, what);
+    assert.equal(shown.length, what === 'nothing' ? 3 : nth, `${what}, card ${nth + 1}`);
     await w.approvals.cancel(id);
     await done;
   }
@@ -660,8 +671,59 @@ test('the undo of the other cards waits until each of them is closed: nothing el
   assert.match(await undo(), /still open/, 'decided, and the buttons are still there');
   for (const c of await w.approvals.toClose()) await w.approvals.closed(c);
   assert.equal(await undo(), 'went through');
-  await w.db.query("UPDATE tool_cards SET ref = NULL, closed_at = NULL, after = now() + interval '1 minute'");
-  assert.match(await undo(), /still open/, 'one may be on its way');
+  for (const ago of ['-1 minute', '14 minutes']) {
+    await w.db.query("UPDATE tool_cards SET ref = NULL, closed_at = NULL, after = now() - $1::interval", [ago]);
+    await w.approvals.sweep();
+    assert.match(await undo(), /still open/, 'one may be on its way, also after its time for another try');
+  }
+  await w.db.query("UPDATE tool_cards SET after = now() - interval '16 minutes'");
+  await w.approvals.sweep();
+  assert.equal(await undo(), 'went through', 'nobody waits for one that never got out');
+  const { rows: [late] } = await w.db.query('SELECT * FROM tool_cards LIMIT 1');
+  assert.equal(await w.approvals.copySent(id, late.tries, { surface: late.surface, workspaceId: late.workspace_id, actor: late.actor, verif: late.dm }, w.at[late.surface].message), true);
+  assert.match(await undo(), /still open/, 'and it turned up after all');
+});
+
+test('another card whose place can not be written down is taken off at once', async (t) => {
+  const w = await everywhere(t);
+  const cards = [];
+  const surfaces = Object.fromEntries(Object.entries({ slack: 'A1', discord: 'A2', web: 'page' }).map(([name, appId]) => [name, { appId,
+    async card(to, text, buttons, { check }) { await check(); cards.push(`${name} out`); return w.at[name].message; },
+    async edit() { cards.push(`${name} off`); } }]));
+  const done = callOf(w);
+  const { id } = await w.waitFor();
+  await new Promise((resolve, reject) => {
+    const late = setTimeout(() => reject(new Error('the step is not through')), 20_000);
+    createToolCards({ surfaces, log: () => {}, allowed: async () => true, db: { transaction: (fn) => w.db.transaction(fn), query: async (sql, params) => {
+      if (sql.startsWith('UPDATE tool_cards SET ref')) throw new Error('the table is gone');
+      const r = await w.db.query(sql, params);
+      if (sql.startsWith('DELETE FROM tool_approvals')) { clearTimeout(late); resolve(); }
+      return r;
+    } } }).tick();
+  });
+  const [first, ...rest] = cards;
+  assert.match(first, / out$/);
+  assert.equal(rest.length, 4);
+  for (let i = 0; i < 4; i += 2) assert.deepEqual(rest.slice(i, i + 2), [rest[i], rest[i].replace(' out', ' off')]);
+  await w.approvals.cancel(id);
+  await done;
+});
+
+test('a card for somebody else\'s question does not go out once that question\'s time is over by the clock', async (t) => {
+  const w = await forOthers(t);
+  const done = w.ask(await w.mintGuest());
+  for (let i = 0; i < 400 && !(await w.db.query("SELECT 1 FROM tool_approvals WHERE status = 'pending'")).rows.length; i++) await new Promise((r) => setTimeout(r, 10));
+  const c = await w.cards.takeCard(w.linkTo);
+  assert.equal(await w.cards.stillToSend(c, c.to[0]), true);
+  await assert.rejects(w.db.transaction(async (tx) => {
+    assert.equal(await w.cards.stillToSend(c, c.to[0], tx), true);
+    await tx.query('UPDATE guest_messages SET lease_until = clock_timestamp()');
+    assert.equal((await tx.query('SELECT lease_until > now() AS by_now FROM guest_messages')).rows[0].by_now, true);
+    assert.equal(await w.cards.stillToSend(c, c.to[0], tx), false);
+    throw new Error('undone');
+  }), /undone/);
+  await w.approvals.cancel(c.id);
+  await done;
 });
 
 /** Their tool is this one, so that its calls are among those that can be changed. */

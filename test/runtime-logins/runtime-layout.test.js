@@ -104,8 +104,9 @@ test('the migrations leave exactly the routines and the layout that runtime.js b
     const ANSWERS = ['tool_approval_press(uuid, uuid, boolean, text, text, text, text, text)', ...EDIT_APPROVALS_ROUTINES, MAY_STAND_ROUTINES.find((name) => name.startsWith('tool_approval_always'))].map((name) => name.replaceAll(', ', ','));
     assert.ok(here && !/archie_|(^|\{|,)=/.test(here[1]), 'nobody calls it by itself');
     assert.ok(ANSWERS.length === 4 && ANSWERS.every((name) => /tool_card/.test(at84[name][0]) && !/tool_card/.test(at83[name][0]) && at84[name][1] === at83[name][1]));
-    assert.deepEqual([{ ...at83, ...Object.fromEntries(ANSWERS.map((name) => [name, at84[name]])) }, rights76], [before84, rights84.filter((r) => r.name !== 'tool_cards')], 'undoing 0084 takes its table and its routine, and changes only those four');
+    assert.deepEqual([{ ...at83, ...Object.fromEntries(ANSWERS.map((name) => [name, at84[name]])) }, rights76], [before84, rights84.filter((r) => !['tool_cards', 'folder_bots_ever'].includes(r.name))], 'undoing 0084 takes its tables and its routine, and changes only those four');
     assert.deepEqual(rights84.filter((r) => r.name === 'tool_cards').map((r) => `${r.rolname} ${r.may}`), ['archie_web SELECT', 'archie_worker INSERT', 'archie_worker SELECT', 'archie_worker UPDATE']);
+    assert.deepEqual(rights84.filter((r) => r.name === 'folder_bots_ever').map((r) => `${r.rolname} ${r.may}`), ['archie_web INSERT', 'archie_web SELECT', 'archie_worker SELECT']);
     await migrateDown(db, { steps: 1 }); // 0083: a rule that reminds, one routine, and a reminder's buttons keep where a message is
     const at82 = await routines(db);
     const { 'rule_remind(uuid,uuid,text)': remind, ...before83 } = at83;

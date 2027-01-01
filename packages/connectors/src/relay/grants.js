@@ -10,8 +10,12 @@ const hash = (token) => createHash('sha256').update(token).digest('hex');
 const MAIL_HOST = 'gmailmcp.googleapis.com'; // Gmail, as the Tools page connects it
 export const TOKEN = /^[A-Za-z0-9_-]{43}$/;
 /** Is what this grant (g) was made for still going on, under the claim it was made with: the run, unless its owner asked for it to be stopped, or the message from somebody else (guest_grant_live, migration 0039)? */
-export const GOING = `(CASE WHEN g.run_id IS NULL THEN guest_grant_live(g.id) ELSE EXISTS (SELECT 1 FROM runs r
-            WHERE r.id = g.run_id AND r.user_id = g.user_id AND r.bot_id = g.bot_id AND r.status = 'running' AND r.claim_id = g.claim_id AND r.lease_until > now() AND r.stop_asked_at IS NULL) END)`;
+const going = (now) => `(CASE WHEN g.run_id IS NULL THEN guest_grant_live(g.id) ELSE EXISTS (SELECT 1 FROM runs r
+            WHERE r.id = g.run_id AND r.user_id = g.user_id AND r.bot_id = g.bot_id AND r.status = 'running' AND r.claim_id = g.claim_id AND r.lease_until > ${now} AND r.stop_asked_at IS NULL) END)`;
+export const GOING = going('now()');
+/** The same by the clock, in a transaction that may have waited: now() is when it began. Only for the worker, which may read the guest's lease. */
+export const GOING_BY_CLOCK = `(${going('clock_timestamp()')}
+            AND (g.run_id IS NOT NULL OR EXISTS (SELECT 1 FROM guest_messages gm WHERE gm.id = g.guest_id AND gm.lease_until > clock_timestamp())))`;
 
 /** The card went to, and a press or use comes from, the person's recorded DM still: same owner, identity, app (surface and workspace), recipient and channel. */
 export const RECIPIENT = (a) => `EXISTS (SELECT 1 FROM owner_dms d WHERE d.user_id = ${a}.user_id AND d.surface = ${a}.card_surface AND d.workspace_id = ${a}.card_workspace
@@ -31,14 +35,14 @@ export const readsMailSql = ({ userId, botId, runId }) => `(WITH RECURSIVE line 
           OR EXISTS (SELECT 1 FROM near JOIN bot_connections bc ON bc.bot_id = near.bot_id AND bc.user_id = ${userId} JOIN connections c ON c.id = bc.connection_id AND c.host = '${MAIL_HOST}'))`;
 /**
  * Can this bot still know something of the person's mail from before? Its conversations go on and what was said is recalled, also after Gmail was
- * turned off for it. So: Gmail is on for it or one of its runs ever got at mail, or that is so for a bot that ever handed it work or that it shares a
- * folder with (a deleted one counts too), and so on from bot to bot. For what may go to more places than the one card (approvals.js). Each is SQL for an id.
+ * turned off for it. So: Gmail is on for it or one of its runs ever got at mail, or that is so for a bot that ever handed it work or ever had a
+ * folder it had too (folder_bots_ever: also one of them taken out since, or the folder deleted), and so on from bot to bot. For what may go to more places than the one card (approvals.js). Each is SQL for an id.
  */
 export const knowsMailSql = ({ userId, botId }) => `(WITH RECURSIVE kin AS (
           SELECT ${botId} AS bot_id
           UNION SELECT n.bot_id FROM kin CROSS JOIN LATERAL (
             SELECT f.bot_id FROM runs r JOIN runs f ON f.id = r.handed_from AND f.user_id = r.user_id WHERE r.bot_id = kin.bot_id AND r.user_id = ${userId}
-            UNION ALL SELECT other.bot_id FROM shared_folder_bots mine JOIN shared_folder_bots other ON other.folder_id = mine.folder_id WHERE mine.bot_id = kin.bot_id) n)
+            UNION ALL SELECT other.bot_id FROM folder_bots_ever mine JOIN folder_bots_ever other ON other.folder_id = mine.folder_id WHERE mine.bot_id = kin.bot_id) n)
         SELECT EXISTS (SELECT 1 FROM kin JOIN runs r ON r.bot_id = kin.bot_id AND r.user_id = ${userId} AND r.had_mail)
           OR EXISTS (SELECT 1 FROM kin JOIN bot_connections bc ON bc.bot_id = kin.bot_id AND bc.user_id = ${userId} JOIN connections c ON c.id = bc.connection_id AND c.host = '${MAIL_HOST}'))`;
 /** Where a bot's own app is, by service. */

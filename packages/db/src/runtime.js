@@ -20,7 +20,7 @@ const GRANTS = {
     gateway_copy_ack: 'IUD', identities: 'IU', oauth_states: 'IUD', users: 'IU', web_sessions: 'IUD',
     triggers: 'IUD', background_run_days: 'IU', runs: 'IU', chores: 'IU', wake_command_results: 'IU', profiles: 'IU', profile_facts: 'IUD',
     owner_dms: 'ID', relay_grants: 'IUD', tool_approvals: 'IU', machine_slots: 'IUD', run_launches: 'IUD', user_locks: 'IU', guest_reminders: 'D', bot_check_ins: 'IU',
-    page_messages: 'ID', page_inbox: 'I', page_files: 'I', push_devices: 'ID', hooks: 'IU', standing_approvals: 'D', digests: 'IU', digest_bots: 'ID', shared_folders: 'IUD', shared_folder_bots: 'ID',
+    page_messages: 'ID', page_inbox: 'I', page_files: 'I', push_devices: 'ID', hooks: 'IU', standing_approvals: 'D', digests: 'IU', digest_bots: 'ID', shared_folders: 'IUD', shared_folder_bots: 'ID', folder_bots_ever: 'I',
   },
   worker: {
     usage_events: 'I', bots: 'IU', runs: 'IU', threads: 'U', surface_events: 'D', connect_links: 'ID',

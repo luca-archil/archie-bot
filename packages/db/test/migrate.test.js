@@ -7,7 +7,7 @@ import { migrateUp, migrateDown, listMigrations, appliedVersions, MIGRATIONS_DIR
 import { TRIGGER_KINDS, RUN_STATUSES, SIGN_IN_SURFACES, SURFACES, USAGE_KINDS } from '@archie/core';
 import { openTestDb, tableNames } from './helpers.js';
 
-const TABLES = ['asked_changes', 'background_run_days', 'bot_check_ins', 'bot_connections', 'bot_discord_apps', 'bot_slack_apps', 'bots', 'chores', 'connect_links', 'connection_secrets', 'connections', 'digest_answers', 'digest_bots', 'digests', 'discord_secrets', 'discord_unlinks', 'gateway_copy_ack', 'guest_days', 'guest_messages', 'guest_reminders', 'hooks', 'identities', 'join_looks', 'live_sessions', 'machine_slots', 'oauth_states', 'owner_dms', 'page_files', 'page_inbox', 'page_messages', 'people', 'people_changes', 'people_policy', 'people_proposals', 'profile_facts', 'profiles', 'push_devices', 'push_notices', 'relay_grants', 'reminder_cards', 'run_launches', 'runs', 'schema_migrations', 'shared_folder_bots', 'shared_folders', 'slack_managed_approvals', 'slack_managed_children', 'slack_managed_consumptions', 'slack_managed_executions', 'slack_managed_icons', 'slack_managed_install_links', 'slack_managed_intents', 'slack_managed_meta', 'slack_managed_oauth_states', 'slack_managed_settings', 'slack_managed_slots', 'slack_managed_steps', 'slack_managed_transitions', 'slack_unlinks', 'standing_approvals', 'surface_events', 'talk', 'threads', 'tool_approvals', 'tool_cards', 'triggers', 'usage_events', 'user_locks', 'users', 'wake_command_results', 'web_sessions'];
+const TABLES = ['asked_changes', 'background_run_days', 'bot_check_ins', 'bot_connections', 'bot_discord_apps', 'bot_slack_apps', 'bots', 'chores', 'connect_links', 'connection_secrets', 'connections', 'digest_answers', 'digest_bots', 'digests', 'discord_secrets', 'discord_unlinks', 'folder_bots_ever', 'gateway_copy_ack', 'guest_days', 'guest_messages', 'guest_reminders', 'hooks', 'identities', 'join_looks', 'live_sessions', 'machine_slots', 'oauth_states', 'owner_dms', 'page_files', 'page_inbox', 'page_messages', 'people', 'people_changes', 'people_policy', 'people_proposals', 'profile_facts', 'profiles', 'push_devices', 'push_notices', 'relay_grants', 'reminder_cards', 'run_launches', 'runs', 'schema_migrations', 'shared_folder_bots', 'shared_folders', 'slack_managed_approvals', 'slack_managed_children', 'slack_managed_consumptions', 'slack_managed_executions', 'slack_managed_icons', 'slack_managed_install_links', 'slack_managed_intents', 'slack_managed_meta', 'slack_managed_oauth_states', 'slack_managed_settings', 'slack_managed_slots', 'slack_managed_steps', 'slack_managed_transitions', 'slack_unlinks', 'standing_approvals', 'surface_events', 'talk', 'threads', 'tool_approvals', 'tool_cards', 'triggers', 'usage_events', 'user_locks', 'users', 'wake_command_results', 'web_sessions'];
 
 test('schema migrates up, down and up again', async () => {
   const db = await openTestDb();
@@ -223,4 +223,34 @@ test('migrator: refuses a migration without a down file', async () => {
   const dir = await mkdtemp(path.join(tmpdir(), 'archie-mig-'));
   await writeFile(path.join(dir, '0001_only_up.up.sql'), 'SELECT 1;');
   await assert.rejects(listMigrations(dir), /needs both/);
+});
+
+test('0084 takes what nobody knows any more as known: a folder somebody had, and what runs from before had_mail read', async () => {
+  const db = await openTestDb();
+  try {
+    await migrateUp(db);
+    const to = (await listMigrations()).filter((m) => m.version >= '0084').length;
+    const one = async (sql, params) => (await db.query(sql, params)).rows[0];
+    const person = async (disk) => {
+      const { id } = await one('INSERT INTO users (shared_disk_id) VALUES ($1) RETURNING id', [disk]);
+      const bots = [];
+      for (const name of ['a', 'b']) bots.push((await one('INSERT INTO bots (user_id, name) VALUES ($1, $2) RETURNING id', [id, name])).id);
+      return { id, bots };
+    };
+    const [had, never] = [await person('dsk-1'), await person(null)];
+    await db.query("INSERT INTO runs (bot_id, user_id, trigger_kind, status, created_at) VALUES ($1, $2, 'message', 'succeeded', now() - interval '2 days'), ($1, $2, 'message', 'succeeded', now() + interval '1 minute')", [never.bots[0], never.id]);
+    const again = async () => { await migrateDown(db, { steps: to }); await migrateUp(db); };
+    const read = async () => (await db.query('SELECT trigger_ref AS which, had_mail FROM runs ORDER BY created_at')).rows.map((r) => r.had_mail);
+
+    await again();
+    const shared = async (p) => (await one('SELECT count(*)::int AS n FROM folder_bots_ever x JOIN folder_bots_ever y USING (folder_id) WHERE x.bot_id = $1 AND y.bot_id = $2', p.bots)).n > 0;
+    assert.deepEqual([await shared(had), await shared(never)], [true, false]);
+    assert.deepEqual(await read(), [false, false], 'Gmail and the mark were set up together');
+
+    await db.query("UPDATE schema_migrations SET applied_at = applied_at - interval '1 day' WHERE version <= '0071'");
+    await again();
+    assert.deepEqual(await read(), [true, false], 'only a run from before the mark');
+  } finally {
+    await db.close();
+  }
 });

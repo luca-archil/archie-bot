@@ -35,6 +35,37 @@ BEGIN
 END
 $rights$;
 
+-- Every bot that ever had a folder: what was in there can be in its conversations and notes long after it was taken out, or the folder deleted. So what may have
+-- words of its owner's mail (knowsMailSql in packages/connectors/src/relay/grants.js) is asked here, not in shared_folder_bots, where the row goes.
+CREATE TABLE folder_bots_ever (
+  folder_id uuid NOT NULL, -- or, for before this was kept, the person's id: see below
+  bot_id    uuid NOT NULL REFERENCES bots (id) ON DELETE CASCADE,
+  PRIMARY KEY (bot_id, folder_id)
+);
+CREATE INDEX folder_bots_ever_folder_idx ON folder_bots_ever (folder_id);
+CREATE FUNCTION folder_bots_keep() RETURNS trigger LANGUAGE plpgsql AS $f$
+BEGIN
+  INSERT INTO folder_bots_ever (folder_id, bot_id) VALUES (NEW.folder_id, NEW.bot_id) ON CONFLICT DO NOTHING;
+  RETURN NULL;
+END
+$f$;
+CREATE TRIGGER shared_folder_bots_keep AFTER INSERT ON shared_folder_bots FOR EACH ROW EXECUTE FUNCTION folder_bots_keep();
+-- Who was taken out of a folder before now isn't known. So each bot somebody has now counts as having had all their folders, also those that are gone.
+INSERT INTO folder_bots_ever (folder_id, bot_id) SELECT b.user_id, b.id FROM bots b JOIN users u ON u.id = b.user_id WHERE u.shared_disk_id IS NOT NULL
+  OR EXISTS (SELECT 1 FROM shared_folders f WHERE f.user_id = b.user_id);
+INSERT INTO folder_bots_ever (folder_id, bot_id) SELECT f.id, b.id FROM shared_folders f JOIN bots b ON b.user_id = f.user_id;
+-- And what a run read of somebody's mail is known since 0076 (had_mail); Gmail came with the version that had 0071 as its newest. Where the two were set up at
+-- different times, that version may have run in between, so each run from before 0076 counts as one that read mail. Set up together, none could have.
+UPDATE runs SET had_mail = true FROM schema_migrations gmail, schema_migrations mark
+  WHERE gmail.version = '0071' AND mark.version = '0076' AND mark.applied_at > gmail.applied_at + interval '1 hour' AND runs.created_at < mark.applied_at AND NOT runs.had_mail;
+
+DO $rights$
+BEGIN
+  EXECUTE format('GRANT SELECT, INSERT ON %I.folder_bots_ever TO archie_web', current_schema());
+  EXECUTE format('GRANT SELECT ON %I.folder_bots_ever TO archie_worker', current_schema());
+END
+$rights$;
+
 -- Makes the card somebody answers on the one that counts, while the request waits and that card is in a direct message that is still its owner's. The two change
 -- places, so none is lost. Nothing for any other card. The request stays locked until whoever called this is done: of two answers at once the second finds it decided.
 CREATE FUNCTION tool_card_here(p_user uuid, p_approval uuid, p_surface text, p_workspace text, p_actor text, p_channel text, p_message text)
@@ -59,12 +90,13 @@ ${routines(true)}
 ${routineGrantsSql(['tool_card_here(uuid, uuid, text, text, text, text, text)', ...REPLACED])}`;
 
 export const toolCardsUndoSql = () => `-- Only these rows say where the other cards are, and the version before knows nothing of them: their buttons, and what was asked, would stay there for good.
--- So this refuses while one is out or may be on its way. The worker takes them off once their request is over, ten minutes at most: try again then.
+-- So this refuses while one is out or was ever taken to be sent: how long the chat service takes isn't known. The worker takes them off once their request is over,
+-- and lets go of one it never heard of again a quarter of an hour after its last try. Stop new requests (the relay), and try again then.
 -- A card that can't be reached any more goes with its request after a week, or by hand: UPDATE tool_cards SET closed_at = now() WHERE ...
 LOCK TABLE tool_cards IN ACCESS EXCLUSIVE MODE;
 DO $$
 BEGIN
-  IF EXISTS (SELECT 1 FROM tool_cards WHERE closed_at IS NULL AND (ref IS NOT NULL OR after > now())) THEN
+  IF EXISTS (SELECT 1 FROM tool_cards WHERE closed_at IS NULL) THEN
     RAISE EXCEPTION 'approval cards are still open; let the worker close them first (see tool_cards.down.sql)';
   END IF;
 END $$;
@@ -73,4 +105,7 @@ ${routines(false)}
 ${routineGrantsSql(REPLACED)}
 DROP FUNCTION tool_card_here(uuid, uuid, text, text, text, text, text);
 DROP TABLE tool_cards;
+DROP TRIGGER shared_folder_bots_keep ON shared_folder_bots;
+DROP FUNCTION folder_bots_keep();
+DROP TABLE folder_bots_ever;
 `;

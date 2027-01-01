@@ -31,7 +31,11 @@ export default function createToolCardsStep({ db, surfaces, surfaceOf = async ()
       try {
         // Only into the direct message the person started (owner_dms), never one we open and never a channel of the run. On the page, in the chat with that bot.
         const ref = await surfaces[to.surface].card({ workspaceId: to.workspaceId, channelId: to.channelId, externalUserId: to.externalUserId, bot: f.botId }, f.text, f.buttons, { check, single: true, look: f.look });
-        if (ref?.channelId !== to.channelId || !await sent(f.id, f.try, { surface: to.surface, workspaceId: to.workspaceId, actor: to.externalUserId, app: to.app, verif: to.verif }, ref)) await surfaces[to.surface].edit(ref, ENDED.over).catch(() => {});
+        const over = () => surfaces[to.surface].edit(ref, ENDED.over).catch(() => {});
+        // Where another card is can't be written down: nothing would ever take it off, so it goes now. The same is asked elsewhere still.
+        const known = ref?.channelId === to.channelId && await sent(f.id, f.try, { surface: to.surface, workspaceId: to.workspaceId, actor: to.externalUserId, app: to.app, verif: to.verif }, ref)
+          .catch(async (err) => { if (f.copy) await over(); throw err; });
+        if (!known) await over();
       } catch (err) { log('tool card not delivered', { approval: f.id, error: err.name }); }
     }
   }

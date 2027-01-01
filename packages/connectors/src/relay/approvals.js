@@ -10,14 +10,16 @@
 import { createHash } from 'node:crypto';
 import { dmFits, DM_ORDER, mayStand, ruleStands } from '@archie/db';
 import { editable } from './edit.js';
-import { GOING, listedSql, knowsMailSql, listParams, readsMailSql, RECIPIENT } from './grants.js';
+import { GOING, GOING_BY_CLOCK, listedSql, knowsMailSql, listParams, readsMailSql, RECIPIENT } from './grants.js';
 
 /** The same things the relay's own grant check needs, so a card is only sent while the approval could still be used. */
-const LIVE = (a) => `EXISTS (SELECT 1 FROM relay_grants g
+const LIVE = (a, { now, going } = { now: 'now()', going: GOING }) => `EXISTS (SELECT 1 FROM relay_grants g
     JOIN bots b ON b.id = g.bot_id AND b.user_id = g.user_id AND b.deleted_at IS NULL
     JOIN bot_connections bc ON bc.bot_id = g.bot_id AND bc.connection_id = g.connection_id AND bc.user_id = g.user_id AND bc.access_gen = g.access_gen
     JOIN connections c ON c.id = g.connection_id AND c.user_id = g.user_id AND c.status = 'active' AND c.taken_off_at IS NULL AND c.secret_ref IS NOT DISTINCT FROM g.secret_ref AND c.url = g.url AND c.conn_gen = g.conn_gen
-    WHERE g.id = ${a}.grant_id AND g.run_id IS NOT DISTINCT FROM ${a}.run_id AND g.guest_id IS NOT DISTINCT FROM ${a}.guest_id AND g.revoked_at IS NULL AND g.expires_at > now() AND ${GOING})`;
+    WHERE g.id = ${a}.grant_id AND g.run_id IS NOT DISTINCT FROM ${a}.run_id AND g.guest_id IS NOT DISTINCT FROM ${a}.guest_id AND g.revoked_at IS NULL AND g.expires_at > ${now} AND ${going})`;
+/** Right before a card goes out: what came first in that transaction may have waited. */
+const BY_CLOCK = { now: 'clock_timestamp()', going: GOING_BY_CLOCK };
 /** Allowed on its card, or by a rule that still stands now: one that was stopped stops this call too. */
 const ALLOWED = (a) => `(${RECIPIENT(a)} OR ${ruleStands(a)})`;
 /** Can what this asks about have words of its owner's mail? */
@@ -304,14 +306,14 @@ export function createApprovals({ db, eligible = async () => true, lists = [], s
     /** As stillToSend, for one of those. */
     copyToSend: async ({ id, try: n }, to, tx = db) => (await tx.query(`SELECT 1 FROM tool_approvals a JOIN users u ON u.id = a.user_id AND u.deleting_at IS NULL
         JOIN tool_cards c ON c.approval_id = a.id AND c.surface = $3 AND c.workspace_id = $4 AND c.tries = $2 AND c.ref IS NULL
-      WHERE a.id = $1 AND a.status = 'pending' AND a.expires_at > now() AND ${LIVE('a')} AND NOT ${mail('a')}
+      WHERE a.id = $1 AND a.status = 'pending' AND a.expires_at > clock_timestamp() AND ${LIVE('a', BY_CLOCK)} AND NOT ${mail('a')}
       AND EXISTS (SELECT 1 FROM owner_dms d WHERE d.user_id = a.user_id AND d.surface = $3 AND d.workspace_id = $4 AND d.external_user_id = $5 AND d.channel_id = $6 AND d.app = $7 AND d.verif = $8 AND d.verif = c.dm)`, [id, n, to.surface, String(to.workspaceId ?? ''), to.externalUserId, to.channelId, String(to.app ?? ''), to.verif])).rows.length > 0,
     /** It is out. Also when the request was answered or ended meanwhile: then toClose says on it how. False: nobody will, so whoever sent it has to end it. */
-    copySent: async (id, n, { surface, workspaceId, actor, verif }, ref) => (await rows(`UPDATE tool_cards SET ref = $6
+    copySent: async (id, n, { surface, workspaceId, actor, verif }, ref) => (await rows(`UPDATE tool_cards SET ref = $6, closed_at = NULL
       WHERE approval_id = $1 AND surface = $3 AND workspace_id = $4 AND actor = $5 AND dm = $7 AND tries = $2 AND ref IS NULL RETURNING approval_id`,
     [id, n, surface, String(workspaceId ?? ''), String(actor ?? ''), JSON.stringify(ref), verif])).length > 0,
     /** Still pending, and this is the latest try? An older one that hung must not add a second card. tx: where the caller holds the list of people still. */
-    stillToSend: async ({ id, try: n }, to, tx = db) => (await tx.query(`SELECT 1 FROM tool_approvals a JOIN users u ON u.id = a.user_id AND u.deleting_at IS NULL WHERE a.id = $1 AND a.card_tries = $2 AND a.card_ref IS NULL AND a.status = 'pending' AND a.expires_at > now() AND ${LIVE('a')}
+    stillToSend: async ({ id, try: n }, to, tx = db) => (await tx.query(`SELECT 1 FROM tool_approvals a JOIN users u ON u.id = a.user_id AND u.deleting_at IS NULL WHERE a.id = $1 AND a.card_tries = $2 AND a.card_ref IS NULL AND a.status = 'pending' AND a.expires_at > clock_timestamp() AND ${LIVE('a', BY_CLOCK)}
       AND EXISTS (SELECT 1 FROM owner_dms d WHERE d.user_id = a.user_id AND d.surface = $3 AND d.workspace_id = $4 AND d.external_user_id = $5 AND d.channel_id = $6 AND d.app = $7 AND d.verif = $8)`, [id, n, to.surface, String(to.workspaceId ?? ''), to.externalUserId, to.channelId, String(to.app ?? ''), to.verif])).rows.length > 0,
     /** The card is out. Only if it still counts: it may already have been answered, or ended, while the chat service made us wait. */
     cardSent: async (id, n, { surface, workspaceId, actor, app, verif }, ref) => (await rows(`UPDATE tool_approvals SET card_surface = $3, card_workspace = $4, card_actor = $5, card_ref = $6, card_dm = $8 WHERE id = $1 AND card_tries = $2 AND card_ref IS NULL AND status = 'pending' AND expires_at > now()
@@ -329,6 +331,9 @@ export function createApprovals({ db, eligible = async () => true, lists = [], s
       : rows('UPDATE tool_cards SET closed_at = now() WHERE approval_id = $1 AND surface = $2 AND workspace_id = $3', [id, surface, at])),
     /** Old rows go. */
     async sweep() {
+      // One that never got out, or nobody heard of: no more tries, and the way back (0084) needn't wait for it. Should it turn up after all, copySent opens it again.
+      await rows(`UPDATE tool_cards c SET closed_at = now() FROM tool_approvals a WHERE a.id = c.approval_id AND c.ref IS NULL AND c.closed_at IS NULL AND c.after < now() - interval '15 minutes'
+        AND (a.status <> 'pending' OR a.expires_at <= now())`);
       // What was asked is not kept once it is over; the rest, who and what happened, goes after a week.
       await rows("UPDATE tool_approvals SET args_json = '', shown = shown - 'about' - 'does' WHERE args_json <> '' AND (status IN ('declined', 'expired', 'cancelled') OR (status = 'consumed' AND outcome IS NOT NULL))");
       await rows("DELETE FROM tool_approvals WHERE created_at < now() - interval '7 days'");
