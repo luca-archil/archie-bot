@@ -1175,7 +1175,7 @@ test('a rule by what a message is about: the card shows the topic, that Claude j
   assert.match(done, /in a channel about “late deliveries”, as Claude judges it, message you/);
   assert.match(done, /It can be wrong[^]*uses your Claude plan and counts as one of the 20 an hour/);
   assert.doesNotMatch(done, /without your Claude plan/);
-  assert.deepEqual((await w.set()).map((r) => r.spec), [{ on: 'mention', who: 'anyone', words: [], about: 'late deliveries', do: 'message' }]);
+  assert.deepEqual((await w.set()).map((r) => r.spec), [{ on: 'mention-about', who: 'anyone', words: [], about: 'late deliveries', do: 'message' }]);
   const both = await w.allow('and for refunds too', { ...none, do: [rule, { add: 'rule', words: ['refund'], about: null }] });
   assert.match(both, /checks the words itself[^]*without your Claude plan[^]*It can be wrong/, 'two rules on one card');
 });

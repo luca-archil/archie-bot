@@ -18,12 +18,11 @@ const ANSWER = /^\s*(yes|no)\.?\s*$/i;
 
 /**
  * Is the message that set a rule's run off about its topic?
- * claim: { check, signal }, over also when its owner stopped the run. ready: asked right before Claude gets the message.
+ * news: that message, as the gateway took it in. claim: { check, signal }, over also when its owner stopped the run. ready: asked right before Claude gets the message.
  * @returns {Promise<{ fits: boolean|null, limitHit?: object, loginExpired?: boolean }>}  null: that couldn't be told. What it used is counted already (onUse).
  */
-export async function isAbout(run, { provisioner, claim, ready, log }) {
-  const { spec, news } = run.event;
-  const out = await provisioner.guestReply(run.user_id, run.bot_id, { id: run.id, claim: claim.check, ready, signal: claim.signal, plan: { system: SYSTEM, input: { topic: spec.about, message: news.text } } });
+export async function isAbout(run, news, { provisioner, claim, ready, log }) {
+  const out = await provisioner.guestReply(run.user_id, run.bot_id, { id: run.id, claim: claim.check, ready, signal: claim.signal, plan: { system: SYSTEM, input: { topic: run.event.spec.about, message: news.text } } });
   const said = out.ok ? ANSWER.exec(out.reply)?.[1].toLowerCase() : null;
   if (said) return { fits: said === 'yes' };
   await claim.check(); // also when its owner stopped it: that isn't a failure

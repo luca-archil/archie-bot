@@ -2462,7 +2462,8 @@ const eventText = ({ what, from, word, minutes }) => (what === 'mail' ? `When ne
   : what === 'review' ? 'When somebody asks for your review on GitHub' : `${minutes} minutes before a meeting in your Google Calendar`);
 /** What a rule waits for and does. The same as ruleWords() in packages/triggers/src/rules.js, as the page says it. */
 const LATER = { hour: 'an hour later', tomorrow: 'the next day', monday: 'the next Monday' };
-const ruleText = ({ on, app, who, words, about, do: act, reply, later }) => `When ${who === 'others' ? 'anyone but you' : 'anyone'} writes ${on === 'channel' ? `in a ${SERVICE[app]} channel it is in, to it or not${words.length || about ? ',' : ''}` : 'to it in a channel'}${words.length ? ` with ${words.map((w) => `“${w}”`).join(' or ')} in it` : ''}${about ? `${words.length ? ' and' : ''} about “${about}”, as Claude judges it` : ''}, ${act === 'reply' ? `it replies there with “${reply}”` : act === 'remind' ? `it reminds you ${LATER[later]}` : 'archie messages you what they wrote'}`;
+const hearsAll = ({ on }) => on === 'channel' || on === 'channel-about';
+const ruleText = ({ on, app, who, words, about, do: act, reply, later }) => `When ${who === 'others' ? 'anyone but you' : 'anyone'} writes ${hearsAll({ on }) ? `in a ${SERVICE[app]} channel it is in, to it or not${words.length || about ? ',' : ''}` : 'to it in a channel'}${words.length ? ` with ${words.map((w) => `“${w}”`).join(' or ')} in it` : ''}${about ? `${words.length ? ' and' : ''} about “${about}”, as Claude judges it` : ''}, ${act === 'reply' ? `it replies there with “${reply}”` : act === 'remind' ? `it reminds you ${LATER[later]}` : 'archie messages you what they wrote'}`;
 /** What the bots do by themselves next. The words were typed in a chat, so they are only ever set as text. */
 function renderComing() {
   const { bots } = state;
@@ -2512,7 +2513,7 @@ function renderPlans() {
     : slackHears ? { every: 'Its Slack app has to be sent every message: what to add is in What to know under “On Slack, it joins in unasked”, which can stay off' } : { first: 'its own Slack app with channels on' });
   const list = comingShown && wakes?.filter((t) => t.botId === b.id && (t.kind !== 'task' || t.enabled || t.nextRunAt)) // a task that has run is over
     .sort((x, y) => (on(x) && on(y) ? new Date(x.nextRunAt) - new Date(y.nextRunAt) : on(y) - on(x))) // what comes first, then watches and what is paused
-    .map(({ id, kind, spec, enabled, nextRunAt, lookedAt, failedLooks, missedAt }) => ({ id, kind, needs: kind === 'rule' && spec.on === 'channel' ? needs(spec.app) : null, prompt: spec.prompt, paused: !enabled,
+    .map(({ id, kind, spec, enabled, nextRunAt, lookedAt, failedLooks, missedAt }) => ({ id, kind, needs: kind === 'rule' && hearsAll(spec) ? needs(spec.app) : null, prompt: spec.prompt, paused: !enabled,
       missed: missedAt ? `Couldn’t ${spec.about ? 'tell what a message is about, or ' : ''}${spec.do === 'remind' ? 'set a reminder' : spec.do === 'reply' ? 'send a reply' : 'send you one'}, or held it back, on ${at(missedAt)}` : '',
       what: kind === 'rule' ? ruleText(spec) : kind === 'schedule' ? `Repeats: ${spec.when}` : kind === 'task' ? `Once: ${at(spec.due)}` : kind === 'hook' ? 'When something arrives at its private link' : kind === 'event' ? eventText(spec) : `Watches ${spec.url}, every ${spec.intervalMinutes} minutes`,
       next: enabled && kind === 'schedule' && nextRunAt ? `Next: ${whenText(nextRunAt)}` : '',

@@ -17,11 +17,16 @@ test('a rule is only what it can be, in the same few fields', () => {
 
 test('one that goes by what a message is about keeps that in its owner\'s words, and the words to look for still come first', () => {
   const spec = ruleSpec({ on: 'mention', do: 'message', words: ['refund'], about: '  late\n deliveries ' });
-  assert.deepEqual(spec, { on: 'mention', who: 'anyone', words: ['refund'], about: 'late deliveries', do: 'message' });
+  assert.deepEqual(spec, { on: 'mention-about', who: 'anyone', words: ['refund'], about: 'late deliveries', do: 'message' });
   for (const about of ['', ' ', 7, null, ['x'], 'x'.repeat(201), 'a\u202eb']) assert.throws(() => ruleSpec({ on: 'mention', do: 'message', words: [], about }), TriggerError, JSON.stringify(about));
   assert.equal(ruleWords(spec), 'when anyone writes to me in a channel with “refund” in it and about “late deliveries”, as Claude judges it, message you what they wrote, with a link');
   assert.match(ruleWords({ ...spec, words: [] }), /^when anyone writes to me in a channel about “late deliveries”, as Claude judges it, message you/);
   const at = (s, text) => ruleHolds(s, { text, own: false, surface: 'slack' });
+  // The gateway from before there were topics went by this, and can be back after a release: it must not hear anything for such a rule.
+  const before = ({ on, app }, surface, overheard) => (on === 'mention' ? !overheard : on === 'channel' && app === surface);
+  for (const s of [spec, ruleSpec({ on: 'channel', app: 'slack', do: 'reply', reply: 'x', about: 'y' })]) assert.deepEqual([before(s, 'slack', false), before(s, 'slack', true)], [false, false], s.on);
+  assert.deepEqual([false, true].map((overheard) => ruleHolds(ruleSpec({ on: 'channel', app: 'slack', do: 'message', about: 'y' }), { text: 'x', surface: 'slack', overheard })), [true, true]);
+  assert.equal(ruleHolds(spec, { text: 'a refund', surface: 'slack', overheard: true }), false);
   assert.deepEqual([at(spec, 'a refund'), at(spec, 'late deliveries'), at({ ...spec, words: [] }, 'x'), at({ ...spec, words: [] }, ' '), at({ ...spec, words: [] }, undefined)], [true, false, true, false, false]);
 });
 

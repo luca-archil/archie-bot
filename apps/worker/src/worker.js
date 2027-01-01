@@ -571,7 +571,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     const going = { signal: AbortSignal.any([claim.signal, stop]), check: async () => { stop.throwIfAborted(); await claim.check(); } };
     /** Is the message about what the rule is for? Only then it goes on. Everything else ends the run here, or puts it back for a short while: nothing was done for it yet. */
     const judged = async () => {
-      const { news } = run.event;
+      const news = run.event.news.unjudged ?? run.event.news;
       const failed = async (reason) => { await end(run, claim, { status: 'failed', reason }); return false; };
       const waits = (ms) => Date.now() + ms < +new Date(run.created_at) + JUDGE_WAIT_MS; // after that it is old news: its page says that it didn't work
       const limits = steps.find((s) => s.name === 'limits');
@@ -586,6 +586,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       // A yes or a no tells its owner something of what was written, so it is only asked about what they can read there. What they wrote themselves they know.
       const reads = async () => await hearsThere(news.to) && (news.own === true || await readsThere(run.user_id, news.to));
       if (!await reads()) return failed('not heard or read there');
+      if (!run.event.news.unjudged) return true; // it was a yes already
       let refused = null; // a no holds for that whole start: what it sends was packed before
       const ready = async () => {
         if (refused) throw refused;
@@ -595,7 +596,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
         if (!look?.channels) { refused = new RuleOver(); throw refused; }
       };
       let said;
-      try { said = await isAbout(run, { provisioner, claim: going, ready, log }); } catch (err) {
+      try { said = await isAbout(run, news, { provisioner, claim: going, ready, log }); } catch (err) {
         if (err instanceof ClaimLost) throw err;
         const running = err instanceof UnresolvedRunError && err.started;
         await claim.check();
@@ -615,8 +616,14 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       const quota = quotaReset(said.limitHit, now);
       await rows('SELECT save_claude_outcome(user_id, started_at, $3, $4, $5, $6, $7) FROM runs WHERE id = $1 AND claim_id = $2', [run.id, claim.id, now, !!said.loginExpired, quota?.until ?? null, quota?.known ?? false, said.fits !== null]);
       if (said.fits === null) return failed('not judged');
-      if (!said.fits) await end(run, claim, { status: 'cancelled', reason: 'not what the rule is about' });
-      return said.fits;
+      // Asked once more, for a no as well: who left the channel meanwhile learns neither.
+      if (!await reads()) return failed('not heard or read there');
+      if (!said.fits) { await end(run, claim, { status: 'cancelled', reason: 'not what the rule is about' }); return false; }
+      // From here on it is a run like any other rule's.
+      const { rowCount } = await db.query("UPDATE runs SET event = jsonb_set(event, '{news}', event->'news'->'unjudged') WHERE id = $1 AND claim_id = $2 AND status = 'running' AND event->'news' ? 'unjudged'", [run.id, claim.id]);
+      if (!rowCount) throw new ClaimLost();
+      run.event = { ...run.event, news };
+      return true;
     };
     if (rule) {
       if (run.event.spec.about && !await judged()) return;
@@ -665,6 +672,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       }
       // Being the bot's owner lets nobody read a channel they aren't in. What they wrote there themselves they know.
       const shown = news.own === true || await readsThere(run.user_id, news.to);
+      if (spec.about && !shown) { await end(run, claim, { status: 'failed', reason: 'not heard or read there' }); return; } // that it fits would tell them what it is about
       const link = shown ? await linkOf(news.to) : null;
       await dispatch(); // from here on it isn't sent again
       // Asked again right before every request, a second try as well: sending can have to wait.

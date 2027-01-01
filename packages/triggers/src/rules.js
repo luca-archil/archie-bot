@@ -30,6 +30,7 @@ const PART = '[\\p{L}\\p{M}\\p{N}_]';
 /**
  * What is kept of a new one. on: 'mention' is what is written to the bot, 'channel' every message in the channels it is in, in the chat app it names, so
  * that a rule never comes to read more than was allowed. words: any of them; none: every such message. about: what it has to be about as well, if anything. who: 'others' leaves out the owner's own messages.
+ * With about it is kept as 'mention-about' or 'channel-about': a gateway from before there were topics hears nothing for those (packages/db/src/rule-about.js).
  * do: 'message' tells the owner, 'reply' answers under the message with the text in reply, to the letter, 'remind' reminds the owner of it, later.
  */
 export function ruleSpec({ on, app, who, words, about, do: act, reply, later }) {
@@ -51,13 +52,16 @@ export function ruleSpec({ on, app, who, words, about, do: act, reply, later }) 
     const same = text.toLowerCase();
     if (!kept.has(same)) kept.set(same, text);
   }
-  return { on, ...(on === 'channel' && { app }), who: who ?? 'anyone', words: [...kept.values()], ...(topic && { about: topic }), do: act, ...(act === 'reply' && { reply: answer }), ...(act === 'remind' && { later }) };
+  return { on: topic ? `${on}-about` : on, ...(on === 'channel' && { app }), who: who ?? 'anyone', words: [...kept.values()], ...(topic && { about: topic }), do: act, ...(act === 'reply' && { reply: answer }), ...(act === 'remind' && { later }) };
 }
+
+/** Is it for every message in the channels the bot is in, and not only for what is written to it? */
+export const ruleHearsAll = ({ on }) => on === 'channel' || on === 'channel-about';
 
 const SERVICES = { slack: 'Slack', discord: 'Discord' };
 const named = (words) => words.map((w) => `“${w}”`).join(' or ');
 /** All of it in words, from the saved fields: what the card shows is what is kept. */
-export const ruleWords = ({ on, app, who, words, about, do: act, reply, later }) => `when ${who === 'others' ? 'anyone but you' : 'anyone'} writes ${on === 'channel' ? `in a ${SERVICES[app]} channel I'm in, to me or not,` : 'to me in a channel'}${words.length ? ` with ${named(words)} in it` : ''}${about ? `${words.length ? ' and' : ''} about “${about}”, as Claude judges it` : ''}, ${act === 'reply' ? `reply there with “${reply}”` : act === 'remind' ? `remind you of it ${LATER[later]}, with a link` : 'message you what they wrote, with a link'}`;
+export const ruleWords = ({ on, app, who, words, about, do: act, reply, later }) => `when ${who === 'others' ? 'anyone but you' : 'anyone'} writes ${ruleHearsAll({ on }) ? `in a ${SERVICES[app]} channel I'm in, to me or not,` : 'to me in a channel'}${words.length ? ` with ${named(words)} in it` : ''}${about ? `${words.length ? ' and' : ''} about “${about}”, as Claude judges it` : ''}, ${act === 'reply' ? `reply there with “${reply}”` : act === 'remind' ? `remind you of it ${LATER[later]}, with a link` : 'message you what they wrote, with a link'}`;
 
 /** Which of its words are in there: whole words, in capitals or not. */
 function found(words, text) {
@@ -65,7 +69,7 @@ function found(words, text) {
   return words.filter((w) => new RegExp(`(?<!${PART})${tidy(w).toLowerCase().replace(/[.*+?^${}()|[\]\\/-]/g, '\\$&').replaceAll('\\-', '-')}(?!${PART})`, 'u').test(all));
 }
 /** Does it hold for what somebody wrote, as far as archie can tell by itself? What it is about is judged after this (about), if it has any words at all. own: it was the bot's owner; overheard: it wasn't to the bot; shared: in a channel shared with another company, where no rule on every message listens and none replies. */
-export const ruleHolds = ({ on, app, who, words, about, do: act }, { text, own, surface, overheard = false, shared = false }) => (on === 'mention' ? !overheard : on === 'channel' && app === surface && !shared) && !(act === 'reply' && shared) && !(own && who === 'others') && !(about && !text?.trim()) && (!words.length || found(words, text ?? '').length > 0);
+export const ruleHolds = ({ on, app, who, words, about, do: act }, { text, own, surface, overheard = false, shared = false }) => (ruleHearsAll({ on }) ? app === surface && !shared : ['mention', 'mention-about'].includes(on) && !overheard) && !(act === 'reply' && shared) && !(own && who === 'others') && !(about && !text?.trim()) && (!words.length || found(words, text ?? '').length > 0);
 
 /** Somebody else wrote it, so nothing in it can mention, link, format or hide anything: shown as it is, in a block that it can't end. */
 const quoted = (text) => `\`\`\`\n${text.replace(/`/g, "'").replace(/\r\n?/g, '\n').replace(/(?![\n\t\u200d])[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Co}\p{Cn}\p{Cs}]/gu, '')}\n\`\`\``;
@@ -73,7 +77,7 @@ const quoted = (text) => `\`\`\`\n${text.replace(/`/g, "'").replace(/\r\n?/g, '\
 /** How long it is once it is sent: Discord's `](` gets a character more, so that it can't hide a link. */
 export const sentLength = (text) => text.length + text.split('](').length - 1;
 
-const wrote = (spec, news, hit) => `${news.own ? 'You' : 'Someone'} wrote ${spec.on === 'channel' ? '' : 'to me '}in a ${SERVICES[news.to?.surface] ?? 'chat'} channel${hit.length ? `, with ${named(hit)} in it` : ''}`;
+const wrote = (spec, news, hit) => `${news.own ? 'You' : 'Someone'} wrote ${ruleHearsAll(spec) ? '' : 'to me '}in a ${SERVICES[news.to?.surface] ?? 'chat'} channel${hit.length ? `, with ${named(hit)} in it` : ''}`;
 const LINK = /^https:\/\/[^\s<>|]+$/;
 
 /** What a reminder by a rule says. It waits for up to a week, so nothing of what somebody wrote is in it, and neither is which words it was. */
@@ -103,4 +107,4 @@ export function ruleMessage({ spec, news, last = false }, { shown = false, link 
   return cut();
 }
 /** What stays of it in the bot's own conversation with its owner: that it happened, and never what somebody else wrote. */
-export const ruleKept = ({ spec }) => `I ${spec.do === 'reply' ? 'replied to' : 'told you about'} a message ${spec.on === 'channel' ? '' : 'to me '}in a channel, by the rule you set: ${ruleWords(spec)}. What it said isn't kept here.`;
+export const ruleKept = ({ spec }) => `I ${spec.do === 'reply' ? 'replied to' : 'told you about'} a message ${ruleHearsAll(spec) ? '' : 'to me '}in a channel, by the rule you set: ${ruleWords(spec)}. What it said isn't kept here.`;

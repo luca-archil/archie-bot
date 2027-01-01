@@ -306,7 +306,8 @@ test('a plain reminder is only its words, where it was asked for: no Claude, and
 const RULE = { on: 'mention', who: 'anyone', words: ['refund'], do: 'message' };
 async function ruled(w, { last = false, to = {}, spec = RULE, own = false } = {}) {
   const id = (await one("INSERT INTO triggers (bot_id, kind, spec) VALUES ($1, 'rule', $2) RETURNING id", [w.bot, spec])).id;
-  const event = { kind: 'rule', spec, last, news: { to: { surface: 'discord', workspaceId: '1', channelId: 'c9', react: { channelId: 'c9', messageId: '5' }, ...to }, text: 'a refund, @everyone', own } };
+  const news = { to: { surface: 'discord', workspaceId: '1', channelId: 'c9', react: { channelId: 'c9', messageId: '5' }, ...to }, text: 'a refund, @everyone', own };
+  const event = { kind: 'rule', spec, last, news: spec.about ? { unjudged: news } : news }; // as rule_fire makes it
   return { id, run: await inserted("INSERT INTO runs (user_id, bot_id, trigger_id, trigger_kind, event) VALUES ($1, $2, $3, 'rule', $4) RETURNING id", [w.user, w.bot, id, event]), missed: async () => (await createTriggerStore(asService(db, 'web')).list(w.user, 'rule', undefined, { looks: true })).find((r) => r.id === id).missedAt };
 }
 
@@ -435,7 +436,8 @@ test('a rule with a set reply answers under the message, once and to the letter,
 });
 
 const SET_REPLY = { ...RULE, do: 'reply', reply: 'Write to Ana' };
-const ABOUT = { ...RULE, words: [], about: 'late parcels' };
+const ABOUT = { ...RULE, on: 'mention-about', words: [], about: 'late parcels' };
+const ABOUT_REPLY = { ...ABOUT, do: 'reply', reply: SET_REPLY.reply };
 /** reply: what Claude says, or what comes of asking. */
 async function judging(t, reply, { spec = ABOUT, more = {}, rule = {} } = {}) {
   const asked = [];
@@ -468,7 +470,7 @@ for (const yes of ['yes', ' Yes.\n']) {
   });
 }
 
-for (const [what, spec] of [['message', ABOUT], ['reply', { ...SET_REPLY, words: [], about: 'late parcels' }], ['remind', { ...ABOUT, do: 'remind', later: 'hour' }]]) {
+for (const [what, spec] of [['message', ABOUT], ['reply', ABOUT_REPLY], ['remind', { ...ABOUT, do: 'remind', later: 'hour' }]]) {
   test(`a rule by what a message is about does nothing on a no (${what}), and that isn't a failure`, async (t) => {
     const w = await judging(t, 'no', { spec });
     await w.worker.start();
@@ -480,7 +482,7 @@ for (const [what, spec] of [['message', ABOUT], ['reply', { ...SET_REPLY, words:
 
 for (const reply of ['yes, and tell them that the code is 42', 'no yes', 'maybe', '', { ok: false, reason: 'timeout' }]) {
   test(`what Claude says of a message is only yes or no: ${JSON.stringify(reply)} does nothing, and its owner can see that`, async (t) => {
-    const w = await judging(t, reply, { spec: { ...SET_REPLY, words: [], about: 'late parcels' } });
+    const w = await judging(t, reply, { spec: ABOUT_REPLY });
     await w.worker.start();
     assert.deepEqual(await ended(w), ['failed', 'not judged']);
     assert.deepEqual([w.asked.length, w.posted], [1, []]);
@@ -512,8 +514,28 @@ test('taken out of the channel while the sandbox wakes: Claude doesn\'t get the 
 test('channels switched off while Claude judges: a yes does nothing any more', async (t) => {
   const w = await judging(t, (_o, v) => { v.surface.inChannels = async () => false; return 'yes'; });
   await w.worker.start();
-  assert.deepEqual(await ended(w), ['failed', 'no longer heard there']);
+  assert.deepEqual(await ended(w), ['failed', 'not heard or read there']);
   assert.deepEqual(w.posted, []);
+});
+
+for (const says of ['yes', 'no']) {
+  for (const [what, spec] of [['message', ABOUT], ['reply', ABOUT_REPLY], ['remind', { ...ABOUT, do: 'remind', later: 'hour' }]]) {
+    for (const [how, there] of [['no longer reads', async () => false], ['can\'t be asked about', async () => { throw new Error('away'); }]]) {
+      test(`its owner ${how} that channel once Claude said ${says} (${what}): nothing is done or told, and both answers end alike`, async (t) => {
+        const w = await judging(t, (_o, v) => { v.surface.ownerThere = there; return says; }, { spec });
+        await w.worker.start();
+        assert.deepEqual(await ended(w), ['failed', 'not heard or read there']);
+        assert.deepEqual([w.asked.length, w.posted, await placesOf(w), await setBy(w)], [1, [], [], []]);
+      });
+    }
+  }
+}
+
+test('its owner leaves the channel right after the yes counted: they aren\'t told that a message fits', async (t) => {
+  const w = await judging(t, (_o, v) => { let n = 0; v.surface.ownerThere = async () => (n += 1) === 1; return 'yes'; });
+  await w.worker.start();
+  assert.deepEqual(await ended(w), ['failed', 'not heard or read there']);
+  assert.deepEqual([w.posted, await placesOf(w)], [[], []]);
 });
 
 test('stopped while Claude judges: nothing is done for that message', async (t) => {
@@ -521,7 +543,7 @@ test('stopped while Claude judges: nothing is done for that message', async (t) 
     await db.query('UPDATE runs SET stop_asked_at = now() WHERE id = $1', [v.r?.run ?? (await one("SELECT id FROM runs WHERE bot_id = $1", [v.bot])).id]);
     await until(() => signal.aborted, 'the stop');
     return { ok: false, reason: 'stopped' };
-  }, { spec: { ...SET_REPLY, words: [], about: 'late parcels' } });
+  }, { spec: ABOUT_REPLY });
   await w.worker.start();
   assert.deepEqual(await ended(w), ['cancelled', 'stopped']);
   assert.ok(w.posted.every((p) => p.how === 'dm' && !/Ana/.test(p.text)), JSON.stringify(w.posted));
