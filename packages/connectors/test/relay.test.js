@@ -2261,7 +2261,7 @@ test('Discord: somebody taken off a list right before the last look, or while th
     'the settings\' lists: on them': [async () => {}, 1, [SLACK, SLACK]],
     'the settings\' lists: that account is gone': [(w) => w.db.query("DELETE FROM identities WHERE user_id = $1 AND surface = 'slack'", [w.sam.id]), 0, [SLACK, SLACK]],
   };
-  await Promise.all(Object.entries(ends).map(([what, [change, goes, lists = IN_DATABASE]]) => t.test(what, async (tt) => {
+  await Promise.all(Object.entries(ends).map(([what, [change, goes, lists = IN_DATABASE]]) => t.test(what, { skip: what === 'the list is being changed' && !process.env.TEST_DATABASE_URL && 'needs two connections' }, async (tt) => {
     for (const act of [true, false]) {
       const w = await withDiscord(tt, { lists });
       if (lists === IN_DATABASE) await startPeople(w.db, { owner: 'slack:UOWNER', workspaceId: 'T1', app: 'A1', generation: 'g1', first });
