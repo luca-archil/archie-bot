@@ -466,6 +466,70 @@ test('what may have words of their mail is asked in one place, as before', async
   await again;
 });
 
+test('a bot that could read mail once keeps to one card, also in a later run with Gmail off, and so does a bot that got something from it', async (t) => {
+  const w = await everywhere(t);
+  const { scout, writer } = w.sam.bots;
+  const one = async (sql, args) => (await w.db.query(`${sql} RETURNING id`, args)).rows[0].id;
+  const ranOnce = (bot, mail, from = null) => one("INSERT INTO runs (user_id, bot_id, trigger_kind, status, had_mail, handed_from) VALUES ($1, $2, 'task', 'succeeded', $3, $4)", [w.sam.id, bot, mail, from]);
+  const places = async () => {
+    const done = callOf(w);
+    const { id } = await w.waitFor();
+    const went = (await w.out()).length;
+    await w.approvals.cancel(id);
+    await done;
+    return went;
+  };
+  await ranOnce(scout, false);
+  await ranOnce(writer, true);
+  assert.equal(await places(), 3, 'mail of a bot it has nothing to do with');
+  // An earlier run of its own. Gmail is not on for it, and the run that asks got at no mail.
+  const before = await ranOnce(scout, true);
+  assert.equal((await w.db.query("SELECT 1 FROM bot_connections b JOIN connections c ON c.id = b.connection_id WHERE b.bot_id = $1 AND c.host = 'gmailmcp.googleapis.com'", [scout])).rows.length, 0);
+  assert.equal(await places(), 1);
+  await w.db.query('UPDATE runs SET had_mail = false WHERE id = $1', [before]);
+  assert.equal(await places(), 3);
+  // Work handed over in an earlier run, by a bot that got it from one with mail.
+  const helper = await one('INSERT INTO bots (user_id, name) VALUES ($1, $2)', [w.sam.id, 'helper']);
+  const handed = await ranOnce(scout, false, await ranOnce(helper, false));
+  assert.equal(await places(), 3);
+  const further = await ranOnce(helper, false, await ranOnce(writer, false));
+  assert.equal(await places(), 1);
+  await w.db.query('UPDATE runs SET handed_from = NULL WHERE id = ANY($1::uuid[])', [[handed, further]]);
+  assert.equal(await places(), 3);
+  // A folder both had, deleted since.
+  const folder = await one('INSERT INTO shared_folders (user_id, name, deleted_at) VALUES ($1, $2, now())', [w.sam.id, 'plans']);
+  for (const bot of [scout, writer]) await w.db.query('INSERT INTO shared_folder_bots (folder_id, bot_id, user_id) VALUES ($1, $2, $3)', [folder, bot, w.sam.id]);
+  assert.equal(await places(), 1);
+});
+
+test('what changes while the list of people is asked about still stops another card: an answer, an unlinked account, mail', async (t) => {
+  for (const [what, change] of [
+    ['answered', (w, tx, id) => tx.query("UPDATE tool_approvals SET status = 'declined' WHERE id = $1", [id])],
+    ['unlinked', (w, tx, id, who) => tx.query('DELETE FROM owner_dms WHERE surface = $1', [who.surface])],
+    ['mail', (w, tx) => tx.query('UPDATE runs SET had_mail = true WHERE id = $1', [w.runId])],
+    ['nothing', async () => {}],
+  ]) {
+    const w = await everywhere(t);
+    const shown = [];
+    let sending = false;
+    const surfaces = Object.fromEntries(Object.entries({ slack: 'A1', discord: 'A2', web: 'page' }).map(([name, appId]) => [name, { appId,
+      async card(to, text, buttons, { check }) { sending = true; try { await check(); } finally { sending = false; } shown.push(name); return w.at[name].message; },
+      async edit() {} }]));
+    const done = callOf(w);
+    const { id } = await w.waitFor();
+    await new Promise((resolve, reject) => {
+      const late = setTimeout(() => reject(new Error('the step is not through')), 20_000);
+      const through = () => { clearTimeout(late); resolve(); };
+      createToolCards({ surfaces, log: (event) => { if (event === 'tool cards failed') reject(new Error(event)); },
+        allowed: async (who, tx = w.db) => { if (sending && shown.length) await change(w, tx, id, who); return true; },
+        db: { transaction: (fn) => w.db.transaction(fn), query: async (sql, params) => { const r = await w.db.query(sql, params); if (sql.startsWith('DELETE FROM tool_approvals')) through(); return r; } } }).tick();
+    });
+    assert.equal(shown.length, what === 'nothing' ? 3 : 1, what);
+    await w.approvals.cancel(id);
+    await done;
+  }
+});
+
 test('where the first card does not go out the next place is tried, and another card that fails is tried again, five times at most', async (t) => {
   const w = await everywhere(t);
   const done = callOf(w);

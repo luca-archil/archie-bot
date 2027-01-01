@@ -10,7 +10,7 @@
 import { createHash } from 'node:crypto';
 import { dmFits, DM_ORDER, mayStand, ruleStands } from '@archie/db';
 import { editable } from './edit.js';
-import { GOING, listedSql, listParams, readsMailSql, RECIPIENT } from './grants.js';
+import { GOING, listedSql, knowsMailSql, listParams, readsMailSql, RECIPIENT } from './grants.js';
 
 /** The same things the relay's own grant check needs, so a card is only sent while the approval could still be used. */
 const LIVE = (a) => `EXISTS (SELECT 1 FROM relay_grants g
@@ -21,7 +21,7 @@ const LIVE = (a) => `EXISTS (SELECT 1 FROM relay_grants g
 /** Allowed on its card, or by a rule that still stands now: one that was stopped stops this call too. */
 const ALLOWED = (a) => `(${RECIPIENT(a)} OR ${ruleStands(a)})`;
 /** Can what this asks about have words of its owner's mail? */
-const mail = (a) => readsMailSql({ userId: `${a}.user_id`, botId: `${a}.bot_id`, runId: `${a}.run_id` });
+const mail = (a) => `(${readsMailSql({ userId: `${a}.user_id`, botId: `${a}.bot_id`, runId: `${a}.run_id` })} OR ${knowsMailSql({ userId: `${a}.user_id`, botId: `${a}.bot_id` })})`;
 /** What a card is made of, and a direct message it can go to. */
 const CARD_OF = `a.id, a.bot_id, ${mayStand('a')} AS stands, a.tool, a.args_json, a.shown AS connection, a.guest_id IS NOT NULL AS guest, (SELECT m.reply_to || jsonb_build_object('botId', m.bot_id, 'userId', m.user_id, 'gen', m.gen) FROM guest_messages m WHERE m.id = a.guest_id) AS place,
           (SELECT name FROM bots WHERE id = a.bot_id) AS bot, (EXTRACT(EPOCH FROM a.expires_at - now()) * 1000)::float8 AS left_ms`;
@@ -302,17 +302,17 @@ export function createApprovals({ db, eligible = async () => true, lists = [], s
       return r ? { ...await cardOf(r, linkTo), try: r.try, to: [r.to], copy: true } : null;
     },
     /** As stillToSend, for one of those. */
-    copyToSend: async ({ id, try: n }, to) => (await rows(`SELECT 1 FROM tool_approvals a JOIN users u ON u.id = a.user_id AND u.deleting_at IS NULL
+    copyToSend: async ({ id, try: n }, to, tx = db) => (await tx.query(`SELECT 1 FROM tool_approvals a JOIN users u ON u.id = a.user_id AND u.deleting_at IS NULL
         JOIN tool_cards c ON c.approval_id = a.id AND c.surface = $3 AND c.workspace_id = $4 AND c.tries = $2 AND c.ref IS NULL
       WHERE a.id = $1 AND a.status = 'pending' AND a.expires_at > now() AND ${LIVE('a')} AND NOT ${mail('a')}
-      AND EXISTS (SELECT 1 FROM owner_dms d WHERE d.user_id = a.user_id AND d.surface = $3 AND d.workspace_id = $4 AND d.external_user_id = $5 AND d.channel_id = $6 AND d.app = $7 AND d.verif = $8 AND d.verif = c.dm)`, [id, n, to.surface, String(to.workspaceId ?? ''), to.externalUserId, to.channelId, String(to.app ?? ''), to.verif])).length > 0,
+      AND EXISTS (SELECT 1 FROM owner_dms d WHERE d.user_id = a.user_id AND d.surface = $3 AND d.workspace_id = $4 AND d.external_user_id = $5 AND d.channel_id = $6 AND d.app = $7 AND d.verif = $8 AND d.verif = c.dm)`, [id, n, to.surface, String(to.workspaceId ?? ''), to.externalUserId, to.channelId, String(to.app ?? ''), to.verif])).rows.length > 0,
     /** It is out. Also when the request was answered or ended meanwhile: then toClose says on it how. False: nobody will, so whoever sent it has to end it. */
     copySent: async (id, n, { surface, workspaceId, actor, verif }, ref) => (await rows(`UPDATE tool_cards SET ref = $6
       WHERE approval_id = $1 AND surface = $3 AND workspace_id = $4 AND actor = $5 AND dm = $7 AND tries = $2 AND ref IS NULL RETURNING approval_id`,
     [id, n, surface, String(workspaceId ?? ''), String(actor ?? ''), JSON.stringify(ref), verif])).length > 0,
-    /** Still pending, and this is the latest try? An older one that hung must not add a second card. */
-    stillToSend: async ({ id, try: n }, to) => (await rows(`SELECT 1 FROM tool_approvals a JOIN users u ON u.id = a.user_id AND u.deleting_at IS NULL WHERE a.id = $1 AND a.card_tries = $2 AND a.card_ref IS NULL AND a.status = 'pending' AND a.expires_at > now() AND ${LIVE('a')}
-      AND EXISTS (SELECT 1 FROM owner_dms d WHERE d.user_id = a.user_id AND d.surface = $3 AND d.workspace_id = $4 AND d.external_user_id = $5 AND d.channel_id = $6 AND d.app = $7 AND d.verif = $8)`, [id, n, to.surface, String(to.workspaceId ?? ''), to.externalUserId, to.channelId, String(to.app ?? ''), to.verif])).length > 0,
+    /** Still pending, and this is the latest try? An older one that hung must not add a second card. tx: where the caller holds the list of people still. */
+    stillToSend: async ({ id, try: n }, to, tx = db) => (await tx.query(`SELECT 1 FROM tool_approvals a JOIN users u ON u.id = a.user_id AND u.deleting_at IS NULL WHERE a.id = $1 AND a.card_tries = $2 AND a.card_ref IS NULL AND a.status = 'pending' AND a.expires_at > now() AND ${LIVE('a')}
+      AND EXISTS (SELECT 1 FROM owner_dms d WHERE d.user_id = a.user_id AND d.surface = $3 AND d.workspace_id = $4 AND d.external_user_id = $5 AND d.channel_id = $6 AND d.app = $7 AND d.verif = $8)`, [id, n, to.surface, String(to.workspaceId ?? ''), to.externalUserId, to.channelId, String(to.app ?? ''), to.verif])).rows.length > 0,
     /** The card is out. Only if it still counts: it may already have been answered, or ended, while the chat service made us wait. */
     cardSent: async (id, n, { surface, workspaceId, actor, app, verif }, ref) => (await rows(`UPDATE tool_approvals SET card_surface = $3, card_workspace = $4, card_actor = $5, card_ref = $6, card_dm = $8 WHERE id = $1 AND card_tries = $2 AND card_ref IS NULL AND status = 'pending' AND expires_at > now()
       AND EXISTS (SELECT 1 FROM owner_dms d WHERE d.user_id = tool_approvals.user_id AND d.surface = $3 AND d.workspace_id = $4 AND d.external_user_id = $5 AND d.channel_id = $6::jsonb->>'channelId' AND d.app = $7 AND d.verif = $8)

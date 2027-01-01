@@ -29,6 +29,18 @@ export const readsMailSql = ({ userId, botId, runId }) => `(WITH RECURSIVE line 
           JOIN shared_folders f ON f.id = mine.folder_id AND f.deleted_at IS NULL JOIN shared_folder_bots other ON other.folder_id = f.id)
         SELECT EXISTS (SELECT 1 FROM line WHERE had_mail)
           OR EXISTS (SELECT 1 FROM near JOIN bot_connections bc ON bc.bot_id = near.bot_id AND bc.user_id = ${userId} JOIN connections c ON c.id = bc.connection_id AND c.host = '${MAIL_HOST}'))`;
+/**
+ * Can this bot still know something of the person's mail from before? Its conversations go on and what was said is recalled, also after Gmail was
+ * turned off for it. So: Gmail is on for it or one of its runs ever got at mail, or that is so for a bot that ever handed it work or that it shares a
+ * folder with (a deleted one counts too), and so on from bot to bot. For what may go to more places than the one card (approvals.js). Each is SQL for an id.
+ */
+export const knowsMailSql = ({ userId, botId }) => `(WITH RECURSIVE kin AS (
+          SELECT ${botId} AS bot_id
+          UNION SELECT n.bot_id FROM kin CROSS JOIN LATERAL (
+            SELECT f.bot_id FROM runs r JOIN runs f ON f.id = r.handed_from AND f.user_id = r.user_id WHERE r.bot_id = kin.bot_id AND r.user_id = ${userId}
+            UNION ALL SELECT other.bot_id FROM shared_folder_bots mine JOIN shared_folder_bots other ON other.folder_id = mine.folder_id WHERE mine.bot_id = kin.bot_id) n)
+        SELECT EXISTS (SELECT 1 FROM kin JOIN runs r ON r.bot_id = kin.bot_id AND r.user_id = ${userId} AND r.had_mail)
+          OR EXISTS (SELECT 1 FROM kin JOIN bot_connections bc ON bc.bot_id = kin.bot_id AND bc.user_id = ${userId} JOIN connections c ON c.id = bc.connection_id AND c.host = '${MAIL_HOST}'))`;
 /** Where a bot's own app is, by service. */
 const APPS = Object.freeze({ discord: 'bot_discord_apps', slack: 'bot_slack_apps' });
 
