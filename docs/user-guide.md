@@ -232,13 +232,14 @@ reinstall the app.
 ## 5. Schedules, tasks and watches
 
 Just ask the bot, in your own words: "remind me every weekday at 9 to stretch", "tell me when this page changes: https://…",
-"what do you have set?", "cancel the stretching one". Before anything is set or cancelled you get a card in your direct
-message with archie that says exactly what would change: press **Allow** within an hour, and the card then says what was saved. The first
+"what do you have set?", "cancel the stretching one". Before anything is set or cancelled you get a card
+that says exactly what would change: press **Allow** within an hour, and the card then says what was saved. It comes in your direct messages with archie and on the web page, and for
+something new you asked for in a channel also there, for you alone; one answer is enough ([where you can answer a card](#where-you-can-answer-a-card)). The first
 time a clock time matters it asks which time zone you are in, and remembers that. Only what you write to the bot yourself
 counts: nobody else can set or cancel anything, and neither can something the bot reads in a channel, a file or a web page.
 
 For a schedule the bot does something for, the card also has **Try it now**. The bot does it once, right away, and the result comes under the card, in your direct message, also when the
-schedule is for a channel. Nothing is saved, and the card waits for your **Allow** as before. If the result isn't what you want, press **Decline** and ask again with what should be different.
+schedule is for a channel; a card in the channel itself doesn't have this button. Nothing is saved, and the card waits for your **Allow** as before. If the result isn't what you want, press **Decline** and ask again with what should be different.
 A practice run can change nothing: the bot works in an empty folder, without its notes and files and without the tools you connected, and can search the web. Where the real run would need one of
 these, it says so. It doesn't remember the practice either. While your bots are paused it waits, and runs when you turn them back on. The button is only there if your archie asks you before each call to a connected tool. It uses your Claude plan like a message, and doesn't count toward the 20 things a bot may start by itself in a day. A card that sets several things, or a plain reminder, doesn't have the button.
 
@@ -525,8 +526,14 @@ What to know:
 - **Only you can ask**, in your own message or with a schedule of yours. What somebody else writes, a mail, a watch, a rule, a link or another bot can't start it.
 - **Every change waits for your Allow.** The card says in plain words what happens and where, with the names archie looked up itself, and below that exactly what is sent. Read it: a page or a
   message the bot has read can still talk it into asking for something you didn't want.
-- **What can't be undone says so on the card**, such as a ban, a kick or anything deleted. **Don't ask again** isn't offered for anything in Discord or Slack.
-- **Looking something up**, such as who has a role, doesn't ask you where only you read the answer. Where others can read it, it asks first.
+- **One card can hold up to 5 changes**, numbered, each in full. One **Allow** is for all of them. They are done in that order, and the first that doesn't work is the last. Where a change needs
+  something the one before it makes, such as giving a role that doesn't exist yet, you get a second card.
+- **What can't be undone says so on the card**, under each change it is true for, such as a ban, a kick or anything deleted. **Don't ask again** isn't offered for anything in Discord or Slack.
+- **Looking something up** doesn't ask you where only you read the answer. Where others can read it:
+  - In a channel of a Discord server, names and ids of that same server don't ask: its channels, roles, emoji and members, and which roles somebody has. The people there can see those anyway.
+  - In any other channel, one card is enough for the names and ids a bot needs in that service for one answer. In Slack those are public channels, people and user groups.
+  - Names and ids never include a mail address, a phone number, anything somebody wrote, or a channel that isn't open to everybody.
+  - Everything else, such as messages, pins, files or the list of bans, asks each time.
 - **If a permission is missing**, the bot tells you what to add, as far as archie can tell. Slack names the scope. Discord often only says no: then you hear which permissions it may need, or that
   its role stands too low, or just what Discord answered. In Discord you give a permission to the bot's role under **Server Settings**, **Roles**; to change a role or a person, the bot's own role
   also has to stand above theirs. In Slack you add the scope under **OAuth & Permissions** and install the app again; paste both tokens again if Slack gives you a new bot token. Give an
@@ -551,14 +558,14 @@ something it needs isn't working and that you can ask it in a direct message. Ot
 sandbox version, a direct message doesn't give the reason either and only sends you to **Tools**.
 
 **Approve a tool call.** This works once your operator has turned approvals on. From then on archie asks you before
-**every** call a bot makes with a tool, even one that only reads, unless you chose **Don't ask again** for that kind of call (below). Otherwise only the everyday look-ups above, and looking something up in Discord or Slack where you alone read the answer, don't ask, except a bot that wants to open a web page and has Gmail or works with a bot that has it. That goes for every tool you connect:
+**every** call a bot makes with a tool, even one that only reads, unless you chose **Don't ask again** for that kind of call (below). Otherwise only the everyday look-ups above, and some looking up in Discord or Slack (above), don't ask, except a bot that wants to open a web page and has Gmail or works with a bot that has it. That goes for every tool you connect:
 Linear, GitHub and Notion, others such as Exa and Honeycomb, and your own MCP server. A new tool is off for all your bots until you turn it on for one. If you
 connected a tool other than Linear, GitHub or Notion earlier, it is off too: add it again on the page of each bot that may use it. An address with a ? in it can't
 be connected, because the card can't show it safely. Until approvals are on, bots use tools without
 asking, so connect them with read-only keys.
 
-When a bot wants to use a tool, archie does not just send it. It posts a card in your direct
-messages, and the bot waits for your answer. To receive cards, you must already have sent a direct message to the shared archie, so it can deliver them.
+When a bot wants to use a tool, archie does not just send it. It asks you with a card, and
+the bot waits for your answer. To get cards in Slack or Discord, you must already have sent a direct message to the shared archie there.
 
 > *<bot> wants to use <tool> on <connection> (<address>). It will send: … This is not sent unless you press Allow, and
 > then only once, in the next 10 minutes.*
@@ -592,6 +599,26 @@ What the card covers, exactly:
 
 After you press Allow the card says whether it was sent once, whether the tool answered with an error, or that archie
 can't tell if it went through. In that last case, check the tool before you try again.
+
+### Where you can answer a card
+
+Wherever you like: a card comes in your direct messages with archie in Slack and in Discord, and on the web page. Your first answer counts, once, and the other cards then say what
+became of it. What you ask on the page is asked there first.
+
+If you asked in a channel, you can answer there too, without the others seeing what it is about:
+
+- **Discord** gets a small note: "Waiting for your OK. Only the person who asked can see what it is." Press **Show me** and you see the card, nobody else. Anybody else who presses it is
+  told that there is nothing for them to answer.
+- **Slack** shows you the card in the channel right away, and the others see nothing. Slack doesn't promise to deliver such a message, and archie can't change it afterwards: if you
+  answered somewhere else, it stays until you press it, and then says what became of it.
+- It has **Allow once** and **Decline** for a tool, and **Allow** and **Decline** for a schedule, a task or a watch. For **Edit**, **Don't ask again** and **Try it now**, use the card in
+  your direct messages or on the page.
+- The card in the channel stops working when the bot's app gets a new token, or when you make the bot silent there. The other cards go on.
+- If a bot's own Slack app was made before cards came in channels, switch **Interactivity** on once, at api.slack.com/apps, under **Interactivity & Shortcuts**. Until then the card there
+  tells you to answer in your direct messages or on the page.
+
+**With Gmail it stays in one place.** A bot that has Gmail on, or ever read your mail, asks for a tool in one place only, and never in a channel. So does a bot that got work from such a
+bot, or ever shared a folder with one. A schedule or watch that looks for new mail is asked in one direct message too.
 
 ## 8. Own Discord app for a bot (when your operator has turned it on)
 
