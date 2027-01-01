@@ -907,6 +907,34 @@ test('an app that goes away while its tool is being turned on: the save waits fo
   assert.deepEqual((await c.list(id))[0].bots, ['scout'], 'with the rights the web program has');
 });
 
+test("a bot's first tool is turned on while its Slack app is replaced: both are done, neither waits for the other", { skip: !process.env.TEST_DATABASE_URL && 'needs TEST_DATABASE_URL: three connections' }, async (t) => {
+  const w = await setup(t);
+  const { id, bots } = w.sam;
+  const web = asService(w.db, 'web');
+  const c = createConnections({ db: web, vault: w.vault, open: async () => true, fetch: async () => assert.fail('nothing is asked'), relay: { url: 'https://archie.test/relay/v1' }, everyday: offered(null, { ownApps: true }) });
+  const { name, url } = EVERYDAY.find((e) => e.name === 'slack');
+  await w.db.query("INSERT INTO identities (user_id, surface, workspace_id, external_user_id) VALUES ($1, 'slack', 'T77', 'U77')", [id]);
+  const replace = async () => {
+    const { rows: [{ gen }] } = await web.query("SELECT gen FROM slack_secret_reserve($1, $2, 'A77', 0)", [id, bots.scout]);
+    return () => web.query("SELECT slack_app_attach($1, $2, 'A77', 'T77', 'UBOT', 'App', $3) AS n", [bots.scout, id, gen]).then(({ rows }) => rows[0].n, (err) => err.code);
+  };
+  assert.equal(await (await replace())(), 1);
+  await c.add(id, { name, url }, back);
+  assert.equal((await w.db.query('SELECT had_tools FROM bots WHERE id = $1', [bots.scout])).rows[0].had_tools, false, 'its first: the save writes the bot too');
+  const attach = await replace();
+  const pause = () => new Promise((r) => { setTimeout(r, 300); });
+  let saving; let replacing;
+  await w.db.transaction(async (tx) => {
+    await tx.query("SELECT 1 FROM connections WHERE user_id = $1 AND provider = 'mcp:slack' FOR UPDATE", [id]);
+    saving = c.allow(id, 'slack', 'scout', true).then(() => 'on', (err) => err.code); // has the app, and waits here
+    await pause();
+    replacing = attach();
+    await pause();
+  });
+  assert.deepEqual(await Promise.all([saving, replacing]), ['on', 1]);
+  assert.deepEqual((await c.list(id))[0].bots, ['scout']);
+});
+
 /** Google's sign-in, played: only its token address answers, and anything else fails the test. */
 async function withCalendar(t) {
   const w = await setup(t);

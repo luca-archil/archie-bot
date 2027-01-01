@@ -46,6 +46,50 @@ CREATE TABLE slack_unlinks (
 `;
 }
 
+export const SLACK_ATTACH_ROUTINES = Object.freeze(['slack_app_attach(uuid, uuid, text, text, text, text, integer)']);
+/** Since migration 0082. before: as 0032 made it, which took the bot before the app. replace: it is there already. */
+export const slackAttachSql = ({ before = false, replace = !before } = {}) => `-- 1: the app is on. 0: something changed since the reservation, and nothing was done. The workspace must be one the owner is linked in: only
+-- there can the bot tell who its owner is.
+${replace ? 'CREATE OR REPLACE' : 'CREATE'} FUNCTION slack_app_attach(p_bot uuid, p_user uuid, p_app_id text, p_team text, p_bot_user_id text, p_name text, p_gen integer) RETURNS integer
+LANGUAGE plpgsql SECURITY DEFINER AS $f$
+DECLARE
+  n integer;
+  seen integer;
+  began integer;
+  old_ref text;
+  new_ref text := 'slack/' || p_user || '/' || p_bot || '/' || p_app_id || '/' || p_gen;
+BEGIN
+  SELECT s.replaces, s.unlinks INTO seen, began FROM discord_secrets s WHERE s.ref = new_ref AND s.user_id = p_user AND s.state = 'pending' AND NOT s.closed FOR UPDATE;
+  IF NOT FOUND THEN RETURN 0; END IF;
+  PERFORM 1 FROM slack_unlinks c WHERE c.bot_id = p_bot AND c.n = began FOR SHARE;
+  IF NOT FOUND THEN RETURN 0; END IF;
+${before ? '' : `  -- The owner, the app, the bot: the order in which whatever turns something on for the bot takes them, so that neither waits for the other.
+  PERFORM 1 FROM users u WHERE u.id = p_user AND u.deleting_at IS NULL FOR SHARE;
+  IF NOT FOUND THEN RETURN 0; END IF;
+  PERFORM 1 FROM bot_slack_apps a WHERE a.bot_id = p_bot AND a.user_id = p_user FOR UPDATE;
+`}  PERFORM 1 FROM bots b JOIN users u ON u.id = b.user_id WHERE b.id = p_bot AND b.user_id = p_user AND b.deleted_at IS NULL AND u.deleting_at IS NULL FOR SHARE OF u, b;
+  IF NOT FOUND THEN RETURN 0; END IF;
+  PERFORM 1 FROM identities i WHERE i.user_id = p_user AND i.surface = 'slack' AND i.workspace_id = p_team;
+  IF NOT FOUND THEN RETURN 0; END IF;
+  IF seen IS NULL THEN
+    INSERT INTO bot_slack_apps (bot_id, user_id, app_id, team_id, bot_user_id, app_name, version)
+      VALUES (p_bot, p_user, p_app_id, p_team, p_bot_user_id, p_name, p_gen) ON CONFLICT (bot_id) DO NOTHING;
+  ELSE
+    SELECT ${REF('a')} INTO old_ref FROM bot_slack_apps a WHERE a.bot_id = p_bot AND a.user_id = p_user AND a.version = seen;
+    UPDATE bot_slack_apps SET app_id = p_app_id, team_id = p_team, bot_user_id = p_bot_user_id, app_name = p_name, status = 'ok', version = p_gen, updated_at = now()
+     WHERE bot_id = p_bot AND user_id = p_user AND version = seen AND p_gen > seen;
+  END IF;
+  GET DIAGNOSTICS n = ROW_COUNT;
+  IF n = 1 THEN
+    UPDATE discord_secrets SET state = 'active' WHERE ref = new_ref AND user_id = p_user;
+    UPDATE discord_secrets SET state = 'retired' WHERE ref = old_ref AND user_id = p_user AND ref <> new_ref;
+  END IF;
+  RETURN n;
+END
+$f$;
+
+`;
+
 export function slackAppRoutinesSql() {
   return `-- The count goes up first: an attach holds the count's row, so it is either finished here already or finds another count and does nothing.
 CREATE FUNCTION slack_apps_drop(p_user uuid, p_bot uuid) RETURNS void LANGUAGE plpgsql SECURITY DEFINER AS $f$
@@ -84,43 +128,7 @@ BEGIN
 END
 $f$;
 
--- 1: the app is on. 0: something changed since the reservation, and nothing was done. The workspace must be one the owner is linked in: only
--- there can the bot tell who its owner is.
-CREATE FUNCTION slack_app_attach(p_bot uuid, p_user uuid, p_app_id text, p_team text, p_bot_user_id text, p_name text, p_gen integer) RETURNS integer
-LANGUAGE plpgsql SECURITY DEFINER AS $f$
-DECLARE
-  n integer;
-  seen integer;
-  began integer;
-  old_ref text;
-  new_ref text := 'slack/' || p_user || '/' || p_bot || '/' || p_app_id || '/' || p_gen;
-BEGIN
-  SELECT s.replaces, s.unlinks INTO seen, began FROM discord_secrets s WHERE s.ref = new_ref AND s.user_id = p_user AND s.state = 'pending' AND NOT s.closed FOR UPDATE;
-  IF NOT FOUND THEN RETURN 0; END IF;
-  PERFORM 1 FROM slack_unlinks c WHERE c.bot_id = p_bot AND c.n = began FOR SHARE;
-  IF NOT FOUND THEN RETURN 0; END IF;
-  PERFORM 1 FROM bots b JOIN users u ON u.id = b.user_id WHERE b.id = p_bot AND b.user_id = p_user AND b.deleted_at IS NULL AND u.deleting_at IS NULL FOR SHARE OF u, b;
-  IF NOT FOUND THEN RETURN 0; END IF;
-  PERFORM 1 FROM identities i WHERE i.user_id = p_user AND i.surface = 'slack' AND i.workspace_id = p_team;
-  IF NOT FOUND THEN RETURN 0; END IF;
-  IF seen IS NULL THEN
-    INSERT INTO bot_slack_apps (bot_id, user_id, app_id, team_id, bot_user_id, app_name, version)
-      VALUES (p_bot, p_user, p_app_id, p_team, p_bot_user_id, p_name, p_gen) ON CONFLICT (bot_id) DO NOTHING;
-  ELSE
-    SELECT ${REF('a')} INTO old_ref FROM bot_slack_apps a WHERE a.bot_id = p_bot AND a.user_id = p_user AND a.version = seen;
-    UPDATE bot_slack_apps SET app_id = p_app_id, team_id = p_team, bot_user_id = p_bot_user_id, app_name = p_name, status = 'ok', version = p_gen, updated_at = now()
-     WHERE bot_id = p_bot AND user_id = p_user AND version = seen AND p_gen > seen;
-  END IF;
-  GET DIAGNOSTICS n = ROW_COUNT;
-  IF n = 1 THEN
-    UPDATE discord_secrets SET state = 'active' WHERE ref = new_ref AND user_id = p_user;
-    UPDATE discord_secrets SET state = 'retired' WHERE ref = old_ref AND user_id = p_user AND ref <> new_ref;
-  END IF;
-  RETURN n;
-END
-$f$;
-
-CREATE FUNCTION slack_app_mark_broken(p_bot uuid, p_gen integer) RETURNS SETOF uuid LANGUAGE sql SECURITY DEFINER AS $f$
+${slackAttachSql({ before: true })}CREATE FUNCTION slack_app_mark_broken(p_bot uuid, p_gen integer) RETURNS SETOF uuid LANGUAGE sql SECURITY DEFINER AS $f$
   UPDATE bot_slack_apps SET status = 'broken', updated_at = now() WHERE bot_id = p_bot AND version = p_gen AND status = 'ok' RETURNING user_id;
 $f$;
 

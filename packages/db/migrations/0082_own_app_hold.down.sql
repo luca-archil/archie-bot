@@ -51,6 +51,42 @@ BEGIN
 EXCEPTION WHEN SQLSTATE 'AR409' THEN RETURN SQLERRM;
 END
 $f$;
+-- 1: the app is on. 0: something changed since the reservation, and nothing was done. The workspace must be one the owner is linked in: only
+-- there can the bot tell who its owner is.
+CREATE OR REPLACE FUNCTION slack_app_attach(p_bot uuid, p_user uuid, p_app_id text, p_team text, p_bot_user_id text, p_name text, p_gen integer) RETURNS integer
+LANGUAGE plpgsql SECURITY DEFINER AS $f$
+DECLARE
+  n integer;
+  seen integer;
+  began integer;
+  old_ref text;
+  new_ref text := 'slack/' || p_user || '/' || p_bot || '/' || p_app_id || '/' || p_gen;
+BEGIN
+  SELECT s.replaces, s.unlinks INTO seen, began FROM discord_secrets s WHERE s.ref = new_ref AND s.user_id = p_user AND s.state = 'pending' AND NOT s.closed FOR UPDATE;
+  IF NOT FOUND THEN RETURN 0; END IF;
+  PERFORM 1 FROM slack_unlinks c WHERE c.bot_id = p_bot AND c.n = began FOR SHARE;
+  IF NOT FOUND THEN RETURN 0; END IF;
+  PERFORM 1 FROM bots b JOIN users u ON u.id = b.user_id WHERE b.id = p_bot AND b.user_id = p_user AND b.deleted_at IS NULL AND u.deleting_at IS NULL FOR SHARE OF u, b;
+  IF NOT FOUND THEN RETURN 0; END IF;
+  PERFORM 1 FROM identities i WHERE i.user_id = p_user AND i.surface = 'slack' AND i.workspace_id = p_team;
+  IF NOT FOUND THEN RETURN 0; END IF;
+  IF seen IS NULL THEN
+    INSERT INTO bot_slack_apps (bot_id, user_id, app_id, team_id, bot_user_id, app_name, version)
+      VALUES (p_bot, p_user, p_app_id, p_team, p_bot_user_id, p_name, p_gen) ON CONFLICT (bot_id) DO NOTHING;
+  ELSE
+    SELECT 'slack/' || a.user_id || '/' || a.bot_id || '/' || a.app_id || '/' || a.version INTO old_ref FROM bot_slack_apps a WHERE a.bot_id = p_bot AND a.user_id = p_user AND a.version = seen;
+    UPDATE bot_slack_apps SET app_id = p_app_id, team_id = p_team, bot_user_id = p_bot_user_id, app_name = p_name, status = 'ok', version = p_gen, updated_at = now()
+     WHERE bot_id = p_bot AND user_id = p_user AND version = seen AND p_gen > seen;
+  END IF;
+  GET DIAGNOSTICS n = ROW_COUNT;
+  IF n = 1 THEN
+    UPDATE discord_secrets SET state = 'active' WHERE ref = new_ref AND user_id = p_user;
+    UPDATE discord_secrets SET state = 'retired' WHERE ref = old_ref AND user_id = p_user AND ref <> new_ref;
+  END IF;
+  RETURN n;
+END
+$f$;
+
 
 DO $grants$
 DECLARE
@@ -62,6 +98,9 @@ BEGIN
   EXECUTE format('ALTER FUNCTION %I.bot_tools_set(uuid, uuid, boolean, jsonb) SET search_path = pg_catalog, %I, pg_temp', s, s);
   EXECUTE format('REVOKE ALL ON FUNCTION %I.bot_tools_set(uuid, uuid, boolean, jsonb) FROM PUBLIC, %I, %I, %I', s, 'archie_gateway', 'archie_web', 'archie_worker');
   EXECUTE format('GRANT EXECUTE ON FUNCTION %I.bot_tools_set(uuid, uuid, boolean, jsonb) TO %I', s, 'archie_gateway');
+  EXECUTE format('ALTER FUNCTION %I.slack_app_attach(uuid, uuid, text, text, text, text, integer) SET search_path = pg_catalog, %I, pg_temp', s, s);
+  EXECUTE format('REVOKE ALL ON FUNCTION %I.slack_app_attach(uuid, uuid, text, text, text, text, integer) FROM PUBLIC, %I, %I, %I', s, 'archie_gateway', 'archie_web', 'archie_worker');
+  EXECUTE format('GRANT EXECUTE ON FUNCTION %I.slack_app_attach(uuid, uuid, text, text, text, text, integer) TO %I', s, 'archie_web');
 END
 $grants$;
 
