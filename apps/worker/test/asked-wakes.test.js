@@ -10,6 +10,8 @@ import { EXAMPLES } from '../src/examples.js';
 import { sharedExamples } from '../../../packages/provision/src/examples.js';
 import { createAskedWakes, inWords, previewWithoutWakes, readPlan, takeWakes, wakesNote } from '../src/asked-wakes.js';
 import { EVENTS_PER_BOT, RULES_PER_BOT } from '@archie/triggers';
+import { askedNotes } from '../src/asked-notes.js';
+import { createNotes, NOTE, UNSURE } from '../src/notes.js';
 import createWakeCards from '../src/steps/wake-cards.js';
 import { triggerCommand } from '../../../packages/triggers/src/chat.js';
 import { wakesPress } from '../../gateway/src/presses/wakes.js';
@@ -47,10 +49,10 @@ async function world({ zone = LA, home = true, dm = true, practises = true, even
   const surface = { appId: 'A0', async card(to, text, buttons, { check, channels, look }) { await check(); cards.push({ to, text, buttons, channels, look, shown: text }); return { channelId: to.channelId, messageId: `m${cards.length}` }; },
     async edit(ref, text) { cards[Number(ref.messageId.slice(1)) - 1].shown = text; } };
   /** The card step, until it is through: its last statement has run, or it says that it failed. */
-  const tick = (surfaces = { slack: surface }) => new Promise((resolve, reject) => {
+  const tick = (surfaces = { slack: surface }, surfaceOf = undefined) => new Promise((resolve, reject) => {
     const late = setTimeout(() => reject(new Error('the card step is not through after 20 s')), 20_000);
     const through = () => { clearTimeout(late); resolve(); };
-    createWakeCards({ surfaces, practises, allowed: async (who) => [actor, userId].includes(who.externalUserId),
+    createWakeCards({ surfaces, surfaceOf, practises, allowed: async (who) => [actor, userId].includes(who.externalUserId),
       log: (...a) => { logged.push(a); if (a[0] === 'wake cards failed') through(); },
       db: { async query(sql, params) { const r = await worker.query(sql, params); if (sql.startsWith('DELETE FROM asked_changes')) through(); return r; }, transaction: (fn) => worker.transaction(fn) } }).tick();
   });
@@ -1015,7 +1017,7 @@ async function everywhere(places = ['slack', 'discord', 'web']) {
   const surfaces = { slack: on('slack', 'A0'), discord: on('discord', 'B0'), web: on('web', 'page') };
   const press = (card, yes, over = {}) => wakesPress.run({ user: { id: w.userId }, action: card.had[yes === 'try' ? 2 : yes ? 0 : 1].action, message: { channelId: card.channelId, messageId: card.id }, surface: card.on,
     workspaceId: card.on === 'slack' ? 'T1' : '', actor: card.on === 'web' ? w.userId : w.actor, db: asService(db, 'gateway'), ...over });
-  const tick = (only = surfaces) => w.tick(only);
+  const tick = (only = surfaces, surfaceOf = undefined) => w.tick(only, surfaceOf);
   return { ...w, shown, fails, surfaces, press, tick, open: () => shown.filter((c) => c.buttons.length).map((c) => c.on), at: (name) => shown.findLast((c) => c.on === name),
     // the other cards; written: also where the first was tried
     copies: async () => (await db.query('SELECT * FROM asked_cards WHERE user_id = $1 AND tries > 0 ORDER BY surface', [w.userId])).rows,
@@ -1044,6 +1046,199 @@ test('a change is asked in every direct message of its owner, the first answer d
     assert.equal(new Set(w.shown.map((c) => c.text)).size, 1, 'all say the same');
     assert.deepEqual((await w.copies()).map((c) => c.showing), [[], []]);
   }
+});
+
+/** Asked in a channel: what everybody there sees (room), and what its owner sees alone (alone). */
+async function inRoom(surface = 'discord', { plan = DAILY, own = false, places } = {}) {
+  const w = await everywhere(places);
+  const place = { surface, workspaceId: surface === 'slack' ? 'T1' : '', externalUserId: w.actor, channelId: 'C300', threadId: '55', botId: w.botId, userId: w.userId };
+  if (own) Object.assign(place, { via: `${surface}:${await ownApp(w, surface)}`, gen: 1 });
+  const [room, alone, way] = [[], [], {}];
+  const here = {
+    async card(to, text, buttons, { check, single }) { assert.ok(single); await way.before?.(); await check(); await way.during?.(); room.push({ to, text, buttons }); return { channelId: to.channelId, messageId: `r${room.length}` }; },
+    async edit(ref, text) { await way.edit?.(); Object.assign(room[Number(ref.messageId.slice(1)) - 1], { text, buttons: [] }); },
+    ...(surface === 'discord' ? { aside: true } : { async cardAlone(to, text, buttons, { check, last, channels }) { await check(); await way.before?.(); await last(); alone.push({ to, text, buttons, channels }); } }),
+  };
+  const notes = createNotes({ db: w.worker, surfaceOf: async (p) => (p.botId !== w.botId || way.silent ? undefined : here), allowed: async () => !way.out, log: (...a) => w.logged.push(a), of: askedNotes(w.worker) });
+  const said = await w.say('daily at 9', plan, { to: place });
+  const id = (await w.waiting())[0]?.id;
+  const aside = (action, over = {}) => wakesPress.aside.show({ user: { id: w.userId }, action, surface, workspaceId: place.workspaceId, actor: w.actor, via: place.via, gen: place.gen, db: asService(db, 'gateway'), ...over });
+  return { ...w, place, room, alone, way, here, notes, said, id, aside, see: (over) => aside(`wake:see:${id}`, over), key: async () => (await db.query('SELECT key FROM asked_notes WHERE asked_id = $1', [id])).rows[0]?.key };
+}
+const ownApp = async (w, surface) => {
+  const app = surface === 'slack' ? `A${randomUUID().slice(0, 8).toUpperCase()}` : String(Date.now() * 100 + (n += 1));
+  if (surface === 'slack') await db.query("INSERT INTO bot_slack_apps (bot_id, user_id, app_id, team_id, bot_user_id, app_name, version, status, channels) VALUES ($1, $2, $3, 'T1', 'UB', 'x', 1, 'ok', true)", [w.botId, w.userId, app]);
+  else await db.query("INSERT INTO bot_discord_apps (bot_id, user_id, app_id, bot_user_id, app_name, version, status) VALUES ($1, $2, $3, $3, 'x', 1, 'ok')", [w.botId, w.userId, app]);
+  return app;
+};
+
+test('asked in a channel, in Discord: a note that says nothing of it, a card for its owner alone, and the first answer counts for all', async () => {
+  for (const yes of [true, false]) {
+    const w = await inRoom();
+    const stranger = await world();
+    assert.match(w.said, /^I'm sending you a card in your direct message with archie.*to you alone\. Press Allow on either one within an hour.*Nothing has changed yet\.$/);
+    await w.notes.tick();
+    assert.deepEqual(w.room, [], 'not before a card is out in a direct message');
+    await w.tick();
+    await w.notes.tick();
+    await w.notes.tick();
+    assert.deepEqual(w.room, [{ to: w.place, text: NOTE.waits, buttons: [{ action: `wake:see:${w.id}`, label: 'Show me' }] }], 'once');
+    assert.ok(!JSON.stringify(w.room).includes(await w.key()), 'the note does not have what its answer needs');
+    const card = await w.see();
+    assert.equal(card.text, w.at('discord').text.replace(/\nTry it now does it once[^\n]*/, ''), 'the same words as in the direct message');
+    assert.deepEqual(card.buttons.map((b) => [b.action, b.label]), [[`wake:in-ok:${w.id}:${await w.key()}`, 'Allow'], [`wake:in-no:${w.id}:${await w.key()}`, 'Decline']]);
+    assert.ok(card.buttons.every((b) => b.action.length <= 100), 'Discord takes no longer ones');
+    const [ok, no] = card.buttons.map((b) => b.action);
+    for (const over of [{ user: { id: stranger.userId } }, { user: { id: stranger.userId }, actor: stranger.actor }, { actor: stranger.actor }, { surface: 'slack', workspaceId: 'T1' }, { workspaceId: 'T1' }, { via: 'discord:A9', gen: 1 }, { via: 'slack:A9', gen: 1 }]) {
+      for (const action of [`wake:see:${w.id}`, ok, no]) assert.equal(await w.aside(action, over), null, JSON.stringify([action.slice(0, 11), over]));
+    }
+    assert.equal(await w.aside(ok.replace(await w.key(), randomUUID())), null, 'who has not seen it cannot answer it');
+    assert.equal((await w.waiting())[0].status, 'pending');
+    const over = await w.aside(yes ? ok : no);
+    assert.ok(!over.buttons && (yes ? /^Done/ : /^Nothing|not/i).test(over.text), over.text);
+    assert.equal((await w.set()).length, yes ? 1 : 0);
+    for (const action of [ok, no]) assert.deepEqual(await w.aside(action), over, 'answered once');
+    assert.deepEqual(await w.see(), over);
+    assert.equal(await w.press(w.at('slack'), !yes), over.text, 'the cards elsewhere say the same');
+    assert.equal((await w.set()).length, yes ? 1 : 0);
+    await w.tick();
+    await w.notes.tick();
+    assert.deepEqual([w.open(), w.room.map((r) => [r.text, r.buttons])], [[], [[NOTE.over, []]]]);
+  }
+});
+
+test('asked in a channel, in Slack: the card goes to its owner alone at once, through a bot\'s own app too, and says what to do when its buttons never worked', async () => {
+  const w = await inRoom('slack', { own: true });
+  await w.tick();
+  await w.notes.tick();
+  await w.notes.tick();
+  assert.deepEqual([w.room, w.alone.length, w.alone[0].to], [[], 1, w.place]);
+  assert.ok(w.alone[0].text.endsWith(UNSURE) && /every day at 09:00/.test(w.alone[0].text), w.alone[0].text);
+  const [ok] = w.alone[0].buttons.map((b) => b.action);
+  assert.equal(await w.aside(ok, { gen: 2 }), null, 'its app was changed');
+  assert.equal(await w.aside(ok, { via: undefined, gen: undefined }), null, 'through the shared archie');
+  await db.query('UPDATE bot_slack_apps SET channels = false WHERE bot_id = $1', [w.botId]);
+  assert.equal(await w.aside(ok), null);
+  await db.query('UPDATE bot_slack_apps SET channels = true WHERE bot_id = $1', [w.botId]);
+  assert.equal(await w.press(w.at('discord'), false), (await w.aside(ok)).text, 'answered elsewhere: its button says what it came to');
+  assert.deepEqual([(await w.set()).length, (await db.query('SELECT buttons_app = app_id AS works FROM bot_slack_apps WHERE bot_id = $1', [w.botId])).rows[0].works], [0, true]);
+  const again = await w.message('daily at 10', { to: w.place });
+  await w.finish(again);
+  await w.say('daily at 10', DAILY, { to: w.place });
+  await w.tick();
+  await w.notes.tick();
+  assert.ok(w.alone.length === 2 && !w.alone[1].text.includes(UNSURE), 'its buttons reached us');
+  assert.match((await w.aside(w.alone[1].buttons[0].action)).text, /^Done/);
+  const own = await inRoom('discord', { own: true });
+  await own.tick();
+  await own.notes.tick();
+  const { buttons } = await own.see();
+  assert.equal(await own.see({ gen: 2 }), null);
+  assert.equal(await own.aside(buttons[0].action, { gen: 2 }), null);
+  assert.match((await own.aside(buttons[0].action)).text, /^Done/);
+});
+
+test('nothing goes to the channel for what may be about mail, a private place, somebody else, an account or app that is gone, or once it is over, also in the last moment', async () => {
+  const quiet = async (w, what) => { await w.notes.tick(); assert.deepEqual([w.room, w.alone], [[], []], what); };
+  for (const surface of ['discord', 'slack']) {
+    for (const [what, sql] of [
+      ['mail', `UPDATE asked_changes SET changes = jsonb_set(changes, '{add,0,spec,what}', '"mail"') WHERE id = $1`],
+      ['private', `UPDATE runs SET reply_to = reply_to || '{"private":true}' WHERE id = (SELECT run_id FROM asked_changes WHERE id = $1)`],
+      ['not asked by a message', "UPDATE runs SET trigger_kind = 'schedule' WHERE id = (SELECT run_id FROM asked_changes WHERE id = $1)"],
+      ['somebody else', `UPDATE runs SET reply_to = reply_to || '{"externalUserId":"U0"}' WHERE id = (SELECT run_id FROM asked_changes WHERE id = $1)`],
+      ['disconnected', `DELETE FROM identities WHERE surface = '${surface}' AND user_id = (SELECT user_id FROM asked_changes WHERE id = $1)`],
+      ['declined', "UPDATE asked_changes SET status = 'declined' WHERE id = $1"],
+      ['its time is over', "UPDATE asked_changes SET expires_at = now() - interval '1 second' WHERE id = $1"],
+    ]) {
+      const w = await inRoom(surface);
+      await w.tick();
+      await db.query(sql, [w.id]);
+      await quiet(w, `${surface}: ${what}`);
+      const late = await inRoom(surface);
+      await late.tick();
+      late.way.before = () => db.query(sql, [late.id]);
+      await quiet(late, `${surface}, while it was on its way: ${what}`);
+      assert.deepEqual(late.logged.filter(([what]) => what.startsWith('note in')).map(([, o]) => o.error), ['NotOpen']);
+    }
+    const [silent, out] = [await inRoom(surface), await inRoom(surface)];
+    await silent.tick(); silent.way.silent = true;
+    await quiet(silent, 'the bot is silent there');
+    await out.tick(); out.way.out = true;
+    await quiet(out, 'they may not use archie any more');
+  }
+  const app = await inRoom('slack', { own: true });
+  await app.tick();
+  app.way.before = () => db.query("UPDATE bot_slack_apps SET version = 2 WHERE bot_id = $1", [app.botId]);
+  await quiet(app, 'its app was changed');
+});
+
+test('a card in a channel does nothing any more for what turned out to be about mail, who may not use archie, or without a direct message that is still theirs', async () => {
+  for (const sql of [`UPDATE asked_changes SET changes = jsonb_set(changes, '{add,0,spec,what}', '"mail"') WHERE user_id = $1`, "UPDATE users SET deleting_at = now() WHERE id = $1", "DELETE FROM identities WHERE surface = 'discord' AND user_id = $1"]) {
+    const w = await inRoom();
+    await w.tick();
+    await w.notes.tick();
+    const { buttons } = await w.see();
+    await db.query(sql, [w.userId]);
+    assert.deepEqual([await w.see(), await w.aside(buttons[0].action)], [null, null], sql);
+    assert.equal((await w.set()).length, 0);
+  }
+  const w = await inRoom();
+  await w.tick();
+  await w.notes.tick();
+  const { buttons } = await w.see();
+  await db.query("UPDATE owner_dms SET verif = gen_random_uuid() WHERE user_id = $1 AND surface = (SELECT card_surface FROM asked_changes WHERE user_id = $1)", [w.userId]);
+  const [first] = await w.waiting();
+  assert.match((await w.aside(buttons[0].action)).text, /^Done/, 'another of their cards is still theirs');
+  assert.notEqual((await w.waiting())[0].card_surface, first.card_surface);
+  const none = await inRoom();
+  await none.tick();
+  await none.notes.tick();
+  const card = await none.see();
+  await db.query('DELETE FROM owner_dms WHERE user_id = $1', [none.userId]);
+  assert.equal(await none.aside(card.buttons[0].action), null);
+  assert.equal((await none.set()).length, 0);
+});
+
+test('the channel and the direct message answered at the same moment: one counts, and neither waits for ever', async () => {
+  for (let i = 0; i < 6; i++) {
+    const w = await inRoom();
+    await w.tick();
+    await w.notes.tick();
+    const { buttons } = await w.see();
+    const [here, there] = await Promise.all([w.aside(buttons[i % 2].action), w.press(w.at(i % 3 ? 'slack' : 'discord'), i % 2 === 1)]);
+    assert.equal(here.text, there);
+    const [{ status }] = await w.waiting();
+    assert.deepEqual([(await w.set()).length, ['done', 'declined'].includes(status)], [status === 'done' ? 1 : 0, true]);
+  }
+});
+
+test('a note in a channel that fails is not posted twice and holds no card up; one that came out too late, or whose change is gone, is changed', async () => {
+  const w = await inRoom();
+  w.way.during = async () => { throw new Error('slow'); };
+  await w.tick();
+  await w.notes.tick();
+  delete w.way.during;
+  await w.notes.tick();
+  assert.deepEqual([w.room, w.logged.at(-1)], [[], ['note in a channel not delivered', { approval: w.id, error: 'Error' }]]);
+  assert.equal(w.open().length, 3);
+  const gone = await inRoom();
+  await gone.tick();
+  await gone.notes.tick();
+  await db.query('DELETE FROM asked_changes WHERE id = $1', [gone.id]);
+  gone.way.edit = async () => { throw new Error('slow'); };
+  await gone.notes.tick();
+  assert.equal(gone.room[0].text, NOTE.waits);
+  gone.way.edit = async () => {};
+  await gone.notes.tick();
+  assert.deepEqual([gone.room[0].text, await gone.see()], [NOTE.over, null]);
+  await db.query("UPDATE asked_notes SET created_at = now() - interval '8 days' WHERE asked_id = $1", [gone.id]);
+  await gone.tick();
+  assert.equal(await gone.key(), undefined, 'and forgotten after a week');
+  // The step itself does all of this, under the worker's own rights.
+  const step = await inRoom();
+  await step.tick(step.surfaces, async (p) => (p.botId === step.botId ? step.here : undefined));
+  for (let i = 0; i < 200 && !step.room.length; i++) await new Promise((r) => { setTimeout(r, 10); });
+  assert.deepEqual(step.room.map((r) => r.text), [NOTE.waits]);
 });
 
 test('two answers at the same moment on two cards: one counts', async () => {

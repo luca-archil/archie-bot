@@ -844,7 +844,7 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
     /** A card in a channel that only this person sees, if they are in it. Slack promises no delivery, keeps it only for now, and lets nobody change it but through a press of its buttons. */
     async cardAlone({ workspaceId, channelId, threadId, externalUserId, as }, text, buttons, o) {
       if (workspaceId !== undefined && workspaceId !== teamId) throw Object.assign(new Error('Slack: not our workspace'), { refused: true });
-      const blocks = blocksOf(text, buttons);
+      const blocks = blocksOf(text, buttons, o?.channels);
       await o?.check?.();
       await send(channelId, threadId, text, o, blocks, as, { user: externalUserId });
     },

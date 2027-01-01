@@ -1,4 +1,4 @@
-export { askedCard, askedCardOver, askedPress, cardLine, cardText, CARD_MAX } from './asked-card.js';
+export { askedAside, askedAsidePress, askedCard, askedCardOver, askedPress, askedSee, cardLine, cardText, CARD_MAX } from './asked-card.js';
 export { triggerCommand } from './chat.js';
 export { createDuePicker, HOOKS_PER_DAY, RUNS_PER_DAY, skipSchedules } from './due.js';
 export { EVENT_NOTE, EVENTS_PER_BOT, eventAllows, eventWords } from './events.js';

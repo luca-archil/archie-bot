@@ -2,6 +2,8 @@
 // says once it is over. The gateway answers the press and the worker sends and closes the card, so both write it from here.
 export const CARD_MAX = 1800; // the whole card, with the buttons on the same message: within both Slack's and Discord's limit
 
+/** In the channel its owner asked in: the note (see), and the private card, whose buttons carry its key (packages/db/src/asked-notes.js). */
+const ASIDE = /^wake:(?:(see):([0-9a-f-]{36})|in-(ok|no):([0-9a-f-]{36}):([0-9a-f-]{36}))$/;
 const ACTION = /^wake:(ok|no|try):([0-9a-f-]{36})$/;
 /** The @ of a plain mail address, which mentions nobody: that is what the owner has to be able to check. Not where a name that calls everybody comes after it. */
 const IN_ADDRESS = '(?<=[A-Za-z0-9])@(?!(?:everyone|here|channel)(?![A-Za-z0-9-]))(?=[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)*\\.[A-Za-z]{2,}(?![\\w@-]))';
@@ -37,6 +39,19 @@ export function askedCard({ practice, ...o }) {
 export function askedPress(action) {
   const [, what, id] = ACTION.exec(action) ?? [];
   return id ? { id, yes: what === 'ok', practice: what === 'try' } : null;
+}
+
+/** The card that its owner is shown alone in the channel they asked in. Without Try it now: what that answers belongs in a direct message. */
+export function askedAside({ key, ...o }) {
+  const card = askedCard({ ...o, practice: false });
+  return card && { text: card.text, channels: card.channels, buttons: card.buttons.map((b) => ({ ...b, action: `${b.action.replace('wake:', 'wake:in-')}:${key}` })) };
+}
+/** The button of the note that stands there for everybody. */
+export const askedSee = (id) => ({ action: `wake:see:${id}`, label: 'Show me' });
+/** @returns {{ see: true, id: string }|{ id: string, yes: boolean, key: string }|null} */
+export function askedAsidePress(action) {
+  const [, see, asked, answer, id, key] = ASIDE.exec(action) ?? [];
+  return see ? { see: true, id: asked } : id ? { id, yes: answer === 'ok', key } : null;
 }
 
 /** What the card says once it is over. */

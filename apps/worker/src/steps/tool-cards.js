@@ -3,17 +3,9 @@ import { firstAllowed, SURFACES } from '@archie/core';
 // The cards that ask a person before a bot's tool call goes out, and the closing of them when the request is over.
 // The call itself waits in the web service (the relay); this only delivers and tidies the card. See packages/connectors/src/relay/approvals.js.
 import { createApprovals, closedText, ENDED } from '@archie/connectors';
+import { createNotes } from '../notes.js';
 
 const EVERY_MS = 10_000;
-/** What everybody in the channel can read: never what it is about, and not what came of it either. */
-export const NOTE = Object.freeze({ waits: 'Waiting for your OK. Only the person who asked can see what it is.', over: 'No longer waiting for an OK.' });
-/** Said under a card in a channel of Slack while no button of that app has reached us yet: Slack tells nobody whether it has that switched on. */
-export const UNSURE = 'If these buttons don\'t work, this bot\'s Slack app still needs Interactivity: switch it on once for the app at api.slack.com/apps. Until then, answer in your direct messages or on the page.';
-/** The services that can show one person in a channel something alone: Discord only when they press something (aside), Slack at once (cardAlone). */
-const ASIDE = ['discord', 'slack'];
-/** So many new ones at a time: then those that are over are changed. The rest comes at the next look. */
-const NOTES = 20;
-
 /** @type {import('@archie/core').CreateStep} */
 export default function createToolCardsStep({ db, surfaces, surfaceOf = async () => null, log, allowed }) {
   const approvals = createApprovals({ db });
@@ -22,7 +14,6 @@ export default function createToolCardsStep({ db, surfaces, surfaceOf = async ()
     return link ?? null;
   };
   let busy = null;
-  let noting = null;
   let at = 0;
 
   async function deliver() {
@@ -56,35 +47,8 @@ export default function createToolCardsStep({ db, surfaces, surfaceOf = async ()
     }
   }
 
-  /** A surface for that place, when it can show one person in a channel something alone. */
-  const aside = async (place) => { const s = await surfaceOf(place); return s?.aside || s?.cardAlone ? s : null; };
-
-  /** Asked in a channel, its owner can answer right there: the others see only that something waits. An extra: the card in their direct messages is out already, and nothing here holds that up. */
-  async function note() {
-    for (let i = 0, n; i < NOTES && (n = await approvals.takeNote(ASIDE)); i++) {
-      try {
-        const surface = await aside(n.place);
-        if (!surface) continue;
-        const check = async () => {
-          if (!await db.transaction(async (tx) => await allowed(n.place, tx) && await approvals.noteToSend(n.id, tx))) throw Object.assign(new Error('nothing to ask any more'), { name: 'NotOpen' });
-        };
-        if (surface.cardAlone) { // the others see nothing at all, and Slack lets nobody change it later: its buttons say then what it came to
-          const card = await approvals.noteCard(n.id);
-          if (card) await surface.cardAlone(n.place, card.unsure ? `${card.text}\n${UNSURE}` : card.text, card.buttons, { check, last: check }); // last: also after Slack's own last look at the app, which takes time, and before each try
-          continue;
-        }
-        const ref = await surface.card(n.place, NOTE.waits, n.buttons, { check, single: true });
-        if (!await approvals.noteSent(n.id, ref)) await surface.edit(ref, NOTE.over);
-      } catch (err) { log('note in a channel not delivered', { approval: n.id, error: err.name }); }
-    }
-    for (const n of await approvals.notesToClose()) {
-      try {
-        // Gone, or refused for good: nothing more can be done about it, and its button says that it is over.
-        await (await aside(n.place))?.edit(n.ref, NOTE.over).catch((err) => { if (!err.gone && (!err.refused || err.slow)) throw err; });
-        await approvals.noteClosed(n.id);
-      } catch (err) { log('note in a channel not closed', { approval: n.id, error: err.name }); }
-    }
-  }
+  // Asked in a channel: its owner can answer right there too. An extra: the card in their direct messages is out already, and nothing here holds that up.
+  const notes = createNotes({ db, surfaceOf, allowed, log, of: { take: approvals.takeNote, card: approvals.noteCard, toSend: approvals.noteToSend, sent: approvals.noteSent, toClose: approvals.notesToClose, closed: approvals.noteClosed } });
 
   async function close() {
     await approvals.expire();
@@ -97,15 +61,12 @@ export default function createToolCardsStep({ db, surfaces, surfaceOf = async ()
     await endLeftCards(db, 'tool');
   }
 
-  /** On their own: a channel that is slow holds up no card in a direct message. */
-  const notes = () => { noting ??= note().catch((err) => log('notes in channels failed', dbError(err))).finally(() => { noting = null; }); };
-
   return {
     name: 'tool-cards',
     async tick() {
       if (busy || Date.now() < at) return;
       at = Date.now() + EVERY_MS / 5;
-      busy = (async () => { await deliver(); notes(); await close(); await approvals.sweep(); })()
+      busy = (async () => { await deliver(); notes.tick(); await close(); await approvals.sweep(); })()
         .catch((err) => log('tool cards failed', dbError(err)))
         .finally(() => { busy = null; });
     },

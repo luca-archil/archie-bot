@@ -26,7 +26,7 @@ const GRANTS = {
     usage_events: 'I', bots: 'IU', runs: 'IU', threads: 'U', surface_events: 'D', connect_links: 'ID',
     relay_grants: 'IUD', connection_secrets: 'UD', machine_slots: 'IUD', run_launches: 'ID',
     user_locks: 'IU', triggers: 'U', background_run_days: 'IU', profile_facts: 'IUD', profiles: 'IU', tool_approvals: 'IUD',
-    owner_dms: 'ID', connections: 'UD', guest_messages: 'UD', join_looks: 'UD', talk: 'ID', asked_changes: 'UD', guest_reminders: 'UD', guest_days: 'IUD', page_messages: 'ID', push_notices: 'ID', reminder_cards: 'I', digest_answers: 'ID', tool_cards: 'IUD', tool_notes: 'IUD', asked_cards: 'IUD',
+    owner_dms: 'ID', connections: 'UD', guest_messages: 'UD', join_looks: 'UD', talk: 'ID', asked_changes: 'UD', guest_reminders: 'UD', guest_days: 'IUD', page_messages: 'ID', push_notices: 'ID', reminder_cards: 'I', digest_answers: 'ID', tool_cards: 'IUD', tool_notes: 'IUD', asked_cards: 'IUD', asked_notes: 'IUD',
   },
 };
 // What the gateway, the program that listens to the outside, can read: these tables, and of most only the columns its own statements name.
@@ -58,7 +58,7 @@ const READS = {
 };
 // The other two read everything but these: tables whose rows they have no business seeing. (Secrets tables only hold vault names, never tokens.)
 const NO_READ = {
-  web: ['tool_notes', 'push_notices', 'reminder_cards', 'digest_answers', 'guest_messages', 'join_looks', 'page_files', 'talk', 'people', 'people_changes', 'people_policy', 'people_proposals'],
+  web: ['tool_notes', 'asked_notes', 'push_notices', 'reminder_cards', 'digest_answers', 'guest_messages', 'join_looks', 'page_files', 'talk', 'people', 'people_changes', 'people_policy', 'people_proposals'],
   worker: ['web_sessions', 'push_devices', 'hooks', 'standing_approvals', 'oauth_states', 'page_inbox', 'people', 'people_changes', 'people_policy', 'people_proposals', 'quiet_channels'],
 };
 // UPDATE on named columns only. The gateway locks the owner row (FOR NO KEY UPDATE, FOR SHARE) to serialise admissions and keep the
@@ -160,6 +160,7 @@ export const RUNTIME_ROUTINES = Object.freeze({
   'discord_app_sync_note(uuid, integer, text)': ['gateway'],
   ...SLACK_APP_ROUTINES, // migrations 0032 to 0036
   'tool_approval_press(uuid, uuid, boolean, text, text, text, text, text)': ['gateway'],
+  'asked_note_open(uuid, uuid, text, text, text, text, integer)': ['gateway'], 'asked_note_press(uuid, uuid, boolean, text, text, text, text, text, integer)': ['gateway'], // migration 0092: the private card in the channel they asked in
   'asked_card_here(uuid, uuid, text, text, text, text, text)': [], // migration 0091: the same for what the owner asked for in chat
   'tool_card_here(uuid, uuid, text, text, text, text, text)': [], // migration 0085: only what an answer calls first
   // migration 0087: the private card of somebody who asked in a channel

@@ -7,6 +7,7 @@ import { createDiscord, tokenName } from '@archie/discord';
 import { createFakeDiscord } from '../../../packages/discord/src/fake-discord.js';
 import { createRouter, NOT_YOURS } from '../src/router.js';
 import { toolPress } from '../src/presses/tool.js';
+import { wakesPress } from '../src/presses/wakes.js';
 import { manageOwnApps } from '../src/own-apps.js';
 import { asService, openTestDb } from '../../../packages/db/test/helpers.js';
 
@@ -447,7 +448,7 @@ test('approving in a channel with the bot\'s own Discord app: its owner alone se
   t.after(() => fake.stop());
   const routed = [];
   let invited = true;
-  const router = createRouter({ db: w.db, surfaces: w.surfaces, botsOn: true, allowed: () => invited, presses: [toolPress] });
+  const router = createRouter({ db: w.db, surfaces: w.surfaces, botsOn: true, allowed: () => invited, presses: [toolPress, wakesPress] });
   const m = manageOwnApps({ db: w.db, vault: { get: async () => fake.botToken }, surfaces: w.surfaces, route: Object.assign(async (x) => { routed.push(x); return {}; }, router), log: (...a) => w.logged.push(a), pollMs: 3_600_000,
     make: (o) => createDiscord({ ...fake, ...o, publicKey: undefined, fetch: fake.fetch, live: { waitMs: 5, tickMs: 20, ...o.live } }) });
   t.after(() => m.stop());
@@ -491,6 +492,27 @@ test('approving in a channel with the bot\'s own Discord app: its owner alone se
   const other = await noted({ db, user: w.user.id, bot: w.bot.id, actor, place });
   await press(actor, (await press(actor, `tool:see:${other}`)).ids[1], '72');
   assert.equal(await status(other), 'declined');
+  assert.deepEqual(fake.messages, [], 'nothing in the channel');
+  // The same for what they asked for in chat (packages/db/src/asked-notes.js).
+  const asked = async () => {
+    const run = (await db.query("INSERT INTO runs (user_id, bot_id, trigger_kind, status, reply_to) VALUES ($1, $2, 'message', 'queued', $3) RETURNING id", [w.user.id, w.bot.id, JSON.stringify(place)])).rows[0];
+    const c = (await db.query(`INSERT INTO asked_changes (user_id, bot_id, run_id, changes, says, expires_at, card_surface, card_workspace, card_actor, card_dm, card_ref)
+      SELECT $1, $2, $3, '{"add":[],"cancel":[],"settings":[]}', 'every day at 09:00: water the plants', now() + interval '1 hour', 'discord', '', $4, d.verif, '{"channelId":"D1","messageId":"2"}' FROM owner_dms d WHERE d.user_id = $1 AND d.surface = 'discord' RETURNING id`, [w.user.id, w.bot.id, run.id, actor])).rows[0];
+    await db.query('INSERT INTO asked_notes (asked_id, user_id, place, ref) VALUES ($1, $2, $3, \'{"channelId":"300","messageId":"80"}\')', [c.id, w.user.id, JSON.stringify(place)]);
+    return { id: c.id, status: async () => (await db.query('SELECT status FROM asked_changes WHERE id = $1', [c.id])).rows[0].status };
+  };
+  for (const [at, is] of [[0, 'done'], [1, 'declined']]) {
+    const it = await asked();
+    for (const who of [kim, '123']) assert.deepEqual(await press(who, `wake:see:${it.id}`), nothing);
+    const seen = await press(actor, `wake:see:${it.id}`);
+    assert.ok(/water the plants/.test(seen.text) && seen.ids.length === 2, seen.text);
+    for (const who of [kim, '123']) assert.deepEqual(await press(who, seen.ids[at]), nothing);
+    assert.equal(await it.status(), 'pending');
+    assert.deepEqual((await press(actor, seen.ids[at], '81')).ids, []);
+    assert.equal(await it.status(), is);
+    await press(actor, seen.ids[1 - at], '81');
+    assert.equal(await it.status(), is, 'answered once');
+  }
   assert.deepEqual(fake.messages, [], 'nothing in the channel');
   // Other buttons have no business there: a card of the shared archie can't be answered through somebody's own app.
   const third = await noted({ db, user: w.user.id, bot: w.bot.id, actor, place });
