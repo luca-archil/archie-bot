@@ -84,3 +84,38 @@ test('a validly signed but malformed command is ignored: no crash and nothing re
   await new Promise((r) => { setTimeout(r, 50); });
   assert.deepEqual(calls, [], 'the router was never called');
 });
+
+test('a press that only who pressed is shown something for is answered at once, with that; everything else as before', async (t) => {
+  const routed = [];
+  let did = 0;
+  const route = Object.assign(async (m) => { routed.push(m.action); return {}; }, { aside: async (m) => ({ see: { text: 'The card', buttons: [{ action: 'yes', label: 'Allow once', style: 'primary' }] }, yes: { later: async () => { did += 1; return { text: 'Done' }; } } })[m.action] ?? null });
+  const w = await start(t, route);
+  const on = { id: '1', channel: '300' };
+  const card = await w.send(w.fake.press('1', 'see', on));
+  assert.deepEqual([card.type, card.data.flags & 64, card.data.content, card.data.components[0].components.map((b) => b.custom_id)], [4, 64, 'The card', ['yes']]);
+  const yes = w.fake.press('1', 'yes', on);
+  const back = await fetch(w.url, { ...yes, signal: AbortSignal.timeout(2000) });
+  assert.deepEqual([back.status, await back.text()], [202, ''], 'the answer went as a request of its own');
+  await until(() => w.fake.answerTo(yes));
+  assert.deepEqual([w.fake.answerTo(yes), w.fake.buttonsOf(yes), did, routed], ['Done', [], 1, []]);
+  assert.deepEqual(await w.send(w.fake.press('1', 'another', on)), { type: 6 });
+  await until(() => routed.length);
+  assert.deepEqual(routed, ['another']);
+});
+
+test('a private answer is acted on only once Discord took ours: not when it is late, too busy or unclear, though the request is still open', async (t) => {
+  let did = 0;
+  const route = Object.assign(async () => ({}), { aside: async () => ({ later: async () => { did += 1; return { text: 'x' }; } }) });
+  const w = await start(t, route);
+  const ends = { late: (r) => w.fake.tooLate(r), busy: () => w.fake.slowDown(1) };
+  for (const [what, end] of Object.entries(ends)) {
+    const r = w.fake.press('1', 'yes', { id: '1', channel: '300' });
+    end(r);
+    w.logged.length = 0;
+    const before = w.fake.calls.length;
+    assert.equal((await fetch(w.url, { ...r, signal: AbortSignal.timeout(2000) })).status, 202, what);
+    await new Promise((x) => { setTimeout(x, 50); });
+    assert.deepEqual([did, w.logged, w.fake.answerTo(r)], [0, ['gone before it was answered'], null], what);
+    assert.ok(w.fake.calls.length - before <= 1, `${what}: tried once`);
+  }
+});

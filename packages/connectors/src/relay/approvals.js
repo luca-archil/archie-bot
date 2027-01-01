@@ -28,6 +28,10 @@ const mail = (a) => `(${readsMailSql({ userId: `${a}.user_id`, botId: `${a}.bot_
 const CARD_OF = `a.id, a.bot_id, ${mayStand('a')} AS stands, a.tool, a.args_json, a.shown AS connection, a.guest_id IS NOT NULL AS guest, (SELECT m.reply_to || jsonb_build_object('botId', m.bot_id, 'userId', m.user_id, 'gen', m.gen) FROM guest_messages m WHERE m.id = a.guest_id) AS place,
           (SELECT name FROM bots WHERE id = a.bot_id) AS bot, (EXTRACT(EPOCH FROM a.expires_at - now()) * 1000)::float8 AS left_ms`;
 const DM = "jsonb_build_object('surface', d.surface, 'workspaceId', d.workspace_id, 'externalUserId', d.external_user_id, 'channelId', d.channel_id, 'app', d.app, 'verif', d.verif)";
+/** A request its owner asked for themselves in a channel, which is out in a direct message of theirs and waits. */
+const NOTED = `FROM tool_approvals a JOIN users u ON u.id = a.user_id AND u.deleting_at IS NULL JOIN runs r ON r.id = a.run_id AND r.user_id = a.user_id AND r.trigger_kind = 'message'
+    WHERE a.status = 'pending' AND a.card_ref IS NOT NULL AND a.guest_id IS NULL AND a.shown IS NOT NULL AND r.reply_to->>'channelId' IS NOT NULL AND r.reply_to->'private' IS DISTINCT FROM 'true'::jsonb
+      AND NOT ${mail('a')} AND EXISTS (SELECT 1 FROM identities i WHERE i.user_id = a.user_id AND i.surface = r.reply_to->>'surface' AND i.workspace_id = coalesce(r.reply_to->>'workspaceId', '') AND i.external_user_id = r.reply_to->>'externalUserId')`;
 /** linkTo: see takeCard. */
 async function cardOf(r, linkTo) {
   const where = r.place && await linkTo(r.place).catch(() => null);
@@ -327,6 +331,41 @@ export function createApprovals({ db, eligible = async () => true, lists = [], s
       AND EXISTS (SELECT 1 FROM owner_dms d WHERE d.user_id = tool_approvals.user_id AND d.surface = $3 AND d.workspace_id = $4 AND d.external_user_id = $5 AND d.channel_id = $6::jsonb->>'channelId' AND d.app = $7 AND d.verif = $8)
       AND ${LIVE('tool_approvals')} AND EXISTS (SELECT 1 FROM users u WHERE u.id = tool_approvals.user_id AND u.deleting_at IS NULL) RETURNING id`, [id, n, surface, String(workspaceId ?? ''), String(actor ?? ''), JSON.stringify(ref), String(app ?? ''), verif])).length > 0,
 
+    /**
+     * For the worker: the next request to put a note for in the channel its owner asked in (packages/db/src/tool-notes.js). Only once its card is out in a direct message, and never when
+     * the bot can have words of their mail: then the channel gets nothing at all. services: those that can show somebody a card alone. Each is tried once: a second note would be one too many.
+     */
+    async takeNote(services) {
+      const [r] = await rows(`INSERT INTO tool_notes (approval_id, user_id, place) SELECT a.id, a.user_id, r.reply_to ${NOTED} AND a.expires_at > now() AND ${LIVE('a')} AND r.reply_to->>'surface' = ANY ($1)
+          AND NOT EXISTS (SELECT 1 FROM tool_notes n WHERE n.approval_id = a.id) ORDER BY a.created_at LIMIT 1
+        ON CONFLICT (approval_id) DO NOTHING RETURNING approval_id AS id, place`, [services]);
+      return r ? { ...r, buttons: [{ action: `tool:see:${r.id}`, label: 'Show me' }] } : null;
+    },
+    /** As stillToSend, for a note. */
+    noteToSend: async (id, tx = db) => (await tx.query(`SELECT 1 ${NOTED} AND a.id = $1 AND a.expires_at > clock_timestamp() AND ${LIVE('a', BY_CLOCK)} AND EXISTS (SELECT 1 FROM tool_notes n WHERE n.approval_id = a.id AND n.ref IS NULL)`, [id])).rows.length > 0,
+    /** It is out. False: nobody will take it off, so whoever sent it has to. */
+    noteSent: async (id, ref) => (await rows('UPDATE tool_notes SET ref = $2 WHERE approval_id = $1 AND ref IS NULL RETURNING 1', [id, JSON.stringify(ref)])).length > 0,
+    /** Notes whose request doesn't wait any more, however it ended. The newest first, and for a day: one that can't be changed must not keep the others waiting. */
+    notesToClose: () => rows(`SELECT n.approval_id AS id, n.place, n.ref FROM tool_notes n WHERE n.ref IS NOT NULL AND n.closed_at IS NULL AND n.created_at > now() - interval '1 day'
+      AND NOT EXISTS (SELECT 1 FROM tool_approvals a WHERE a.id = n.approval_id AND a.status = 'pending' AND a.expires_at > now()) ORDER BY n.created_at DESC LIMIT 20`),
+    noteClosed: (id) => rows('UPDATE tool_notes SET closed_at = now() WHERE approval_id = $1', [id]),
+    /**
+     * For the gateway: the private card, for the one who asked there. who: their place in that service, the account it belongs to, and the app it came through when it is a bot's own (via, gen).
+     * @returns {Promise<{ text: string, buttons?: object[] }|null>}   null: it is nothing of theirs
+     */
+    async openNote(id, { userId, surface, workspaceId, actor, via, gen }) {
+      const [r] = await rows('SELECT * FROM tool_note_open($1, $2, $3, $4, $5, $6, $7)', [userId, id, surface, String(workspaceId ?? ''), String(actor), via ?? null, gen ?? null]);
+      if (!r) return null;
+      if (!r.key) return { text: closedText(r) };
+      const text = cardText({ tool: r.tool, args: JSON.parse(r.args_json), bot: r.bot, connection: r.shown, where: null, leftMs: r.left_ms });
+      return text === null ? { text: 'I can\'t show this one here. It is in your direct messages.' } : { text, buttons: [{ action: `tool:in-ok:${id}:${r.key}`, label: 'Allow once', style: 'primary' }, { action: `tool:in-no:${id}:${r.key}`, label: 'Decline' }] };
+    },
+    /** The answer on that card. @returns {Promise<string|null>} as decide() */
+    async answerNote(id, yes, key, { userId, surface, workspaceId, actor, via, gen }) {
+      const [r] = await rows('SELECT * FROM tool_note_press($1, $2, $3, $4, $5, $6, $7, $8, $9)', [userId, id, yes, surface, String(workspaceId ?? ''), String(actor), key, via ?? null, gen ?? null]);
+      return r?.made ? r.status : r ? endedKey(r) ?? 'over' : null;
+    },
+
     /** Cards whose request is over but still show buttons. at: of the other cards, the workspace it is in. places: the services there are now; another card in one that isn't there waits for it. Where the request is gone, with its tool say, each card that is known to show is over, the answered one too. Tried for a week. @returns {Promise<{ id: string, surface: string, at: string|null, ref: object, status: string }[]>} */
     async toClose(places = null) {
       const over = "(a.status IN ('expired', 'cancelled', 'declined') OR (a.status = 'consumed' AND a.outcome IS NOT NULL) OR (a.status = 'approved' AND a.expires_at < now())) AND a.created_at > now() - interval '7 days'";
@@ -353,6 +392,7 @@ export function createApprovals({ db, eligible = async () => true, lists = [], s
       await rows("UPDATE tool_approvals SET args_json = '', shown = shown - 'about' - 'does' WHERE args_json <> '' AND (status IN ('declined', 'expired', 'cancelled') OR (status = 'consumed' AND outcome IS NOT NULL))");
       await rows("DELETE FROM tool_approvals WHERE created_at < now() - interval '7 days'");
       await rows("DELETE FROM tool_cards c WHERE c.showing = '[]' AND NOT EXISTS (SELECT 1 FROM tool_approvals a WHERE a.id = c.approval_id)");
+      await rows("DELETE FROM tool_notes WHERE created_at < now() - interval '7 days'");
       await rows('SELECT sweep_standing_approvals()');
     },
   };

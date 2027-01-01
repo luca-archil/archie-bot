@@ -90,7 +90,7 @@ function caller(botToken, fetch, fence = null) {
    * last: as check, but before every request, and after the fence: nothing is waited for between it and the request.
    * It is told { opening: true } when that only opens a direct message and says nothing yet.
    */
-  return async function call(method, path, json, { check, last } = {}) {
+  return async function call(method, path, json, { check, last, once = false } = {}) {
     for (let tries = 0; ; tries++) {
       await fence?.();
       await last?.();
@@ -103,7 +103,7 @@ function caller(botToken, fetch, fence = null) {
       // Only "too many requests" is tried again: after any other failure the message may be there already.
       // And only when Discord itself says so: something in between may say it after Discord took the message.
       const slow = res.status === 429 && answer?.retry_after >= 0 && typeof answer.retry_after === 'number' && typeof answer.global === 'boolean';
-      if (slow && tries < 3 && answer.retry_after <= LONGEST_WAIT_S) { // longer than that isn't worth it to whoever waits
+      if (slow && !once && tries < 3 && answer.retry_after <= LONGEST_WAIT_S) { // longer than that isn't worth it to whoever waits
         await new Promise((r) => { setTimeout(r, answer.retry_after * 1000); });
         await check?.();
         continue;
@@ -468,8 +468,66 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
   }
 
   const tokens = new WeakMap(); // incoming -> what lets us answer it. Kept apart, so it can't end up in a log or the database
+  const presses = new WeakMap(); // the same, for a press: the address its first answer can be given at
   const remember = (incoming, token) => { tokens.set(incoming, token); return incoming; };
   const canOpen = new WeakSet(); // commands and presses: a form can only be the first answer to one of these
+  const buttonsOf = (buttons) => [{ type: 1, components: buttons.map((b) => ({ type: 2, custom_id: b.action, label: b.label, style: { primary: 1, danger: 4 }[b.style] ?? 2 })) }];
+  /** A button that was pressed, by what Discord says of it: for a request and for an event of the live connection alike. */
+  const pressOf = (i, from) => {
+    const action = i.data?.custom_id;
+    if (i.type !== 3 || i.data?.component_type !== 2 || typeof action !== 'string' || !action || action.length > ACTION_MAX || !i.message?.id || !i.message.channel_id) return null;
+    const press = remember({ kind: 'press', dedupeKey: `${via ?? 'discord'}:press:${i.id}`, ...from, action, message: { channelId: i.message.channel_id, messageId: i.message.id, card: true } }, i.token);
+    if (/^\d{1,20}$/.test(i.id ?? '') && /^[\w-]+$/.test(i.token ?? '')) presses.set(press, `/interactions/${i.id}/${i.token}/callback`);
+    return press;
+  };
+  /**
+   * The first answer to a press, as a request of its own: only so is it known that Discord took it, whichever way the press came. After three seconds it doesn't, and has told them
+   * that it failed. Once, as a second try could come too late. Throws when it wasn't taken, or that isn't known.
+   */
+  async function first(press, answer) {
+    if (!presses.has(press)) throw new TypeError('no press to answer');
+    await call('POST', presses.get(press), answer, { once: true });
+  }
+  /** What somebody who pressed a button is shown alone, in the channel too. */
+  const aside = (text, { buttons } = {}) => ({ type: 4, data: body(fit(text), { flags: NO_EMBEDS | ONLY_THEM, components: buttons?.length ? buttonsOf(buttons) : [] }) });
+  /** What came of a command or press, after its first answer. o.replace: in place of the private card that was pressed, which loses its buttons. o.alone: what was pressed stays
+   * as it is, and they are told beside it. */
+  async function finish(incoming, text, failed = false, o) {
+    const pressed = incoming.kind === 'press';
+    const fresh = pressed && (failed || o?.alone);
+    if (pressed && !fresh && !o?.replace) return; // the card itself shows what came of it
+    const token = tokens.get(incoming);
+    if (!/^[\w-]+$/.test(token ?? '')) throw new TypeError('no token to answer with');
+    const hook = `/webhooks/${id(appId)}/${token}`;
+    // Discord may not know of our first answer yet, so it is tried again. Editing twice is the same as once; a new message isn't.
+    for (let tries = 0; ; tries++) {
+      await o?.check?.();
+      try {
+        return void await (fresh ? call('POST', hook, body(o?.alone && text ? text : FAILED, { flags: NO_EMBEDS | ONLY_THEM }), o) : call('PATCH', `${hook}/messages/@original`, body(fit(text || FAILED), o?.replace ? { components: [] } : linkButton(o?.link)), o));
+      } catch (err) {
+        if (tries >= 3 || err.slow || (fresh && !err.refused)) throw err;
+        await new Promise((r) => { setTimeout(r, 250 * 4 ** tries); });
+      }
+    }
+  }
+  /**
+   * An app of somebody's own has no address for its presses, so they come over its live connection, and the answer goes out as a request of its own. Discord waits three seconds
+   * for it: it is given once, and a press nobody has an answer for gets none. One that decides something (later) is only acted on once Discord has taken that answer: after
+   * three seconds, or when it comes again after the connection was away, who pressed was told that it failed.
+   */
+  async function pressedOwn(i, onPress) {
+    const who = i?.member?.user?.id ?? i?.user?.id;
+    if (i?.application_id !== appId || !/^\d{1,20}$/.test(i.id ?? '') || !/^[\w-]+$/.test(i.token ?? '') || !who) return;
+    const pressed = pressOf(i, { surface: 'discord', workspaceId: '', externalUserId: who, via, botId: own.botId, userId: own.userId, gen: own.gen });
+    if (!pressed) return;
+    await own.fence();
+    const shown = await onPress(pressed);
+    if (!shown) return;
+    await first(pressed, shown.later ? { type: 6 } : aside(shown.text, shown));
+    if (!shown.later) return;
+    const done = await shown.later().catch((err) => { log('a button failed', { error: err.name }); return null; });
+    await finish(pressed, done?.text ?? null, !done, done?.alone ? { alone: true } : { replace: true });
+  }
 
   return {
     name: 'discord',
@@ -511,14 +569,13 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
         const values = Object.fromEntries(i.data.components.map((c) => c?.component).filter((c) => [3, 4].includes(c?.type) && typeof c.custom_id === 'string').map((c) => [c.custom_id, c.type === 3 ? (c.values ?? []).join(' ') : String(c.value ?? '')]));
         return remember({ kind: 'form', dedupeKey: `discord:form:${i.id}`, ...from, form: i.data.custom_id, values }, i.token);
       }
-      const action = i.data?.custom_id;
-      if (i.type !== 3 || i.data?.component_type !== 2 || typeof action !== 'string' || !action || action.length > ACTION_MAX || !i.message?.id || !i.message.channel_id) return null;
-      const pressed = remember({ kind: 'press', dedupeKey: `discord:press:${i.id}`, ...from, action, message: { channelId: i.message.channel_id, messageId: i.message.id, card: true } }, i.token);
-      canOpen.add(pressed);
+      const pressed = pressOf(i, from);
+      if (pressed) canOpen.add(pressed);
       return pressed;
     },
     /** Only for what we ignore. The rest has three seconds to be answered, so that is done first. */
     answer: (text, incoming, errors, link) => ({ type: 4, data: body(fit(text || FAILED), { flags: NO_EMBEDS | ONLY_THEM, ...linkButton(link) }) }),
+    aside,
     opens: (incoming) => canOpen.has(incoming),
     /** A form over the chat (see apps/gateway/src/forms). Nothing is asked of Discord: the form is the answer to the command or press. */
     async open(incoming, { id: form, title, fields, note }) {
@@ -530,34 +587,24 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
       })), ...(note ? [{ type: 10, content: note }] : [])] } };
     },
     defer: (incoming) => (incoming.kind === 'press' ? { type: 6 } : { type: 5, data: { flags: ONLY_THEM } }),
-    async finish(incoming, text, failed = false, o) {
-      const pressed = incoming.kind === 'press';
-      if (pressed && !failed) return; // the card itself shows what came of it
-      const token = tokens.get(incoming);
-      if (!/^[\w-]+$/.test(token ?? '')) throw new TypeError('no token to answer with');
-      const hook = `/webhooks/${id(appId)}/${token}`;
-      // Discord may not know of our first answer yet, so it is tried again. Editing twice is the same as once; a new message isn't.
-      for (let tries = 0; ; tries++) {
-        await o?.check?.();
-        try {
-          return void await (pressed ? call('POST', hook, body(FAILED, { flags: NO_EMBEDS | ONLY_THEM }), o) : call('PATCH', `${hook}/messages/@original`, body(fit(text || FAILED), linkButton(o?.link)), o));
-        } catch (err) {
-          if (tries >= 3 || err.slow || (pressed && !err.refused)) throw err;
-          await new Promise((r) => { setTimeout(r, 250 * 4 ** tries); });
-        }
-      }
-    },
+    begin: (incoming) => first(incoming, { type: 6 }),
+    finish,
+
 
     /** May it be sent the words of every message? Discord's own switch, asked each time. */
     mayRead,
 
-    /** words: also ask for the words of messages that aren't to the bot, only when mayRead() says so. */
-    listen(onIncoming, store, { words = false } = {}) {
+    /**
+     * words: also ask for the words of messages that aren't to the bot, only when mayRead() says so.
+     * onPress: for an app of somebody's own, what to show who pressed a button ({ text, buttons }, or { later } that gives it once Discord has the first answer), or null for nothing.
+     */
+    listen(onIncoming, store, { words = false, onPress = null } = {}) {
       sentWords = words;
       // Adds /archie, or brings it up to date. Doing it again changes nothing.
       if (!own) call('POST', `/applications/${id(appId)}/commands`, COMMAND).catch((err) => log('could not set up /archie', { error: err.message }));
       return openLive({
         ...live, log, store, expectSelf: own?.botUserId, beforeSend: own?.fence, token: botToken, intents: words ? INTENTS | WORDS : INTENTS, address: async () => (await call('GET', '/gateway/bot')).url,
+        instant: (type, data) => { if (type === 'INTERACTION_CREATE' && own && onPress) pressedOwn(data, onPress).catch((err) => log('could not answer a button', { error: err.message?.startsWith('Discord ') ? err.message : err.name })); },
         handle: async (type, data, self) => {
           const m = type === 'MESSAGE_CREATE' ? await message(data, self) : null;
           if (m && own) { try { await own.fence(); } catch { return; } } // a message accepted for an installation that is over is dropped
@@ -656,9 +703,8 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
       const all = parts(text);
       if (o?.single && all.length !== 1) throw Object.assign(new TypeError('a card is one message'), { refused: true }); // before anything is sent: the buttons must be on all of it
       for (const part of all.slice(0, -1)) { await o?.check?.(); await put(body(plain(part))); }
-      const components = [{ type: 1, components: buttons.map((b) => ({ type: 2, custom_id: b.action, label: b.label, style: { primary: 1, danger: 4 }[b.style] ?? 2 })) }];
       await o?.check?.(); // immediately before the first and every later part, not only before a retry
-      return { ...await put(body(plain(all.at(-1)), { components })), card: true };
+      return { ...await put(body(plain(all.at(-1)), { components: buttonsOf(buttons) })), card: true };
     },
     async edit({ channelId, messageId, card }, text, o) {
       await call('PATCH', `/channels/${id(channelId)}/messages/${id(messageId)}`, body(fit(text), card ? { components: [] } : {}), o)

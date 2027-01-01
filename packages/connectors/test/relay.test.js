@@ -1,18 +1,19 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { ASKS_EACH_TIME, covered, createPeople, mayStand, migrateUp, READING, STANDING, startPeople } from '@archie/db';
+import { ASKS_EACH_TIME, covered, createPeople, mayStand, migrateUp, NOTE_MAIL, READING, STANDING, startPeople } from '@archie/db';
 import { asService, clearOfMidnight, openTestDb } from '../../db/test/helpers.js';
 import { toolCardsUndoSql } from '@archie/db';
 import { allowList } from '@archie/core';
 import { isInvited } from '../../../apps/web/src/access.js';
 import { approveHook, changeCall, changesOf, createApprovals, createConnections, createEveryday, createGrants, createPlatform, createRelay, IN_DATABASE, cardLook, cardText, closedText, offered, openCall, openStanding, standFor, standingLook } from '../src/index.js';
+import { knowsMailSql, readsMailSql } from '../src/relay/grants.js';
 import { limitOf } from '../src/limits.js';
 import { editable as textsIn } from '../src/relay/edit.js';
 import { events } from '../src/relay/upstream.js';
 import { readRequest, strictJson } from '../src/relay/protocol.js';
 import { fakeTool } from './fake-tool.js';
 import { PRESETS } from '../src/presets.js';
-import createToolCards from '../../../apps/worker/src/steps/tool-cards.js';
+import createToolCards, { NOTE } from '../../../apps/worker/src/steps/tool-cards.js';
 
 const back = { redirectUri: 'https://archie.test/tools/back' };
 const KEYED = { name: 'keyed', url: 'https://keyed.docs.dev/mcp', key: 'key-of-sam' };
@@ -393,6 +394,333 @@ test('a waiting call is asked in every direct message of its owner, and the firs
     }
     assert.deepEqual(await w.approvals.toClose(), []);
   }
+});
+
+/** Sam asked in a Discord channel, and the card is out in their direct messages. Like everywhere(), with what the channel gets. */
+const ROOM = { surface: 'discord', workspaceId: 'G0', externalUserId: 'DSAM', channelId: 'C7', threadId: '55', via: 'discord:321', react: { channelId: 'C7', messageId: '55' } };
+const NOTE_REF = { channelId: 'C7', messageId: 'N1', card: true };
+const SEEN_BY = { surface: 'discord', workspaceId: 'G0', actor: 'DSAM', via: 'discord:321', gen: 4 };
+async function inRoom(t, o = {}) {
+  const w = await everywhere(t, o);
+  await answersIn(w, o.place ?? ROOM);
+  await w.db.query("INSERT INTO bot_discord_apps (bot_id, user_id, app_id, bot_user_id, app_name, version) VALUES ($1, $2, '321', '321', 'App', 4)", [w.sam.bots.scout, w.sam.id]);
+  w.open = (id, no = {}) => w.approvals.openNote(id, { userId: w.sam.id, ...SEEN_BY, ...no });
+  w.answer = (id, yes, key, no = {}) => w.approvals.answerNote(id, yes, key, { userId: w.sam.id, ...SEEN_BY, ...no });
+  w.ask = async () => { const done = callOf(w); const { id } = await w.waitFor(); return { done, id }; };
+  return w;
+}
+const keyOf = (card) => card.buttons[0].action.split(':')[3];
+
+test('asked in a channel: a note once the card is out, and who asked sees and answers it there alone; the first answer counts for all', async (t) => {
+  const w = await inRoom(t);
+  for (const yes of [true, false]) {
+    w.server.calls.length = 0;
+    const { done, id } = await w.ask();
+    assert.equal(await w.approvals.takeNote(['discord']), null, 'not before the card is out');
+    await w.out();
+    assert.equal(await w.approvals.takeNote(['slack']), null, 'not where nobody can be shown it alone');
+    const note = await w.approvals.takeNote(['discord']);
+    assert.deepEqual(note, { id, place: ROOM, buttons: [{ action: `tool:see:${id}`, label: 'Show me' }] });
+    assert.equal(await w.approvals.takeNote(['discord']), null, 'one note');
+    assert.equal(await w.approvals.noteToSend(id), true);
+    assert.equal(await w.approvals.noteSent(id, NOTE_REF), true);
+    assert.equal(await w.approvals.noteToSend(id), false);
+    assert.deepEqual(await w.approvals.notesToClose(), []);
+    const others = [{ userId: w.kim.id }, { actor: 'DKIM' }, { workspaceId: 'G1' }, { surface: 'slack' }, { userId: w.kim.id, actor: 'DKIM' }, { surface: 'slack', workspaceId: 'T1', actor: 'USAM' },
+      { gen: 3 }, { gen: undefined }, { via: undefined, gen: undefined }, { via: 'discord:322' }];
+    for (const no of others) assert.equal(await w.open(id, no), null, JSON.stringify(no));
+    const card = await w.open(id);
+    assert.match(card.text, /"title": "Fix it"/);
+    const key = keyOf(card);
+    assert.deepEqual(card.buttons.map((b) => [b.action, b.label]), [[`tool:in-ok:${id}:${key}`, 'Allow once'], [`tool:in-no:${id}:${key}`, 'Decline']]);
+    assert.ok(!JSON.stringify(note).includes(key), 'the note does not have what its answer needs');
+    for (const no of others) assert.equal(await w.answer(id, true, key, no), null, JSON.stringify(no));
+    assert.equal(await w.answer(id, true, id), null, 'nor without having been shown it');
+    assert.equal((await w.pending()).length, 1);
+    assert.equal(await w.answer(id, yes, key), yes ? 'approved' : 'declined');
+    await done;
+    assert.equal(sent(w).length, yes ? 1 : 0);
+    const over = yes ? 'sent' : 'declined';
+    for (const place of Object.keys(w.at)) assert.equal(await w.press(place, id, !yes), over, place);
+    assert.equal(await w.answer(id, !yes, key), over, 'pressed again: what it came to');
+    assert.equal(sent(w).length, yes ? 1 : 0);
+    const later = await w.open(id);
+    assert.ok(later.text && !later.buttons && !/Fix it|create_note/.test(later.text), 'over: only what it came to');
+    assert.equal((await w.approvals.toClose()).length, 3, 'the cards in the direct messages are told');
+    for (const c of await w.approvals.toClose()) await w.approvals.closed(c);
+    assert.deepEqual(await w.approvals.notesToClose(), [{ id, place: ROOM, ref: NOTE_REF }]);
+    await w.approvals.noteClosed(id);
+    assert.deepEqual(await w.approvals.notesToClose(), []);
+  }
+});
+
+test('answered in a direct message first, the private card in the channel changes nothing, and of answers at once one counts', async (t) => {
+  const w = await inRoom(t);
+  const note = async (id) => { await w.out(); await w.approvals.takeNote(['discord']); await w.approvals.noteSent(id, NOTE_REF); return keyOf(await w.open(id)); };
+  const a = await w.ask();
+  const key = await note(a.id);
+  assert.equal(await w.press('slack', a.id, false), 'declined');
+  assert.equal(await w.answer(a.id, true, key), 'declined');
+  await a.done;
+  assert.equal(sent(w).length, 0);
+  for (let i = 0; i < 4; i++) {
+    w.server.calls.length = 0;
+    const b = await w.ask();
+    const k = await note(b.id);
+    const got = await Promise.all([w.answer(b.id, true, k), w.press('slack', b.id, false), w.answer(b.id, false, k), w.press('web', b.id, true)]);
+    await b.done;
+    const { rows: [r] } = await w.db.query('SELECT status FROM tool_approvals WHERE id = $1', [b.id]);
+    assert.equal(sent(w).length, r.status === 'consumed' ? 1 : 0, `${r.status}: ${got}`);
+    assert.ok(got.every((x) => (r.status === 'declined' ? x === 'declined' : ['approved', 'sent', 'sending'].includes(x))), `${r.status}: ${got}`);
+  }
+});
+
+test('disconnecting Discord while its private card is pressed, on two connections: whichever comes first, a request asked in Slack is not decided by an account that is gone', { skip: !process.env.TEST_DATABASE_URL && 'needs two connections', timeout: 30_000 }, async (t) => {
+  const w = await inRoom(t);
+  const gone = (tx) => tx.query("DELETE FROM identities WHERE user_id = $1 AND surface = 'discord'", [w.sam.id]);
+  const lock = (tx) => tx.query("SELECT 1 FROM identities WHERE user_id = $1 AND surface = 'discord' FOR UPDATE", [w.sam.id]);
+  const pressing = async () => {
+    const { done, id } = await w.ask();
+    await w.out();
+    await w.approvals.takeNote(['discord']);
+    await w.approvals.noteSent(id, NOTE_REF);
+    await w.db.query("UPDATE tool_approvals a SET card_surface = 'slack', card_workspace = 'T1', card_actor = 'USAM', card_ref = $2, card_dm = (SELECT verif FROM owner_dms d WHERE d.user_id = a.user_id AND d.surface = 'slack') WHERE id = $1", [id, JSON.stringify(msg)]);
+    return { done, id, key: keyOf(await w.open(id)) };
+  };
+  const wait = (ms) => new Promise((r) => { setTimeout(r, ms); });
+  // The press is there while disconnecting holds the account, and, the other way, while the request is held by somebody else.
+  const a = await pressing();
+  let press;
+  await w.db.transaction(async (tx) => { await lock(tx); press = w.answer(a.id, true, a.key); await wait(300); await gone(tx); });
+  assert.equal(await press, null);
+  assert.equal((await w.pending()).length, 1, 'still waiting, for an answer in Slack');
+  assert.equal(await w.press('slack', a.id, false), 'declined');
+  await a.done;
+  await w.db.query("INSERT INTO identities (user_id, surface, workspace_id, external_user_id) VALUES ($1, 'discord', 'G0', 'DSAM')", [w.sam.id]);
+  const b = await pressing();
+  let left;
+  let order = '';
+  await w.db.transaction(async (tx) => {
+    await tx.query('SELECT 1 FROM tool_approvals WHERE id = $1 FOR UPDATE', [b.id]);
+    press = w.answer(b.id, true, b.key).then((x) => { order += 'press '; return x; });
+    await wait(300);
+    left = w.db.transaction(async (other) => { await lock(other); await gone(other); }).then(() => { order += 'gone'; });
+    await wait(300);
+    assert.equal(order, '', 'disconnecting waits for the press it came after');
+  });
+  assert.equal(await press, 'approved');
+  await left;
+  await b.done;
+  // The time runs out, or the direct message it is asked in goes, while the press waits for the request.
+  await w.db.query("INSERT INTO identities (user_id, surface, workspace_id, external_user_id) VALUES ($1, 'discord', 'G0', 'DSAM')", [w.sam.id]);
+  for (const change of ["UPDATE tool_approvals SET expires_at = clock_timestamp() WHERE id = $1", "DELETE FROM owner_dms d USING tool_approvals a WHERE a.id = $1 AND d.user_id = a.user_id AND d.surface = 'slack'"]) {
+    w.server.calls.length = 0;
+    const c = await pressing();
+    await w.db.transaction(async (tx) => { await tx.query('SELECT 1 FROM tool_approvals WHERE id = $1 FOR UPDATE', [c.id]); press = w.answer(c.id, true, c.key); await wait(300); await tx.query(change, [c.id]); });
+    assert.notEqual(await press, 'approved', change);
+    await w.approvals.cancel(c.id);
+    await c.done;
+    assert.equal(sent(w).length, 0, change);
+  }
+});
+
+test('a note that is out does nothing any more once its bot can have words of mail, its app is another one, or who asked may not use archie', async (t) => {
+  const w = await inRoom(t);
+  const { done, id } = await w.ask();
+  await w.out();
+  await w.approvals.takeNote(['discord']);
+  await w.approvals.noteSent(id, NOTE_REF);
+  const key = keyOf(await w.open(id));
+  const scout = [w.sam.bots.scout];
+  const { rows: [folder] } = await w.db.query("INSERT INTO shared_folders (user_id, name) VALUES ($1, 'x') RETURNING id", [w.sam.id]);
+  const gmail = (bot) => [["INSERT INTO connections (id, user_id, provider, secret_ref, host) VALUES ('00000000-0000-4000-8000-0000000000aa', $1, 'gmail', 'g', 'gmailmcp.googleapis.com')", [w.sam.id]],
+    ["INSERT INTO bot_connections (bot_id, connection_id, user_id) VALUES ($2, '00000000-0000-4000-8000-0000000000aa', $1)", [w.sam.id, bot]]];
+  const noGmail = [["DELETE FROM connections WHERE id = '00000000-0000-4000-8000-0000000000aa'", []]];
+  const both = [["INSERT INTO folder_bots_ever (folder_id, bot_id) VALUES ($1, $2), ($1, $3) ON CONFLICT DO NOTHING", [folder.id, w.sam.bots.scout, w.sam.bots.writer]]];
+  const changes = {
+    'not known': [[['UPDATE bots SET mail_unknown = true WHERE id = $1', scout]], [['UPDATE bots SET mail_unknown = false WHERE id = $1', scout]]],
+    'had mail': [[['UPDATE runs SET had_mail = true WHERE id = $1', [w.runId]]], [['UPDATE runs SET had_mail = false WHERE id = $1', [w.runId]]]],
+    'Gmail on': [gmail(w.sam.bots.scout), noGmail],
+    'a folder with one that has Gmail': [[...both, ...gmail(w.sam.bots.writer)], noGmail],
+    'a new token': [[['UPDATE bot_discord_apps SET version = 5 WHERE bot_id = $1', scout]], [['UPDATE bot_discord_apps SET version = 4 WHERE bot_id = $1', scout]]],
+    'the app is off': [[["UPDATE bot_discord_apps SET status = 'broken' WHERE bot_id = $1", scout]], [["UPDATE bot_discord_apps SET status = 'ok' WHERE bot_id = $1", scout]]],
+  };
+  for (const [what, [on, off]] of Object.entries(changes)) {
+    for (const q of on) await w.db.query(...q);
+    assert.deepEqual([await w.open(id), await w.answer(id, true, key), await w.answer(id, false, key)], [null, null, null], what);
+    for (const q of off) await w.db.query(...q);
+    assert.ok((await w.open(id)).buttons, `${what}, and back`);
+  }
+  await startPeople(w.db, { owner: 'slack:UOWNER', workspaceId: 'T1', app: 'A1', generation: 'g1', first: { people: ['slack:USAM'], tools: ['slack:USAM'] } });
+  await w.db.query("DELETE FROM people WHERE person = 'slack:USAM'");
+  assert.equal(await w.answer(id, true, key), null, 'taken off the list');
+  assert.equal((await w.pending()).length, 1);
+  await w.db.query("INSERT INTO people (person, tools) VALUES ('slack:USAM', false)");
+  assert.equal(await w.answer(id, false, key), 'declined');
+  await done;
+});
+
+test('what the database asks about mail is what the worker asks before it posts a note', () => {
+  const of = { userId: 'a.user_id', botId: 'a.bot_id', runId: 'a.run_id' };
+  assert.equal(NOTE_MAIL, `(${readsMailSql(of)} OR ${knowsMailSql(of)})`, 'changed in one place: the other needs a migration');
+});
+
+test('access ends, the app changes or Gmail is turned on as a private card is pressed, on two connections: before the press or after it', { skip: !process.env.TEST_DATABASE_URL && 'needs two connections', timeout: 30_000 }, async (t) => {
+  const w = await inRoom(t);
+  await startPeople(w.db, { owner: 'slack:UOWNER', workspaceId: 'T1', app: 'A1', generation: 'g1', first: { people: ['slack:USAM'], tools: ['slack:USAM'] } });
+  const wait = (ms) => new Promise((r) => { setTimeout(r, ms); });
+  const scout = w.sam.bots.scout;
+  const ways = {
+    'taken off the list': [["SELECT pg_advisory_xact_lock('people_policy'::regclass::oid::bigint)", []], ["DELETE FROM people WHERE person = 'slack:USAM'", []], ["INSERT INTO people (person, tools) VALUES ('slack:USAM', true)", []]],
+    'a new token': [['SELECT 1 FROM bot_discord_apps WHERE bot_id = $1 FOR UPDATE', [scout]], ['UPDATE bot_discord_apps SET version = 5 WHERE bot_id = $1', [scout]], ['UPDATE bot_discord_apps SET version = 4 WHERE bot_id = $1', [scout]]],
+    mail: [null, ['UPDATE bots SET mail_unknown = true WHERE id = $1', [scout]], ['UPDATE bots SET mail_unknown = false WHERE id = $1', [scout]]],
+  };
+  for (const [what, [lock, change, undo]] of Object.entries(ways)) {
+    const { done, id } = await w.ask();
+    await w.out();
+    await w.approvals.takeNote(['discord']);
+    await w.approvals.noteSent(id, NOTE_REF);
+    const key = keyOf(await w.open(id));
+    const held = ['SELECT 1 FROM tool_approvals WHERE id = $1 FOR UPDATE', [id]];
+    let press;
+    // The change came first, and the press waited for it.
+    await w.db.transaction(async (tx) => { await tx.query(...(lock ?? held)); press = w.answer(id, true, key); await wait(300); await tx.query(...change); });
+    assert.equal(await press, null, what);
+    assert.equal((await w.pending()).length, 1, `${what}: still waiting`);
+    await w.db.query(...undo);
+    if (lock) { // The press came first: the change waits until it is done.
+      let changed = false;
+      let other;
+      await w.db.transaction(async (tx) => {
+        await tx.query(...held);
+        press = w.answer(id, false, key);
+        await wait(300);
+        other = w.db.transaction(async (x) => { await x.query(...lock); await x.query(...change); }).then(() => { changed = true; });
+        await wait(300);
+        assert.equal(changed, false, `${what}: waits for the press`);
+      });
+      assert.equal(await press, 'declined');
+      await other;
+      await w.db.query(...undo);
+    } else assert.equal(await w.answer(id, false, key), 'declined');
+    await done;
+  }
+});
+
+test('the channel gets no note for what may have words of mail, a private answer, a guest, news, or another account; nor when it is over', async (t) => {
+  const w = await inRoom(t);
+  const { done, id } = await w.ask();
+  await w.out();
+  const undo = [
+    ['mail', 'UPDATE bots SET mail_unknown = true WHERE id = $1', 'UPDATE bots SET mail_unknown = false WHERE id = $1', [w.sam.bots.scout]],
+    ['private', "UPDATE runs SET reply_to = reply_to || '{\"private\":true}' WHERE id = $1", "UPDATE runs SET reply_to = reply_to - 'private' WHERE id = $1", [w.runId]],
+    ['news', "UPDATE runs SET trigger_kind = 'schedule' WHERE id = $1", "UPDATE runs SET trigger_kind = 'message' WHERE id = $1", [w.runId]],
+    ['somebody else', "UPDATE runs SET reply_to = reply_to || '{\"externalUserId\":\"DKIM\"}' WHERE id = $1", "UPDATE runs SET reply_to = reply_to || '{\"externalUserId\":\"DSAM\"}' WHERE id = $1", [w.runId]],
+    ['unlinked', "DELETE FROM identities WHERE user_id = $1 AND surface = 'discord'", "INSERT INTO identities (user_id, surface, workspace_id, external_user_id) VALUES ($1, 'discord', 'G0', 'DSAM')", [w.sam.id]],
+  ];
+  for (const [what, on, off, of] of undo) {
+    await w.db.query(on, of);
+    assert.equal(await w.approvals.takeNote(['discord']), null, what);
+    await w.db.query(off, of);
+  }
+  assert.ok(await w.approvals.takeNote(['discord']));
+  for (const [what, on, off, of] of undo) {
+    await w.db.query(on, of);
+    assert.equal(await w.approvals.noteToSend(id), false, `${what}, as it was on its way`);
+    await w.db.query(off, of);
+  }
+  assert.equal(await w.approvals.noteToSend(id), true);
+  await w.approvals.noteSent(id, NOTE_REF);
+  const key = keyOf(await w.open(id));
+  const [, on, off, of] = undo.at(-1);
+  await w.db.query(on, of);
+  assert.deepEqual([await w.open(id), await w.answer(id, true, key)], [null, null], 'not their account there any more');
+  await w.db.query(off, of);
+  await w.approvals.cancel(id);
+  await done;
+  assert.ok((await w.answer(id, true, key)) && sent(w).length === 0);
+  const b = await w.ask();
+  await w.out();
+  await w.approvals.cancel(b.id);
+  await b.done;
+  assert.equal(await w.approvals.takeNote(['discord']), null, 'over');
+});
+
+test('the worker posts the note under its own rights, says nothing of the request in the channel, and changes it once it is over', async (t) => {
+  const w = await inRoom(t);
+  const worker = asService(w.db, 'worker');
+  const room = [];
+  const logged = [];
+  let fails = null;
+  const plain = (name) => ({ appId: { slack: 'A1', discord: 'A2', web: 'page' }[name], card: async (to, text, buttons, { check }) => { await check(); return w.at[name].message; }, edit: async () => {} });
+  const surfaces = { slack: plain('slack'), discord: plain('discord'), web: plain('web'), 'discord:321': { aside() {},
+    async card(to, text, buttons, { check }) { await check(); await hold; if (fails) throw fails; room.push(['card', to, text, buttons]); return NOTE_REF; },
+    async edit(ref, text) { if (fails) throw fails; room.push(['edit', ref, text]); } } };
+  let hold = null; // a channel that is slow
+  const tick = () => new Promise((resolve, reject) => {
+    const late = setTimeout(() => reject(new Error('the step is not through')), 20_000);
+    const left = new Set(hold ? ['DELETE FROM tool_cards'] : ['DELETE FROM tool_cards', 'notes']);
+    const seen = (what) => { if (left.delete(what) && !left.size) { clearTimeout(late); setTimeout(resolve, 50); } };
+    createToolCards({ surfaces, surfaceOf: async (to) => (to.via ? surfaces[to.via] : surfaces[to.surface]), allowed: async () => true, log: (...a) => logged.push(a),
+      db: { ...worker, query: async (sql, params) => { const r = await worker.query(sql, params); if (sql.startsWith('DELETE FROM tool_cards')) seen('DELETE FROM tool_cards'); if (sql.startsWith('SELECT n.approval_id') && !r.rows.length) seen('notes'); if (sql.startsWith('UPDATE tool_notes SET closed_at') || (sql.startsWith('SELECT n.approval_id') && fails)) setTimeout(seen, 50, 'notes'); return r; } } }).tick();
+  });
+  const { done, id } = await w.ask();
+  await tick();
+  await tick();
+  assert.deepEqual(logged, []);
+  assert.deepEqual(room, [['card', ROOM, NOTE.waits, [{ action: `tool:see:${id}`, label: 'Show me' }]]]);
+  assert.ok(!/create_note|Fix it|keyed|scout/i.test(NOTE.waits + NOTE.over));
+  assert.equal(await w.press('slack', id, true), 'approved');
+  await done;
+  fails = new Error('down');
+  await tick();
+  assert.equal(room.length, 1);
+  fails = null;
+  await tick();
+  await tick();
+  assert.deepEqual(room.slice(1), [['edit', NOTE_REF, NOTE.over]], 'not what was decided: others read it');
+  // A note that cannot be posted or changed holds nothing up, and isn't posted twice.
+  fails = Object.assign(new Error('no'), { refused: true });
+  const b = await w.ask();
+  await tick();
+  fails = null;
+  await tick();
+  assert.equal(room.length, 2);
+  assert.equal(await w.press('slack', b.id, false), 'declined');
+  await b.done;
+  const c = await w.ask();
+  await tick();
+  assert.equal(room.length, 3);
+  assert.equal(await w.press('slack', c.id, false), 'declined');
+  await c.done;
+  fails = Object.assign(new Error('gone'), { gone: true });
+  await tick();
+  assert.deepEqual(await w.approvals.notesToClose(), []);
+  assert.deepEqual(logged.map(([what]) => what), ['note in a channel not closed', 'note in a channel not delivered']);
+  // A slow channel holds up no card in a direct message.
+  fails = null;
+  let go;
+  hold = new Promise((r) => { go = r; });
+  const slow = await w.ask();
+  await tick();
+  assert.deepEqual([room.length, (await w.counts()).filter((c) => c.card_ref).length], [3, 1]);
+  assert.equal(await w.press('slack', slow.id, false), 'declined');
+  await slow.done;
+  await tick();
+  assert.deepEqual(await w.approvals.toClose(), [], 'and they are changed meanwhile');
+  go();
+  hold = null;
+  await new Promise((r) => { setTimeout(r, 100); });
+  await tick();
+  room.length = 3;
+  // Without a way to show it to one person alone, nothing goes out.
+  delete surfaces['discord:321'].aside;
+  fails = null;
+  const d = await w.ask();
+  await tick();
+  assert.equal(room.length, 3);
+  await w.approvals.cancel(d.id);
+  await d.done;
 });
 
 test('of answers given at once in several places one counts', async (t) => {
