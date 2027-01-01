@@ -8,7 +8,7 @@
 //    goes the rest of the way like any other.
 //  - Anything that can't be shown whole and safely is not asked: the call is refused instead.
 import { createHash } from 'node:crypto';
-import { copyDue, dmFits, DM_ORDER, firstDm, IN_CHANNEL, mayStand, ruleStands, unsureSql } from '@archie/db';
+import { CARD_OUT, copyDue, dmFits, DM_ORDER, firstDm, IN_CHANNEL, mayStand, ruleStands, unsureSql } from '@archie/db';
 import { editable } from './edit.js';
 import { GOING, GOING_BY_CLOCK, listedSql, knowsMailSql, listParams, readsMailSql, RECIPIENT } from './grants.js';
 
@@ -332,7 +332,7 @@ export function createApprovals({ db, eligible = async () => true, lists = [], s
     stillToSend: async ({ id, try: n }, to, tx = db) => (await tx.query(`SELECT 1 FROM tool_approvals a JOIN users u ON u.id = a.user_id AND u.deleting_at IS NULL WHERE a.id = $1 AND a.card_tries = $2 AND a.card_ref IS NULL AND a.status = 'pending' AND a.expires_at > clock_timestamp() AND ${LIVE('a', BY_CLOCK)}
       AND EXISTS (SELECT 1 FROM owner_dms d WHERE d.user_id = a.user_id AND d.surface = $3 AND d.workspace_id = $4 AND d.external_user_id = $5 AND d.channel_id = $6 AND d.app = $7 AND d.verif = $8)`, [id, n, to.surface, String(to.workspaceId ?? ''), to.externalUserId, to.channelId, String(to.app ?? ''), to.verif])).rows.length > 0,
     /** The card is out. Only if it still counts: it may already have been answered, or ended, while the chat service made us wait. */
-    cardSent: async (id, n, { surface, workspaceId, actor, app, verif }, ref) => (await rows(`UPDATE tool_approvals SET card_surface = $3, card_workspace = $4, card_actor = $5, card_ref = $6, card_dm = $8 WHERE id = $1 AND card_tries = $2 AND card_ref IS NULL AND status = 'pending' AND expires_at > now()
+    cardSent: async (id, n, { surface, workspaceId, actor, app, verif }, ref) => (await rows(`UPDATE tool_approvals SET card_surface = $3, card_workspace = $4, card_actor = $5, card_ref = $6, card_dm = $8, ${CARD_OUT} WHERE id = $1 AND card_tries = $2 AND card_ref IS NULL AND status = 'pending' AND expires_at > now()
       AND EXISTS (SELECT 1 FROM owner_dms d WHERE d.user_id = tool_approvals.user_id AND d.surface = $3 AND d.workspace_id = $4 AND d.external_user_id = $5 AND d.channel_id = $6::jsonb->>'channelId' AND d.app = $7 AND d.verif = $8)
       AND ${LIVE('tool_approvals')} AND EXISTS (SELECT 1 FROM users u WHERE u.id = tool_approvals.user_id AND u.deleting_at IS NULL) RETURNING id`, [id, n, surface, String(workspaceId ?? ''), String(actor ?? ''), JSON.stringify(ref), String(app ?? ''), verif])).length > 0,
 

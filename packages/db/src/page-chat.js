@@ -168,7 +168,8 @@ export const DM_ORDER = "d.surface = 'web', d.verified_at DESC";
  * asked: as for dmFits, with its created_at and card_tries (this try counted).
  */
 export const firstDm = (asked) => `(${asked}.card_tries > 1 AND d.surface <> 'web' AND d.verified_at > ${asked}.created_at) DESC, (SELECT (r.reply_to->>'surface' = d.surface)::int + (r.reply_to->>'surface' = d.surface AND r.reply_to->>'workspaceId' IS NOT DISTINCT FROM d.workspace_id)::int FROM runs r WHERE r.id = ${asked}.run_id) DESC NULLS LAST, ${DM_ORDER}`;
-/** When the first card went out: each try of it puts the next one a minute off (card_after). */
+/** Written with the first card's card_ref: when it went out. Until then card_after says when to try next, and always a minute ahead. */
+export const CARD_OUT = "card_after = now() + interval '1 minute'";
 const firstOut = (asked) => `(${asked}.card_after - interval '1 minute')`;
 /**
  * The same card elsewhere may go out now: at once where a card can come without a sound (quiet: the SQL of those services, a text[], or null for all), and elsewhere only when nobody

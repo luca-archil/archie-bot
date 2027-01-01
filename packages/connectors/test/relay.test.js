@@ -1341,7 +1341,12 @@ test('the first card goes where it was asked and makes the one sound; the others
     await w.db.query("UPDATE owner_dms SET verified_at = now() WHERE surface = 'slack'");
     const went = [];
     const surfaces = Object.fromEntries(Object.entries({ slack: 'A1', discord: 'A2', web: 'page' }).map(([name, appId]) => [name, { appId, quiet: name !== 'slack',
-      async card(to, text, buttons, { check, quiet }) { await check(); went.push([name, quiet]); return w.at[name].message; }, async edit() {} }]));
+      async card(to, text, buttons, { check, quiet }) {
+        await check();
+        if (!went.length) await w.db.query("UPDATE tool_approvals SET card_after = card_after - interval '5 minutes' WHERE id = $1", [id]); // it took that long to send
+        went.push([name, quiet]);
+        return w.at[name].message;
+      }, async edit() {} }]));
     const tick = () => new Promise((resolve, reject) => {
       const late = setTimeout(() => reject(new Error('the step is not through')), 20_000);
       createToolCards({ surfaces, allowed: async () => true, log: (event, more) => reject(new Error(`${event} ${JSON.stringify(more)}`)),

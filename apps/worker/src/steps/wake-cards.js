@@ -1,4 +1,4 @@
-import { asksOfMail, dbError, dmFits, endLeftCards, endPageCards, firstDm } from '@archie/db';
+import { asksOfMail, CARD_OUT, dbError, dmFits, endLeftCards, endPageCards, firstDm } from '@archie/db';
 import { firstAllowed } from '@archie/core';
 // The cards that ask a bot's owner before a schedule, task or watch they asked for in chat is saved, and the closing of them. The press itself does
 // the change, in the database (asked_changes_press in packages/db). See ../asked-wakes.js, and ../asked-cards.js for the same card in their other direct messages.
@@ -58,7 +58,7 @@ export default function createWakeCardsStep({ db, surfaces, surfaceOf = null, lo
         const note = async () => {
           if (ref?.messageId) await others.known(c, to, ref); // first of all: whatever comes of it, it can be taken off
           if (ref?.channelId !== to.channelId) return false;
-          return c.copy ? others.sent(c, to, ref) : (await rows(`UPDATE asked_changes a SET card_surface = $3, card_workspace = $4, card_actor = $5, card_dm = $8, card_ref = $9
+          return c.copy ? others.sent(c, to, ref) : (await rows(`UPDATE asked_changes a SET card_surface = $3, card_workspace = $4, card_actor = $5, card_dm = $8, card_ref = $9, ${CARD_OUT}
           WHERE a.id = $1 AND ${OPEN} AND ${OWNER} AND EXISTS (SELECT 1 FROM owner_dms d WHERE d.user_id = a.user_id AND ${SAME_DM}) RETURNING a.id`, [...dm, JSON.stringify(ref)])).length > 0;
         };
         // Where another card is can't be written down: nothing would ever take it off, so it goes now. The same is asked elsewhere still.

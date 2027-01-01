@@ -17,7 +17,7 @@ export { toolCardsSql, toolCardsUndoSql } from './tool-cards.js';
 export { askedCardsSql, askedCardsUndoSql, asksOfMail } from './asked-cards.js';
 export { askedNotesSql, askedNotesUndoSql, stillNotesSql, stillNotesUndoSql } from './asked-notes.js';
 export { IN_CHANNEL, NOTE_MAIL, unsureSql, slackNotesSql, slackNotesUndoSql, toolNotesSql, toolNotesUndoSql } from './tool-notes.js';
-export { askedBy, ASKED_AGAIN, copyDue, dmFits, DM_ORDER, firstDm, endLeftCards, endPageCards, PAGE_CHAT, pageChatSql, pageFilesSql, pageFilesUndoSql, sentPagesDownSql, sentPagesSql } from './page-chat.js';
+export { askedBy, ASKED_AGAIN, CARD_OUT, copyDue, dmFits, DM_ORDER, firstDm, endLeftCards, endPageCards, PAGE_CHAT, pageChatSql, pageFilesSql, pageFilesUndoSql, sentPagesDownSql, sentPagesSql } from './page-chat.js';
 export { guestsSql, slackGuestsSql, GUEST_LIMITS } from './guests.js';
 export { RULE_REMIND_ROUTINES, RULE_REMINDERS, ruleRemindSql, ruleRemindUndoSql } from './rule-remind.js';
 export { ruleAboutSql, ruleAboutUndoSql } from './rule-about.js';

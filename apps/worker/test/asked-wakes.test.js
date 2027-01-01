@@ -1033,6 +1033,8 @@ test('only the card where it was asked makes a sound; where it can\'t be without
   // The worker was away for a while, and they wrote to Slack meanwhile.
   await db.query("UPDATE asked_changes SET created_at = now() - interval '6 minutes' WHERE user_id = $1", [w.userId]);
   await db.query("UPDATE owner_dms SET verified_at = now() WHERE user_id = $1 AND surface = 'slack'", [w.userId]);
+  // And it takes long to send the first card.
+  w.fails.discord = { during: () => db.query("UPDATE asked_changes SET card_after = card_after - interval '5 minutes' WHERE user_id = $1", [w.userId]) };
   await w.tick(surfaces);
   await w.tick(surfaces);
   assert.deepEqual(w.shown.map((c) => [c.on, c.quiet]), [['discord', false], ['web', true]], 'though they wrote to Slack last');
