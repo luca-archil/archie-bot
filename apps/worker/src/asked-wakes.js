@@ -128,6 +128,7 @@ const SAY = {
   same: "It's set that way already, so nothing has changed.",
   no_home: "I can't wake on my own yet: I have nowhere to write to you. Nothing has changed.",
   asked: "I'm sending you a card in your direct message with archie that says exactly what I'd change. Press Allow there within an hour to save it. Nothing has changed yet.",
+  asked_here: "I'm sending you a card in your direct message with archie that says exactly what I'd change, and if I can, I show it here too, to you alone. Press Allow on either one within an hour to save it. Nothing has changed yet.",
   no_dm: 'I ask you in your direct message with archie before I save something like this, and you have none yet. Send archie any message there, then ask me again. Nothing has changed.',
   many: 'Five of these are waiting for your answer already. Answer them in your direct message with archie first. Nothing has changed.',
   long: "That is too long to show you whole before you allow it. Ask for less at once, or say it shorter. Nothing has changed.",
@@ -325,7 +326,7 @@ export function createAskedWakes({ rows, provisioner, log, events = null, closes
       await held();
       const [{ came }] = await rows('SELECT asked_changes_propose($1, $2, $3, $4, $5) AS came', [run.id, claim.id, JSON.stringify(changes), says, WAIT_MS]);
       if (!['asked', 'no_dm', 'many'].includes(came)) throw new Error('changes refused');
-      said.push(SAY[came]);
+      said.push(came === 'asked' && !alone ? SAY.asked_here : SAY[came]);
     } else if (asked.length) said.push(SAY.same);
     // In that Claude's own words only where nobody else reads along: it is given their time zone and clock, and may repeat them.
     if (plan.ask) said.push(alone ? plan.ask : SAY.unclear);

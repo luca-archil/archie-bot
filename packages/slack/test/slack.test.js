@@ -575,6 +575,9 @@ test('slack: a card for one person in a channel: only they get it, not in anothe
   await slack.cardAlone({ workspaceId: 'T1', channelId: 'C7', threadId: '1.0', externalUserId: 'U7' }, 'Keep <it>?', buttons);
   const m = fake.messages.at(-1);
   assert.deepEqual([fake.calls.at(-1)[0], m.only, m.channel, m.thread, m.blocks.length], ['chat.postEphemeral', 'U7', 'C7', '1.0', 2]);
+  await slack.cardAlone({ workspaceId: 'T1', channelId: 'C7', externalUserId: 'U7' }, 'Goes to <#C8>, not <#C9>.', buttons, { channels: ['C8'] });
+  const linked = JSON.stringify(fake.messages.at(-1).blocks);
+  assert.ok(linked.includes('<#C8>') && !linked.includes('<#C9>'), 'only the channels archie put there are links');
   const before = fake.messages.length;
   await assert.rejects(slack.cardAlone({ workspaceId: 'T2', channelId: 'C7', externalUserId: 'U7' }, 'x', buttons), /workspace/);
   await assert.rejects(slack.cardAlone({ channelId: 'C7', externalUserId: 'U7' }, 'x', buttons, { check: async () => { throw new Error('over'); } }), /over/);

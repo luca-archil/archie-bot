@@ -404,6 +404,9 @@ main .persona input, main .persona textarea { width: 100%; box-sizing: border-bo
 #bot-parts .bot-memory:has(.channel-list) { max-width: none; }
 .channel-list { margin-top: 12px; }
 .channel-list .set { min-height: 0; padding: 12px 0; grid-template-columns: minmax(0, 1fr) minmax(0, 210px); }
+.channel-list .set.rule { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+.channel-list .turns { display: grid; grid-template-columns: minmax(0, 210px) auto; justify-content: start; align-items: center; gap: 12px; }
+.channel-list .turns button { margin: 0; }
 .channel-list .name { overflow-wrap: anywhere; }
 .channel-list .job { margin: 10px 0; }
 #bot-parts .bot-memory h3 { font-size: 18px; margin: 14px 0 10px; }

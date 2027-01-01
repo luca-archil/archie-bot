@@ -1602,8 +1602,8 @@ function choicesOf(b) {
   return rows;
 }
 let asking = null; // the question that is open: called with the answer, it closes it
-/** Asks before something is opened up or deleted. Anything but the button that says so is a no, and so is leaving the page. */
-function sure({ title, texts, yes }) {
+/** Asks before something is opened up or deleted. Anything but the button that says so is a no, and so is leaving the page. typed: it repeats what was typed in a chat, so it goes when that has to leave the page. */
+function sure({ title, texts, yes, typed = false }) {
   asking?.(false);
   return new Promise((answer) => {
     const box = $('ask');
@@ -1611,9 +1611,10 @@ function sure({ title, texts, yes }) {
       if (asking !== end) return;
       asking = null;
       if (box.open) box.close();
+      if (typed) $('ask-text').replaceChildren();
       answer(to);
     };
-    asking = end;
+    asking = Object.assign(end, { typed });
     $('ask-title').textContent = title;
     $('ask-text').replaceChildren(...texts.map((textContent) => Object.assign(document.createElement('p'), { textContent })));
     $('ask-yes').textContent = yes;
@@ -1639,12 +1640,12 @@ function saved(text, undo) {
   savedTimer = setTimeout(go, 12_000);
 }
 /** Does what the person asked and says so at the bottom of the page. What goes wrong is said by itself. text may be a function, for what is only known afterwards. */
-async function savedBy(fn, text, undo, doing = '') {
+async function savedBy(fn, text, undo, doing = '') { // fn gives false when there was nothing to change, and so nothing to undo
   const still = samePersonStill();
   const from = shown;
   let done = false;
   saved();
-  await act(async () => { await fn(); done = true; }, doing);
+  await act(async () => { if (await fn() === false) undo = null; done = true; }, doing);
   if (done && still() && shown === from && $('notice').hidden) saved(typeof text === 'function' ? text() : text, undo);
 }
 /** Takes away what was said about the change before this one. */
@@ -2573,6 +2574,76 @@ const LATER = { hour: 'an hour later', tomorrow: 'the next day', monday: 'the ne
 const hearsAll = ({ on }) => ['channel', 'channel-about', 'channel-pass'].includes(on);
 const passedTo = (bot) => { const now = state.bots.find((b) => b.id === bot.id); return now ? now.displayName || now.name : `${bot.name}, a bot you deleted`; };
 const ruleText = ({ on, app, who, words, about, do: act, reply, later, bot, job }) => `When ${who === 'others' ? 'anyone but you' : 'anyone'} writes ${hearsAll({ on }) ? `in a ${SERVICE[app]} channel it is in, to it or not${words.length || about ? ',' : ''}` : 'to it in a channel'}${words.length ? ` with ${words.map((w) => `“${w}”`).join(' or ')} in it` : ''}${about ? `${words.length ? ' and' : ''} about “${about}”, as Claude judges it` : ''}, ${act === 'reply' ? `it replies there with “${reply}”` : act === 'remind' ? `it reminds you ${LATER[later]}` : act === 'pass' ? `it passes it on to ${passedTo(bot)}${job ? `, to do this: “${job}”` : ''}` : 'archie messages you what they wrote'}`;
+/** What a rule's owner has to know about it besides: what keeps it from working, when it last couldn't, and who sees what it does. */
+function ruleFacts(b, { spec, enabled, missedAt }) {
+  const slackHears = b.slackApp?.status === 'ok' && !!b.slackApp.permissions?.channels;
+  const discordHears = b.discordApp?.status === 'ok';
+  const gone = spec.do === 'pass' && !state.bots.some((x) => x.id === spec.bot.id);
+  // A rule on every message is for one app. What that one needs: to hear anything at all, or else to be sent every message.
+  const first = !hearsAll(spec) ? !discordHears && !slackHears && 'its own Discord app, or its own Slack app with channels on'
+    : spec.app === 'discord' ? !discordHears && 'its own Discord app' : !slackHears && 'its own Slack app with channels on';
+  const every = hearsAll(spec) && (spec.app === 'discord' ? 'Needs Message Content Intent, on the Bot tab of its app in Discord’s developer portal. Until that is on, it only hears messages that mention it'
+    : 'Its Slack app has to be sent every message: what to add is in What to know under “On Slack, it joins in unasked”, which can stay off');
+  return [enabled && (first ? `Can’t hear channels right now: it needs ${first}` : state.paused && 'Paused with all your bots'), enabled && !first && every,
+    missedAt && `Couldn’t ${spec.about ? 'tell what a message is about, or ' : ''}${spec.do === 'remind' ? 'set a reminder' : spec.do === 'reply' ? 'send a reply' : spec.do === 'pass' ? 'pass one on' : 'send you one'}, or held it back, on ${new Date(missedAt).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}`,
+    spec.do === 'reply' ? 'Everyone in that channel can read it' : gone ? 'That bot is gone, so nothing can be passed on to it' : spec.do === 'pass' ? 'That bot answers in your direct messages with it' : 'Arrives in your direct messages'].filter(Boolean);
+}
+let tellRules = () => {}; // brings them up to date, and takes them off the page
+/** A bot's rules, each on or off, in a window of its page. Gives back what brings them up to date: they are looked up apart from the bot. It is given the line under Rules on the page itself. Their words were typed in a chat, so they are only ever set as text. */
+function rulesBox(card, b) {
+  const list = into(card, 'div', 'channel-list', '');
+  const more = fold(card, `${b.name} rules`, 'What to know');
+  for (const text of ['What other people write can set a rule off. It can never make, change or stop one.',
+    'archie looks for the words itself and does what the rule says, to the letter, without your Claude plan. Only what a message is about is judged by Claude, and a bot that is passed something answers with Claude.',
+    'One rule goes off at most 20 times an hour, and all your rules together 100 times a day. What is held back after that isn’t sent later. A bot can have 10 rules.']) into(more, 'p', 'job', text);
+  const find = (key) => [...list.querySelectorAll('[data-key]')].find((el) => el.dataset.key === key);
+  /** Does it, and says so. One that is gone already, cancelled in a chat say, is taken off the list. */
+  async function change(t, what, text, undo, then) {
+    let gone = false;
+    await savedBy(async () => {
+      try {
+        const { ok, error } = await call(`/api/triggers/${what}`, { id: t.id, kind: 'rule' });
+        if (!ok && error !== 'not_found') throw Object.assign(new Error(), { code: 'failed' });
+        gone = !ok;
+        wakes = wakes && (gone || what === 'delete' ? wakes.filter((w) => w.id !== t.id) : wakes.map((w) => (w.id === t.id ? { ...w, enabled: what === 'resume' } : w)));
+      } finally { delete list.dataset.drawn; }
+      return !gone;
+    }, () => (gone && what !== 'delete' ? 'That rule is gone already.' : text), undo);
+    if ([document.body, $('sheet-title')].includes(document.activeElement)) find(then)?.focus({ preventScroll: true }); // it was drawn afresh
+  }
+  const turn = (t, on, back = false) => change(t, on ? 'resume' : 'pause', back ? 'Put back.' : on ? 'The rule is on.' : 'The rule is off.', back ? null : () => turn(t, !on, true), `on ${t.id}`);
+  async function remove(t) {
+    const still = samePersonStill();
+    if (await sure({ title: 'Delete this rule?', texts: [`${ruleText(t.spec)}.`], yes: 'Yes, delete it', typed: true }) && still()) await change(t, 'delete', 'The rule is deleted.');
+  }
+  return (status) => {
+    const its = comingShown && wakes ? wakes.filter((t) => t.kind === 'rule' && t.botId === b.id) : null;
+    const on = its?.filter((t) => t.enabled).length;
+    status.textContent = !its ? 'When this happens, do that' : !its.length ? 'None yet' : [on && `${on} on`, on < its.length && `${its.length - on} off`].filter(Boolean).join(', ');
+    const rows = its?.map((t) => ({ t, title: ruleText(t.spec), facts: ruleFacts(b, t) }));
+    const now = JSON.stringify([comingShown, rows, !!state?.chat]);
+    if (list.dataset.drawn === now) return; // keeps the place of someone who is tabbing
+    const held = list.contains(document.activeElement) ? document.activeElement.dataset.key : null;
+    list.dataset.drawn = now;
+    list.replaceChildren();
+    if (!comingShown) return; // out of sight, or not known yet whose they are
+    if (!its) { into(list, 'p', 'job', 'We couldn’t look up its rules.'); into(list, 'button', 'quiet small', 'Try again', { onclick: () => refresh() }); return; }
+    if (!its.length) into(list, 'p', 'job', `None yet. ${state.chat ? 'Say one in the chat' : 'Send it one in a direct message'}, like “message me when someone mentions you with the word refund”. You see what it will do before you allow it.`);
+    for (const { t, title, facts } of rows) {
+      const el = into(list, 'div', 'set rule', '');
+      const words = into(el, 'div', 'words', '');
+      const turns = into(el, 'div', 'turns', '');
+      into(words, 'p', 'name', title);
+      for (const text of facts) into(words, 'p', 'status', text);
+      const pick = dropdown(`This rule: ${title}`, [['on', 'On'], ['off', 'Off']], t.enabled ? 'on' : 'off');
+      pick.dataset.key = `on ${t.id}`;
+      pick.onchange = () => turn(t, pick.value === 'on');
+      turns.append(pick);
+      into(turns, 'button', 'quiet small', 'Delete', { type: 'button', ariaLabel: `Delete this rule: ${title}`, onclick: () => remove(t) }).dataset.key = `delete ${t.id}`;
+    }
+    if (held) (find(held) ?? $('sheet-title')).focus({ preventScroll: true });
+  };
+}
 /** What the bots do by themselves next. The words were typed in a chat, so they are only ever set as text. */
 function renderComing() {
   const { bots } = state;
@@ -2599,6 +2670,8 @@ function hideComing() {
   $('plans-list').replaceChildren();
   delete $('plans-list').dataset.drawn;
   links.hide();
+  tellRules();
+  if (asking?.typed) asking(false);
   for (const p of [$('plans-wakes'), $('settings-wakes'), ...$('bots').querySelectorAll('.wakes'), ...[...$('rail-bots').children].map((button) => button.children[1].children[1])]) p.textContent = '';
 }
 
@@ -2614,24 +2687,19 @@ function renderPlans() {
   draw('plans-figure', character(b, index));
   const at = (time) => new Date(time).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
   const on = (t) => t.enabled && t.nextRunAt && !looksFor(t);
-  const slackHears = b.slackApp?.status === 'ok' && !!b.slackApp.permissions?.channels;
-  const discordHears = b.discordApp?.status === 'ok';
-  const hears = discordHears || slackHears; // where a rule can be set off
-  // A rule on every message is for one app. What that one needs: to hear anything at all, or else to be sent every message.
-  const needs = (app) => (app === 'discord' ? (discordHears ? { every: 'Needs Message Content Intent, on the Bot tab of its app in Discord’s developer portal. Until that is on, it only hears messages that mention it' } : { first: 'its own Discord app' })
-    : slackHears ? { every: 'Its Slack app has to be sent every message: what to add is in What to know under “On Slack, it joins in unasked”, which can stay off' } : { first: 'its own Slack app with channels on' });
-  const list = comingShown && wakes?.filter((t) => t.botId === b.id && (t.kind !== 'task' || t.enabled || t.nextRunAt)) // a task that has run is over
+  const rules = comingShown && wakes?.filter((t) => t.botId === b.id && t.kind === 'rule').length || 0; // those are on its page About
+  const list = comingShown && wakes?.filter((t) => t.botId === b.id && t.kind !== 'rule' && (t.kind !== 'task' || t.enabled || t.nextRunAt)) // a task that has run is over
     .sort((x, y) => (on(x) && on(y) ? new Date(x.nextRunAt) - new Date(y.nextRunAt) : on(y) - on(x))) // what comes first, then watches and what is paused
-    .map(({ id, kind, spec, enabled, nextRunAt, lookedAt, failedLooks, missedAt }) => ({ id, kind, needs: kind === 'rule' && hearsAll(spec) ? needs(spec.app) : null, prompt: spec.prompt, paused: !enabled,
-      missed: missedAt ? `Couldn’t ${spec.about ? 'tell what a message is about, or ' : ''}${spec.do === 'remind' ? 'set a reminder' : spec.do === 'reply' ? 'send a reply' : spec.do === 'pass' ? 'pass one on' : 'send you one'}, or held it back, on ${at(missedAt)}` : '',
-      what: kind === 'rule' ? ruleText(spec) : kind === 'schedule' ? `Repeats: ${spec.when}` : kind === 'task' ? `Once: ${at(spec.due)}` : kind === 'hook' ? 'When something arrives at its private link' : kind === 'event' ? eventText(spec) : `Watches ${spec.page ?? spec.url}${forWords(spec)}, every ${spec.intervalMinutes} minutes`,
+    .map(({ id, kind, spec, enabled, nextRunAt, lookedAt, failedLooks, missedAt }) => ({ id, kind, prompt: spec.prompt, paused: !enabled,
+      missed: missedAt ? `Couldn’t send you one, or held it back, on ${at(missedAt)}` : '',
+      what: kind === 'schedule' ? `Repeats: ${spec.when}` : kind === 'task' ? `Once: ${at(spec.due)}` : kind === 'hook' ? 'When something arrives at its private link' : kind === 'event' ? eventText(spec) : `Watches ${spec.page ?? spec.url}${forWords(spec)}, every ${spec.intervalMinutes} minutes`,
       next: enabled && kind === 'schedule' && nextRunAt ? `Next: ${whenText(nextRunAt)}` : '',
       // So that a watch with nothing to tell can be told from one that sees nothing.
       looks: !looksFor({ kind }) || !enabled || (kind === 'event' && !state.events) ? '' : kind === 'event' ? (failedLooks ? `Can’t look right now. ${lookedAt ? `Last looked ${at(lookedAt)}` : 'It hasn’t worked yet'}` : lookedAt ? `Last looked ${at(lookedAt)}, looks every 5 minutes` : 'Looks every 5 minutes') : failedLooks ? `Can’t read the page right now. ${lookedAt ? `Last read ${at(lookedAt)}` : 'It hasn’t been read yet'}` : lookedAt ? `Last looked ${at(lookedAt)}` : '',
       fixed: looksFor({ kind }) && spec.do === 'message' ? 'archie tells you itself, without using your Claude plan' : '',
-      where: spec.do === 'reply' ? 'Everyone in that channel can read it' : spec.do === 'pass' ? 'That bot answers in your direct messages with it' : spec.to ? `Arrives in the ${spec.to.surface === 'slack' ? 'Slack' : 'Discord'} channel where you asked for it` : 'Arrives in your direct messages' }));
+      where: spec.to ? `Arrives in the ${spec.to.surface === 'slack' ? 'Slack' : 'Discord'} channel where you asked for it` : 'Arrives in your direct messages' }));
   if (comingShown) links.render(b.id, !!state.links); else links.hide();
-  const now = JSON.stringify([b.id, name, comingShown, list, plan, !!state.chat, !!state.links, !!state.events, !!state.paused, hears]);
+  const now = JSON.stringify([b.id, name, comingShown, list, plan, !!state.chat, !!state.links, !!state.events, !!state.paused, rules]);
   const box = $('plans-list');
   if (box.dataset.drawn === now) return colour; // keeps the place of someone who is tabbing
   const held = box.contains(document.activeElement) ? document.activeElement.dataset.key : null;
@@ -2649,9 +2717,9 @@ function renderPlans() {
     const rows = add(box, 'ul', 'lines', '');
     for (const t of list) {
       const li = add(rows, 'li', '', '');
-      const words = add(li, 'div', t.kind === 'rule' ? 'plan rule' : 'plan', '');
+      const words = add(li, 'div', t.prompt ? 'plan' : 'plan whole', '');
       add(words, 'p', 'name', t.prompt || t.what);
-      const facts = [t.prompt && t.what, (t.kind === 'hook' && !state.links) || (t.kind === 'event' && !state.events) ? 'Switched off here for now' : t.paused ? 'Paused' : t.needs?.first ? `Can’t hear channels right now: it needs ${t.needs.first}` : t.kind === 'rule' && !hears ? 'Can’t hear channels right now: it needs its own Discord app, or its own Slack app with channels on' : state.paused ? 'Paused with all your bots' : t.next, t.looks, t.fixed, t.needs?.every, t.missed, t.where].filter(Boolean);
+      const facts = [t.prompt && t.what, (t.kind === 'hook' && !state.links) || (t.kind === 'event' && !state.events) ? 'Switched off here for now' : t.paused ? 'Paused' : state.paused ? 'Paused with all your bots' : t.next, t.looks, t.fixed, t.missed, t.where].filter(Boolean);
       for (const text of facts) add(words, 'p', 'status', text);
       const button = (to, className, textContent, key, onclick) => {
         const made = add(to, 'button', className, textContent, { onclick });
@@ -2681,6 +2749,7 @@ function renderPlans() {
     }
     add(box, 'p', 'after', 'If it is already working on one of these, cancelling doesn’t stop that.');
   }
+  if (rules) add(box, 'button', 'quiet small', rules === 1 ? 'See its rule' : `See its ${rules} rules`, { onclick: () => openSettings(b, 'rules') }).dataset.key = 'rules';
   function find(key) { return [...box.querySelectorAll('[data-key]')].find((el) => el.dataset.key === key); }
   if (plan.failed) find('failed')?.scrollIntoView({ block: 'nearest' });
   if (held) (find(held) ?? $('plans-title')).focus({ preventScroll: true });
@@ -2987,6 +3056,7 @@ function renderSettings() {
     const li = line(title, status, its.open);
     put(li.children[0], { ...its, folded }).ariaHasPopup = 'dialog';
     to.append(li);
+    return li.children[0].children[0].children[1]; // the line under its name
   };
   const sum = add($('part-list'), 'p', 'sum');
   const box = (title) => { const el = add($('part-list'), 'section', 'box'); if (title) add(el, 'h2', '', title); return el; };
@@ -3038,6 +3108,10 @@ function renderSettings() {
   know(people, choices.filter((c) => !c.group));
 
   const itself = box('By itself');
+  const itsRules = add(itself, 'ul', 'lines');
+  let itsBox;
+  const ruleLine = row(itsRules, 'rules', 'Rules', '', (to) => { itsBox = rulesBox(panel(to, 'When this happens, do that', undefined, 'Only you can make or change them.'), b); });
+  tellRules = () => itsBox(ruleLine);
   for (const c of choices) if (c.group === 'itself') choice(itself, c);
   know(itself, choices.filter((c) => c.group === 'itself'));
 
@@ -3111,7 +3185,7 @@ function renderSettings() {
   };
   const tellList = tellTools;
   let told;
-  tellTools = () => { tellList(); const now = JSON.stringify(tools); if (now !== told) { told = now; tellIts(); tellSum(); } }; // keeps the place of someone who is tabbing
+  tellTools = () => { tellRules(); tellList(); const now = JSON.stringify(tools); if (now !== told) { told = now; tellIts(); tellSum(); } }; // keeps the place of someone who is tabbing
   focusOn = (key) => {
     const its = drawn.find((p) => p.key === key) ?? drawn[0];
     if (its.folded) its.folded.open = true; // what is folded away can't have the keyboard

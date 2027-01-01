@@ -4,7 +4,9 @@ import { firstAllowed } from '@archie/core';
 // the change, in the database (asked_changes_press in packages/db). See ../asked-wakes.js, and ../asked-cards.js for the same card in their other direct messages.
 import { askedCard, askedCardOver } from '@archie/triggers';
 import { CARD_OF, createAskedCards, DM, STAYS } from '../asked-cards.js';
+import { askedNotes } from '../asked-notes.js';
 import { clearAsked } from '../examples.js';
+import { createNotes } from '../notes.js';
 
 const EVERY_MS = 2000;
 const PAGE_MS = 10 * 60_000;
@@ -14,9 +16,11 @@ const OPEN = "a.card_tries = $2 AND a.card_ref IS NULL AND a.status = 'pending' 
 const OWNER = 'EXISTS (SELECT 1 FROM users u WHERE u.id = a.user_id AND u.deleting_at IS NULL)';
 
 /** @type {import('@archie/core').CreateStep} */
-export default function createWakeCardsStep({ db, surfaces, log, allowed, practises = false }) {
+export default function createWakeCardsStep({ db, surfaces, surfaceOf = null, log, allowed, practises = false }) {
   const rows = async (sql, params = []) => (await db.query(sql, params)).rows;
   const others = createAskedCards(db);
+  const inChannels = askedNotes(db);
+  const notes = surfaceOf && createNotes({ db, surfaceOf, allowed, log, of: inChannels });
   let busy = null;
   let at = 0;
   let pageAt = 0;
@@ -91,6 +95,7 @@ export default function createWakeCardsStep({ db, surfaces, log, allowed, practi
     }
     await endLeftCards(db, 'wake');
     await others.sweep();
+    await inChannels.sweep();
     await clearAsked(rows);
   }
 
@@ -99,7 +104,7 @@ export default function createWakeCardsStep({ db, surfaces, log, allowed, practi
     async tick() {
       if (busy || Date.now() < at) return;
       at = Date.now() + EVERY_MS;
-      busy = (async () => { await tidy(); await deliver(); await close(); })().catch((err) => log('wake cards failed', dbError(err))).finally(() => { busy = null; });
+      busy = (async () => { await tidy(); await deliver(); notes?.tick(); await close(); })().catch((err) => log('wake cards failed', dbError(err))).finally(() => { busy = null; });
     },
   };
 }
