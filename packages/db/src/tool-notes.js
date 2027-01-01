@@ -31,11 +31,11 @@ export const NOTE_MAIL = `((WITH RECURSIVE line AS (
           OR EXISTS (SELECT 1 FROM kin JOIN bots b ON b.id = kin.bot_id AND b.mail_unknown)
           OR EXISTS (SELECT 1 FROM kin JOIN bot_connections bc ON bc.bot_id = kin.bot_id AND bc.user_id = a.user_id JOIN connections c ON c.id = bc.connection_id AND c.host = 'gmailmcp.googleapis.com')))`;
 
-/** The same for a bot's own Slack app (migration 0088), which is in one workspace. */
+/** The same for a bot's own Slack app (migration 0088), which is in one workspace, and only while it answers in channels: its owner can switch that off. */
 const SLACK = `(n.place->>'via' = p_via AND EXISTS (SELECT 1 FROM bot_slack_apps d WHERE d.bot_id = a.bot_id AND d.user_id = a.user_id AND p_surface = 'slack'
-        AND p_via = 'slack:' || d.app_id AND d.team_id = p_workspace AND d.version = p_gen AND d.status = 'ok'))`;
+        AND p_via = 'slack:' || d.app_id AND d.team_id = p_workspace AND d.version = p_gen AND d.status = 'ok' AND d.channels))`;
 const SLACK_APP = `IF p_via LIKE 'slack:%' THEN
-    PERFORM 1 FROM bot_slack_apps d WHERE d.user_id = p_user AND p_via = 'slack:' || d.app_id AND d.version = p_gen AND d.status = 'ok' FOR UPDATE;
+    PERFORM 1 FROM bot_slack_apps d WHERE d.user_id = p_user AND p_via = 'slack:' || d.app_id AND d.version = p_gen AND d.status = 'ok' AND d.channels FOR UPDATE;
     IF NOT FOUND THEN RETURN; END IF;
   ELS`;
 const WORKS = `  -- Its buttons reach us, then: the next cards needn't say what to do when they don't.

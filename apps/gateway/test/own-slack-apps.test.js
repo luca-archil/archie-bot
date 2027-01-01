@@ -376,6 +376,7 @@ test('own Slack app: a rule on every message is set off once by each, also when 
 
 test('own Slack app: its owner answers a waiting request on the card only they see in the channel; nobody else, no other button, and nothing once the app is gone', async (t) => {
   const w = await world(t, { routed: [toolPress] });
+  await switchOn(w, true);
   await w.m.tick();
   await until(() => w.socket.connections() === 1, 'connected');
   const one = async (sql, p) => (await db.query(sql, p)).rows[0];
@@ -410,6 +411,11 @@ test('own Slack app: its owner answers a waiting request on the card only they s
   await until(() => !w.socket.pending.size, 'given back');
   await new Promise((r) => { setTimeout(r, 50); });
   assert.deepEqual([await status(c.id), c.card.text], ['pending', 'Fix it?'], 'a card of the shared archie is not answered through somebody\'s own app');
+  const d = await waiting();
+  await switchOn(w, false);
+  await d.press(w.me, 'ok', /^(?!Fix|One moment)/);
+  assert.equal(await status(d.id), 'pending', 'it doesn\'t answer in channels any more');
+  await switchOn(w, true);
   await db.query('UPDATE bot_slack_apps SET version = 2 WHERE bot_id = $1', [w.bot.id]);
   w.socket.press(w.slack.press(w.me, c.card.blocks.at(-1).elements[0].action_id, c.card));
   await new Promise((r) => { setTimeout(r, 200); });

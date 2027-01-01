@@ -12,7 +12,7 @@ BEGIN
   PERFORM 1 FROM users u WHERE u.id = p_user AND u.deleting_at IS NULL FOR SHARE;
   IF NOT FOUND THEN RETURN; END IF;
   IF p_via LIKE 'slack:%' THEN
-    PERFORM 1 FROM bot_slack_apps d WHERE d.user_id = p_user AND p_via = 'slack:' || d.app_id AND d.version = p_gen AND d.status = 'ok' FOR UPDATE;
+    PERFORM 1 FROM bot_slack_apps d WHERE d.user_id = p_user AND p_via = 'slack:' || d.app_id AND d.version = p_gen AND d.status = 'ok' AND d.channels FOR UPDATE;
     IF NOT FOUND THEN RETURN; END IF;
   ELSIF p_via IS NOT NULL THEN
     PERFORM 1 FROM bot_discord_apps d WHERE d.user_id = p_user AND p_via = 'discord:' || d.app_id AND d.version = p_gen AND d.status = 'ok' FOR SHARE;
@@ -24,7 +24,7 @@ BEGIN
   IF NOT EXISTS (SELECT 1 FROM tool_notes n JOIN tool_approvals a ON a.id = n.approval_id AND a.user_id = n.user_id WHERE n.approval_id = p_approval AND n.user_id = p_user AND n.place->>'surface' = p_surface AND coalesce(n.place->>'workspaceId', '') = p_workspace AND n.place->>'externalUserId' = p_actor
       AND EXISTS (SELECT 1 FROM identities i JOIN users u ON u.id = i.user_id AND u.deleting_at IS NULL WHERE i.user_id = n.user_id AND i.surface = p_surface AND i.workspace_id = p_workspace AND i.external_user_id = p_actor) AND n.key::text = p_key AND ((n.place->>'via' IS NULL AND p_via IS NULL OR n.place->>'via' = p_via AND EXISTS (SELECT 1 FROM bot_discord_apps d WHERE d.bot_id = a.bot_id AND d.user_id = a.user_id
         AND p_via = 'discord:' || d.app_id AND d.version = p_gen AND d.status = 'ok')) OR (n.place->>'via' = p_via AND EXISTS (SELECT 1 FROM bot_slack_apps d WHERE d.bot_id = a.bot_id AND d.user_id = a.user_id AND p_surface = 'slack'
-        AND p_via = 'slack:' || d.app_id AND d.team_id = p_workspace AND d.version = p_gen AND d.status = 'ok'))) AND NOT ((WITH RECURSIVE line AS (
+        AND p_via = 'slack:' || d.app_id AND d.team_id = p_workspace AND d.version = p_gen AND d.status = 'ok' AND d.channels))) AND NOT ((WITH RECURSIVE line AS (
           SELECT id, bot_id, had_mail, handed_from FROM runs WHERE id = a.run_id AND user_id = a.user_id
           UNION SELECT r.id, r.bot_id, r.had_mail, r.handed_from FROM runs r JOIN line l ON r.id = l.handed_from WHERE r.user_id = a.user_id),
         part AS (SELECT a.bot_id AS bot_id UNION SELECT bot_id FROM line),

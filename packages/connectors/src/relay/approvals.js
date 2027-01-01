@@ -28,10 +28,11 @@ const mail = (a) => `(${readsMailSql({ userId: `${a}.user_id`, botId: `${a}.bot_
 const CARD_OF = `a.id, a.bot_id, ${mayStand('a')} AS stands, a.tool, a.args_json, a.shown AS connection, a.guest_id IS NOT NULL AS guest, (SELECT m.reply_to || jsonb_build_object('botId', m.bot_id, 'userId', m.user_id, 'gen', m.gen) FROM guest_messages m WHERE m.id = a.guest_id) AS place,
           (SELECT name FROM bots WHERE id = a.bot_id) AS bot, (EXTRACT(EPOCH FROM a.expires_at - now()) * 1000)::float8 AS left_ms`;
 const DM = "jsonb_build_object('surface', d.surface, 'workspaceId', d.workspace_id, 'externalUserId', d.external_user_id, 'channelId', d.channel_id, 'app', d.app, 'verif', d.verif)";
-/** A request its owner asked for themselves in a channel, which is out in a direct message of theirs and waits. */
+/** A request its owner asked for themselves in a channel, which is out in a direct message of theirs and waits. Through a bot's own Slack app: only while that app answers in channels. */
 const NOTED = `FROM tool_approvals a JOIN users u ON u.id = a.user_id AND u.deleting_at IS NULL JOIN runs r ON r.id = a.run_id AND r.user_id = a.user_id AND r.trigger_kind = 'message'
     WHERE a.status = 'pending' AND a.card_ref IS NOT NULL AND a.guest_id IS NULL AND a.shown IS NOT NULL AND r.reply_to->>'channelId' IS NOT NULL AND r.reply_to->'private' IS DISTINCT FROM 'true'::jsonb
-      AND NOT ${mail('a')} AND EXISTS (SELECT 1 FROM identities i WHERE i.user_id = a.user_id AND i.surface = r.reply_to->>'surface' AND i.workspace_id = coalesce(r.reply_to->>'workspaceId', '') AND i.external_user_id = r.reply_to->>'externalUserId')`;
+      AND NOT ${mail('a')} AND EXISTS (SELECT 1 FROM identities i WHERE i.user_id = a.user_id AND i.surface = r.reply_to->>'surface' AND i.workspace_id = coalesce(r.reply_to->>'workspaceId', '') AND i.external_user_id = r.reply_to->>'externalUserId')
+      AND (coalesce(r.reply_to->>'via', '') NOT LIKE 'slack:%' OR EXISTS (SELECT 1 FROM bot_slack_apps s WHERE s.bot_id = a.bot_id AND s.user_id = a.user_id AND 'slack:' || s.app_id = r.reply_to->>'via' AND s.status = 'ok' AND s.channels))`;
 /** linkTo: see takeCard. */
 async function cardOf(r, linkTo) {
   const where = r.place && await linkTo(r.place).catch(() => null);

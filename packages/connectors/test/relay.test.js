@@ -651,7 +651,7 @@ async function inSlack(t, own) {
   const w = await everywhere(t);
   const place = { surface: 'slack', workspaceId: 'T1', externalUserId: 'USAM', channelId: 'C7', threadId: '5.5', ...(own && { via: 'slack:A321', gen: 4, botId: w.sam.bots.scout, userId: w.sam.id }) };
   await answersIn(w, place);
-  await w.db.query("INSERT INTO bot_slack_apps (bot_id, user_id, app_id, team_id, bot_user_id, app_name, version) VALUES ($1, $2, 'A321', 'T1', 'UBOT', 'App', 4)", [w.sam.bots.scout, w.sam.id]);
+  await w.db.query("INSERT INTO bot_slack_apps (bot_id, user_id, app_id, team_id, bot_user_id, app_name, version, channels) VALUES ($1, $2, 'A321', 'T1', 'UBOT', 'App', 4, $3)", [w.sam.bots.scout, w.sam.id, own]);
   const by = { userId: w.sam.id, surface: 'slack', workspaceId: 'T1', actor: 'USAM', ...(own && { via: 'slack:A321', gen: 4 }) };
   const gate = createApprovals({ db: asService(w.db, 'gateway') });
   return Object.assign(w, { place, answer: (id, yes, key, no = {}) => gate.answerNote(id, yes, key, { ...by, ...no }), ask: async () => { const done = callOf(w); const { id } = await w.waitFor(); await w.out(); return { done, id }; } });
@@ -662,10 +662,11 @@ for (const own of [false, true]) {
     const w = await inSlack(t, own);
     const shown = [];
     const logged = [];
-    let inChannels = true;
+    const channels = (on) => w.db.query('UPDATE bot_slack_apps SET channels = $1', [on]);
+    let onTheWay = async () => {};
     let allowed = true;
     const plain = { card: async () => assert.fail('no card'), edit: async () => {} };
-    const surface = { ...plain, inChannels: async () => inChannels, async cardAlone(to, text, buttons, { check }) { await check(); shown.push({ to, text, buttons }); } };
+    const surface = { ...plain, async cardAlone(to, text, buttons, { check }) { await onTheWay(); await check(); shown.push({ to, text, buttons }); } };
     const surfaces = { slack: own ? plain : surface, discord: plain, web: plain };
     const look = async () => { const s = createToolCards({ surfaces, surfaceOf: async (to) => (to.via === 'slack:A321' ? surface : surfaces[to.surface]), allowed: async () => allowed, log: (...a) => logged.push(a), db: asService(w.db, 'worker') }); s.tick(); await new Promise((r) => { setTimeout(r, 400); }); };
     const unsure = [];
@@ -696,8 +697,10 @@ for (const own of [false, true]) {
     assert.deepEqual(unsure, [own, false], 'until a button of that app has reached us');
     // Not where the bot may not write any more, nor for somebody who isn't on the list any more.
     shown.length = 0;
-    for (const off of [() => { inChannels = false; }, () => { inChannels = true; allowed = false; }]) {
-      off();
+    const offs = [async () => { allowed = false; }];
+    if (own) offs.unshift(() => channels(false), async () => { await channels(true); onTheWay = () => channels(false); }, async () => { await channels(true); onTheWay = async () => {}; allowed = false; });
+    for (const off of offs) {
+      await off();
       const { done, id } = await w.ask();
       await look();
       assert.deepEqual(shown, []);
@@ -712,7 +715,7 @@ test('in Slack too: nothing in the channel for a bot that can have words of mail
   const key = async () => { assert.ok(await w.approvals.takeNote(['slack'])); return keyOf(await w.approvals.noteCard((await w.pending())[0].id)); };
   const a = await w.ask();
   const k = await key();
-  for (const [off, on] of [["status = 'broken'", "status = 'ok'"], ['version = 5', 'version = 4'], ["team_id = 'T9'", "team_id = 'T1'"], [`bot_id = '${w.sam.bots.other ?? (await w.db.query("INSERT INTO bots (user_id, name, job) VALUES ($1, 'second', 'x') RETURNING id", [w.sam.id])).rows[0].id}'`, `bot_id = '${w.sam.bots.scout}'`]]) {
+  for (const [off, on] of [["status = 'broken'", "status = 'ok'"], ['version = 5', 'version = 4'], ["team_id = 'T9'", "team_id = 'T1', channels = true"], ['channels = false', 'channels = true'], [`bot_id = '${w.sam.bots.other ?? (await w.db.query("INSERT INTO bots (user_id, name, job) VALUES ($1, 'second', 'x') RETURNING id", [w.sam.id])).rows[0].id}'`, `bot_id = '${w.sam.bots.scout}'`]]) {
     await w.db.query(`UPDATE bot_slack_apps SET ${off}`);
     assert.equal(await w.answer(a.id, true, k), null, off);
     await w.db.query(`UPDATE bot_slack_apps SET ${on}`);
@@ -728,14 +731,14 @@ test('in Slack too: nothing in the channel for a bot that can have words of mail
   await b.done;
 });
 
-test('a bot\'s own Slack app is unlinked while the card in the channel is pressed, on two connections: nothing is decided', { skip: !process.env.TEST_DATABASE_URL && 'needs two connections', timeout: 30_000 }, async (t) => {
+for (const [what, off] of [['is unlinked', "status = 'disabled', version = 5"], ['stops answering in channels', 'channels = false']]) test(`a bot's own Slack app ${what} while the card in the channel is pressed, on two connections: nothing is decided`, { skip: !process.env.TEST_DATABASE_URL && 'needs two connections', timeout: 30_000 }, async (t) => {
   const w = await inSlack(t, true);
   const { done, id } = await w.ask();
   await w.approvals.takeNote(['slack']);
   const key = keyOf(await w.approvals.noteCard(id));
   let press;
   await w.db.transaction(async (tx) => {
-    await tx.query("UPDATE bot_slack_apps SET status = 'disabled', version = 5");
+    await tx.query(`UPDATE bot_slack_apps SET ${off}`);
     press = w.answer(id, true, key);
     await new Promise((r) => { setTimeout(r, 300); });
   });

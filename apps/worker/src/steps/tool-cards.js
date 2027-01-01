@@ -69,7 +69,7 @@ export default function createToolCardsStep({ db, surfaces, surfaceOf = async ()
           if (!await db.transaction(async (tx) => await allowed(n.place, tx) && await approvals.noteToSend(n.id, tx))) throw Object.assign(new Error('nothing to ask any more'), { name: 'NotOpen' });
         };
         if (surface.cardAlone) { // the others see nothing at all, and Slack lets nobody change it later: its buttons say then what it came to
-          const card = await surface.inChannels?.() !== false && await approvals.noteCard(n.id);
+          const card = await approvals.noteCard(n.id);
           if (card) await surface.cardAlone(n.place, card.unsure ? `${card.text}\n${UNSURE}` : card.text, card.buttons, { check });
           continue;
         }
