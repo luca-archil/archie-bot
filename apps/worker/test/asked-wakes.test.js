@@ -1104,6 +1104,20 @@ test('where archie looks for nothing, a bot is told of no such thing and can set
   assert.match(wakesNote(true), /when new mail comes in[^]*review on GitHub[^]*before a meeting/);
 });
 
+test('a rule on every message: only with a Slack app of its own, and the card says what Slack needs', async () => {
+  const w = await world();
+  const rule = { add: 'rule', where: 'channels', words: ['refund'], who: 'others' };
+  const ask = (d) => w.say('tell me when refunds come up in slack', { ...none, do: [d] });
+  await db.query("INSERT INTO bot_discord_apps (bot_id, user_id, app_id, bot_user_id, app_name, version) VALUES ($1, $2, $3, $3, 'App', 1)", [w.botId, w.userId, String(n += 1)]);
+  assert.match(await ask(rule), /need a Slack app of my own/);
+  await db.query("INSERT INTO bot_slack_apps (bot_id, user_id, app_id, team_id, bot_user_id, app_name, version, channels) VALUES ($1, $2, $3, 'T1', 'U1', 'App', 1, true)", [w.botId, w.userId, `A${String(n += 1)}EVERY`]);
+  assert.match(await ask({ ...rule, where: 'everywhere' }), /only start when/);
+  const done = await w.allow('tell me when refunds come up in slack', { ...none, do: [rule] });
+  assert.match(done, /Set: when anyone but you writes in a Slack channel I'm in, to me or not, with “refund” in it/);
+  assert.match(done, /message\.channels[^]*message\.groups[^]*reinstall/);
+  assert.deepEqual((await w.set()).map((r) => r.spec), [{ on: 'channel', app: 'slack', who: 'others', words: ['refund'], do: 'message' }]);
+});
+
 test('a rule: asked for in chat, saved as the fields on the card, and only where it can work', async () => {
   const w = await world();
   const rule = { add: 'rule', words: ['refund', 'price list'], who: 'anyone' };

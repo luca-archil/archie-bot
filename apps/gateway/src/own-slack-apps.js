@@ -69,10 +69,17 @@ export function manageOwnSlackApps({ db, vault, surfaces, route, log, origin, po
     await one.stop().catch(() => {});
   }
   /** The owner is heard, and others where the owner allows it. Anybody else is dropped with no answer at all, and so is anything for an installation that is over. */
-  const gate = (row, entry) => async (m) => {
+  const gate = (row, entry) => async ({ whole, shared, ...m }) => { // those two are for the rules alone
     if (running.get(row.bot_id) !== entry || m.gen !== row.version || m.botId !== row.bot_id) return null;
-    if (m.kind === 'overheard') { // not worth hearing from Slack again
-      await entry.fence().then(() => overhear(row, m)).catch((err) => { if (!err.fenced) log('could not ask for a look at a conversation', { bot: row.bot_id, ...dbError(err) }); });
+    if (m.kind === 'overheard') {
+      // A look is not worth hearing from Slack again.
+      if (m.joins) await entry.fence().then(() => overhear(row, m)).catch((err) => { if (!err.fenced) log('could not ask for a look at a conversation', { bot: row.bot_id, ...dbError(err) }); });
+      // A rule is: what couldn't be looked at is when Slack sends it again. It sets off rules and nothing else, and nobody is let in or answered.
+      if (m.said) {
+        try { await entry.fence(); } catch (err) { if (err.fenced) return null; throw err; }
+        const { said: { externalUserId, text }, ...where } = m;
+        await rules.run(row, { ...where, text, ...(!await isOwner(row, externalUserId) && { guest: { rev: null } }) });
+      }
       return null;
     }
     try { await entry.fence(); } catch (err) { if (err.fenced) return null; throw err; } // not known: Slack sends it again
@@ -81,7 +88,7 @@ export function manageOwnSlackApps({ db, vault, surfaces, route, log, origin, po
     if (owner !== !m.guest) return null;
     // The bot's rules, for the owner's words in a channel and for others'. They never keep anybody from being heard, and what couldn't be looked at is
     // when Slack sends it again: neither a rule nor the message is taken twice.
-    const unruled = await rules.run(row, m).then(() => null, (err) => err);
+    const unruled = await rules.run(row, { ...m, whole, shared }).then(() => null, (err) => err);
     let heard = null;
     if (owner) heard = await hear(m);
     else if (m.guest.rev !== null) await hearGuest(row, m); // not taken in because the database is away: Slack sends it again
@@ -96,7 +103,7 @@ export function manageOwnSlackApps({ db, vault, surfaces, route, log, origin, po
     const tokens = secret && unpackTokens(secret);
     if (!tokens) return broken(row);
     const fence = appFence(db, { surface: 'slack', botId: row.bot_id, gen: row.version });
-    const entry = { version: row.version, appId: row.app_id, fence, joins: joinsOf(row), asked: new Map(), stop: async () => {} };
+    const entry = { version: row.version, appId: row.app_id, fence, joins: joinsOf(row), follows: row.follows, asked: new Map(), stop: async () => {} };
     running.set(row.bot_id, entry);
     const surface = make({
       appId: row.app_id, teamId: row.team_id, ...tokens, log, fetch,
@@ -107,7 +114,7 @@ export function manageOwnSlackApps({ db, vault, surfaces, route, log, origin, po
         if (await isOwner(row, externalUserId)) return 'owner';
         const rev = await guestsRev(row);
         return (rev !== null || await rules.any(row.bot_id)) && { rev }; // no rev: only for the bot's rules, and it isn't let in
-      }, channels: appChannels(db, { botId: row.bot_id, gen: row.version }), joins: (place) => { // as in own-apps.js: without a query, and the database has the last word
+      }, channels: appChannels(db, { botId: row.bot_id, gen: row.version }), follows: () => entry.follows, joins: (place) => { // as in own-apps.js: without a query, and the database has the last word
         if (!entry.joins || (entry.asked.get(place) ?? 0) > now()) return null;
         if (entry.asked.size >= 1000) entry.asked.clear();
         entry.asked.set(place, now() + REST_MS);
@@ -123,13 +130,14 @@ export function manageOwnSlackApps({ db, vault, surfaces, route, log, origin, po
   }
 
   async function look() {
-    const { rows } = await db.query(`SELECT a.bot_id, a.user_id, a.app_id, a.team_id, a.bot_user_id, a.version, a.channels AND a.joins AS joins, a.joins_rev, b.name
+    const { rows } = await db.query(`SELECT a.bot_id, a.user_id, a.app_id, a.team_id, a.bot_user_id, a.version, a.channels AND a.joins AS joins, a.joins_rev, b.name,
+        a.channels AND EXISTS (SELECT 1 FROM triggers t WHERE t.bot_id = a.bot_id AND t.kind = 'rule' AND t.enabled AND t.spec->>'on' = 'channel') AS follows
       FROM bot_slack_apps a JOIN bots b ON b.id = a.bot_id WHERE a.status = 'ok' AND b.deleted_at IS NULL`);
     const current = new Map(rows.map((r) => [r.bot_id, r]));
     for (const [botId, one] of [...running]) {
       const row = current.get(botId);
       if (row?.version !== one.version) await close(botId);
-      else one.joins = joinsOf(row);
+      else Object.assign(one, { joins: joinsOf(row), follows: row.follows });
     }
     for (const row of current.values()) {
       if (closed) return;

@@ -12,6 +12,7 @@ export function createRules({ db, log }) {
      * run again for the same message, and those that were carried out aren't again.
      */
     async run(row, m) {
+      const overheard = m.kind === 'overheard'; // not to the bot: only for rules on every message
       if (m.private || !m.react?.channelId || !m.react.messageId) return;
       const own = !m.guest;
       const { rows } = await db.query("SELECT id, spec FROM triggers WHERE bot_id = $1 AND kind = 'rule' AND enabled ORDER BY created_at, id", [row.bot_id]);
@@ -19,9 +20,10 @@ export function createRules({ db, log }) {
       let failed = null;
       for (const { id, spec } of rows) {
         try {
-          if (!ruleHolds(spec, { text: m.text, own })) continue;
+          const text = spec.on === 'channel' ? m.whole ?? m.text : m.text;
+          if (!ruleHolds(spec, { text, own, surface: m.surface, overheard, shared: m.shared === true })) continue;
           const { rows: [{ came }] } = await db.query('SELECT rule_fire($1, $2, $3, $4, $5, $6, $7) AS came',
-            [id, m.surface, row.version, `${m.surface}:${m.react.channelId}:${m.react.messageId}`, JSON.stringify(to), m.text ?? '', own]);
+            [id, m.surface, row.version, `${m.surface}:${m.react.channelId}:${m.react.messageId}`, JSON.stringify(to), text ?? '', own]);
           if (came === 'held') log('rule held back', { rule: id });
         } catch (err) { failed ??= err; log('rule not carried out', { rule: id, ...dbError(err) }); }
       }
