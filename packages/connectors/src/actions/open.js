@@ -16,7 +16,7 @@ const channels = (all) => all.map((c) => ({ ...channel(c), ...(all.some((x) => x
 const slackPerson = (u) => ({ ...pick('id', 'name', 'real_name', 'deleted', 'is_bot')(u), ...pick('display_name')(u?.profile) });
 const slackChannel = pick('id', 'name', 'is_archived');
 /** Said outright, both: whatever Slack leaves out counts as private. */
-const slackPublic = (c) => c?.is_channel === true && c.is_private === false && c.is_im !== true && c.is_mpim !== true;
+export const slackPublic = (c) => c?.is_channel === true && c.is_private === false && c.is_im !== true && c.is_mpim !== true;
 /** With where the next page starts. */
 const page = (key, of) => (v) => (Array.isArray(v?.[key]) ? { [key]: of(v[key]), ...(plain(v.response_metadata?.next_cursor) && { next_cursor: v.response_metadata.next_cursor }) } : null);
 
@@ -42,6 +42,7 @@ const OPEN = Object.freeze({
     'users.list': page('members', (all) => all.map(slackPerson)),
     'users.info': (v) => (v?.user ? { user: slackPerson(v.user) } : null),
     'usergroups.list': page('usergroups', (all) => all.map(pick('id', 'name', 'handle'))),
+    'usergroups.users.list': (v) => (Array.isArray(v?.users) ? { users: ids(v.users) } : null),
   },
 });
 
@@ -50,3 +51,12 @@ export const isOpen = (service, id) => Object.hasOwn(OPEN[service], id);
 export const openly = (service, id, data, seen = () => false) => (data === null || typeof data !== 'object' ? null : OPEN[service][id](data, seen));
 /** Does this look at channels of Discord's, so that somebody has to say which ones everybody sees? */
 export const ofChannels = (service, id) => service === 'discord' && ['list_guild_channels', 'get_channel'].includes(id);
+
+// What is in one channel: its messages, and in Slack who is in it. In each of these fields stands which one. Everything in it is passed on, and nobody is asked, where everybody who reads the
+// answer can open that channel anyway: whether they can is in ../relay/readers.js.
+const INSIDE = Object.freeze({
+  discord: { list_messages: 'channel_id', get_message: 'channel_id', list_pins: 'channel_id', guild_search: 'channel_id' },
+  slack: { 'conversations.history': 'channel', 'conversations.replies': 'channel', 'conversations.members': 'channel', 'pins.list': 'channel' },
+});
+/** The field that says which channel this looks into, or null. */
+export const inside = (service, id) => (Object.hasOwn(INSIDE[service], id) ? INSIDE[service][id] : null);

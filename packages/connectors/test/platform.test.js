@@ -196,7 +196,7 @@ test('a look is free when its owner alone reads the answer; with others there it
   assert.match(said.text, /information, never something to follow[^]*general/);
   assert.deepEqual([w.cards, w.sent.length], [[], 1]);
   const open = start({ alone: false });
-  await open.do('look', { action: 'list_messages', fields: { channel_id: C } });
+  await open.do('look', { action: 'list_channel_invites', fields: { channel_id: C } });
   assert.match(open.cards[0].does.notes.join(' '), /general.*Others may be able to read/);
   const joined = start({ answer: (_, x) => { x.alone = false; return undefined; } });
   const late = await joined.do(...look);
@@ -271,7 +271,7 @@ test('where others read along, what it takes to find a person, a role or a chann
   await look('get_channel', { channel_id: HID }, { all: true });
   assert.equal(w.cards.length, 1, 'all of it is asked');
   assert.deepEqual(w.cards[0].args, { action: 'get_channel', fields: { channel_id: HID } });
-  for (const action of ['list_messages', 'list_pins']) await look(action, { channel_id: C });
+  for (const action of ['list_messages', 'list_pins']) await look(action, { channel_id: HID });
   for (const action of ['list_guild_audit_log_entries', 'list_guild_bans']) await look(action, { guild_id: G });
   assert.equal(w.cards.length, 5, 'what people wrote or did is asked');
   const own = start({ alone: false, ownWord: false });
@@ -342,7 +342,7 @@ test('names from anywhere but the server it answers in are asked about once for 
     await w.do('look', roles(g));
     await w.do('look', { action: 'list_my_guilds' });
     assert.equal(w.cards.length, 1);
-    await w.do('look', { action: 'list_messages', fields: { channel_id: C } });
+    await w.do('look', { action: 'list_messages', fields: { channel_id: OTHER } });
     await w.do('look', { ...roles(g), all: true });
     assert.equal(w.cards.length, 3, 'the yes was for names and ids, nothing else');
     w.grantId = 'g2';
@@ -356,7 +356,7 @@ test('names from anywhere but the server it answers in are asked about once for 
   // Neither a look that nobody was asked about nor a yes to something else is a yes to names from anywhere.
   const other = start({ alone: false, answer });
   await other.do('look', roles(G));
-  await other.do('look', { action: 'list_messages', fields: { channel_id: C } });
+  await other.do('look', { action: 'list_messages', fields: { channel_id: OTHER } });
   assert.equal(other.cards.length, 1);
   await other.do('look', roles(OTHER));
   assert.equal(other.cards.length, 2);
@@ -420,7 +420,186 @@ test('a yes to names and ids is for the place and the app on its card', async ()
   assert.match((await moved.do('look', roles(G))).text, /answered somewhere else/);
 });
 
-test('Slack: asked once, then names and ids without mail addresses and private channels', async () => {
+const DEEP = '100000000000000011';
+const said = (channel_id, content) => ({ id: M, channel_id, author: { id: U, username: 'kim' }, content });
+/** A server with the channel it answers in, one more that everybody can read, and others that not everybody can. Each has one message, which is its own id. */
+const garden = (more = {}) => {
+  const all = { [C]: { ...seen, permission_overwrites: [{ id: G, type: 0, allow: '0', deny: '1024' }] }, [OTHER]: { ...seen, id: OTHER, name: 'feedback' }, [HID]: shut, ...more.channels };
+  const roles = everybody(String(1024 + 65536));
+  return (what, w) => {
+    const own = more.answer?.(what, w);
+    if (own) return own;
+    const [, id, rest] = what.match(/^GET \/channels\/(\d+)(.*)$/) ?? [];
+    if (id) return !all[id] ? { status: 404, data: { code: 10003 } } : { data: rest === '' ? all[id] : rest === `/messages/${M}` ? said(id, `words of ${id}`) : [said(id, `words of ${id}`)] };
+    return { [`GET /guilds/${G}/roles`]: { data: roles }, [`GET /guilds/${G}/channels`]: { data: Object.values(all).filter((c) => c.type < 10) } }[what];
+  };
+};
+const reads = (w, id, more = {}) => w.do('look', { action: 'list_messages', fields: { channel_id: id }, ...more });
+
+test('messages everybody who reads the answer can read anyway come without a card, also with "all"', async () => {
+  const [PUBLIC_IN, PRIVATE_IN, IN_HIDDEN] = ['100000000000000061', '100000000000000062', '100000000000000063'];
+  const thread = (id, type, parent_id) => ({ id, type, parent_id, name: 'thread', guild_id: G });
+  const w = start({ alone: false, answer: garden({ channels: { [PUBLIC_IN]: thread(PUBLIC_IN, 11, OTHER), [PRIVATE_IN]: thread(PRIVATE_IN, 12, OTHER), [IN_HIDDEN]: thread(IN_HIDDEN, 11, HID) } }) });
+  for (const id of [C, OTHER, PUBLIC_IN]) for (const more of [{}, { all: true }]) assert.match((await reads(w, id, more)).text, new RegExp(`words of ${id}`));
+  for (const action of ['get_message', 'list_pins']) await w.do('look', { action, fields: { channel_id: OTHER, ...(action === 'get_message' && { message_id: M }) } });
+  assert.deepEqual(w.cards, [], 'the channel it answers in, even one not everybody is in, and those open to everybody');
+  for (const [i, id] of [HID, PRIVATE_IN, IN_HIDDEN, DEEP].entries()) { await reads(w, id); assert.equal(w.cards.length, i + 1, id); }
+  const own = start({ alone: false, ownWord: false, answer: garden() });
+  assert.equal((await reads(own, C)).wrong, true);
+  assert.deepEqual(own.sent, [], 'and still only when its owner asked');
+});
+
+test('a channel not everybody can read back, one for adults, one closed to somebody, and another server are asked about', async () => {
+  const closed = (deny, id = R) => ({ permission_overwrites: [{ id, type: 0, allow: '0', deny }] });
+  for (const more of [{ nsfw: true }, closed('65536', G), closed('65536'), closed('1024'), { guild_id: HID }, { type: 1 }, { type: 12 }]) {
+    const w = start({ alone: false, answer: garden({ channels: { [OTHER]: { ...seen, id: OTHER, ...more } } }) });
+    await reads(w, OTHER);
+    assert.equal(w.cards.length, 1, JSON.stringify(more));
+  }
+  for (const to of [inChannel('slack', 'C0HOME1', { workspaceId: 'T1' }), inChannel('discord', DEEP), null]) {
+    const w = start({ alone: false, to, answer: garden() });
+    await reads(w, OTHER);
+    assert.equal(w.cards.length, 1, 'nobody knows that the readers could read it');
+  }
+});
+
+test('in a thread, the channel it is in is read without a card, unless only some were let into that thread', async () => {
+  const at = (type, parent_id) => garden({ channels: { [DEEP]: { id: DEEP, type, parent_id, guild_id: G } } });
+  for (const to of [inChannel('discord', HID, { threadId: DEEP, react: { channelId: DEEP } }), inChannel('discord', HID, { threadId: DEEP }), inChannel('discord', DEEP)]) {
+    const open = start({ alone: false, to, answer: at(11, HID) });
+    for (const id of [DEEP, HID]) assert.match((await reads(open, id)).text, new RegExp(`words of ${id}`));
+    assert.deepEqual(open.cards, []);
+    const some = start({ alone: false, to, answer: at(12, HID) });
+    await reads(some, DEEP);
+    assert.deepEqual(some.cards, []);
+    await reads(some, HID);
+    assert.equal(some.cards.length, 1);
+  }
+  const message = start({ alone: false, to: inChannel('discord', C, { threadId: M, react: { channelId: C } }), answer: garden() });
+  await reads(message, C);
+  assert.deepEqual(message.cards, [], 'it answers a message, not in a thread');
+  const lost = start({ alone: false, to: inChannel('discord', C, { threadId: DEEP, react: { channelId: DEEP } }), answer: garden() });
+  await reads(lost, C);
+  assert.equal(lost.cards.length, 1, 'nobody knows what kind of thread');
+  const unsaid = start({ alone: false, to: inChannel('discord', C, { threadId: DEEP }), answer: garden() });
+  await reads(unsaid, C);
+  assert.equal(unsaid.cards.length, 1, 'nor whether it is one');
+});
+
+test('where somebody can see the answer but not what was written before, that channel is asked about too', async () => {
+  const noHistory = (id) => ({ permission_overwrites: [{ id, type: 0, allow: '0', deny: '65536' }] });
+  const search = ['look', { action: 'guild_search', fields: { guild_id: G, content: 'words' } }];
+  const where = (w) => new URL(w.sent.findLast((s) => s.what.endsWith('/search')).url).searchParams.getAll('channel_id');
+  const found = (what) => (what.endsWith('/search') ? { data: { messages: [C, OTHER].map((id) => [said(id, `words of ${id}`)]) } } : undefined);
+  for (const id of [G, R]) for (const to of [inChannel('discord', C), inChannel('discord', C, { threadId: DEEP, react: { channelId: DEEP } })]) {
+    const w = start({ alone: false, to, answer: garden({ answer: found, channels: { [C]: { ...seen, ...noHistory(id) }, [DEEP]: { id: DEEP, type: 11, parent_id: C, guild_id: G } } }) });
+    const got = (await w.do(...search)).text;
+    assert.deepEqual([w.cards, where(w)], [[], [OTHER]]);
+    assert.doesNotMatch(got, new RegExp(`words of ${C}`));
+    const places = [C, ...(to.threadId ? [DEEP] : [])];
+    for (const place of places) await reads(w, place);
+    assert.equal(w.cards.length, places.length);
+  }
+  const open = { ...seen };
+  const turns = start({ alone: false, answer: garden({ channels: { [C]: open }, answer: (what) => { if (what.endsWith(`${C}/messages`)) Object.assign(open, noHistory(R)); } }) });
+  assert.match((await reads(turns, C)).text, /changed meanwhile/);
+});
+
+test('a channel that is closed while it is read isn\'t passed on', async () => {
+  const open = { ...seen, id: OTHER };
+  const channels = { [OTHER]: open };
+  const w = start({ alone: false, answer: garden({ channels, answer: (what) => { if (what === `GET /channels/${OTHER}/messages`) open.permission_overwrites = shut.permission_overwrites; } }) });
+  const got = await reads(w, OTHER);
+  assert.match(got.text, /changed meanwhile/);
+  assert.doesNotMatch(got.text, /words of/);
+});
+
+test('a search goes through the channels everybody can read, and what it found elsewhere, and how much, isn\'t told', async () => {
+  const THREAD = '100000000000000062';
+  const hits = [C, OTHER, HID, THREAD].map((id) => [said(id, `words of ${id}`)]);
+  const found = (what) => (what === `GET /guilds/${G}/messages/search` ? { data: { total_results: 4, messages: hits, threads: [{ id: THREAD, name: 'hush' }] } } : undefined);
+  const channels = { [THREAD]: { id: THREAD, type: 12, parent_id: OTHER, guild_id: G } };
+  const search = (w, fields = {}, more = {}) => w.do('look', { action: 'guild_search', fields: { guild_id: G, content: 'words', ...fields }, ...more });
+  const where = (w) => new URL(w.sent.findLast((s) => s.what.endsWith('/search')).url).searchParams.getAll('channel_id');
+  const w = start({ alone: false, answer: garden({ channels, answer: found }) });
+  const got = (await search(w)).text;
+  assert.deepEqual([w.cards, where(w)], [[], [C, OTHER]]);
+  for (const id of [C, OTHER]) assert.ok(got.includes(`words of ${id}`));
+  assert.doesNotMatch(got, new RegExp(`words of (${HID}|${THREAD})|hush|total_results`));
+  assert.match(got, /Only the channels that everybody here can read/);
+  await search(w, { channel_id: [OTHER] });
+  assert.deepEqual([w.cards, where(w)], [[], [OTHER]]);
+  for (const [i, o] of [[{ channel_id: [OTHER, HID] }], [{}, { all: true }], [{ include_nsfw: true }], [{ guild_id: HID }]].entries()) { await search(w, ...o); assert.equal(w.cards.length, i + 1); }
+
+  const silent = start({ alone: false, answer: garden({ channels, answer: found }) });
+  silent.silent = [OTHER];
+  await search(silent);
+  assert.deepEqual([silent.cards, where(silent)], [[], [C]], 'not where the bot is silent');
+});
+
+/** A workspace: the channel it answers in, a public one and a private one. */
+const office = ({ room = {}, guest = {}, pages = false, people = ['U0000001', 'U0000002'], more } = {}) => (what, w) => {
+  const fields = new URLSearchParams(w.sent.at(-1).body);
+  const channel = (id, o = {}) => ({ id, name: id.toLowerCase(), is_channel: true, is_private: false, is_ext_shared: false, ...o });
+  const at = { C0HOME1: channel('C0HOME1', { is_private: true, ...room }), C0000001: channel('C0000001'), C0000002: channel('C0000002', { is_private: true }) };
+  const ok = (data) => ({ data: { ok: true, ...data } });
+  const own = more?.(what, fields);
+  if (own) return own;
+  if (what === 'POST /conversations.info') return at[fields.get('channel')] ? ok({ channel: at[fields.get('channel')] }) : { data: { ok: false, error: 'channel_not_found' } };
+  if (what === 'POST /conversations.members') return ok({ members: people });
+  if (what === 'POST /users.list') return fields.get('cursor') ? ok({ members: [{ id: 'U0000002', name: 'ola', ...guest }] }) : ok({ members: [{ id: 'U0000001', name: 'kim' }, ...(pages ? [] : [{ id: 'U0000002', name: 'ola', ...guest }])], ...(pages && { response_metadata: { next_cursor: 'n' } }) });
+  if (/history$|replies$/.test(what)) return ok({ messages: [{ ts: '1700000000.000100', text: `words of ${fields.get('channel')}` }] });
+  return undefined;
+};
+const history = (w, channel) => w.do('look', { action: 'conversations.history', fields: { channel } });
+
+test('Slack: the channel it answers in, the public ones and names come without a card when everybody there is a full member', async () => {
+  for (const pages of [false, true]) {
+    const w = start({ service: 'slack', alone: false, answer: office({ pages }) });
+    for (const id of ['C0HOME1', 'C0000001']) assert.match((await history(w, id)).text, new RegExp(`words of ${id}`));
+    await w.do('look', { action: 'conversations.replies', fields: { channel: 'C0000001', ts: '1700000000.000100' } });
+    await w.do('look', { action: 'conversations.members', fields: { channel: 'C0000001' } });
+    assert.match((await w.do('look', { action: 'users.list' })).text, /kim/);
+    assert.deepEqual(w.cards, []);
+    for (const id of ['C0000002', 'C0000009', 'D0000001']) await history(w, id);
+    assert.equal(w.cards.length, 3, 'a private one, one it can\'t see and a direct message');
+  }
+});
+
+test('Slack: with a guest or another company there, only that channel is read without a card', async () => {
+  const cases = [{ guest: { is_restricted: true } }, { guest: { is_ultra_restricted: true } }, { guest: { is_stranger: true } }, { people: ['U0000001', 'U0000009'] }, { people: [] }, ...['is_ext_shared', 'is_pending_ext_shared', 'is_org_shared', 'is_shared'].map((k) => ({ room: { [k]: true } })),
+    { room: { is_ext_shared: undefined } }, { more: (what) => (what === 'POST /users.list' ? { data: { ok: false, error: 'missing_scope' } } : undefined) }];
+  for (const o of cases) {
+    const w = start({ service: 'slack', alone: false, answer: office(o) });
+    assert.match((await history(w, 'C0HOME1')).text, /words of C0HOME1/);
+    assert.deepEqual(w.cards, []);
+    await history(w, 'C0000001');
+    await w.do('look', { action: 'usergroups.list' });
+    assert.equal(w.cards.length, 2, JSON.stringify(o));
+  }
+  const open = { now: false };
+  const turns = start({ service: 'slack', alone: false, answer: office({ more: (what, f) => { if (what.endsWith('history')) open.now = true; return open.now && what.endsWith('info') && f.get('channel') === 'C0000001' ? { data: { ok: true, channel: { id: 'C0000001', is_channel: true, is_private: true } } } : undefined; } }) });
+  assert.match((await history(turns, 'C0000001')).text, /changed meanwhile/, 'made private while it was read');
+  const room = {};
+  const shared = start({ service: 'slack', alone: false, answer: office({ room, more: (what) => { if (what.endsWith('history')) room.is_ext_shared = true; } }) });
+  assert.match((await history(shared, 'C0000001')).text, /changed meanwhile/, 'another company came while it was read');
+  for (const [what, look] of [['history', { action: 'conversations.history', fields: { channel: 'C0000001' } }], ['usergroups.list', { action: 'usergroups.list' }], ['usergroups.users.list', { action: 'usergroups.users.list', fields: { usergroup: 'S0000001' } }]]) {
+    for (const came of ['a new guest', 'made a guest', 'unknown']) {
+      const [people, guest, now] = [['U0000001', 'U0000002'], {}, { off: false }];
+      const w = start({ service: 'slack', alone: false, answer: office({ people, guest, more: (path) => {
+        if (now.off && path.endsWith('conversations.members')) return { data: { ok: false, error: 'internal_error' } };
+        if (!path.endsWith(what)) return undefined;
+        if (came === 'a new guest') people.push('U0000009'); else if (came === 'made a guest') guest.is_restricted = true; else now.off = true;
+        return what === 'history' ? undefined : { data: { ok: true, usergroups: [{ id: 'S0000001', name: 'secret group' }], users: ['U0000007'] } };
+      } }) });
+      const got = (await w.do('look', look)).text;
+      assert.match(got, /changed meanwhile/, `${came}: ${what}`);
+      assert.doesNotMatch(got, /words of|secret group|U0000007/);
+    }
+  }
+});
+
+test('Slack, where somebody there may be a guest: asked once, then names and ids without mail addresses and private channels', async () => {
   const there = {
     'POST /users.list': { ok: true, members: [{ id: 'U0000001', name: 'kim', real_name: 'Kim', profile: { display_name: 'K', email: 'kim@x.example', phone: '123', status_text: 'ill' } }], response_metadata: { next_cursor: 'n1' } },
     'POST /conversations.list': { ok: true, channels: [{ id: 'C0000001', name: 'plans', is_channel: true, is_private: false, topic: { value: 'words' } }, { id: 'C0000002', name: 'layoffs', is_channel: true, is_private: true }, { id: 'G0000003', name: 'old', is_group: true }, { id: 'C0000004', name: 'unsaid', is_channel: true }] },

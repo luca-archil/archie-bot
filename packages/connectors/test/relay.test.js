@@ -3236,13 +3236,13 @@ test('Gmail: an answer that comes back when others read along by then is not pas
 });
 
 /** Discord with the bot's own app, through the relay, as the web program runs it. */
-async function withDiscord(t, { lists } = {}) {
+async function withDiscord(t, { lists, there } = {}) {
   const w = await asked(t);
   const web = asService(w.db, 'web');
   const sentTo = [];
   const platform = createPlatform({
     app: async () => ({ botUserId: '1', gen: 7, fence: async () => {}, token: async () => 'the-token', silent: async () => ({ silent: [], known: null }) }),
-    fetch: async (url, { method }) => { sentTo.push(`${method} ${new URL(url).pathname.slice('/api/v10'.length)}`); return method === 'GET' ? { status: 200, headers: {}, text: '{"name":"general","guild_id":"100000000000000001"}' } : { status: 204, headers: {}, text: '' }; },
+    fetch: async (url, { method }) => { sentTo.push(`${method} ${new URL(url).pathname.slice('/api/v10'.length)}`); const own = method === 'GET' && there?.(new URL(url).pathname.slice('/api/v10'.length)); if (own) return { status: own.status ?? 200, headers: {}, text: JSON.stringify(own.data ?? {}) }; return method === 'GET' ? { status: 200, headers: {}, text: '{"name":"general","guild_id":"100000000000000001"}' } : { status: 204, headers: {}, text: '' }; },
   });
   const approvals = createApprovals({ db: web, pollMs: 5 });
   // Who is asked about, as apps/web/src/machines.js has it.
@@ -3272,6 +3272,27 @@ async function withDiscord(t, { lists } = {}) {
 const [CHANNEL, MESSAGE] = ['100000000000000002', '100000000000000003'];
 const PIN = { action: 'create_pin', fields: { channel_id: CHANNEL, message_id: MESSAGE } };
 const DELETE = { action: 'delete_channel', fields: { channel_id: CHANNEL } };
+
+test('in a thread in Discord that can\'t be looked up, the channel it is in is asked about; where a message there is answered, it isn\'t', async (t) => {
+  const [SERVER, THREAD] = ['100000000000000001', '100000000000000009'];
+  const w = await withDiscord(t, { there: (path) => ({
+    [`/channels/${CHANNEL}`]: { data: { id: CHANNEL, type: 0, guild_id: SERVER, permission_overwrites: [] } },
+    [`/channels/${THREAD}`]: { status: 500 },
+    [`/guilds/${SERVER}/roles`]: { data: [{ id: SERVER, permissions: '66560' }] },
+    [`/channels/${CHANNEL}/messages`]: { data: [{ id: MESSAGE, content: 'the words' }] },
+  })[path] });
+  const read = ['look', { action: 'list_messages', fields: { channel_id: CHANNEL } }];
+  const to = (react) => answersIn(w, { surface: 'discord', channelId: CHANNEL, threadId: THREAD, externalUserId: '5', ...(react && { react: { channelId: react, messageId: MESSAGE } }) });
+  await to(CHANNEL);
+  assert.match((await w.use(...read)).content[0].text, /the words/);
+  assert.equal((await w.pending()).length, 0);
+  for (const react of [THREAD, null]) {
+    await to(react);
+    const asks = w.use(...read);
+    await w.press(false);
+    assert.doesNotMatch((await asks).content[0].text, /the words/);
+  }
+});
 
 test('Discord with the bot\'s own app: three calls, a change waits for the owner, and the card says it in words', async (t) => {
   const w = await withDiscord(t);
