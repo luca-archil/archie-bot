@@ -553,11 +553,14 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
           if (!await internalThere(news.to)) throw Object.assign(new Error('shared with another company, or not known'), { refused: true });
           await claim.last?.(x);
           await claim.check();
-          if (!await hearsThere(news.to)) throw Object.assign(new Error('no longer heard there'), { refused: true });
+          const [heard] = await Promise.all([hearsThere(news.to), marked()]);
+          // Nothing is waited for after this.
+          stop.throwIfAborted();
           claim.signal.throwIfAborted();
+          if (!heard) throw Object.assign(new Error('no longer heard there'), { refused: true });
         };
-        const delivery = await post(shownAs(news.to), spec.reply, { ...claim, last: still }).then(() => null, (err) => {
-          if (over(err)) throw err;
+        const delivery = await surfaceOf(news.to).then((s) => s.reply(shownAs(news.to), spec.reply, { ...claim, last: still, under: true })).then(() => null, (err) => {
+          if (over(err) || err instanceof Stopped) throw err;
           log('reply not delivered', { run: run.id, ...dbError(err) });
           return 'reply not delivered';
         });

@@ -161,6 +161,11 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
    */
   async function sendInThread(to, message, o) {
     const { channelId, threadId, react } = to;
+    if (o?.under) {
+      // Only as a reply to that very message: when it is gone, or none can be made there, Discord refuses and nothing is posted.
+      if (!react?.messageId || ![channelId, threadId].includes(react.channelId)) throw Object.assign(new Error('Discord: no message to reply to'), { refused: true });
+      return send(react.channelId, { ...message, message_reference: { message_id: react.messageId, fail_if_not_exists: true } }, o);
+    }
     const inThread = channelId !== threadId && react?.channelId === threadId;
     try { return await (inThread ? answering(threadId, react.messageId, message, o) : send(threadId, message, o)); } catch (err) { if (!err.refused || err.code !== 10003 || !inline(to)) throw err; }
     await o?.check?.();
@@ -587,7 +592,7 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
       }
       return async () => { type.stop(); };
     },
-    /** o.single: as much of it as fits in one message, counted as Discord gets it. o.small: the same, with this line in small letters under it. */
+    /** o.under: only as a reply to the message in react, never as one on its own. o.single: as much of it as fits in one message, counted as Discord gets it. o.small: the same, with this line in small letters under it. */
     reply: (to, text, o) => {
       const [who, told] = o?.mention ? mentioning(o.mention) : ['', {}];
       const words = who + (own ? text : named(to, text));

@@ -424,7 +424,7 @@ test('a rule with a set reply answers under the message, once and to the letter,
   const [flat, thread] = [await ruled(w, { spec: REPLY }), await ruled(w, { spec: REPLY, to: { threadId: 't9' } })];
   await w.worker.start();
   for (const r of [flat, thread]) await w.over(r.run);
-  assert.deepEqual(w.posted, [{ how: 'post', to: 'c9', text: REPLY.reply }, { how: 'reply', to: 'c9', text: REPLY.reply }]);
+  assert.deepEqual(w.posted, [{ how: 'reply', to: 'c9', text: REPLY.reply }, { how: 'reply', to: 'c9', text: REPLY.reply }]);
   assert.deepEqual(w.ran, []);
   const kept = await placesOf(w);
   assert.deepEqual(kept.map((k) => k.place), ['private', 'private']);
@@ -463,12 +463,36 @@ for (const [what, answers] of Object.entries(shares)) {
   });
 }
 
+for (const when of ['while it is being sent', 'while the chat app is asked', 'while it waits to be tried again']) {
+  test(`a set reply stopped ${when} doesn't go out`, async (t) => {
+    const w = await start(t);
+    const tell = w.surface.reply;
+    let [asked, tries, run] = [0, 0, null];
+    const stop = () => db.query('UPDATE runs SET stop_asked_at = now() WHERE id = $1', [run]);
+    w.surface.internal = async () => { if ((asked += 1) === 2 && when.includes('asked')) await stop(); return true; };
+    w.surface.reply = async (to, text, o) => {
+      if (!o?.under) return tell(to, text, o); // that it was stopped
+      if (when.includes('being sent')) await stop();
+      await o.last(); tries += 1;
+      if (when.includes('again')) { await stop(); await o.last(); tries += 1; }
+      w.posted.push({ how: 'reply', text });
+      return { channelId: 'c9', messageId: '1' };
+    };
+    ({ run } = await ruled(w, { spec: SET_REPLY }));
+    await w.worker.start();
+    await w.over(run);
+    assert.equal(tries, when.includes('again') ? 1 : 0);
+    assert.ok(!w.posted.some((p) => p.text === SET_REPLY.reply), JSON.stringify(w.posted));
+    assert.equal((await w.status(run)).status, 'cancelled');
+  });
+}
+
 test('a set reply: the channels switch is read after the chat app was asked about the channel, before each try', async (t) => {
   const w = await start(t);
   const order = [];
   w.surface.internal = async () => { order.push('company'); return true; };
   w.surface.inChannels = async () => { order.push('switch'); return true; };
-  w.surface.post = async (to, text, o) => { for (let i = 0; i < 2; i++) { order.push('try'); await o.last(); } w.posted.push(text); return { channelId: 'c9', messageId: '1' }; };
+  w.surface.reply = async (to, text, o) => { assert.equal(o.under, true); for (let i = 0; i < 2; i++) { order.push('try'); await o.last(); } w.posted.push(text); return { channelId: 'c9', messageId: '1' }; };
   const r = await ruled(w, { spec: SET_REPLY });
   await w.worker.start();
   await w.over(r.run);
