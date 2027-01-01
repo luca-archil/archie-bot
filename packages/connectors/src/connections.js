@@ -314,7 +314,7 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
       if (!bot) throw new ToolError('no_such_bot', "You don't have a bot with that name.");
       if (on) {
         await onlyIfOpen(userId);
-        if (offHere(new URL(t.url).hostname)) throw new ToolError('not_yet', "That tool can't be turned on here yet.");
+        if (lookUpAt(t.url)?.acts && offHere(new URL(t.url).hostname)) throw new ToolError('not_yet', "That tool can't be turned on here yet.");
         if (unshown(t.url)) throw new ToolError(...EXTRA);
         await db.transaction(async (tx) => {
           await needsItsApp(tx, userId, bot.id, t.url, { hold: true });
