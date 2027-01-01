@@ -348,7 +348,7 @@ export function createPlatform({ app, fetch = safeFetch, now = Date.now }) {
           // The yes is used up once, for all of them. That it is still good is looked at before each (last).
           const a = await send(service, own, request, { ...at, go: async () => (!ok ? null : i ? ok.approval : await ok.go() && ok.approval), leaves: () => { left = true; flying = true; } });
           flying = !a.ok && !a.refused;
-          if (naming && ok) { if (named.size >= MOST_NAMED) named.delete(named.values().next().value); named.set(grantId, yesFor); }
+          if (naming && ok) { if (named.size >= MOST_NAMED) named.delete(named.keys().next().value); named.set(grantId, yesFor); }
           // Some done and some not: no word for a card says that, so it says to look. The bot hears which.
           how = a.ok && i + 1 === made.length ? 'sent' : a.refused && !i ? 'failed' : 'unknown';
           if (a.ok) said.push(a.data);

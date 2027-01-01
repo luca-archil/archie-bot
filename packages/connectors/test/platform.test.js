@@ -408,6 +408,10 @@ test('a yes to names and ids is for the place and the app on its card', async ()
   app.gen = 8;
   await app.do('look', roles(OTHER));
   assert.equal(app.cards.length, 2, 'another app in its place');
+  const many = start(slack());
+  const askedBy = async (grantId) => { const n = many.cards.length; many.now += 3_600_000; many.grantId = grantId; await many.do('look', users); return many.cards.length > n; };
+  for (let i = 0; i <= 2000; i++) await askedBy(`many${i}`);
+  assert.deepEqual([await askedBy('many2000'), await askedBy('many1'), await askedBy('many0')], [false, false, true], 'only so many are kept, and the oldest goes first');
   const unknown = start(slack({ to: null }));
   await unknown.do('look', users);
   await unknown.do('look', users);
