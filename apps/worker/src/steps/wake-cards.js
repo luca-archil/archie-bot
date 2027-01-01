@@ -1,4 +1,4 @@
-import { asksOfMail, dbError, dmFits, DM_ORDER, endLeftCards, endPageCards } from '@archie/db';
+import { asksOfMail, dbError, dmFits, endLeftCards, endPageCards, firstDm } from '@archie/db';
 import { firstAllowed } from '@archie/core';
 // The cards that ask a bot's owner before a schedule, task or watch they asked for in chat is saved, and the closing of them. The press itself does
 // the change, in the database (asked_changes_press in packages/db). See ../asked-wakes.js, and ../asked-cards.js for the same card in their other direct messages.
@@ -6,7 +6,7 @@ import { askedCard, askedCardOver } from '@archie/triggers';
 import { CARD_OF, createAskedCards, DM, STAYS } from '../asked-cards.js';
 import { askedNotes } from '../asked-notes.js';
 import { clearAsked } from '../examples.js';
-import { createNotes } from '../notes.js';
+import { createNotes, quietOnes } from '../notes.js';
 
 const EVERY_MS = 2000;
 const PAGE_MS = 10 * 60_000;
@@ -29,11 +29,11 @@ export default function createWakeCardsStep({ db, surfaces, surfaceOf = null, lo
     WHERE a.id = (SELECT p.id FROM asked_changes p JOIN users u ON u.id = p.user_id AND u.deleting_at IS NULL JOIN bots b ON b.id = p.bot_id AND b.deleted_at IS NULL
       WHERE p.status = 'pending' AND p.card_ref IS NULL AND p.card_after <= now() AND p.card_tries < 5 AND p.expires_at > now() ORDER BY p.created_at LIMIT 1 FOR UPDATE OF p SKIP LOCKED)
     RETURNING ${CARD_OF}, a.card_tries AS try, ${asksOfMail('a.changes')} AS mail,
-      (SELECT jsonb_agg(${DM} ORDER BY ${DM_ORDER})
+      (SELECT jsonb_agg(${DM} ORDER BY ${firstDm('a')})
          FROM owner_dms d WHERE d.user_id = a.user_id AND ${dmFits('a')} AND ${STAYS}) AS "to"`))[0];
 
   async function deliver() {
-    for (let c; (c = await next() ?? await others.take());) {
+    for (let c; (c = await next() ?? await others.take(quietOnes(surfaces)));) {
       // Where it didn't go out, another one of their direct messages is next. What may say something of their mail stays with the first.
       const all = c.to ?? [];
       const from = c.copy || c.mail || !all.length ? 0 : (c.try - 1) % all.length;
@@ -52,7 +52,7 @@ export default function createWakeCardsStep({ db, surfaces, surfaceOf = null, lo
       };
       try {
         // Only into the direct message the person started (owner_dms), never one we open and never the channel they asked in.
-        const ref = await surfaces[to.surface].card({ workspaceId: to.workspaceId, channelId: to.channelId, externalUserId: to.externalUserId, bot: c.bot_id }, card.text, card.buttons, { check, single: true, channels: card.channels, look: card.look });
+        const ref = await surfaces[to.surface].card({ workspaceId: to.workspaceId, channelId: to.channelId, externalUserId: to.externalUserId, bot: c.bot_id }, card.text, card.buttons, { check, single: true, quiet: c.copy === true, channels: card.channels, look: card.look });
         const over = () => surfaces[to.surface].edit(ref, askedCardOver({})).catch((err) => { if (!err.gone) throw err; })
           .then(async () => { await none(to); await others.closed({ id: c.id, surface: to.surface, at: to.workspaceId, ref }); }).catch(() => {});
         const note = async () => {
