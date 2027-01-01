@@ -1102,7 +1102,7 @@ test('told in fixed words: the card says that no Claude is in it, what counts, a
     'Set: when “Sold out” or “Berlin” is new on https://example.com/jobs, checked every 60 minutes, tell you in fixed words, without Claude. If it is there already, you hear that once. It arrives in your direct messages.',
     'Set: when https://example.com/jobs changes, checked every 60 minutes, tell you in fixed words, without Claude. Everything that is new there or gone counts, also a clock or a counter, but not the same lines in another order. It arrives in your direct messages.',
     'Set: when new mail from ana@example.com arrives in your Gmail, looked for every 5 minutes, tell you in fixed words, without Claude. archie looks for that itself every 5 minutes, without asking each time. The message has only who each mail is from and its subject, not what is in it. It arrives in your direct messages.']);
-  assert.match(said, /Note: what was on the page is deleted once you were told/);
+  assert.match(said, /Note: to see what changes, archie keeps the page's words from its last look for as long as this is set\. Its separate copy of what was new is deleted once you were told/);
   assert.match(w.given.at(-1)[2].plan.system, /"tell": true/);
   assert.deepEqual((await w.set()).map((x) => [x.kind, x.spec.do, x.spec.words, x.spec.prompt]).sort(), [['event', 'message', undefined, ''], ['watch', 'message', ['Sold out', 'Berlin'], ''], ['watch', 'message', undefined, '']].sort());
   assert.match(await w.say('both', { ...none, do: [{ ...page, prompt: 'Look.' }] }), /fixed words/);
