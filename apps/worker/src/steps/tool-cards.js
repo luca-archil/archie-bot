@@ -9,6 +9,8 @@ const EVERY_MS = 10_000;
 export const NOTE = Object.freeze({ waits: 'Waiting for your OK. Only the person who asked can see what it is.', over: 'No longer waiting for an OK.' });
 /** The services with a surface that has `aside` (packages/discord/src/index.js). */
 const ASIDE = ['discord'];
+/** So many new ones at a time: then those that are over are changed. The rest comes at the next look. */
+const NOTES = 20;
 
 /** @type {import('@archie/core').CreateStep} */
 export default function createToolCardsStep({ db, surfaces, surfaceOf = async () => null, log, allowed }) {
@@ -18,6 +20,7 @@ export default function createToolCardsStep({ db, surfaces, surfaceOf = async ()
     return link ?? null;
   };
   let busy = null;
+  let noting = null;
   let at = 0;
 
   async function deliver() {
@@ -56,7 +59,7 @@ export default function createToolCardsStep({ db, surfaces, surfaceOf = async ()
 
   /** Asked in a channel, its owner can answer right there: the others see only that something waits. An extra: the card in their direct messages is out already, and nothing here holds that up. */
   async function note() {
-    for (let n; (n = await approvals.takeNote(ASIDE));) {
+    for (let i = 0, n; i < NOTES && (n = await approvals.takeNote(ASIDE)); i++) {
       try {
         const surface = await aside(n.place);
         if (!surface) continue;
@@ -87,12 +90,15 @@ export default function createToolCardsStep({ db, surfaces, surfaceOf = async ()
     await endLeftCards(db, 'tool');
   }
 
+  /** On their own: a channel that is slow holds up no card in a direct message. */
+  const notes = () => { noting ??= note().catch((err) => log('notes in channels failed', dbError(err))).finally(() => { noting = null; }); };
+
   return {
     name: 'tool-cards',
     async tick() {
       if (busy || Date.now() < at) return;
       at = Date.now() + EVERY_MS / 5;
-      busy = (async () => { await deliver(); await close(); await note().catch((err) => log('notes in channels failed', dbError(err))); await approvals.sweep(); })()
+      busy = (async () => { await deliver(); notes(); await close(); await approvals.sweep(); })()
         .catch((err) => log('tool cards failed', dbError(err)))
         .finally(() => { busy = null; });
     },

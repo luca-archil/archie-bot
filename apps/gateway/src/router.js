@@ -288,15 +288,19 @@ export function createRouter({ db, surfaces, origin, botsOn, allowed = () => fal
 
   /**
    * A button in a channel whose answer only who pressed it is shown (Press.aside). null: it isn't one. Anybody in that channel can press it, so whoever it isn't for is told the
-   * same as when there is nothing, and that is all. It has to be quick: nobody is told "we have it" first.
-   * @returns {Promise<{ text: string, buttons?: object[], replace?: boolean }|null>}
+   * same as when there is nothing, and that is all.
+   * later: it decides something, and does so only when this is called, after the service was told that we have it. What it gives goes in place of what was pressed.
+   * @returns {Promise<{ text: string, buttons?: object[] }|{ later: () => Promise<{ text: string }> }|null>}
    */
   async function aside(m) {
     const asked = m.kind === 'press' && presses.find((p) => p.aside?.handles(m.action))?.aside;
     if (!asked) return null;
-    const user = await refusal(m) ? null : await userOf(m);
-    const shown = user && !user.deleting_at && await asked.show({ user, action: m.action, surface: m.surface, workspaceId: m.workspaceId, actor: m.externalUserId, db });
-    return shown && await allowed(m) ? shown : { text: NOT_YOURS };
+    const show = async () => {
+      const user = await refusal(m) ? null : await userOf(m);
+      const shown = user && !user.deleting_at && await asked.show({ user, action: m.action, surface: m.surface, workspaceId: m.workspaceId, actor: m.externalUserId, db });
+      return shown && await allowed(m) ? shown : { text: NOT_YOURS };
+    };
+    return asked.decides(m.action) ? { later: show } : show();
   }
 
   /**

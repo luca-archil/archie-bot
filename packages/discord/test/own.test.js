@@ -631,10 +631,27 @@ test('own app: a button pressed on its messages comes over the live connection, 
   assert.deepEqual([m.kind, m.action, m.externalUserId, m.surface, m.workspaceId, m.via, m.botId, m.userId, m.gen, m.message], ['press', 'see:1', '5', 'discord', '', 'discord:321', BOT, OWNER, 1, { channelId: '300', messageId: '70', card: true }]);
   assert.ok(!JSON.stringify(m).includes(JSON.parse(a.body).token), 'what answers it is not passed on');
 
-  say = async () => ({ text: 'Sent', replace: true });
+  let did = 0;
+  say = async () => ({ later: async () => { did += 1; return { text: 'Sent' }; } });
   const b = fake.pressLive('5', 'yes:1', { id: '71', channel: '300' });
   await until(() => fake.answerTo(b), 'the end');
-  assert.deepEqual(sent(b).map((x) => [x.type, x.data.content, x.data.components]), [[7, 'Sent', []]], 'in place of the card, without its buttons');
+  assert.deepEqual([sent(b), fake.buttonsOf(b), did], [[{ type: 6 }], [], 1], 'first that we have it, then what came of it in place of the card, without its buttons');
+  // Discord told them that it failed: then it is not done either, and the first answer is not given twice.
+  for (const fails of [(r) => fake.tooLate(r), () => fake.slowDown(1)]) {
+    const late = fake.pressLive('5', 'yes:1', { id: '71', channel: '300' });
+    fails(late);
+    await until(() => logged.length, 'the first answer refused');
+    await new Promise((r) => { setTimeout(r, 50); });
+    assert.deepEqual([sent(late).length, did, fake.answerTo(late)], [1, 1, null]);
+    logged.length = 0;
+  }
+  // It fails after that: they are told alone, and the card keeps its buttons.
+  say = async () => ({ later: async () => { throw new Error('secret words'); } });
+  const bad = fake.pressLive('5', 'yes:1', { id: '71', channel: '300' });
+  await until(() => fake.answerTo(bad), 'told that it failed');
+  const [how, path, told] = fake.calls.at(-1);
+  assert.deepEqual([how, path.includes('@original'), told.flags & 64, logged.join().includes('secret words')], ['POST', false, 64, false]);
+  logged.length = 0;
   assert.deepEqual(fake.messages, [], 'nothing is posted where others read');
 
   const before = pressed.length;

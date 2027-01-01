@@ -85,6 +85,8 @@ export function createFakeDiscord({ appId = '100', self = '200', botToken = rand
       dispatch('INTERACTION_CREATE', event);
       return request;
     },
+    /** Discord's three seconds for that press are over. */
+    tooLate: (request) => { waits.delete(JSON.parse(request.body).id); },
     submit: (user, form, values = {}, more) => interaction(user, { type: 5, data: { custom_id: form.custom_id, components: form.components.map((c) => (c.type !== 18 ? { type: c.type } : { type: 18, component: c.component.type === 3
       ? { type: 3, custom_id: c.component.custom_id, values: values[c.component.custom_id]?.split(' ').filter(Boolean) ?? c.component.options.filter((o) => o.default).map((o) => o.value) }
       : { type: 4, custom_id: c.component.custom_id, value: values[c.component.custom_id] ?? c.component.value ?? '' } })) }, ...more }),

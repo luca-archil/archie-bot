@@ -87,15 +87,35 @@ test('a validly signed but malformed command is ignored: no crash and nothing re
 
 test('a press that only who pressed is shown something for is answered at once, with that; everything else as before', async (t) => {
   const routed = [];
-  const route = Object.assign(async (m) => { routed.push(m.action); return {}; }, { aside: async (m) => ({ see: { text: 'The card', buttons: [{ action: 'yes', label: 'Allow once', style: 'primary' }] }, yes: { text: 'Done', replace: true } })[m.action] ?? null });
+  let did = 0;
+  const route = Object.assign(async (m) => { routed.push(m.action); return {}; }, { aside: async (m) => ({ see: { text: 'The card', buttons: [{ action: 'yes', label: 'Allow once', style: 'primary' }] }, yes: { later: async () => { did += 1; return { text: 'Done' }; } } })[m.action] ?? null });
   const w = await start(t, route);
   const on = { id: '1', channel: '300' };
   const card = await w.send(w.fake.press('1', 'see', on));
   assert.deepEqual([card.type, card.data.flags & 64, card.data.content, card.data.components[0].components.map((b) => b.custom_id)], [4, 64, 'The card', ['yes']]);
-  const end = await w.send(w.fake.press('1', 'yes', on));
-  assert.deepEqual([end.type, end.data.content, end.data.components], [7, 'Done', []]);
-  assert.deepEqual([routed, w.fake.calls.length], [[], 0]);
+  const yes = w.fake.press('1', 'yes', on);
+  assert.deepEqual(await w.send(yes), { type: 6 });
+  await until(() => w.fake.answerTo(yes));
+  assert.deepEqual([w.fake.answerTo(yes), w.fake.buttonsOf(yes), did, routed], ['Done', [], 1, []]);
   assert.deepEqual(await w.send(w.fake.press('1', 'another', on)), { type: 6 });
   await until(() => routed.length);
   assert.deepEqual(routed, ['another']);
+});
+
+test('a private answer is not acted on once Discord has given up on the press', async (t) => {
+  let held;
+  let go;
+  let did = 0;
+  const route = Object.assign(async () => ({}), { aside: () => new Promise((r) => { held = true; go = () => r({ later: async () => { did += 1; return { text: 'x' }; } }); }) });
+  const w = await start(t, route);
+  const r = w.fake.press('1', 'yes', { id: '1', channel: '300' });
+  const req = http.request(w.url, { method: 'POST', headers: r.headers });
+  req.on('error', () => {});
+  req.end(r.body);
+  await until(() => held);
+  req.destroy();
+  await new Promise((x) => { setTimeout(x, 100); });
+  go();
+  await until(() => w.logged.length);
+  assert.deepEqual([did, w.logged], [0, ['gone before it was answered']]);
 });
