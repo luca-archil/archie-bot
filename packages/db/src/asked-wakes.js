@@ -80,19 +80,33 @@ const few = (kind, most) => `      ok := ok AND (NOT a.changes->'add' @> '[{"kin
 `;
 const FEW_LOOKS = `      -- The count was right when the card was made, but another one may have been allowed since. No two are at once: the owner is locked.
 ${few('event', LOOKS_PER_BOT)}`;
-const pressSql = ({ settings = '', first = '', few = '' } = {}) => `${settings ? 'CREATE OR REPLACE' : 'CREATE'} FUNCTION asked_changes_press(p_user uuid, p_id uuid, p_yes boolean, p_surface text, p_workspace text, p_actor text, p_channel text, p_message text)
-RETURNS TABLE (status text, says text, bot text) LANGUAGE plpgsql SECURITY DEFINER AS $f$
-DECLARE a record; c jsonb; came text; ok boolean;${settings ? ' was text; n int;' : ''}
-BEGIN
-${first}  SELECT * INTO a FROM asked_changes x WHERE x.id = p_id AND x.user_id = p_user
+/**
+ * Takes the change a press is about into a, when it came from its owner, on the card that counts. copies: since migration 0091 there is one in each of their direct messages. The one
+ * they answer on is made the one that counts first; once it is over, each of the others says so as well.
+ */
+export const askedCardSql = (copies = false) => (copies ? `  PERFORM asked_card_here(p_user, p_id, p_surface, p_workspace, p_actor, p_channel, p_message);
+  SELECT * INTO a FROM asked_changes x WHERE x.id = p_id AND x.user_id = p_user
+      AND (x.card_surface = p_surface AND x.card_workspace = p_workspace AND x.card_actor = p_actor AND x.card_ref->>'channelId' = p_channel AND x.card_ref->>'messageId' = p_message
+        AND EXISTS (SELECT 1 FROM owner_dms d WHERE d.user_id = x.user_id AND d.surface = x.card_surface AND d.workspace_id = x.card_workspace
+          AND d.external_user_id = x.card_actor AND d.channel_id = x.card_ref->>'channelId' AND d.verif = x.card_dm)
+      OR x.status <> 'pending' AND EXISTS (SELECT 1 FROM asked_cards c JOIN owner_dms d ON d.user_id = x.user_id AND d.surface = c.surface AND d.workspace_id = c.workspace_id
+          AND d.external_user_id = c.actor AND d.channel_id = c.ref->>'channelId' AND d.verif = c.dm
+        WHERE c.asked_id = x.id AND c.surface = p_surface AND c.workspace_id = p_workspace AND c.actor = p_actor AND c.ref->>'channelId' = p_channel AND c.ref->>'messageId' = p_message))
+    FOR UPDATE;
+` : `  SELECT * INTO a FROM asked_changes x WHERE x.id = p_id AND x.user_id = p_user
       AND x.card_surface = p_surface AND x.card_workspace = p_workspace AND x.card_actor = p_actor AND x.card_ref->>'channelId' = p_channel AND x.card_ref->>'messageId' = p_message
       AND EXISTS (SELECT 1 FROM owner_dms d WHERE d.user_id = x.user_id AND d.surface = x.card_surface AND d.workspace_id = x.card_workspace
         AND d.external_user_id = x.card_actor AND d.channel_id = x.card_ref->>'channelId' AND d.verif = x.card_dm)
     FOR UPDATE;
-  IF NOT FOUND THEN RETURN; END IF;
+`);
+const pressSql = ({ settings = '', first = '', few = '', copies = false } = {}) => `${settings ? 'CREATE OR REPLACE' : 'CREATE'} FUNCTION asked_changes_press(p_user uuid, p_id uuid, p_yes boolean, p_surface text, p_workspace text, p_actor text, p_channel text, p_message text)
+RETURNS TABLE (status text, says text, bot text) LANGUAGE plpgsql SECURITY DEFINER AS $f$
+DECLARE a record; c jsonb; came text; ok boolean;${settings ? ' was text; n int;' : ''}
+BEGIN
+${first}${askedCardSql(copies)}  IF NOT FOUND THEN RETURN; END IF;
   came := a.status;
   IF came = 'pending' THEN
-    IF a.expires_at <= now() THEN came := 'expired';
+    IF a.expires_at <= ${copies ? 'clock_timestamp()' : 'now()'} THEN came := 'expired';${copies ? ' -- the time it is now: now() is when the press began, and it may have waited for the locks' : ''}
     ELSIF p_yes IS NOT TRUE THEN came := 'declined';
     ELSE
       ok := EXISTS (SELECT 1 FROM bots b JOIN users u ON u.id = b.user_id AND u.deleting_at IS NULL WHERE b.id = a.bot_id AND b.user_id = a.user_id AND b.deleted_at IS NULL);
@@ -141,6 +155,8 @@ export const askedOwnerFirstSql = () => `${pressSql({ settings: PERSONA, first: 
 export const askedFewLooksSql = () => `${pressSql({ settings: PERSONA, first: OWNER_FIRST, few: FEW_LOOKS })}\n${PIN}`;
 /** For migration 0079: the same press, which counts the rules again as well. Undoing it puts back askedFewLooksSql. */
 export const askedFewRulesSql = () => `${pressSql({ settings: PERSONA, first: OWNER_FIRST, few: `${FEW_LOOKS}${few('rule', RULES_KEPT)}` })}\n${PIN}`;
+/** For migration 0091: the same press, on any of the cards. Undoing it puts back askedFewRulesSql. */
+export const askedCopiesPressSql = () => `${pressSql({ settings: PERSONA, first: OWNER_FIRST, few: `${FEW_LOOKS}${few('rule', RULES_KEPT)}`, copies: true })}\n${PIN}`;
 /** What undoing 0073 puts back: the press of 0044. */
 export const askedOwnerFirstUndoSql = () => `${pressSql({ settings: PERSONA })}\n${PIN}`;
 /** What undoing 0044 puts back: the press of 0043. */

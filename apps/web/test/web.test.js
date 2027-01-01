@@ -3215,12 +3215,15 @@ test('the page is told what a bot is doing: of a run of this chat that is runnin
   assert.deepEqual(await noted(refs[0].id, refs[1].id), [['secret', 1, { title: 'secret' }], ['secret', 1, { title: 'secret' }]], 'the ones noted down');
   for (const elsewhere of [['999999', '999999'], [refs[0].id, refs[1].id, 'slack']]) assert.deepEqual(await noted(...elsewhere), [['This was asked again on another card.', 0, null], ['This was asked again on another card.', 0, null]]);
   // The same card is also on the page, next to one elsewhere: it can be answered here too. One that is out but not noted down yet keeps its buttons for now.
-  await noted('M1', refs[1].id, 'slack');
-  const copy = (ref) => db.query(`INSERT INTO tool_cards (approval_id, user_id, surface, workspace_id, actor, dm, after, ref) SELECT id, user_id, 'web', '', 'x', gen_random_uuid(), now(), $1 FROM tool_approvals
-    ON CONFLICT (approval_id, surface, workspace_id) DO UPDATE SET ref = $1`, [ref && JSON.stringify(ref)]);
-  for (const [ref, n] of [[null, 1], [{ messageId: refs[0].id }, 1], [{ messageId: refs[0].id.slice(0, -1) }, 0], [{ messageId: `${refs[0].id}1` }, 0]]) {
-    await copy(ref);
-    assert.equal((await owner.open(since)).messages[0].buttons.length, n, JSON.stringify(ref));
+  await noted('M1', 'M2', 'slack');
+  for (const [k, others, of, asked] of [[0, 'tool_cards', 'approval_id', 'tool_approvals'], [1, 'asked_cards', 'asked_id', 'asked_changes']]) {
+    for (const [ref, n] of [[null, 1], [{ messageId: refs[k].id }, 1], [{ messageId: refs[k].id.slice(0, -1) }, 0], [{ messageId: `${refs[k].id}1` }, 0]]) {
+      await db.query(`INSERT INTO ${others} (${of}, user_id, surface, workspace_id, actor, dm, after, ref) SELECT id, user_id, 'web', '', 'x', gen_random_uuid(), now(), $1 FROM ${asked}
+        ON CONFLICT (${of}, surface, workspace_id) DO UPDATE SET ref = $1`, [ref && JSON.stringify(ref)]);
+      assert.equal((await owner.open(since)).messages[k].buttons.length, n, `${others} ${JSON.stringify(ref)}`);
+    }
+    await db.query(`UPDATE ${others} SET ref = NULL, tries = 0`);
+    assert.equal((await owner.open(since)).messages[k].buttons.length, 0, 'only the first card was tried here, and it is another one that counts');
   }
   await db.query('DELETE FROM tool_approvals');
   assert.deepEqual((await owner.open()).messages.find((m) => m.bot === null).text, 'That request is over. Nothing was sent.');
