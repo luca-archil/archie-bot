@@ -17,7 +17,7 @@ const OPENLY = "\n\n(archie: an outside tool of the user's can't be used in this
 /** Where an image keeps no log from later runs in a channel: this text is in the log, so nothing of how the tools are. */
 const LOGGED = `\n\n(archie: only if the message needs an outside tool you can't use, say so, and that the user can see under ${PLACE} what is wrong.)`;
 
-/** Its own app there could do it, and its owner hasn't turned that on. Nothing private, so also where others read. */
+/** Its own app there could do it, and its owner hasn't turned that on. Like the names of tools, only where the owner alone reads it: it says which apps the bot has. */
 const COULD = (where) => (where.length ? `\n\n(archie: only if you are asked to do something in ${where.join(' or ')} itself, like a pin, a role or a channel: that isn't turned on for you. Say that the user can turn on ${where.join(' or ')} for you with /archie tools.)` : '');
 
 /** For a run that gets none on purpose (runBot's noTools). */
@@ -29,8 +29,8 @@ export const NO_TOOLS = "\n\n(archie: you have none of the user's outside tools 
  * @returns {string}  goes after the event's text
  */
 export function toolsNote(down, { othersRead = true, logged = true, idle = [], could = [] } = {}) {
-  if (othersRead) return (down.length ? OPENLY : '') + COULD(could);
-  if (logged) return LOGGED + COULD(could);
+  if (othersRead) return down.length ? OPENLY : '';
+  if (logged) return LOGGED;
   const lines = [...down, ...idle.map(({ name, why }) => ({ name, why: why ?? 'not_on' }))].map(({ name, why }) => `\n- ${name}: ${WHY[why] ?? WHY.no_answer}.`);
   return `\n\n(archie: only if the message needs an outside tool you can't use, say which one, why, and where the user can fix it.${lines.join('')}\n- Any other tool you don't have: isn't connected; the user can see under ${PLACE} what can be.)${COULD(could)}`;
 }

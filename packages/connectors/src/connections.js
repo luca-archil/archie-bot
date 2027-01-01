@@ -1,7 +1,7 @@
 // The outside tools (MCP servers) a person connected, and which of their bots may use each. Keys and sign-ins are
 // sealed in the vault; they leave it only for the network rules of the person's own sandbox (forSandbox).
 import { randomUUID } from 'node:crypto';
-import { ownAppsOf } from '@archie/db';
+import { holdOwnApp, ownAppsOf } from '@archie/db';
 import { notInAddress, toolKey, toolName, ToolError, toolUrl } from './address.js';
 import { EVERYDAY, lookUpAt, lookUpHost, lookUpOf } from './everyday.js';
 import { appId, ownAppOf } from './own-app.js';
@@ -56,10 +56,11 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
     INSERT INTO bot_connections (user_id, bot_id, connection_id, with_approval) SELECT user_id, id, $3, $4 FROM bots WHERE id = $2 AND user_id = $1 AND deleted_at IS NULL
     ON CONFLICT (bot_id, connection_id) DO UPDATE SET with_approval = true WHERE EXCLUDED.with_approval AND NOT bot_connections.with_approval`, [userId, botId, id, !!relay?.url]);
 
-  /** What a bot does in Discord or Slack itself goes through its own app there: without one that works it isn't turned on. The relay looks again at each call. */
-  async function needsItsApp(q, userId, botId, url) {
+  /** What a bot does in Discord or Slack itself goes through its own app there: without one that works it isn't turned on. The relay looks again at each call.
+   * hold: in a transaction, the app stays as it is until that is over. Before the connection, as bot_tools_set takes them. */
+  async function needsItsApp(q, userId, botId, url, { hold = false } = {}) {
     const own = lookUpAt(url);
-    if (own?.acts && !(await ownAppsOf(q, userId)).get(botId)?.has(own.acts)) throw new ToolError('needs_own_app', `That works only for a bot with its own ${own.label} app. Set that up for this bot first.`);
+    if (own?.acts && !(hold ? await holdOwnApp(q, { userId, botId, service: own.acts }) : (await ownAppsOf(q, userId)).get(botId)?.has(own.acts))) throw new ToolError('needs_own_app', `That works only for a bot with its own ${own.label} app. Set that up for this bot first.`);
   }
 
   /** A connection as it was then: another key, sign-in, address or state is another one (migration 0020). */
@@ -152,9 +153,11 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
     try {
       saved = (!ref || await write(ref, secret, may)) && await db.transaction(async (tx) => {
         await may(tx);
+        // It was asked before, but its app may be gone since. Then the tool is connected all the same, as its other bots may use it, and not turned on for this one.
+        const not = bot && await needsItsApp(tx, userId, bot, url.href, { hold: true }).then(() => null, (err) => { if (err.code !== 'needs_own_app') throw err; return err; });
         const on = await tx.query("UPDATE connections SET status = 'active' WHERE id = $1 AND secret_ref IS NOT DISTINCT FROM $2 AND status = 'error' RETURNING id", [row.id, ref]);
-        if (bot && on.rows.length) await turnOn(tx, userId, bot, row.id); // this very connection, or none
-        return on;
+        if (bot && !not && on.rows.length) await turnOn(tx, userId, bot, row.id); // this very connection, or none
+        return { ...on, not };
       });
     } catch (err) {
       // Never switched on, so nothing may keep the key.
@@ -163,6 +166,7 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
     }
     await sweep(userId);
     if (!saved || !saved.rows.length) throw new ToolError('changed', 'Something changed in the meantime. Try again.');
+    if (saved.not) throw saved.not;
     return { name, auth };
   }
 
@@ -310,11 +314,12 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
       if (!bot) throw new ToolError('no_such_bot', "You don't have a bot with that name.");
       if (on) {
         await onlyIfOpen(userId);
+        if (offHere(new URL(t.url).hostname)) throw new ToolError('not_yet', "That tool can't be turned on here yet.");
         if (unshown(t.url)) throw new ToolError(...EXTRA);
         await db.transaction(async (tx) => {
+          await needsItsApp(tx, userId, bot.id, t.url, { hold: true });
           const { rows } = await tx.query(`SELECT 1 FROM connections c WHERE c.id = $1 AND c.user_id = $2 AND ($3::text IS NULL OR ${MARK('c')} = $3) FOR SHARE`, [t.id, userId, mark]);
           if (!rows.length || (botId !== null && botId !== bot.id)) throw new ToolError('changed', 'Something changed in the meantime. Try again.');
-          await needsItsApp(tx, userId, bot.id, t.url);
           await turnOn(tx, userId, bot.id, t.id);
         });
         return;

@@ -58,7 +58,7 @@ function note(options, others, tools) {
   return [
     tools.relay && 'archie contacts a tool that is on by itself, with your key or sign-in if it has one, to see what it offers. Each thing the bot then does with it waits for your Allow. That message shows the tool\'s whole address in your chat, so turn it on only if nothing in the address is secret.',
     lookUps.length && `archie looks these up itself, without asking you each time:\n${lookUps.map((o) => `${o.label}: ${o.sends}`).join('\n')}`,
-    own.length && `The bot does these with its own app. Looking something up there doesn't ask you:\n${own.map((o) => `${o.label}: ${o.sends}`).join('\n')}`,
+    own.length && `The bot does these with its own app. Each change waits for your Allow. Looking something up there asks you only where others can read the answer:\n${own.map((o) => `${o.label}: ${o.sends}`).join('\n')}`,
     others.length && `Not shown, because they need something from you on your private page: ${others.join(', ')}.`,
   ].filter(Boolean).join('\n\n');
 }

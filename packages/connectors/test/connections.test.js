@@ -871,6 +871,40 @@ test('what a bot does in Discord or Slack itself is turned on only for one whose
   await w.db.query("UPDATE bot_discord_apps SET status = 'broken' WHERE bot_id = $1", [bots.scout]);
   await c.allow(id, 'discord', 'scout', false); // turning it off never needs the app
   assert.deepEqual((await c.list(id))[0].bots, []);
+  // Its app is gone between the question and the save: connected, as other bots of theirs may use it, and not on for this one.
+  const app1 = (q, status) => q.query('UPDATE bot_discord_apps SET status = $2 WHERE bot_id = $1', [bots.scout, status]);
+  await app1(w.db, 'ok');
+  await assert.rejects(c.add(id, { ...discord, bot: bots.scout }, { ...back, claim: async (tx) => { if (tx) await app1(tx, 'broken'); } }), refused('needs_own_app'));
+  assert.deepEqual((await c.list(id)).map((x) => [x.name, x.state, x.bots]), [['discord', 'ready', []]]);
+  await app1(w.db, 'ok');
+  // Where bots can't have an app of their own (any more), one that is connected isn't turned on, and can be turned off.
+  const without = at(offered(null));
+  await assert.rejects(without.allow(id, 'discord', 'scout', true), refused('not_yet'));
+  assert.deepEqual((await c.list(id))[0].bots, []);
+  await c.allow(id, 'discord', 'scout', true);
+  await without.allow(id, 'discord', 'scout', false);
+  assert.deepEqual((await c.list(id))[0].bots, []);
+});
+
+test('an app that goes away while its tool is being turned on: the save waits for that, and turns nothing on', { skip: !process.env.TEST_DATABASE_URL && 'needs TEST_DATABASE_URL: two connections' }, async (t) => {
+  const w = await setup(t);
+  const { id, bots } = w.sam;
+  const c = createConnections({ db: asService(w.db, 'web'), vault: w.vault, open: async () => true, fetch: async () => assert.fail('nothing is asked'), relay: { url: 'https://archie.test/relay/v1' }, everyday: offered(null, { ownApps: true }) });
+  const { name, url } = EVERYDAY.find((e) => e.name === 'discord');
+  await w.db.query("INSERT INTO bot_discord_apps (bot_id, user_id, app_id, bot_user_id, app_name, version) VALUES ($1, $2, '100', '100', 'App', 7)", [bots.scout, id]);
+  await c.add(id, { name, url }, back);
+  let over = false; let saving;
+  await w.db.transaction(async (tx) => {
+    await tx.query("UPDATE bot_discord_apps SET status = 'disabled' WHERE bot_id = $1", [bots.scout]);
+    saving = c.allow(id, 'discord', 'scout', true).then(() => 'on', (err) => err.code).finally(() => { over = true; });
+    await new Promise((r) => { setTimeout(r, 400); });
+    assert.equal(over, false, 'it waits');
+  });
+  assert.equal(await saving, 'needs_own_app');
+  assert.deepEqual((await c.list(id))[0].bots, []);
+  await w.db.query("UPDATE bot_discord_apps SET status = 'ok' WHERE bot_id = $1", [bots.scout]);
+  await c.allow(id, 'discord', 'scout', true);
+  assert.deepEqual((await c.list(id))[0].bots, ['scout'], 'with the rights the web program has');
 });
 
 /** Google's sign-in, played: only its token address answers, and anything else fails the test. */
