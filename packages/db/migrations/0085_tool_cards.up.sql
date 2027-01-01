@@ -1,6 +1,8 @@
 -- The other cards for a request that waits for its owner (tool_approvals), one for each direct message of theirs. ref: null until it is out.
 CREATE TABLE tool_cards (
-  approval_id  uuid NOT NULL REFERENCES tool_approvals (id) ON DELETE CASCADE,
+  approval_id  uuid NOT NULL, -- no reference: a request goes with its tool, its bot or the message it is for, and the card can still be there then
+  user_id      uuid NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+  created_at   timestamptz NOT NULL DEFAULT now(),
   surface      text NOT NULL,
   workspace_id text NOT NULL,
   actor        text NOT NULL,
@@ -14,12 +16,13 @@ CREATE TABLE tool_cards (
   showing      jsonb NOT NULL DEFAULT '[]' CHECK (jsonb_typeof(showing) = 'array'),
   PRIMARY KEY (approval_id, surface, workspace_id)
 );
+CREATE INDEX tool_cards_user_idx ON tool_cards (user_id);
 CREATE INDEX tool_cards_open_idx ON tool_cards (approval_id) WHERE ref IS NOT NULL AND closed_at IS NULL;
 
 DO $rights$
 BEGIN
   EXECUTE format('GRANT SELECT ON %I.tool_cards TO archie_web', current_schema());
-  EXECUTE format('GRANT SELECT, INSERT, UPDATE ON %I.tool_cards TO archie_worker', current_schema());
+  EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE ON %I.tool_cards TO archie_worker', current_schema());
 END
 $rights$;
 

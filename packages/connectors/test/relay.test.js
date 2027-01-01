@@ -534,7 +534,7 @@ test('what changes while the list of people is asked about still stops another c
       const through = () => { clearTimeout(late); resolve(); };
       createToolCards({ surfaces, log: (event) => { if (event === 'tool cards failed') reject(new Error(event)); },
         allowed: async (who, tx = w.db) => { if (sending && shown.length === nth) await change(w, tx, id, who); return true; },
-        db: { transaction: (fn) => w.db.transaction(fn), query: async (sql, params) => { const r = await w.db.query(sql, params); if (sql.startsWith('DELETE FROM tool_approvals')) through(); return r; } } }).tick();
+        db: { transaction: (fn) => w.db.transaction(fn), query: async (sql, params) => { const r = await w.db.query(sql, params); if (sql.startsWith('DELETE FROM tool_cards')) through(); return r; } } }).tick();
     });
     assert.equal(shown.length, what === 'nothing' ? 3 : nth, `${what}, card ${nth + 1}`);
     await w.approvals.cancel(id);
@@ -585,7 +585,7 @@ test('the worker sends the card to each place under its own rights, also when on
       const through = () => { clearTimeout(late); resolve(); };
       const late = setTimeout(() => reject(new Error('the step is not through')), 20_000);
       createToolCards({ surfaces, allowed: async (who) => who.surface !== refused, log: (...a) => { logged.push(a); if (a[0] === 'tool cards failed') through(); },
-        db: { ...worker, query: async (sql, params) => { const r = await worker.query(sql, params); if (sql.startsWith('DELETE FROM tool_approvals')) through(); return r; } } }).tick();
+        db: { ...worker, query: async (sql, params) => { const r = await worker.query(sql, params); if (sql.startsWith('DELETE FROM tool_cards')) through(); return r; } } }).tick();
     });
   };
   const done = callOf(w);
@@ -688,7 +688,7 @@ test('a card nobody can be sure is gone is kept for the undo, also after a week,
     const late = setTimeout(() => reject(new Error('the step is not through')), 20_000);
     createToolCards({ surfaces: there, allowed: async () => true, log: () => {}, db: { transaction: (fn) => w.db.transaction(fn), query: async (sql, params) => {
       const r = await w.db.query(sql, params);
-      if (sql.startsWith('DELETE FROM tool_approvals')) { clearTimeout(late); resolve(); }
+      if (sql.startsWith('DELETE FROM tool_cards')) { clearTimeout(late); resolve(); }
       return r;
     } } }).tick();
   });
@@ -723,7 +723,7 @@ test('a card nobody can be sure is gone is kept for the undo, also after a week,
   assert.match(await undo(), /may still be open/);
   await old();
   assert.match(await undo(), /may still be open/, 'a week later too');
-  assert.equal((await w.db.query("SELECT args_json || coalesce(shown->>'about', '') AS kept FROM tool_approvals")).rows[0].kept, '', 'without what was asked');
+  assert.equal((await w.db.query('SELECT 1 FROM tool_approvals')).rows.length, 0, 'and nothing of the request itself is kept for it');
   await w.db.query("UPDATE tool_cards SET showing = '[]'");
   assert.equal(await undo(), 'went through', 'somebody looked');
   await old();
@@ -779,6 +779,31 @@ test('a card nobody can be sure is gone keeps its own place, also when a later o
   assert.deepEqual(await places(), [], 'the service said no after all, late');
 });
 
+test('another card that is out is taken off also when its request went with its tool, and one that may be out stays known', async (t) => {
+  const w = await everywhere(t);
+  const done = callOf(w);
+  const { id } = await w.waitFor();
+  const main = await w.approvals.takeCard();
+  await w.approvals.cardSent(id, main.try, { surface: main.to[0].surface, workspaceId: main.to[0].workspaceId, actor: main.to[0].externalUserId, app: main.to[0].app, verif: main.to[0].verif }, w.at[main.to[0].surface].message);
+  const lost = (await w.approvals.takeCopy()).to[0]; // sent, and no answer
+  const other = (await w.out())[0][0];
+  const left = async () => (await w.db.query("SELECT surface, showing->0->>'channelId' AS at FROM tool_cards WHERE showing <> '[]'")).rows;
+  await w.c.remove(w.sam.id, 'keyed');
+  await w.approvals.expire();
+  await done;
+  await w.c.settled(w.sam.id, await w.c.forSandbox(w.sam.id));
+  for (const table of ['connections', 'tool_approvals']) assert.equal((await w.db.query(`SELECT 1 FROM ${table} WHERE user_id = $1`, [w.sam.id])).rows.length, 0, table);
+  await w.approvals.sweep();
+  assert.equal((await left()).length, 2, 'the request is gone, where its cards are is not');
+  const closing = await w.approvals.toClose();
+  assert.deepEqual(closing.map((c) => [c.id, c.surface, c.ref, closedText(c)]), [[id, other, w.at[other].message, 'That request is over.']]);
+  await w.approvals.closed(closing[0]);
+  await w.approvals.sweep();
+  assert.deepEqual(await left(), [{ surface: lost.surface, at: lost.channelId }]);
+  assert.equal((await w.db.query('SELECT 1 FROM tool_cards')).rows.length, 1, 'the one that is off goes');
+  await assert.rejects(w.db.transaction(async (tx) => { await tx.exec?.(toolCardsUndoSql()) ?? await tx.query(toolCardsUndoSql()); }), /may still be open/);
+});
+
 test('another card whose place can not be written down is taken off at once', async (t) => {
   const w = await everywhere(t);
   const cards = [];
@@ -792,7 +817,7 @@ test('another card whose place can not be written down is taken off at once', as
     createToolCards({ surfaces, log: () => {}, allowed: async () => true, db: { transaction: (fn) => w.db.transaction(fn), query: async (sql, params) => {
       if (sql.startsWith('UPDATE tool_cards SET ref')) throw new Error('the table is gone');
       const r = await w.db.query(sql, params);
-      if (sql.startsWith('DELETE FROM tool_approvals')) { clearTimeout(late); resolve(); }
+      if (sql.startsWith('DELETE FROM tool_cards')) { clearTimeout(late); resolve(); }
       return r;
     } } }).tick();
   });

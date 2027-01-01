@@ -290,14 +290,14 @@ export function createApprovals({ db, eligible = async () => true, lists = [], s
      * bot can have words of their mail: that stays in the one place it was asked in. to has that direct message alone.
      */
     async takeCopy(linkTo = async () => null) {
-      const [r] = await rows(`WITH next AS (SELECT p.id, d.surface, d.workspace_id, d.external_user_id, d.verif,
+      const [r] = await rows(`WITH next AS (SELECT p.id, p.user_id, d.surface, d.workspace_id, d.external_user_id, d.verif,
             jsonb_build_object('surface', d.surface, 'workspaceId', d.workspace_id, 'actor', d.external_user_id, 'channelId', d.channel_id) AS place FROM tool_approvals p
           JOIN users u ON u.id = p.user_id AND u.deleting_at IS NULL JOIN owner_dms d ON d.user_id = p.user_id
           LEFT JOIN tool_cards c ON c.approval_id = p.id AND c.surface = d.surface AND c.workspace_id = d.workspace_id
           WHERE p.status = 'pending' AND p.card_ref IS NOT NULL AND p.expires_at > now() AND NOT (d.surface = p.card_surface AND d.workspace_id = p.card_workspace)
             AND (c.approval_id IS NULL OR c.ref IS NULL AND c.after <= now() AND c.tries < 5) AND ${LIVE('p')} AND p.shown IS NOT NULL AND NOT ${mail('p')}
           ORDER BY p.created_at, ${DM_ORDER} LIMIT 1),
-        taken AS (INSERT INTO tool_cards AS c (approval_id, surface, workspace_id, actor, dm, after, showing) SELECT id, surface, workspace_id, external_user_id, verif, now() + interval '1 minute',
+        taken AS (INSERT INTO tool_cards AS c (approval_id, user_id, surface, workspace_id, actor, dm, after, showing) SELECT id, user_id, surface, workspace_id, external_user_id, verif, now() + interval '1 minute',
             jsonb_build_array(place || '{"try": 1}') FROM next
           ON CONFLICT (approval_id, surface, workspace_id) DO UPDATE SET actor = excluded.actor, dm = excluded.dm, tries = c.tries + 1, after = excluded.after, 
             showing = c.showing || jsonb_build_array((excluded.showing->0) || jsonb_build_object('try', c.tries + 1))
@@ -327,12 +327,13 @@ export function createApprovals({ db, eligible = async () => true, lists = [], s
       AND EXISTS (SELECT 1 FROM owner_dms d WHERE d.user_id = tool_approvals.user_id AND d.surface = $3 AND d.workspace_id = $4 AND d.external_user_id = $5 AND d.channel_id = $6::jsonb->>'channelId' AND d.app = $7 AND d.verif = $8)
       AND ${LIVE('tool_approvals')} AND EXISTS (SELECT 1 FROM users u WHERE u.id = tool_approvals.user_id AND u.deleting_at IS NULL) RETURNING id`, [id, n, surface, String(workspaceId ?? ''), String(actor ?? ''), JSON.stringify(ref), String(app ?? ''), verif])).length > 0,
 
-    /** Cards whose request is over but still show buttons. at: of the other cards, the workspace it is in. places: the services there are now; another card in one that isn't there waits for it. Tried for a week. @returns {Promise<{ id: string, surface: string, at: string|null, ref: object, status: string }[]>} */
+    /** Cards whose request is over but still show buttons. at: of the other cards, the workspace it is in. places: the services there are now; another card in one that isn't there waits for it. Another card whose request is gone, with its tool say, counts as over. Tried for a week. @returns {Promise<{ id: string, surface: string, at: string|null, ref: object, status: string }[]>} */
     async toClose(places = null) {
       const over = "(a.status IN ('expired', 'cancelled', 'declined') OR (a.status = 'consumed' AND a.outcome IS NOT NULL) OR (a.status = 'approved' AND a.expires_at < now())) AND a.created_at > now() - interval '7 days'";
       const how = 'a.status, a.outcome, a.changed_to IS NOT NULL AS changed FROM tool_approvals a';
       return rows(`(SELECT a.id, a.card_surface AS surface, NULL AS at, a.card_ref AS ref, ${how} WHERE a.card_ref IS NOT NULL AND a.card_closed_at IS NULL AND ${over} LIMIT 20)
-        UNION ALL (SELECT a.id, c.surface, c.workspace_id, c.ref, ${how} JOIN tool_cards c ON c.approval_id = a.id WHERE c.ref IS NOT NULL AND c.closed_at IS NULL AND ($1::text[] IS NULL OR c.surface = ANY ($1)) AND ${over} LIMIT 20)`, [places]);
+        UNION ALL (SELECT c.approval_id, c.surface, c.workspace_id, c.ref, coalesce(a.status, 'gone'), a.outcome, a.changed_to IS NOT NULL FROM tool_cards c LEFT JOIN tool_approvals a ON a.id = c.approval_id
+          WHERE c.ref IS NOT NULL AND c.closed_at IS NULL AND c.created_at > now() - interval '7 days' AND ($1::text[] IS NULL OR c.surface = ANY ($1)) AND (a.id IS NULL OR ${over}) LIMIT 20)`, [places]);
     },
     /** It is off, or its message is gone. */
     closed: ({ id, surface, at }) => (at === null ? rows('UPDATE tool_approvals SET card_closed_at = now() WHERE id = $1', [id])
@@ -341,9 +342,10 @@ export function createApprovals({ db, eligible = async () => true, lists = [], s
         WHERE approval_id = $1 AND surface = $2 AND workspace_id = $3 AND closed_at IS NULL`, [id, surface, at])),
     /** Old rows go. */
     async sweep() {
-      // What was asked is not kept once it is over; the rest, who and what happened, goes after a week. Not while another card may still show: only its row says so (the way back from 0085 looks there).
+      // What was asked is not kept once it is over; the rest, who and what happened, goes after a week. The row of another card stays while that may still show: only it says so (the way back from 0085 looks there).
       await rows("UPDATE tool_approvals SET args_json = '', shown = shown - 'about' - 'does' WHERE args_json <> '' AND (status IN ('declined', 'expired', 'cancelled') OR (status = 'consumed' AND outcome IS NOT NULL))");
-      await rows("DELETE FROM tool_approvals WHERE created_at < now() - interval '7 days' AND NOT EXISTS (SELECT 1 FROM tool_cards c WHERE c.approval_id = tool_approvals.id AND c.showing <> '[]')");
+      await rows("DELETE FROM tool_approvals WHERE created_at < now() - interval '7 days'");
+      await rows("DELETE FROM tool_cards c WHERE c.showing = '[]' AND NOT EXISTS (SELECT 1 FROM tool_approvals a WHERE a.id = c.approval_id)");
       await rows('SELECT sweep_standing_approvals()');
     },
   };
@@ -361,6 +363,7 @@ export const ENDED = {
   cancelled: 'That request ended before you answered. Nothing was sent.',
   changed: 'You changed this request, so nothing was sent. The new one has its own card.',
   over: 'That request is over. Nothing was sent.',
+  gone: 'That request is over.', // it is deleted, so nobody knows how it ended
 };
 
 /** The ENDED key for an answered approval, by what happened to it; null for anything else. */

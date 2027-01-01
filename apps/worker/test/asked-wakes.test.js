@@ -1023,7 +1023,7 @@ test('no card on the page keeps what it asked once that is over, also one that n
       const { rows: [m] } = await db.query("INSERT INTO page_messages (user_id, text, buttons) VALUES ($1, 'secret', $2) RETURNING id::text", [w.userId, JSON.stringify([{ action: `tool:ok:${id}` }])]);
       await db.query("UPDATE tool_approvals SET status = 'pending', outcome = NULL, expires_at = now() + interval '1 hour', card_ref = '{\"messageId\":\"M1\"}', card_surface = 'slack' WHERE id = $1", [id]);
       const text = async (ref) => {
-        await worker.query(`INSERT INTO tool_cards (approval_id, surface, workspace_id, actor, dm, after, ref) VALUES ($1, 'web', '', 'x', gen_random_uuid(), now(), $2)
+        await worker.query(`INSERT INTO tool_cards (approval_id, user_id, surface, workspace_id, actor, dm, after, ref) SELECT id, user_id, 'web', '', 'x', gen_random_uuid(), now(), $2 FROM tool_approvals WHERE id = $1
           ON CONFLICT (approval_id, surface, workspace_id) DO UPDATE SET ref = excluded.ref`, [id, ref && JSON.stringify(ref)]);
         await endLeftCards(worker, kind);
         return (await db.query('SELECT text FROM page_messages WHERE id = $1', [m.id])).rows[0].text;

@@ -105,7 +105,7 @@ test('the migrations leave exactly the routines and the layout that runtime.js b
     assert.ok(here && !/archie_|(^|\{|,)=/.test(here[1]), 'nobody calls it by itself');
     assert.ok(ANSWERS.length === 4 && ANSWERS.every((name) => /tool_card/.test(at85[name][0]) && !/tool_card/.test(at83[name][0]) && at85[name][1] === at83[name][1]));
     assert.deepEqual([{ ...at83, ...Object.fromEntries(ANSWERS.map((name) => [name, at85[name]])) }, rights76], [before85, rights85.filter((r) => !['tool_cards', 'folder_bots_ever'].includes(r.name))], 'undoing 0085 takes its tables and its routine, and changes only those four');
-    assert.deepEqual(rights85.filter((r) => r.name === 'tool_cards').map((r) => `${r.rolname} ${r.may}`), ['archie_web SELECT', 'archie_worker INSERT', 'archie_worker SELECT', 'archie_worker UPDATE']);
+    assert.deepEqual(rights85.filter((r) => r.name === 'tool_cards').map((r) => `${r.rolname} ${r.may}`), ['archie_web SELECT', 'archie_worker DELETE', 'archie_worker INSERT', 'archie_worker SELECT', 'archie_worker UPDATE']);
     assert.deepEqual(rights85.filter((r) => r.name === 'folder_bots_ever').map((r) => `${r.rolname} ${r.may}`), ['archie_web INSERT', 'archie_web SELECT', 'archie_worker SELECT']);
     await migrateDown(db, { steps: 1 }); // 0084: what a rule's messages are about: rule_fire sets those apart, with no right of its own
     assert.deepEqual([await routines(db), await rights(db)], [at83, rights76], 'undoing 0084 leaves the routines and the rights');

@@ -15,7 +15,9 @@ ${mayStandSql({ copies, replace: true })}`;
 /** Migration 0085. */
 export const toolCardsSql = () => `-- The other cards for a request that waits for its owner (tool_approvals), one for each direct message of theirs. ref: null until it is out.
 CREATE TABLE tool_cards (
-  approval_id  uuid NOT NULL REFERENCES tool_approvals (id) ON DELETE CASCADE,
+  approval_id  uuid NOT NULL, -- no reference: a request goes with its tool, its bot or the message it is for, and the card can still be there then
+  user_id      uuid NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+  created_at   timestamptz NOT NULL DEFAULT now(),
   surface      text NOT NULL,
   workspace_id text NOT NULL,
   actor        text NOT NULL,
@@ -29,12 +31,13 @@ CREATE TABLE tool_cards (
   showing      jsonb NOT NULL DEFAULT '[]' CHECK (jsonb_typeof(showing) = 'array'),
   PRIMARY KEY (approval_id, surface, workspace_id)
 );
+CREATE INDEX tool_cards_user_idx ON tool_cards (user_id);
 CREATE INDEX tool_cards_open_idx ON tool_cards (approval_id) WHERE ref IS NOT NULL AND closed_at IS NULL;
 
 DO $rights$
 BEGIN
   EXECUTE format('GRANT SELECT ON %I.tool_cards TO archie_web', current_schema());
-  EXECUTE format('GRANT SELECT, INSERT, UPDATE ON %I.tool_cards TO archie_worker', current_schema());
+  EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE ON %I.tool_cards TO archie_worker', current_schema());
 END
 $rights$;
 
@@ -101,7 +104,7 @@ ${routineGrantsSql(['tool_card_here(uuid, uuid, text, text, text, text, text)', 
 export const toolCardsUndoSql = () => `-- Only these rows say where the other cards are, and the version before knows nothing of them: their buttons, and what was asked, would stay there for good.
 -- So this refuses while one may still show (showing). The worker takes them off once their request is over: stop new requests (the relay), and try again then.
 -- What stays is what nobody knows: a card whose sending got no answer, or in a service that is switched off or doesn't let it be changed. Those rows are kept, also
--- after the week a request is. showing says which direct messages: look in each one of them (also where messageId is missing), delete what is there, and only then:
+-- when the request is gone. showing says which direct messages: look in each one of them (also where messageId is missing), delete what is there, and only then:
 -- UPDATE tool_cards SET showing = '[]' WHERE approval_id = ...
 LOCK TABLE tool_cards IN ACCESS EXCLUSIVE MODE;
 DO $$
