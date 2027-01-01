@@ -251,6 +251,25 @@ test('Discord can never be asked about the channel of a message from its owner: 
   assert.match(w.posted.filter((p) => p.how === 'dm').map((p) => p.text).join(''), /^I couldn't check which channel/);
 });
 
+test('a message from its owner stopped just as archie gives up asking Discord about its channel: it ends as stopped, and they are told nothing', async (t) => {
+  const w = await start(t);
+  w.surface.placed = async () => { throw new Error('away'); };
+  const id = await w.queue('tea', { asked: true, by: w.who });
+  await db.query('UPDATE runs SET attempts = 9 WHERE id = $1', [id]);
+  const query = db.query;
+  t.after(() => { db.query = query; });
+  let stopped = false;
+  db.query = async (...q) => {
+    if (!stopped && q[1]?.includes?.('channel not checked')) { stopped = true; await query.call(db, 'UPDATE runs SET stop_asked_at = now() WHERE id = $1', [id]); }
+    return query.apply(db, q);
+  };
+  await w.worker.start();
+  await w.over(id);
+  await pause(60);
+  const { status, error } = await w.status(id);
+  assert.deepEqual([stopped, status, error, w.posted], [true, 'cancelled', 'stopped', []]);
+});
+
 for (const when of ['while it waits', 'while Discord is asked']) test(`a message from its owner stopped ${when}, and Discord cannot be asked: it is over at once, and nothing is said there`, async (t) => {
   const w = await start(t);
   let asks = 0;

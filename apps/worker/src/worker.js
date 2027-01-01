@@ -299,22 +299,26 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
   }
 
   /** Close a run without a result, and only then tell the steps: if it is someone else's by now, they do both.
-   * kept: { place, text, era }, what it said, kept by the statement that ends the run, so with the same time: that is how the page knows they belong together. */
-  async function end(run, claim, { status, reason, kept = null }) {
-    const END = "UPDATE runs SET status = $3, error = $4, finished_at = now(), lease_until = NULL WHERE id = $1 AND claim_id = $2 AND status = 'running' AND lease_until > now()";
+   * kept: { place, text, era }, what it said, kept by the statement that ends the run, so with the same time: that is how the page knows they belong together.
+   * orStopped: when its owner stopped it up to this very moment, it ends as stopped instead. Says what it ended as. */
+  async function end(run, claim, { status, reason, kept = null, orStopped = false }) {
+    const as = (n, stopped) => (orStopped ? `CASE WHEN stop_asked_at IS NULL THEN $${n} ELSE '${stopped}' END` : `$${n}`);
+    const END = `UPDATE runs SET status = ${as(3, 'cancelled')}, error = ${as(4, 'stopped')}, finished_at = now(), lease_until = NULL WHERE id = $1 AND claim_id = $2 AND status = 'running' AND lease_until > now()`;
     const ended = [run.id, claim.id, status, reason];
     const closed = await (async () => {
       if (kept) {
         try {
-          return await rows(`WITH done AS (${END} RETURNING user_id, bot_id), since AS (${botSince('(SELECT bot_id FROM done)', '$7')}),
+          return await rows(`WITH done AS (${END} RETURNING user_id, bot_id, status, error), since AS (${botSince('(SELECT bot_id FROM done)', '$7')}),
             k AS (INSERT INTO talk (user_id, bot_id, place, answer, tools) SELECT done.user_id, done.bot_id, $5, $6, since.tooled FROM done JOIN since ON since.id = done.bot_id)
-            SELECT 1 FROM done`, [...ended, kept.place, kept.text, kept.era]);
+            SELECT status, error FROM done`, [...ended, kept.place, kept.text, kept.era]);
         } catch (err) { log('reminder not kept', { run: run.id, ...dbError(err) }); }
       }
-      return rows(`${END} RETURNING 1`, ended);
+      return rows(`${END} RETURNING status, error`, ended);
     })();
     if (!closed.length) throw new ClaimLost();
-    await each('afterRun', run, { status, reason });
+    const was = { status: closed[0].status, reason: closed[0].error };
+    await each('afterRun', run, was);
+    return was;
   }
 
   /** When to ask for room again. Our own limit costs nothing to ask about; Archil is asked less and less often. */
@@ -387,10 +391,8 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
         const waiting = run.attempts < MAX_TRIES && await rows(`UPDATE runs SET status = 'queued', not_before = now() + $3 * interval '1 millisecond', started_at = NULL, claim_id = NULL, lease_until = NULL
           WHERE id = $1 AND claim_id = $2 AND status = 'running' AND stop_asked_at IS NULL RETURNING 1`, [run.id, claim.id, retryMs]);
         if (waiting.length) return;
-        await marked();
-        if (stop.aborted) { await end(run, claim, { status: 'cancelled', reason: 'stopped' }); return; }
-        await end(run, claim, { status: 'failed', reason: 'channel not checked' }); // first, so that the next one needn't wait for the telling
-        await sayTo(run, (o) => surface.dm({ ...to, channelId: undefined, threadId: undefined }, SAY.unclear, o)).catch((err) => log('could not tell', { run: run.id, ...dbError(err) }));
+        const { status } = await end(run, claim, { status: 'failed', reason: 'channel not checked', orStopped: true }); // first, so that the next one needn't wait for the telling
+        if (status === 'failed') await sayTo(run, (o) => surface.dm({ ...to, channelId: undefined, threadId: undefined }, SAY.unclear, o)).catch((err) => log('could not tell', { run: run.id, ...dbError(err) }));
         return;
       }
       if (!clear) { await end(run, claim, { status: 'cancelled', reason: 'not clear which channel' }); return; }
