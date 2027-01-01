@@ -43,6 +43,7 @@ const safeName = (s) => String(s ?? '').replace(/[[\]<>,:\s]+/g, ' ').trim().sli
 const nameOf = (u) => safeName(u?.global_name || u?.username);
 /** For a channel the bot was asked to read: how many messages, and in how many servers it looks for channels. */
 const [READ_MAX, SERVERS_MAX] = [50, 50];
+const [EMOJI_MS, EMOJI_WAIT_MS, EMOJI_SERVERS] = [10 * 60_000, 3000, 10]; // custom emoji: how long a list is good for, how long to go on asking, and from how many servers in a direct message
 const TEXT_CHANNELS = [0, 5]; // text and announcements
 const [ADMINISTRATOR, SEES] = [1n << 3n, (1n << 10n) | (1n << 16n)]; // SEES: View Channel and Read Message History
 
@@ -176,6 +177,7 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
   }
   const dm = async ({ externalUserId }, text, o) => send(await open(externalUserId, o), body(plain(text)), o);
 
+  const emojis = new Map(); // path -> { at, answer }: what was asked for emojis()
   const channels = new Map(); // id -> the channel it is a thread of, or null
   const direct = new Map(); // id -> is it a one-to-one direct message (not a group of people)?
   async function oneToOne(channelId) {
@@ -591,10 +593,43 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
       await o?.check?.();
       return send(to.channelId, body(words), o);
     },
-    /** Put an emoji on a message (name: a short name, as for Slack). No new setting is needed, but the bot must be allowed to add reactions where it is. */
+    /** Put an emoji on a message (name: a short name, as for Slack, or one of emojis()). No new setting is needed, but the bot must be allowed to add reactions where it is. */
     async react({ channelId, messageId }, name, o) {
-      if (!emojiOf(name)) throw Object.assign(new TypeError('not a standard emoji'), { refused: true });
-      await call('PUT', `/channels/${id(channelId)}/messages/${id(messageId)}/reactions/${encodeURIComponent(emojiOf(name))}/@me`, null, o);
+      const emoji = typeof name === 'string' ? emojiOf(name) : `${name.name}:${id(name.id)}`;
+      if (!emoji) throw Object.assign(new TypeError('not a standard emoji'), { refused: true });
+      await call('PUT', `/channels/${id(channelId)}/messages/${id(messageId)}/reactions/${encodeURIComponent(emoji)}/@me`, null, o);
+    },
+    /**
+     * The custom emoji a bot can use on the message it answers: in a server only that server's (everybody there reads the answer),
+     * in a direct message those of the servers the person who wrote is in now. Nothing more is asked of Discord once EMOJI_WAIT_MS are over.
+     */
+    async emojis({ react, externalUserId }, o) {
+      const until = performance.now() + EMOJI_WAIT_MS;
+      const inTime = (more) => ({ ...more, last: async (x) => { await more?.last?.(x); if (performance.now() > until) throw new Error('Discord: listing emoji took too long'); } });
+      const get = (path, more = inTime(o)) => call('GET', path, undefined, more);
+      /** The same for everybody, so one answer serves all who ask within EMOJI_MS, also while it is on its way. */
+      const shared = (path) => {
+        const kept = emojis.get(path);
+        if (kept && now() - kept.at < EMOJI_MS) return kept.answer;
+        if (emojis.size >= 1000) emojis.clear();
+        const asked = { at: now(), answer: get(path, inTime()) };
+        emojis.set(path, asked);
+        asked.answer.catch(() => { if (emojis.get(path) === asked) emojis.delete(path); });
+        return asked.answer;
+      };
+      const usable = async (server) => (await shared(`/guilds/${id(server)}/emojis`))
+        .filter((e) => e.available !== false && !e.managed && !e.roles?.length) // the others are for some members only
+        .map((e) => ({ name: e.name, id: e.id, shown: `<${e.animated ? 'a' : ''}:${e.name}:${e.id}>` }));
+      const { guild_id: here, type } = await get(`/channels/${id(react.channelId)}`);
+      if (here) return { list: await usable(here) };
+      if (type !== 1) return { list: [] }; // a group of people
+      const without = async () => { await o?.check?.(); return []; }; // one server less, but whoever may not go on doesn't
+      const servers = (await shared('/users/@me/guilds?limit=200')).slice(0, EMOJI_SERVERS);
+      const list = (await Promise.all(servers.map(async ({ id: server }) => {
+        const person = await get(`/guilds/${id(server)}/members/${id(externalUserId)}`);
+        return person?.user?.id === externalUserId ? usable(server) : [];
+      }).map((x) => x.catch(without)))).flat();
+      return { list };
     },
 
     async card({ channelId, threadId, externalUserId, react }, text, buttons, o) {

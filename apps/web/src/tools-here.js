@@ -11,5 +11,5 @@ export const everydayOf = (env) => offered(env.ARCHIE_CONTACT || null);
 
 /** For the gateway, which gets neither setting: from the one word its launcher gives it (deploy/start.js: forApp). Without one, no relay. */
 export const toolsFrom = (word, origin) => toolsHere({
-  relay: relayOf({ ARCHIE_RELAY: word === 'everyday' ? 'on' : word }, origin), everyday: word === 'everyday' ? EVERYDAY : offered(null),
+  relay: relayOf({ ARCHIE_RELAY: word === 'everyday' ? 'on' : word }, origin), everyday: word === 'everyday' ? EVERYDAY.filter((e) => !e.acts) : offered(null),
 });

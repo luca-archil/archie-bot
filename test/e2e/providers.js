@@ -7,6 +7,14 @@ import { OWN_SCOPES } from '@archie/slack';
 import { createFakeSlack } from '@archie/slack/fake';
 import { createFakeSocket } from '@archie/slack/fake-socket';
 
+/** What Discord says of the servers a bot is in (one here, 400, with everybody in it) and their emoji. */
+function ofServers(path) {
+  if (path === 'users/@me/guilds') return [{ id: '400', name: 'Team' }];
+  const [, server, what, person] = /^guilds\/(\d+)\/(emojis|members)(?:\/(\d+))?$/.exec(path) ?? [];
+  if (what === 'emojis') return server === '400' ? [{ id: '77', name: 'party_owl' }] : [];
+  return person ? { user: { id: person }, roles: [] } : null;
+}
+
 /** @param {() => any} happened  called when Slack has done something, before the app is told */
 export async function startProviders(happened = () => {}) {
   const slack = createFakeSlack();
@@ -189,6 +197,8 @@ function createFakeDiscord() {
           if (path2 === 'applications/@me') return { id: appId, name, bot_public: false, flags: app.readsText ? 1 << 19 : 0 };
           if (path2 === 'users/@me' && req.method === 'PATCH') { const b = JSON.parse(body2); profiles.push({ username: b.username, avatar: Boolean(b.avatar) }); return { id: botUserId }; }
           if (path2 === 'gateway/bot' || path2 === 'gateway') return { url: `${address.replace('http:', 'ws:')}/discord-live`, shards: 1, session_start_limit: { total: 1000, remaining: 1000, reset_after: 0, max_concurrency: 1 } };
+          const listed = req.method === 'GET' && ofServers(path2);
+          if (listed) return listed;
           if (path2 === 'users/@me/channels') return { id: `9${JSON.parse(body2).recipient_id}`, type: 1 };
           const channel = /^channels\/(\d+)$/.exec(path2);
           if (channel && req.method === 'GET' && hidden.has(channel[1])) return { status: 403, json: { message: 'Missing Access', code: 50001 } };
@@ -257,6 +267,8 @@ function createFakeDiscord() {
       if (req.headers.authorization !== `Bot ${discord.botToken}`) return null;
       if (path === `applications/${discord.appId}/commands` && req.method === 'POST') return { id: '1', ...JSON.parse(body) };
       if (path === 'gateway/bot' || path === 'gateway') return { url: `${address.replace('http:', 'ws:')}/discord-live`, shards: 1, session_start_limit: { total: 1000, remaining: 1000, reset_after: 0, max_concurrency: 1 } };
+      const listed = req.method === 'GET' && ofServers(path);
+      if (listed) return listed;
       if (path === 'users/@me/channels') return { id: `9${JSON.parse(body).recipient_id}`, type: 1 };
       const lookup = /^channels\/(9\d+)$/.exec(path); // every channel here is a one-to-one direct message
       if (lookup && req.method === 'GET') return { id: lookup[1], type: 1 };

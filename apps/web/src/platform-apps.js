@@ -1,0 +1,25 @@
+// A bot's own Discord or Slack app, for what it does there itself (packages/connectors/src/relay/platform.js). Always that bot's own: the shared archie is never looked at.
+import { tokenName } from '@archie/discord';
+import { ownTokenName, unpackTokens } from '@archie/slack';
+import { appFence } from './discord-apps.js';
+
+// Per service: where its apps are, the name of the secret in the vault, and the token in it that acts.
+const KINDS = Object.freeze({
+  discord: { table: 'bot_discord_apps', ref: tokenName, token: (secret) => secret },
+  slack: { table: 'bot_slack_apps', ref: ownTokenName, token: (secret) => unpackTokens(secret)?.botToken ?? null },
+});
+
+/** @param {{ db: { query: Function }, vault: { get: (name: string) => Promise<string|null> } }} o   vault: the one for own apps */
+export const platformApps = ({ db, vault }) => async (service, { userId, botId }) => {
+  const kind = KINDS[service];
+  const { rows: [app] } = await db.query(`SELECT a.app_id, a.bot_user_id, a.version FROM ${kind.table} a JOIN bots b ON b.id = a.bot_id AND b.user_id = a.user_id AND b.deleted_at IS NULL
+    WHERE a.bot_id = $1 AND a.user_id = $2 AND a.status = 'ok'`, [botId, userId]);
+  if (!app) return null;
+  return {
+    botUserId: app.bot_user_id,
+    gen: app.version,
+    fence: appFence(db, { surface: service, botId, gen: app.version }),
+    // Read each time, and kept nowhere.
+    token: async () => { const secret = await vault.get(kind.ref({ userId, botId, appId: app.app_id, gen: app.version })).catch(() => null); return secret ? kind.token(secret) : null; },
+  };
+};

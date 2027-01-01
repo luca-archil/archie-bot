@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { ASKS_EACH_TIME, covered, createPeople, mayStand, migrateUp, READING, STANDING, startPeople } from '@archie/db';
 import { asService, openTestDb } from '../../db/test/helpers.js';
-import { approveHook, changeCall, changesOf, createApprovals, createConnections, createEveryday, createGrants, createRelay, IN_DATABASE, cardLook, cardText, closedText, offered, openCall, openStanding, standFor, standingLook } from '../src/index.js';
+import { allowList } from '@archie/core';
+import { isInvited } from '../../../apps/web/src/access.js';
+import { approveHook, changeCall, changesOf, createApprovals, createConnections, createEveryday, createGrants, createPlatform, createRelay, IN_DATABASE, cardLook, cardText, closedText, offered, openCall, openStanding, standFor, standingLook } from '../src/index.js';
 import { limitOf } from '../src/limits.js';
 import { editable as textsIn } from '../src/relay/edit.js';
 import { events } from '../src/relay/upstream.js';
@@ -2126,4 +2128,186 @@ test('Gmail: an answer that comes back when others read along by then is not pas
   assert.equal(result.isError, true);
   assert.match(result.content[0].text, /^No answer came back/); // not even which tool it was
   assert.doesNotMatch(JSON.stringify(result), /gmail|shop\.example|parcel/);
+});
+
+/** Discord with the bot's own app, through the relay, as the web program runs it. */
+async function withDiscord(t, { lists } = {}) {
+  const w = await asked(t);
+  const web = asService(w.db, 'web');
+  const sentTo = [];
+  const platform = createPlatform({
+    app: async () => ({ botUserId: '1', gen: 7, fence: async () => {}, token: async () => 'the-token' }),
+    fetch: async (url, { method }) => { sentTo.push(`${method} ${new URL(url).pathname.slice('/api/v10'.length)}`); return method === 'GET' ? { status: 200, headers: {}, text: '{"name":"general","guild_id":"100000000000000001"}' } : { status: 204, headers: {}, text: '' }; },
+  });
+  const approvals = createApprovals({ db: web, pollMs: 5 });
+  // Who is asked about, as apps/web/src/machines.js has it.
+  const people = createPeople(web);
+  const [may, tools] = lists === IN_DATABASE ? [people.allowed, people.toolsAllowed] : (lists ?? []).map((l) => allowList(l));
+  const grants = createGrants({ db: web, ...(lists && { lists, eligible: async (user) => await isInvited(web, user, may) && await isInvited(web, user, tools) }) });
+  const { goes } = grants;
+  grants.goes = async (of) => { await w.pause?.(of); return goes(of); }; // what happens while the last look waits for its turn
+  await w.db.query("INSERT INTO bot_discord_apps (bot_id, user_id, app_id, bot_user_id, app_name, version) VALUES ($1, $2, '100', '1', 'App', 7)", [w.sam.bots.scout, w.sam.id]);
+  w.relay = createRelay({ grants, key: async () => assert.fail('no key'), post: async () => assert.fail('no tool server'), approve: approveHook({ approvals }), platform, everyday: createEveryday({}) });
+  const { rows: [{ id }] } = await w.db.query(`INSERT INTO connections (user_id, provider, name, url, host, auth, status) VALUES ($1, 'mcp:discord', 'discord', 'https://discord.archie-look-up/', 'discord.archie-look-up', 'none', 'active') RETURNING id`, [w.sam.id]);
+  await w.db.query('INSERT INTO bot_connections (bot_id, connection_id, user_id, with_approval) VALUES ($1, $2, $3, true)', [w.sam.bots.scout, id, w.sam.id]);
+  await answersIn(w, DM);
+  w.changed = () => sentTo.filter((x) => !x.startsWith('GET'));
+  w.sentTo = sentTo;
+  const token = await w.mint({ connectionId: id });
+  w.ask = async (method, params) => (await w.relay.handle({ token, body: JSON.stringify(rpc(method, params)) })).json?.result;
+  w.use = (name, args) => w.ask('tools/call', { name, arguments: args });
+  w.press = async (yes) => {
+    const row = await w.waitFor();
+    const card = await w.deliver();
+    await w.approvals.decide({ userId: w.sam.id, id: row.id, yes, message: msg, surface: 'slack', workspaceId: 'T1', actor: 'USAM' });
+    return { row, card };
+  };
+  return w;
+}
+const [CHANNEL, MESSAGE] = ['100000000000000002', '100000000000000003'];
+const PIN = { action: 'create_pin', fields: { channel_id: CHANNEL, message_id: MESSAGE } };
+const DELETE = { action: 'delete_channel', fields: { channel_id: CHANNEL } };
+
+test('Discord with the bot\'s own app: three calls, a change waits for the owner, and the card says it in words', async (t) => {
+  const w = await withDiscord(t);
+  assert.deepEqual((await w.ask('tools/list', {})).tools.map((x) => x.name), ['find', 'look', 'act']);
+  assert.match((await w.use('look', { action: 'get_channel', fields: { channel_id: CHANNEL } })).content[0].text, /general/);
+  assert.equal((await w.pending()).length, 0, 'the owner alone reads it: no card');
+  let said = w.use('act', PIN);
+  const { card, row } = await w.press(false);
+  assert.match((await said).content[0].text, /declined/);
+  assert.deepEqual(w.changed(), []);
+  assert.match(card.text, /^scout wants to do this in Discord, with its own app there\.\nPin the message .*general/);
+  assert.match(card.text, /Exactly this will be sent:\n```[^]*"message_id": "100000000000000003"/);
+  assert.match(cardLook({ tool: row.tool, args: PIN, bot: 'scout', connection: row.shown }).before, /^Pin the message/);
+  assert.ok(!card.buttons.some((b) => b.action.startsWith('tool:always:')), 'it asks each time');
+  said = w.use('act', PIN);
+  await w.press(true);
+  assert.equal((await said).isError, undefined);
+  assert.deepEqual(w.changed(), [`PUT /channels/${CHANNEL}/messages/pins/${MESSAGE}`]);
+  const { rows } = await w.db.query('SELECT outcome, args_json, shown FROM tool_approvals WHERE status = \'consumed\'');
+  assert.deepEqual([rows[0].outcome, rows[0].args_json, rows[0].shown.does], ['sent', '', undefined], 'its words go once it is over');
+});
+
+test('Discord: what can\'t be undone says so, and nothing there goes by a rule: one would outlive the app it was made for', async (t) => {
+  const w = await withDiscord(t);
+  for (const [args, tool] of [[PIN, 'act'], [DELETE, 'act_for_good']]) {
+    const said = w.use('act', args);
+    const row = await w.waitFor();
+    const card = await w.deliver();
+    assert.equal(row.tool, tool);
+    assert.equal(/This can't be undone\./.test(card.text), args === DELETE);
+    assert.ok(!card.buttons.some((b) => b.action.startsWith('tool:always:')));
+    assert.equal((await standing(w, row.id)).made, null);
+    await w.approvals.cancel(row.id);
+    await said;
+  }
+  assert.deepEqual(await ruleRows(w), []);
+  // some that got there some other way
+  await w.db.query(`INSERT INTO standing_approvals (user_id, bot_id, connection_id, access_gen, conn_gen, url, tool, covers, args, expires_at)
+    SELECT g.user_id, g.bot_id, g.connection_id, g.access_gen, g.conn_gen, g.url, x, 'same', a::jsonb, now() + interval '1 day' FROM relay_grants g, unnest(ARRAY['act', 'act_for_good']) x, unnest($1::text[]) a WHERE g.url LIKE '%discord%'`, [[PIN, DELETE].map((a) => JSON.stringify(a))]);
+  for (const args of [PIN, DELETE]) {
+    const again = w.use('act', args);
+    await w.press(false);
+    assert.match((await again).content[0].text, /declined/);
+  }
+  assert.deepEqual(w.changed(), []);
+});
+
+test('Discord: whatever ends while the last look waits, nothing goes out', async (t) => {
+  const ends = {
+    stop: ['UPDATE runs SET stop_asked_at = now() WHERE id = $1', (w) => [w.runId]],
+    'the run\'s time': ["UPDATE runs SET lease_until = now() - interval '1 second' WHERE id = $1", (w) => [w.runId]],
+    'the grant': ['UPDATE relay_grants SET revoked_at = now() WHERE run_id = $1', (w) => [w.runId]],
+    'the tool': ['DELETE FROM bot_connections WHERE bot_id = $1', (w) => [w.sam.bots.scout]],
+    'another app': ['UPDATE bot_discord_apps SET version = 8 WHERE bot_id = $1', (w) => [w.sam.bots.scout]],
+    'no app': ['DELETE FROM bot_discord_apps WHERE bot_id = $1', (w) => [w.sam.bots.scout]],
+    'a broken app': ["UPDATE bot_discord_apps SET status = 'broken' WHERE bot_id = $1", (w) => [w.sam.bots.scout]],
+    'the yes ran out': ["UPDATE tool_approvals SET expires_at = now() - interval '1 second' WHERE user_id = $1 AND status = 'consumed'", (w) => [w.sam.id], 'only a change'],
+    'the person\'s own chat': ['DELETE FROM owner_dms WHERE user_id = $1', (w) => [w.sam.id], 'only a change'],
+    'others can read it': [`UPDATE runs SET reply_to = '{"channelId":"C1"}' WHERE id = $1`, (w) => [w.runId], 'only a look'],
+  };
+  await Promise.all(Object.entries(ends).map(([what, [sql, args, only]]) => t.test(what, async (tt) => {
+    for (const change of [true, false]) {
+      if (only === (change ? 'only a look' : 'only a change')) continue;
+      const w = await withDiscord(tt);
+      let hit = 0;
+      w.pause = async ({ approval }) => { if (Boolean(approval) === change) { hit += (await w.db.query(sql, args(w))).rowCount; } };
+      const said = change ? w.use('act', PIN) : w.use('look', { action: 'get_channel', fields: { channel_id: CHANNEL } });
+      if (change) await w.press(true);
+      const before = w.sentTo.length;
+      await said;
+      assert.ok(hit > 0, 'it did end meanwhile');
+      assert.deepEqual([w.changed(), change ? 0 : w.sentTo.length - before], [[], 0]);
+      if (change) assert.deepEqual((await w.db.query('SELECT outcome FROM tool_approvals')).rows, [{ outcome: 'not_sent' }]);
+    }
+  })));
+});
+
+test('Discord: somebody taken off a list right before the last look, or while the list is being changed: nothing goes out', async (t) => {
+  const SLACK = ['slack:USAM'];
+  const first = { people: SLACK, tools: SLACK };
+  const ends = {
+    'on both lists': [async () => {}, 1],
+    'taken off': [(w) => w.db.query("DELETE FROM people WHERE person = 'slack:USAM'"), 0],
+    'may not connect tools any more': [(w) => w.db.query("UPDATE people SET tools = false WHERE person = 'slack:USAM'"), 0],
+    'held after a restore': [(w) => startPeople(w.db, { owner: 'slack:UOWNER', workspaceId: 'T1', app: 'A1', generation: 'g2' }), 0],
+    'the list is being changed': [async (w, tt) => {
+      let free;
+      const freed = new Promise((x) => { free = x; });
+      let over;
+      await new Promise((held, failed) => {
+        over = w.db.transaction(async (tx) => { await tx.query("SELECT pg_advisory_xact_lock('people_policy'::regclass::oid::bigint)"); w.held = true; held(); await freed; });
+        over.catch(failed);
+      });
+      w.free = () => { free(); return over; };
+      tt.after(w.free);
+    }, 0],
+    'the settings\' lists: on them': [async () => {}, 1, [SLACK, SLACK]],
+    'the settings\' lists: that account is gone': [(w) => w.db.query("DELETE FROM identities WHERE user_id = $1 AND surface = 'slack'", [w.sam.id]), 0, [SLACK, SLACK]],
+  };
+  await Promise.all(Object.entries(ends).map(([what, [change, goes, lists = IN_DATABASE]]) => t.test(what, { skip: what === 'the list is being changed' && !process.env.TEST_DATABASE_URL && 'needs two connections' }, async (tt) => {
+    const busy = what === 'the list is being changed';
+    for (const when of ['sending', 'looking', ...(busy ? ['naming'] : [])]) { // naming: what the card is to say
+      const act = when !== 'looking';
+      const w = await withDiscord(tt, { lists });
+      if (lists === IN_DATABASE) await startPeople(w.db, { owner: 'slack:UOWNER', workspaceId: 'T1', app: 'A1', generation: 'g1', first });
+      let done = false;
+      w.pause = async ({ approval }) => { if (!done && Boolean(approval) === (when === 'sending')) { done = true; await change(w, tt); } }; // after all that is asked beforehand, right before the statement
+      const said = act ? w.use('act', PIN) : w.use('look', { action: 'get_channel', fields: { channel_id: CHANNEL } });
+      if (when === 'sending') await w.press(true);
+      const before = act ? 0 : w.sentTo.length;
+      const late = setTimeout(() => w.free?.(), 5000); // had it waited, this would let it go on
+      const at = Date.now();
+      const answer = await said;
+      clearTimeout(late);
+      assert.ok(Date.now() - at < 4000, 'it waits for nobody');
+      await w.free?.();
+      if (busy) {
+        if (when === 'naming') assert.deepEqual([w.sentTo, (await w.db.query('SELECT 1 FROM tool_approvals')).rows], [[], []], 'and nobody is asked');
+        assert.ok(w.held, 'somebody really held it');
+        assert.match(answer.content[0].text, /was being changed at that very moment\. Try again\. Nothing was sent\.$/);
+      }
+      assert.equal(act ? w.changed().length : w.sentTo.length - before, goes);
+    }
+  })));
+});
+
+test('Discord: only a run that began with the owner\'s own words or schedule may do anything there', async (t) => {
+  const w = await withDiscord(t);
+  const { rows } = await w.db.query("SELECT pg_get_constraintdef(oid) AS def FROM pg_constraint WHERE conrelid = 'runs'::regclass AND contype = 'c' AND pg_get_constraintdef(oid) LIKE '%trigger_kind%'");
+  const kinds = [...new Set([...rows.map((r) => r.def).join(' ').matchAll(/'([a-z_]+)'::text/g)].map((m) => m[1]))];
+  assert.ok(kinds.includes('message') && kinds.length > 4, kinds.join(' '));
+  const grants = createGrants({ db: asService(w.db, 'web') });
+  const may = [];
+  const who = { userId: w.sam.id, botId: w.sam.bots.scout, runId: w.runId };
+  for (const kind of kinds) { if (await w.db.query('UPDATE runs SET trigger_kind = $2 WHERE id = $1', [w.runId, kind]).then(() => true, () => false) && await grants.ownWord(who)) may.push(kind); }
+  assert.deepEqual(may.sort(), ['message', 'schedule']);
+  await w.db.query("UPDATE runs SET trigger_kind = 'watch' WHERE id = $1", [w.runId]);
+  assert.match((await w.use('act', PIN)).content[0].text, /Only something your owner asks for/);
+  await w.db.query("UPDATE runs SET trigger_kind = 'message' WHERE id = $1", [w.runId]);
+  assert.deepEqual([await grants.ownWord({ ...who, userId: w.kim.id }), await grants.ownWord({ ...who, botId: w.sam.bots.writer }), await grants.ownWord({ ...who, runId: null })], [false, false, false]);
+  await w.db.query("UPDATE runs SET handed_from = $2 WHERE id = $1", [w.runId, await w.run(w.sam, 'writer')]);
+  assert.match((await w.use('act', PIN)).content[0].text, /Only something your owner asks for/, 'another bot handed it over');
+  assert.deepEqual([w.sentTo, await w.pending()], [[], []]);
 });

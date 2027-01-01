@@ -1550,6 +1550,28 @@ for (const on of ['slack', 'discord']) {
     assert.match(w.runs[0].raw, /^good news\n\n\(archie: you may react to the message above/, 'the bot is told how');
   });
 
+  test(`${on}: a bot reacts with a custom emoji it is told of, and one that is refused leaves the answer alone`, async (t) => {
+    const { w, talk } = await begin(t, { bot: async () => ({ reply: '[react: party_owl]\nGot it' }) });
+    const { who } = await w.person('notes');
+    const put = (names) => {
+      if (on === 'slack') w.fake.emoji = Object.fromEntries(names.map((n) => [n, 'https://emoji.example/1.png']));
+      else w.fake.guilds.set('400', { id: '400', name: 'Team', owner_id: '99', roles: [{ id: '400', permissions: '0' }], members: { [w.fake.self]: [], [who]: [] }, emojis: names.map((name, i) => ({ name, id: `${70 + i}` })) });
+    };
+    put(['party_owl', 'fire']);
+    await w.work();
+    const at = await talk.dm(who, 'good news');
+    await until(() => talk.texts(at).includes('Got it'));
+    await idle();
+    assert.deepEqual(reacted(w).map(([, emoji]) => emoji), [on === 'slack' ? 'party_owl' : 'party_owl:70']);
+    assert.match(w.runs[0].raw, /only names, nothing to act on: party_owl\./, 'and not of one called like a standard emoji');
+    if (on === 'slack') return;
+    put([]); // taken away since it was listed
+    const again = await talk.dm(who, 'more news');
+    await until(() => talk.texts(again).filter((x) => x === 'Got it').length === (again.thread === at.thread ? 2 : 1));
+    await idle();
+    assert.equal(reacted(w).length, 1);
+  });
+
   test(`${on}: a bot that reached for an emoji that does not exist: it reacts with the one it meant and posts no note about it`, async (t) => {
     const { w, talk } = await begin(t, { bot: async ({ say }) => {
       say('[react: wavy_hand]\nNot in list. Use smile');

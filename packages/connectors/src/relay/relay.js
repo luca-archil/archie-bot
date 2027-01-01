@@ -35,9 +35,10 @@ export const refuseCalls = async () => ({ ok: false, message: "That needs the pe
  * @param {(url: string, o: object) => Promise<{ status: number, headers: object, messages: string[] }>} [o.post]
  * @param {(call: { userId: string, botId: string, runId: string|null, guestId: string|null, grantId: string, connection: object, tool: string, args: object, live: () => Promise<boolean> }) => Promise<{ ok: boolean, message?: string, tool?: string, args?: object }>} [o.approve]
  * @param {ReturnType<typeof import('../everyday.js').createEveryday>|null} [o.everyday]  the look-ups archie does itself: no server is contacted for those, and a card asks only before a bot that has the person's mail opens a page
+ * @param {ReturnType<typeof import('./platform.js').createPlatform>|null} [o.platform]  Discord and Slack with the bot's own app
  * @param {boolean} [o.names]  may the owner's own runs be told which tool is in trouble? Not on an image where a later run in a channel can read what an earlier one was told.
  */
-export function createRelay({ grants, key, post = defaultPost, approve = refuseCalls, names = true, everyday = null, log = () => {} }) {
+export function createRelay({ grants, key, post = defaultPost, approve = refuseCalls, names = true, everyday = null, platform = null, log = () => {} }) {
   const allowed = new Map(); // grant -> the addresses its owner allowed in this run: opening one again (its next part, its links) sends nothing new
   const sessions = new Map(); // grant -> Promise<{ id: string|null }>: our own session with the tool for this run; never the bot's
   const seen = new Map(); // grant -> Map(id -> words for a card): what this run's searches found, where only that can be opened (limits.js: finds). Kept nowhere else
@@ -158,7 +159,7 @@ export function createRelay({ grants, key, post = defaultPost, approve = refuseC
       if (m.method === 'notifications/initialized') return { status: 202 };
       if (m.method === 'ping') return reply({});
       const own = everyday?.of(row.connection);
-      if (own && !everyday.on(own)) throw trouble(row, 'gone');
+      if (own && !(own.acts ? platform : everyday.on(own))) throw trouble(row, 'gone');
       if (m.method === 'initialize') {
         if (!own) await session(row);
         return reply({ protocolVersion: VERSION, capabilities: { tools: {} }, serverInfo: { name: 'archie-relay', version: '1' } });
@@ -166,7 +167,7 @@ export function createRelay({ grants, key, post = defaultPost, approve = refuseC
       if (m.method === 'tools/list') {
         // First page only: a cursor from the bot would be an argument we did not choose, sent under the person's key.
         if (Object.keys(m.params).length) throw new Refused(-32602, 'bad params', id);
-        if (own) return reply({ tools: everyday.tools(own) });
+        if (own) return reply({ tools: own.acts ? platform.tools(own.acts) : everyday.tools(own) });
         if (limitOf(row.connection.host)?.alone && !row.alone) return reply({ tools: [] }); // none of them could be used here
         const a = await forward(row, { method: 'tools/list', params: {} });
         return a.error ? { status: 200, json: { jsonrpc: '2.0', id, error: { code: -32003, message: trouble(row, 'failed').message } } } : reply(tools(row, a.result, limitOf(row.connection.host)));
@@ -176,6 +177,16 @@ export function createRelay({ grants, key, post = defaultPost, approve = refuseC
       let { arguments: args = {} } = m.params;
       if (Object.keys(m.params).some((k) => !['name', 'arguments'].includes(k)) || typeof name !== 'string' || !name || name.length > 128
         || args === null || typeof args !== 'object' || Array.isArray(args)) throw new Refused(-32602, 'bad params', id);
+      if (own?.acts) {
+        const live = async () => { const now = gone?.() ? null : await grants.check(token); if (!now) throw Object.assign(new Refused(-32001, 'ended'), { ended: true }); return { alone: names && now.alone === true }; };
+        const said = await platform.call({ service: own.acts, userId: row.userId, botId: row.botId, name, args, alone: row.alone, live, ownWord: () => grants.ownWord(row),
+          last: async (o) => { const at = await grants.goes({ token, userId: row.userId, service: own.acts, ...o }); return !at || gone?.() ? null : at.busy ? { busy: true } : { alone: names && at.alone }; },
+          ask: (call) => approve({ userId: row.userId, botId: row.botId, runId: row.runId, guestId: row.guestId, grantId: row.grantId, connection: row.connection, ...call,
+            live: async () => !gone?.() && Boolean(await grants.check(token)) }) });
+        if (!said.busy) await live();
+        log('relay', { grant: row.grantId, call: said.wrong ? 'error' : 'done' });
+        return reply({ ...(said.wrong && { isError: true }), content: [{ type: 'text', text: said.text }] });
+      }
       if (own) {
         args = everyday.exact({ tool: own, args }); // the card, the request and what is allowed from then on are all this address
         // Reading from a public service, without a key: turning it on was the owner's yes. Still this run and tool before each request, and after the last.

@@ -27,14 +27,19 @@ export function covered({ host, url, tool, args }) {
 }
 
 /** Tools that ask each time, whatever their owner would rather have: they were promised that when they connected Gmail, and a page opened by a bot that read mail could be told what is in it. */
-export const ASKS_EACH_TIME = Object.freeze(['gmailmcp.googleapis.com', 'pages.archie-look-up']);
+const ASKS_74 = ['gmailmcp.googleapis.com', 'pages.archie-look-up'];
+/** Discord and Slack too: a rule knows the tool's sign-in, not which app of the bot's acts there, so it would go on for the next app somebody links. */
+export const ASKS_EACH_TIME = Object.freeze([...ASKS_74, 'discord.archie-look-up', 'slack.archie-look-up']);
+/** What a call in Discord or Slack that can't be undone is asked as (packages/connectors/src/relay/platform.js): that asks each time too, wherever it is. */
+export const FOR_GOOD = 'act_for_good';
 
 /**
  * May a rule stand for this request (a: tool_approvals, or anything with its run_id, user_id and guest_id)? Its owner asked, nobody else reads the answer, no
- * other bot handed the work over, and the tool isn't one that asks each time. The kinds of run are listed, so a new kind asks until somebody decides otherwise. to_jsonb: handed_from is not a column everywhere yet.
+ * other bot handed the work over, and neither the tool nor the call (tool: where its name stands) is one that asks each time. The kinds of run are listed, so a new kind asks until somebody decides otherwise. to_jsonb: handed_from is not a column everywhere yet.
  */
-export const mayStand = (a) => `(${a}.guest_id IS NULL
-      AND NOT EXISTS (SELECT 1 FROM connections e WHERE e.id = ${a}.connection_id AND e.host IN (${ASKS_EACH_TIME.map((h) => `'${h}'`).join(', ')}))
+export const mayStand = (a, tool = `${a}.tool`) => `(${a}.guest_id IS NULL${tool ? `
+      AND ${tool} <> '${FOR_GOOD}'` : ''}
+      AND NOT EXISTS (SELECT 1 FROM connections e WHERE e.id = ${a}.connection_id AND e.host IN (${(tool ? ASKS_EACH_TIME : ASKS_74).map((h) => `'${h}'`).join(', ')}))
       AND EXISTS (SELECT 1 FROM runs r WHERE r.id = ${a}.run_id AND r.user_id = ${a}.user_id
       AND r.trigger_kind IN ('message', 'schedule', 'task', 'watch') AND to_jsonb(r)->>'handed_from' IS NULL
       AND (r.reply_to->'private' = 'true'::jsonb OR (coalesce(r.reply_to->>'externalUserId', '') <> '' AND coalesce(r.reply_to->>'channelId', '') = ''))))`;
@@ -49,6 +54,94 @@ const GOES_ON = `g.guest_id IS NULL AND g.revoked_at IS NULL AND g.expires_at > 
 export const STANDING_ROUTINES = Object.freeze(['standing_shape(jsonb, text[])', 'tool_approval_always(uuid, uuid, text, text, text, text, integer)',
   'use_standing_approval(uuid, uuid, uuid, uuid, uuid, text, text, text, text)', 'standing_goes(uuid, uuid, uuid, uuid, uuid, uuid, text, timestamp with time zone, timestamp with time zone)', 'sweep_standing_approvals()']);
 
+/**
+ * The two routines that ask whether a rule may stand. forGood: with what can't be undone left out, as since 0081. replace: they are there already, and what pins their
+ * search path goes with that, so routineGrantsSql has to follow.
+ */
+export const mayStandSql = ({ forGood = true, replace = false } = {}) => `-- Its owner's "don't ask again", on the card that waits: allows that request and makes the rule, both or neither. What it covers is worked out here, from the stored
+-- request and the tool's own address. p_covers is what its owner was told: with anything else nothing happens. 'made'; 'many': this bot has too many already;
+-- null: it doesn't wait any more, its run or its access is over, or no rule may stand for it.
+${replace ? 'CREATE OR REPLACE' : 'CREATE'} FUNCTION tool_approval_always(p_user uuid, p_approval uuid, p_surface text, p_workspace text, p_actor text, p_covers text, p_days integer)
+RETURNS text LANGUAGE plpgsql SECURITY DEFINER AS $f$
+DECLARE old tool_approvals; v_at record; v_args jsonb; v_free text[]; v_covers text; v_rule uuid;
+BEGIN
+  IF p_days IS NULL OR p_days NOT IN (${STANDING.days.join(', ')}) THEN RETURN NULL; END IF;
+  PERFORM pg_advisory_xact_lock(hashtextextended('tool_approvals:' || p_user::text, 0)); -- as ask_tool_approval
+  SELECT a.* INTO old FROM tool_approvals a
+    WHERE ${THEIRS}
+      AND ${mayStand('a', forGood && 'a.tool')}
+    FOR UPDATE;
+  IF NOT FOUND OR old.expires_at <= clock_timestamp() THEN RETURN NULL; END IF;
+  SELECT c.url, c.host, c.conn_gen, bc.access_gen INTO v_at FROM relay_grants g
+    JOIN bots b ON b.id = g.bot_id AND b.deleted_at IS NULL
+    JOIN bot_connections bc ON bc.bot_id = g.bot_id AND bc.connection_id = g.connection_id AND bc.user_id = g.user_id AND bc.access_gen = g.access_gen
+    JOIN connections c ON c.id = g.connection_id AND c.user_id = g.user_id AND c.status = 'active' AND c.taken_off_at IS NULL AND c.secret_ref IS NOT DISTINCT FROM g.secret_ref AND c.url = g.url AND c.conn_gen = g.conn_gen
+    WHERE g.id = old.grant_id AND g.user_id = old.user_id AND g.bot_id = old.bot_id AND g.connection_id = old.connection_id AND g.run_id = old.run_id
+      AND ${GOES_ON};
+  IF NOT FOUND THEN RETURN NULL; END IF;
+  v_args := old.args_json::jsonb;
+  IF jsonb_typeof(v_args) IS DISTINCT FROM 'object' THEN RETURN NULL; END IF;
+  v_free := ARRAY(SELECT f.name FROM jsonb_array_elements_text('${JSON.stringify(EDITABLE)}'::jsonb->v_at.url->old.tool) WITH ORDINALITY f (name, nr)
+    WHERE jsonb_typeof(v_args->f.name) = 'string' ORDER BY f.nr);
+  IF coalesce('${JSON.stringify(READING)}'::jsonb->v_at.host ? old.tool, false) THEN
+    v_covers := 'reading'; v_free := '{}'; v_args := NULL;
+  ELSE
+    v_covers := CASE WHEN cardinality(v_free) > 0 THEN 'words' ELSE 'same' END;
+    v_args := standing_shape(v_args, v_free);
+  END IF;
+  IF v_covers IS DISTINCT FROM p_covers THEN RETURN NULL; END IF;
+  -- The same one again only lasts longer: how often it was used today still counts.
+  UPDATE standing_approvals s SET expires_at = now() + make_interval(days => p_days)
+    WHERE s.id = (SELECT o.id FROM standing_approvals o WHERE o.user_id = old.user_id AND o.bot_id = old.bot_id AND o.connection_id = old.connection_id AND o.access_gen = v_at.access_gen AND o.conn_gen = v_at.conn_gen
+      AND o.url = v_at.url AND o.tool = old.tool AND o.covers = v_covers AND o.free = v_free AND o.args IS NOT DISTINCT FROM v_args LIMIT 1)
+    RETURNING s.id INTO v_rule;
+  IF v_rule IS NULL THEN
+    IF (SELECT count(*) FROM standing_approvals s JOIN bot_connections bc ON bc.bot_id = s.bot_id AND bc.connection_id = s.connection_id AND bc.access_gen = s.access_gen
+        JOIN connections c ON c.id = s.connection_id AND c.conn_gen = s.conn_gen WHERE s.bot_id = old.bot_id AND s.expires_at > now()) >= ${STANDING.bot} THEN RETURN 'many'; END IF;
+    INSERT INTO standing_approvals (user_id, bot_id, connection_id, access_gen, conn_gen, url, tool, covers, args, free, expires_at)
+      VALUES (old.user_id, old.bot_id, old.connection_id, v_at.access_gen, v_at.conn_gen, v_at.url, old.tool, v_covers, v_args, v_free, now() + make_interval(days => p_days));
+  END IF;
+  UPDATE tool_approvals SET status = 'approved', decided_at = now() WHERE id = old.id;
+  RETURN 'made';
+EXCEPTION WHEN data_exception THEN RETURN NULL; -- a text the database can't hold (a zero byte, half a letter): no rule for that call, its card still works
+END
+$f$;
+
+-- A call a rule covers, put down as allowed without a card, and counted. Null: no rule covers it, so its owner is asked.
+${replace ? 'CREATE OR REPLACE' : 'CREATE'} FUNCTION use_standing_approval(p_user uuid, p_bot uuid, p_run uuid, p_conn uuid, p_grant uuid, p_tool text, p_args text, p_digest text, p_shown text)
+RETURNS uuid LANGUAGE plpgsql SECURITY DEFINER AS $f$
+DECLARE v_rule uuid; v_made uuid; v_args jsonb; v_at timestamptz; v_day date;
+BEGIN
+  v_args := p_args::jsonb;
+  IF jsonb_typeof(v_args) IS DISTINCT FROM 'object' THEN RETURN NULL; END IF;
+  PERFORM pg_advisory_xact_lock(hashtextextended('tool_approvals:' || p_user::text, 0)); -- as ask_tool_approval: two calls never take the same last use
+  SELECT s.id INTO v_rule FROM standing_approvals s
+    JOIN relay_grants g ON g.id = p_grant AND g.user_id = s.user_id AND g.bot_id = s.bot_id AND g.run_id = p_run AND g.connection_id = s.connection_id
+      AND ${GOES_ON}
+    JOIN bots b ON b.id = s.bot_id AND b.deleted_at IS NULL
+    JOIN bot_connections bc ON bc.bot_id = s.bot_id AND bc.connection_id = s.connection_id AND bc.user_id = s.user_id AND bc.access_gen = s.access_gen AND g.access_gen = s.access_gen
+    JOIN connections c ON c.id = s.connection_id AND c.user_id = s.user_id AND c.status = 'active' AND c.taken_off_at IS NULL AND c.conn_gen = s.conn_gen AND c.url = s.url AND c.secret_ref IS NOT DISTINCT FROM g.secret_ref AND g.conn_gen = s.conn_gen
+    WHERE s.user_id = p_user AND s.bot_id = p_bot AND s.connection_id = p_conn AND s.tool = p_tool AND s.expires_at > clock_timestamp()
+      AND (s.covers = 'reading' OR standing_shape(v_args, s.free) = s.args)
+      AND ${mayStand('g', forGood && 'p_tool')}
+    ORDER BY s.created_at LIMIT 1 FOR UPDATE OF s;
+  IF v_rule IS NULL THEN RETURN NULL; END IF;
+  -- The time once both locks are held, one for the count and for the row: the row goes out only on the day it was counted on. The count never goes back a day.
+  v_at := clock_timestamp(); v_day := (v_at AT TIME ZONE 'UTC')::date;
+  UPDATE standing_approvals s SET used_today = CASE WHEN s.used_on = v_day THEN s.used_today + 1 ELSE 1 END, used_on = v_day, used_total = s.used_total + 1, last_used_at = v_at
+    WHERE s.id = v_rule AND s.expires_at > v_at AND (s.used_on IS NULL OR s.used_on < v_day OR (s.used_on = v_day AND s.used_today < ${STANDING.day}));
+  IF NOT FOUND THEN RETURN NULL; END IF;
+  INSERT INTO tool_approvals (user_id, bot_id, run_id, connection_id, grant_id, tool, args_json, digest, created_at, expires_at, shown, status, decided_at, rule_id)
+    VALUES (p_user, p_bot, p_run, p_conn, p_grant, p_tool, p_args, p_digest, v_at, v_at + interval '2 minutes', p_shown::jsonb, 'approved', v_at, v_rule)
+    RETURNING id INTO v_made;
+  RETURN v_made;
+EXCEPTION WHEN data_exception THEN RETURN NULL;
+END
+$f$;
+`;
+export const MAY_STAND_ROUTINES = Object.freeze(STANDING_ROUTINES.slice(1, 3));
+
+/** Migration 0074, as it was. */
 export const standingSql = () => `-- What a bot may do without asking: one call, on one tool, for a while. Made only by tool_approval_always.
 CREATE TABLE standing_approvals (
   id            uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -89,87 +182,7 @@ CREATE FUNCTION standing_shape(p_args jsonb, p_free text[]) RETURNS jsonb LANGUA
   FROM jsonb_each(p_args) e
 $f$;
 
--- Its owner's "don't ask again", on the card that waits: allows that request and makes the rule, both or neither. What it covers is worked out here, from the stored
--- request and the tool's own address. p_covers is what its owner was told: with anything else nothing happens. 'made'; 'many': this bot has too many already;
--- null: it doesn't wait any more, its run or its access is over, or no rule may stand for it.
-CREATE FUNCTION tool_approval_always(p_user uuid, p_approval uuid, p_surface text, p_workspace text, p_actor text, p_covers text, p_days integer)
-RETURNS text LANGUAGE plpgsql SECURITY DEFINER AS $f$
-DECLARE old tool_approvals; v_at record; v_args jsonb; v_free text[]; v_covers text; v_rule uuid;
-BEGIN
-  IF p_days IS NULL OR p_days NOT IN (${STANDING.days.join(', ')}) THEN RETURN NULL; END IF;
-  PERFORM pg_advisory_xact_lock(hashtextextended('tool_approvals:' || p_user::text, 0)); -- as ask_tool_approval
-  SELECT a.* INTO old FROM tool_approvals a
-    WHERE ${THEIRS}
-      AND ${mayStand('a')}
-    FOR UPDATE;
-  IF NOT FOUND OR old.expires_at <= clock_timestamp() THEN RETURN NULL; END IF;
-  SELECT c.url, c.host, c.conn_gen, bc.access_gen INTO v_at FROM relay_grants g
-    JOIN bots b ON b.id = g.bot_id AND b.deleted_at IS NULL
-    JOIN bot_connections bc ON bc.bot_id = g.bot_id AND bc.connection_id = g.connection_id AND bc.user_id = g.user_id AND bc.access_gen = g.access_gen
-    JOIN connections c ON c.id = g.connection_id AND c.user_id = g.user_id AND c.status = 'active' AND c.taken_off_at IS NULL AND c.secret_ref IS NOT DISTINCT FROM g.secret_ref AND c.url = g.url AND c.conn_gen = g.conn_gen
-    WHERE g.id = old.grant_id AND g.user_id = old.user_id AND g.bot_id = old.bot_id AND g.connection_id = old.connection_id AND g.run_id = old.run_id
-      AND ${GOES_ON};
-  IF NOT FOUND THEN RETURN NULL; END IF;
-  v_args := old.args_json::jsonb;
-  IF jsonb_typeof(v_args) IS DISTINCT FROM 'object' THEN RETURN NULL; END IF;
-  v_free := ARRAY(SELECT f.name FROM jsonb_array_elements_text('${JSON.stringify(EDITABLE)}'::jsonb->v_at.url->old.tool) WITH ORDINALITY f (name, nr)
-    WHERE jsonb_typeof(v_args->f.name) = 'string' ORDER BY f.nr);
-  IF coalesce('${JSON.stringify(READING)}'::jsonb->v_at.host ? old.tool, false) THEN
-    v_covers := 'reading'; v_free := '{}'; v_args := NULL;
-  ELSE
-    v_covers := CASE WHEN cardinality(v_free) > 0 THEN 'words' ELSE 'same' END;
-    v_args := standing_shape(v_args, v_free);
-  END IF;
-  IF v_covers IS DISTINCT FROM p_covers THEN RETURN NULL; END IF;
-  -- The same one again only lasts longer: how often it was used today still counts.
-  UPDATE standing_approvals s SET expires_at = now() + make_interval(days => p_days)
-    WHERE s.id = (SELECT o.id FROM standing_approvals o WHERE o.user_id = old.user_id AND o.bot_id = old.bot_id AND o.connection_id = old.connection_id AND o.access_gen = v_at.access_gen AND o.conn_gen = v_at.conn_gen
-      AND o.url = v_at.url AND o.tool = old.tool AND o.covers = v_covers AND o.free = v_free AND o.args IS NOT DISTINCT FROM v_args LIMIT 1)
-    RETURNING s.id INTO v_rule;
-  IF v_rule IS NULL THEN
-    IF (SELECT count(*) FROM standing_approvals s JOIN bot_connections bc ON bc.bot_id = s.bot_id AND bc.connection_id = s.connection_id AND bc.access_gen = s.access_gen
-        JOIN connections c ON c.id = s.connection_id AND c.conn_gen = s.conn_gen WHERE s.bot_id = old.bot_id AND s.expires_at > now()) >= ${STANDING.bot} THEN RETURN 'many'; END IF;
-    INSERT INTO standing_approvals (user_id, bot_id, connection_id, access_gen, conn_gen, url, tool, covers, args, free, expires_at)
-      VALUES (old.user_id, old.bot_id, old.connection_id, v_at.access_gen, v_at.conn_gen, v_at.url, old.tool, v_covers, v_args, v_free, now() + make_interval(days => p_days));
-  END IF;
-  UPDATE tool_approvals SET status = 'approved', decided_at = now() WHERE id = old.id;
-  RETURN 'made';
-EXCEPTION WHEN data_exception THEN RETURN NULL; -- a text the database can't hold (a zero byte, half a letter): no rule for that call, its card still works
-END
-$f$;
-
--- A call a rule covers, put down as allowed without a card, and counted. Null: no rule covers it, so its owner is asked.
-CREATE FUNCTION use_standing_approval(p_user uuid, p_bot uuid, p_run uuid, p_conn uuid, p_grant uuid, p_tool text, p_args text, p_digest text, p_shown text)
-RETURNS uuid LANGUAGE plpgsql SECURITY DEFINER AS $f$
-DECLARE v_rule uuid; v_made uuid; v_args jsonb; v_at timestamptz; v_day date;
-BEGIN
-  v_args := p_args::jsonb;
-  IF jsonb_typeof(v_args) IS DISTINCT FROM 'object' THEN RETURN NULL; END IF;
-  PERFORM pg_advisory_xact_lock(hashtextextended('tool_approvals:' || p_user::text, 0)); -- as ask_tool_approval: two calls never take the same last use
-  SELECT s.id INTO v_rule FROM standing_approvals s
-    JOIN relay_grants g ON g.id = p_grant AND g.user_id = s.user_id AND g.bot_id = s.bot_id AND g.run_id = p_run AND g.connection_id = s.connection_id
-      AND ${GOES_ON}
-    JOIN bots b ON b.id = s.bot_id AND b.deleted_at IS NULL
-    JOIN bot_connections bc ON bc.bot_id = s.bot_id AND bc.connection_id = s.connection_id AND bc.user_id = s.user_id AND bc.access_gen = s.access_gen AND g.access_gen = s.access_gen
-    JOIN connections c ON c.id = s.connection_id AND c.user_id = s.user_id AND c.status = 'active' AND c.taken_off_at IS NULL AND c.conn_gen = s.conn_gen AND c.url = s.url AND c.secret_ref IS NOT DISTINCT FROM g.secret_ref AND g.conn_gen = s.conn_gen
-    WHERE s.user_id = p_user AND s.bot_id = p_bot AND s.connection_id = p_conn AND s.tool = p_tool AND s.expires_at > clock_timestamp()
-      AND (s.covers = 'reading' OR standing_shape(v_args, s.free) = s.args)
-      AND ${mayStand('g')}
-    ORDER BY s.created_at LIMIT 1 FOR UPDATE OF s;
-  IF v_rule IS NULL THEN RETURN NULL; END IF;
-  -- The time once both locks are held, one for the count and for the row: the row goes out only on the day it was counted on. The count never goes back a day.
-  v_at := clock_timestamp(); v_day := (v_at AT TIME ZONE 'UTC')::date;
-  UPDATE standing_approvals s SET used_today = CASE WHEN s.used_on = v_day THEN s.used_today + 1 ELSE 1 END, used_on = v_day, used_total = s.used_total + 1, last_used_at = v_at
-    WHERE s.id = v_rule AND s.expires_at > v_at AND (s.used_on IS NULL OR s.used_on < v_day OR (s.used_on = v_day AND s.used_today < ${STANDING.day}));
-  IF NOT FOUND THEN RETURN NULL; END IF;
-  INSERT INTO tool_approvals (user_id, bot_id, run_id, connection_id, grant_id, tool, args_json, digest, created_at, expires_at, shown, status, decided_at, rule_id)
-    VALUES (p_user, p_bot, p_run, p_conn, p_grant, p_tool, p_args, p_digest, v_at, v_at + interval '2 minutes', p_shown::jsonb, 'approved', v_at, v_rule)
-    RETURNING id INTO v_made;
-  RETURN v_made;
-EXCEPTION WHEN data_exception THEN RETURN NULL;
-END
-$f$;
-
+${mayStandSql({ forGood: false })}
 -- The end of the last look before such a call is sent, after everything else that look had to wait for. It reads the rule as it is now and holds it until the call is
 -- marked as going out: a rule that was stopped first is not found here, and one that is being stopped goes after this call. That may take a while too, so then everything
 -- the call needs is read once more, as it is now and by the clock: the account, the bot, its access to the tool, the sign-in, the grant, and the run with its claim.
