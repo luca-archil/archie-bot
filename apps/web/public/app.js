@@ -75,6 +75,7 @@ const PROBLEMS = {
   no_such_channel: 'archie couldn’t find that channel just now, so nothing was changed. Close this and open it again to see the channels as they are.',
   planned_changed: 'What it planned in Slack has changed, or Slack didn’t answer, so nothing was cancelled. Close this and open it again to see how it is now.',
   channels_changed: 'archie couldn’t check its channels just now, or they have changed, so nothing was changed. Close this and open it again to see them as they are.',
+  too_many_skips: 'Its rules are off in 500 places already, which is the most. Turn one on again somewhere first.',
   too_many_silent: '500 channels have a choice of their own already, which is the most. Set one of those back to As everywhere first.',
   search_too_long: 'That’s too long to search for. A few words work best.',
   bad_folder: 'A folder’s name is lowercase letters, numbers and dashes, at most 30, starting with a letter or number.',
@@ -1988,7 +1989,10 @@ function channelsBox(card, b) {
   };
   let found = null;
   let typed = '';
-  const list = () => ask('/api/bots/channels', { id: b.id }, ({ services }) => { found = services; typed = ''; return draw; });
+  const unfolded = new Set(); // channels whose rules are in sight
+  /** The Rules window says in how many channels each is off: as it is now, without looking them up again. */
+  const counted = ({ rules = [] }) => { wakes = wakes && wakes.map((w) => { const r = rules.find((one) => one.id === w.id); return r ? { ...w, offIn: r.offIn } : w; }); tellRules(); };
+  const list = () => ask('/api/bots/channels', { id: b.id }, ({ services }) => { found = services; typed = ''; unfolded.clear(); services.forEach(counted); return draw; });
   const called = (s, c) => (s.service === 'slack' || !c.place ? `#${c.name}` : `#${c.name} in ${c.place}`);
   const keyOf = (s, c) => `${s.service} ${c.id}`;
   const chosenIn = (c) => (c.silent ? 'silent' : c.only ?? 'usual');
@@ -2002,7 +2006,40 @@ function channelsBox(card, b) {
       ['silent', 'Silent', 'It reads and says nothing there']];
   }
   /** A service as it stands after a change: another tab may have changed more of it. */
-  const take = (s, { now, planned }) => Object.assign(s, { mark: undefined, listed: undefined, less: undefined }, now, { planned });
+  const take = (s, { now, planned }) => { Object.assign(s, { mark: undefined, listed: undefined, less: undefined, rules: undefined }, now, { planned }); counted(s); };
+  /** Without a question, as in the Rules window: it goes there by what its owner said yes to when it was made. */
+  async function changeRule(s, c, r, pick) {
+    const on = pick.value === 'on';
+    if (on === !c.rulesOff?.includes(r.id)) return;
+    const still = samePersonStill();
+    let saved = false;
+    await ask('/api/bots/channels/rule', { id: b.id, service: s.service, channel: c.id, rule: r.id, on, mark: c.mark }, (answer) => {
+      saved = true;
+      take(s, answer);
+      savedHere(b.id, on ? 'The rule is on there.' : 'The rule is off there.');
+      return () => draw(`${keyOf(s, c)} ${r.id}`);
+    });
+    if (still() && !saved && pick.isConnected) { pick.value = on ? 'off' : 'on'; pick.focus({ preventScroll: true }); }
+  }
+  /** Its rules in one channel, folded away under how many there are. Where it's silent none of them goes. */
+  function rulesIn(el, s, c, picks) {
+    const off = (r) => !r.enabled || !!c.rulesOff?.includes(r.id);
+    const [n, without] = [s.rules.length, s.rules.filter(off).length];
+    const more = add(el, 'details', 'more', '', { open: unfolded.has(keyOf(s, c)) });
+    more.ontoggle = () => { if (more.open) unfolded.add(keyOf(s, c)); else unfolded.delete(keyOf(s, c)); };
+    add(more, 'summary', '', `${n === 1 ? '1 rule' : `${n} rules`}${without ? `, ${n === 1 ? 'off' : `${without} off`} here` : ''}`, { ariaLabel: `Rules in ${called(s, c)}: ${n}, ${without} off here` });
+    for (const r of s.rules) {
+      const row = add(more, 'div', 'rule-here', '');
+      const words = add(row, 'div', 'words', '');
+      add(words, 'p', '', ended(ruleText(r.spec)));
+      if (!r.enabled) { add(words, 'p', 'status', 'Off everywhere. You turn it on under Rules.'); continue; }
+      const pick = dropdown(`In ${called(s, c)}: ${ruleText(r.spec)}`, [['on', 'On here'], ['off', 'Off here']], off(r) ? 'off' : 'on');
+      pick.onchange = () => changeRule(s, c, r, pick);
+      row.append(pick);
+      picks.set(`${keyOf(s, c)} ${r.id}`, pick);
+    }
+    add(more, 'p', 'job', 'Turned off here, a rule does nothing with what is written here from then on. A reminder it has set, or a message it has passed on, still goes ahead.');
+  }
   async function change(s, c, pick) {
     const [was, choice, { mark }] = [chosenIn(c), pick.value, c]; // the mark of what they decide on
     if (choice === was) return;
@@ -2011,7 +2048,7 @@ function channelsBox(card, b) {
     const still = samePersonStill();
     if (HERE.indexOf(choice) > HERE.indexOf(was)) {
       const then = { owner: 'It then answers you there, and nobody else.', mentions: 'It then answers there when it’s mentioned: you, and others if you let them talk to it in its other channels. It doesn’t join in there unasked.' + (was === 'silent' ? '' : ' Its rules still work there.'), usual: 'It then does there what it does in its other channels: it answers others and joins in unasked if you let it.' }[choice];
-      const yes = await sure({ title: was === 'silent' ? `Let it speak in ${called(s, c)} again?` : `Let it do more in ${called(s, c)}?`, texts: [[then, was === 'silent' && 'Its rules work there again. It can look back at what was written while it was silent.'].filter(Boolean).join(' ')], yes: 'Let it' });
+      const yes = await sure({ title: was === 'silent' ? `Let it speak in ${called(s, c)} again?` : `Let it do more in ${called(s, c)}?`, texts: [[then, was === 'silent' && `Its rules work there again${c.rulesOff ? ', except those you turned off there' : ''}. It can look back at what was written while it was silent.`].filter(Boolean).join(' ')], yes: 'Let it' });
       if (!still()) return;
       if (!yes || !pick.isConnected) { back(); return; }
     }
@@ -2068,7 +2105,7 @@ function channelsBox(card, b) {
   async function forget(s) {
     const still = samePersonStill();
     const { mark } = s; // of those they are asked about
-    const yes = await sure({ title: s.less ? (s.hidden === 1 ? 'As everywhere in that channel again?' : `As everywhere in those ${s.hidden} channels again?`) : s.hidden === 1 ? 'Let it speak in that channel again?' : `Let it speak in those ${s.hidden} channels again?`, texts: ['archie can’t show which, as you may not be in there any more. Where the bot still is, it then does what it does in its other channels, and its rules work there again.'], yes: 'Let it' });
+    const yes = await sure({ title: s.less ? (s.hidden === 1 ? 'As everywhere in that channel again?' : `As everywhere in those ${s.hidden} channels again?`) : s.hidden === 1 ? 'Let it speak in that channel again?' : `Let it speak in those ${s.hidden} channels again?`, texts: ['archie can’t show which, as you may not be in there any more. Where the bot still is, it then does what it does in its other channels, and its rules work there again.' + (!s.less || !s.newSilent ? '' : s.less === s.hidden ? ' It stays silent in those that count as new.' : ' Of those where it only does less now, it stays silent in any that count as new.')], yes: 'Let it' });
     if (!yes || !still()) return;
     await ask('/api/bots/channels/forget', { id: b.id, service: s.service, mark }, (answer) => {
       take(s, answer);
@@ -2125,6 +2162,7 @@ function channelsBox(card, b) {
           pick.onchange = () => change(s, c, pick);
           el.append(pick);
           picks.set(keyOf(s, c), pick);
+          if (s.rules?.length && !c.silent) rulesIn(el, s, c, picks);
         }
         for (const text of notes) add(all, 'p', 'job', text);
         if (s.planned && !typed.trim()) {
@@ -2679,7 +2717,7 @@ const ruleText = ({ on, app, who, words, about, do: act, reply, later, bot, job 
 /** As a sentence of its own, also when it ends with words that have their own full stop. */
 const ended = (text) => (/[.!?]”?$/.test(text) ? text : `${text}.`);
 /** What a rule's owner has to know about it besides: what keeps it from working, when it last couldn't, and who sees what it does. */
-function ruleFacts(b, { spec, enabled, missedAt }) {
+function ruleFacts(b, { spec, enabled, missedAt, offIn }) {
   const slackHears = b.slackApp?.status === 'ok' && !!b.slackApp.permissions?.channels;
   const discordHears = b.discordApp?.status === 'ok';
   const gone = spec.do === 'pass' && !state.bots.some((x) => x.id === spec.bot.id);
@@ -2689,6 +2727,7 @@ function ruleFacts(b, { spec, enabled, missedAt }) {
   const every = hearsAll(spec) && (spec.app === 'discord' ? 'Needs Message Content Intent, on the Bot tab of its app in Discord’s developer portal. Until that is on, it only hears messages that mention it'
     : 'Its Slack app has to be sent every message: what to add is in What to know under “On Slack, it joins in unasked”, which can stay off');
   return [enabled && (first ? `Can’t hear channels right now: it needs ${first}` : state.paused && 'Paused with all your bots'), enabled && !first && every,
+    offIn > 0 && `Off in ${offIn === 1 ? '1 channel' : `${offIn} channels`}, as you chose under Channels`,
     missedAt && `Couldn’t ${spec.about ? 'tell what a message is about, or ' : ''}${spec.do === 'remind' ? 'set a reminder' : spec.do === 'reply' ? 'send a reply' : spec.do === 'pass' ? 'pass one on' : 'send you one'}, or held it back, on ${new Date(missedAt).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}`,
     spec.do === 'reply' ? 'Everyone in that channel can read it' : gone ? 'That bot is gone, so nothing can be passed on to it' : spec.do === 'pass' ? 'That bot answers in your direct messages with it' : 'Arrives in your direct messages'].filter(Boolean);
 }

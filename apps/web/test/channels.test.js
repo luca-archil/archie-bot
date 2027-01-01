@@ -5,6 +5,7 @@ import { after, before, test } from 'node:test';
 import { migrateUp } from '@archie/db';
 import { createDiscord, tokenName } from '@archie/discord';
 import { createSlack, ownTokenName } from '@archie/slack';
+import { createTriggerStore } from '@archie/triggers';
 import { asService, openTestDb } from '../../../packages/db/test/helpers.js';
 import { createFakeDiscord } from '../../../packages/discord/src/fake-discord.js';
 import { createFakeSlack } from '../../../packages/slack/src/fake-slack.js';
@@ -622,6 +623,138 @@ test('500 channels are the most, and one of them can still be saved again', asyn
   assert.equal((await w.rows()).length, 500);
 });
 
+let made = 0; // one after the other, also where the clock says the same
+/** A rule of Sam's bot, as it is saved. */
+const ruleOf = async (w, spec = {}, { first = null, bot = w.bot } = {}) => (await db.query("INSERT INTO triggers (bot_id, kind, spec, first_id, created_at) VALUES ($1, 'rule', $2, $3, '2026-12-01'::timestamptz + $4 * interval '1 second') RETURNING id", [bot, { on: 'mention', who: 'anyone', words: ['refund'], do: 'message', ...spec }, first, ++made])).rows[0].id;
+const skipped = async (w) => (await db.query('SELECT rule_id, surface, channel_id, name FROM rule_skips WHERE bot_id = $1 ORDER BY surface, channel_id, rule_id', [w.bot])).rows.map((r) => `${r.rule_id} ${r.surface} ${r.channel_id} ${r.name}`);
+const turn = async (w, rule, on, { service = 'slack', channel = 'C2', mark, user = w.sam, claim } = {}) => w.own.ruleThere(user, { id: w.bot, service, channel, rule, on, mark: mark ?? await w.markOf(service, channel) }, { claim });
+
+test('a rule is off in one channel and on there again, and goes everywhere else, also once it is changed', async (t) => {
+  const w = await start(t);
+  assert.equal('rules' in (await w.list()).slack, false, 'without rules there is nothing to say');
+  const any = await ruleOf(w);
+  const [inSlack, inDiscord] = [await ruleOf(w, { on: 'channel', app: 'slack' }), await ruleOf(w, { on: 'channel', app: 'discord' })];
+  const at = await w.list();
+  assert.deepEqual([at.slack.rules.map((r) => r.id), at.discord.rules.map((r) => r.id)], [[any, inSlack], [any, inDiscord]], 'only those that can hear it');
+  await db.query(`UPDATE bots SET home_channel = '{"surface":"slack"}' WHERE id = $1`, [w.bot]);
+  let key = 0;
+  const fires = async (id, channelId) => (await asService(db, 'gateway').query("SELECT rule_fire($1, 'slack', 7, $2, $3, 'a refund', false) AS came", [id, `m${++key}`, { surface: 'slack', botId: w.bot, gen: 7, channelId, threadId: 't' }])).rows[0].came;
+  const { now } = await turn(w, any, false);
+  assert.deepEqual([now.channels.find((c) => c.id === 'C2').rulesOff, now.channels.find((c) => c.id === 'G3').rulesOff, now.rules.map((r) => r.offIn)], [[any], undefined, [1, 0]]);
+  assert.deepEqual([await skipped(w), await fires(any, 'C2'), await fires(any, 'G3'), await fires(inSlack, 'C2')], [[`${any} slack C2 launch`], 'off', 'sent', 'sent']);
+  await turn(w, any, false, { service: 'discord', channel: '300' });
+  assert.equal((await w.list()).slack.rules[0].offIn, 2);
+  // Changed: another id, off where it was.
+  await db.query('DELETE FROM runs WHERE bot_id = $1', [w.bot]);
+  const next = await db.transaction(async (tx) => { await tx.query('DELETE FROM triggers WHERE id = $1', [any]); return (await tx.query("INSERT INTO triggers (bot_id, kind, spec, first_id) VALUES ($1, 'rule', $2, $3) RETURNING id", [w.bot, { on: 'mention', who: 'anyone', words: ['x'], do: 'message' }, any])).rows[0].id; });
+  assert.deepEqual((await w.list()).slack.channels.find((c) => c.id === 'C2').rulesOff, [next]);
+  await assert.rejects(turn(w, any, true), { code: 'rule_gone' });
+  await turn(w, next, true);
+  assert.deepEqual([await skipped(w), await fires(next, 'C2')], [[`${any} discord 300 plans`], 'sent']);
+});
+
+test('a rule is turned off only by its owner, in a channel on the list, as it was shown there', async (t) => {
+  const w = await start(t);
+  const rule = await ruleOf(w);
+  const other = (await db.query("INSERT INTO bots (user_id, name, ready_at) VALUES ($1, 'other', now()) RETURNING id", [w.sam])).rows[0].id;
+  const claim = async () => { throw Object.assign(new Error('over'), { code: 'signed_out' }); };
+  for (const [code, id, o] of [
+    ['no_such_bot', rule, { user: w.kim }], ['no_such_channel', rule, { channel: 'G4' }], ['no_such_channel', rule, { channel: 'C5' }], ['signed_out', rule, { claim }],
+    ['rule_gone', await ruleOf(w, {}, { bot: other }), {}], ['rule_gone', await ruleOf(w, { on: 'channel', app: 'discord' }), {}], ['bad_request', 'x', {}], ['bad_request', rule, { service: 'mail', mark: 'x' }],
+    ['channels_changed', rule, { mark: await w.markOf('slack', 'G3') }],
+  ]) await assert.rejects(turn(w, id, false, o), { code }, code);
+  await assert.rejects(turn(w, rule, 'no'), { code: 'bad_request' });
+  const mark = await w.markOf('slack', 'C2');
+  await turn(w, rule, false, { mark });
+  await assert.rejects(turn(w, rule, true, { mark }), { code: 'channels_changed' }, 'another tab turned it off since');
+  await assert.rejects(w.choose('slack', 'C2', 'usual', {}, mark), { code: 'channels_changed' });
+  const seen = await w.markOf('slack', 'C2');
+  await w.replaceSlackApp();
+  await assert.rejects(turn(w, rule, true, { mark: seen }), { code: 'channels_changed' }, 'seen with another app');
+  assert.deepEqual(await skipped(w), [`${rule} slack C2 launch`]);
+  await db.query("INSERT INTO rule_skips (rule_id, bot_id, surface, channel_id, name) SELECT $1, $2, 'discord', '9' || i, 'x' FROM generate_series(1, 499) i", [rule, w.bot]);
+  await assert.rejects(turn(w, rule, false, { channel: 'G3' }), { code: 'too_many_skips' });
+});
+
+test('where a rule is off in a channel that is not listed any more is counted without a name, and let go only as counted', async (t) => {
+  const w = await start(t);
+  const rule = await ruleOf(w);
+  await turn(w, rule, false);
+  const { listed } = (await w.list()).slack;
+  w.slack.members.C2 = ['UBOT'];
+  const one = (await w.list()).slack;
+  assert.deepEqual([one.hidden, one.less, one.rules[0].offIn], [1, 1, 1]);
+  assert.doesNotMatch(told(one), /launch|C2/);
+  await turn(w, rule, false, { channel: 'G3' });
+  await assert.rejects(w.own.silentInNew(w.sam, { id: w.bot, service: 'slack', silent: true, listed }), { code: 'channels_changed' });
+  await assert.rejects(w.own.forget(w.sam, { id: w.bot, service: 'slack', mark: one.mark }), { code: 'channels_changed' });
+  await w.own.forget(w.sam, { id: w.bot, service: 'slack', mark: (await w.list()).slack.mark });
+  assert.deepEqual(await skipped(w), [`${rule} slack G3 board`]);
+});
+
+test('what was chosen for a rule that hears another service now is not counted, and not let go with what is', async (t) => {
+  const w = await start(t);
+  const rule = await ruleOf(w, { on: 'channel', app: 'slack' });
+  await turn(w, rule, false);
+  await db.query("UPDATE triggers SET spec = spec || '{\"app\":\"discord\"}' WHERE id = $1", [rule]);
+  await w.choose('slack', 'C2', 'owner');
+  w.slack.members.C2 = ['UBOT'];
+  const { slack, discord } = await w.list();
+  assert.deepEqual([slack.rules, slack.hidden, discord.rules[0].offIn], [undefined, 1, 0]);
+  assert.equal((await createTriggerStore(asService(db, 'web')).list(w.sam, 'rule', w.bot, { looks: true }))[0].offIn, 0);
+  await w.own.forget(w.sam, { id: w.bot, service: 'slack', mark: slack.mark });
+  assert.deepEqual([await w.limits(), await skipped(w)], [[], [`${rule} slack C2 launch`]]);
+});
+
+test('ending what it did less in a channel that is not listed does not end its silence there, if that one counts as new', async (t) => {
+  const w = await start(t);
+  const rule = await ruleOf(w);
+  await turn(w, rule, false);
+  await w.choose('slack', 'G3', 'owner');
+  const members = { ...w.slack.members };
+  for (const id of ['G3', 'C2']) w.slack.members[id] = ['UBOT'];
+  await w.own.silentInNew(w.sam, { id: w.bot, service: 'slack', silent: true, listed: (await w.list()).slack.listed });
+  const { slack } = await w.list();
+  assert.deepEqual([slack.hidden, slack.less], [2, 2]);
+  await w.own.forget(w.sam, { id: w.bot, service: 'slack', mark: slack.mark });
+  assert.deepEqual([await skipped(w), await w.limits()], [[], []]);
+  Object.assign(w.slack.members, members);
+  const now = (await w.list()).slack.channels;
+  assert.deepEqual(['G3', 'C2'].map((id) => { const c = now.find((x) => x.id === id); return [c.silent, c.isNew]; }), [[true, true], [true, true]]);
+});
+
+test('nothing is saved or told once the session ran out while it waited', async (t) => {
+  let late = false;
+  const w = await start(t, { within: async (sql) => { if (late && /^(INSERT INTO rule_skips|INSERT INTO channel_limits|SELECT channel_id AS id, only_for)/.test(sql)) await new Promise((resolve) => { setTimeout(resolve, 400); }); } });
+  const rule = await ruleOf(w);
+  const mark = await w.markOf('slack', 'C2');
+  late = true;
+  const claim = () => { const expiresAt = new Date(Date.now() + 300).toISOString(); return async () => ({ expiresAt }); };
+  const left = () => { const expiresAt = new Date(Date.now() + 60_000).toISOString(); return async () => ({ expiresAt }); };
+  await assert.rejects(turn(w, rule, false, { mark, claim: claim() }), { code: 'signed_out' });
+  await assert.rejects(w.choose('slack', 'C2', 'owner', { claim: claim() }, mark), { code: 'signed_out' });
+  await assert.rejects(w.own.list(w.sam, w.bot, { claim: claim() }), { code: 'signed_out' });
+  assert.deepEqual([await skipped(w), await w.limits()], [[], []]);
+  await turn(w, rule, false, { mark, claim: left() });
+  assert.equal((await skipped(w)).length, 1);
+});
+
+test('turning a rule off waits for nobody who waits for it: its owner comes before the bot, as where a rule is changed or goes off', async (t) => {
+  let other = null;
+  const w = await start(t, { within: async (sql, { sam, bot }) => {
+    if (other || !/^INSERT INTO rule_skips/.test(sql)) return;
+    other = db.transaction(async (tx) => {
+      await tx.query('SELECT 1 FROM users WHERE id = $1 FOR NO KEY UPDATE', [sam]);
+      await tx.query('SELECT 1 FROM bots WHERE id = $1 FOR SHARE', [bot]);
+    });
+    await new Promise((resolve) => { setTimeout(resolve, 150); });
+  } });
+  const rule = await ruleOf(w);
+  await turn(w, rule, false);
+  await other;
+  assert.equal((await skipped(w)).length, 1);
+});
+
 test('the page reaches both with a session of its own, from its own address only', async (t) => {
   const w = await start(t);
   const origin = 'https://archie.example';
@@ -646,5 +779,9 @@ test('the page reaches both with a session of its own, from its own address only
   assert.deepEqual([status, services[0].channels.find((c) => c.id === 'C2').silent], [200, true]);
   const [, turned] = await call('/api/bots/channels/new', { id: w.bot, service: 'slack', silent: true, listed: services[0].listed }, mine);
   assert.deepEqual([turned.ok, turned.now.newSilent], [true, true]);
+  const rule = await ruleOf(w);
+  const off = { id: w.bot, service: 'slack', channel: 'G3', rule, on: false, mark: await w.markOf('slack', 'G3') };
+  assert.deepEqual([(await call('/api/bots/channels/rule', off))[0], (await call('/api/bots/channels/rule', off, theirs))[1]], [401, { error: 'no_such_bot' }]);
+  assert.deepEqual((await call('/api/bots/channels/rule', off, mine))[1].now.channels.find((c) => c.id === 'G3').rulesOff, [rule]);
   assert.deepEqual((await (await serve(null))('/api/bots/channels', { id: w.bot }, mine))[1], { error: 'not_configured' });
 });
