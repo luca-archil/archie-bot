@@ -45,7 +45,7 @@ test('one reminder for a run, however often it is asked for, and the run is over
   assert.deepEqual(all.map((x) => x.status).sort(), ['over', 'over', 'set']);
   const [set, ...more] = await w.set();
   assert.equal(more.length, 0);
-  assert.deepEqual(set.spec, { due: set.next_run_at.toISOString(), prompt: 'look at it', say: true, rule: w.id, from: { ...TO, own: false } });
+  assert.deepEqual(set.spec, { due: set.next_run_at.toISOString(), prompt: 'look at it', say: true, rule: w.id, from: TO });
   assert.equal(await w.status(r), 'succeeded');
 });
 
@@ -120,6 +120,21 @@ test('not more than so many in a day, by when they were set, for each bot', asyn
   assert.equal((await w.remind(await w.run())).status, 'set');
   const other = await world();
   assert.equal((await other.remind(await other.run())).status, 'set');
+});
+
+test('one that had to wait counts from when it was set, not from when it was asked for', { skip: !process.env.TEST_DATABASE_URL && 'needs two connections (TEST_DATABASE_URL)' }, async () => {
+  const w = await world();
+  const run = await w.run();
+  let setting;
+  let freed;
+  await db.transaction(async (tx) => {
+    await tx.query('SELECT 1 FROM users WHERE id = $1 FOR UPDATE', [w.userId]);
+    setting = w.remind(run);
+    await new Promise((r) => { setTimeout(r, 700); });
+    freed = (await tx.query('SELECT clock_timestamp() AS at')).rows[0].at;
+  });
+  assert.equal((await setting).status, 'set');
+  assert.ok((await db.query('SELECT finished_at >= $2 AS after FROM runs WHERE id = $1', [run.id ?? run, freed])).rows[0].after);
 });
 
 test('nor waiting at once, also while they are on their way, each counted once', async () => {

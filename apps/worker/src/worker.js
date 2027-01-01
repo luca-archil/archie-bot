@@ -532,9 +532,9 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     if (reminder) {
       await dispatch();
       const words = reminderText(run.event.text);
-      // By a rule: a link to what it is about, if they can read it there now. Being able to when the rule was set off, days ago, is not enough.
+      // By a rule: a link to what it is about, if they can read it there now. Being able to when the rule was set off, days ago, or having written it themselves, is not enough.
       const { from } = run.wake;
-      const open = async () => await hearsThere(from) && (from.own === true || await readsThere(run.user_id, from));
+      const open = async () => await hearsThere(from) && await readsThere(run.user_id, from);
       const may = !!from && await open();
       const source = from ? reminderSource({ open: may, link: may ? await linkOf(from) : null }) : '';
       const text = `${words}${source}`;
@@ -547,12 +547,12 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
         if (!noted) throw new ClaimLost();
         buttons = reminderButtons(run.id, noted.next_at);
       }
-      // Asked again right before every request. If they can't any more, it comes without the link.
+      // Asked again right before every request, as the last thing. If they can't any more, it comes without the link.
       let closed = false;
       const still = async (x) => {
-        if (!await open()) { closed = true; throw Object.assign(new Error('not in that channel any more'), { refused: true }); }
         await claim.last?.(x);
         await claim.check();
+        if (!await open()) { closed = true; throw Object.assign(new Error('not in that channel any more'), { refused: true }); }
         stop.throwIfAborted();
         claim.signal.throwIfAborted();
       };

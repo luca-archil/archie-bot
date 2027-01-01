@@ -7,12 +7,12 @@ ALTER TABLE background_run_days ADD COLUMN rules integer NOT NULL DEFAULT 0 CHEC
 -- paused, the bot is gone, or it doesn't hear that channel any more: its app is another one, or channels are off (as rule_fire asks).
 -- 'over': the run isn't this worker's any more, as after pausing the rule. Only with 'set' is anything changed.
 -- The task has where the message is ('from', out of the run itself), so that whether its owner can read it there is asked when the reminder goes out.
--- The owner's row is locked first, as in rule_fire, so that what is set at the same moment is counted one by one.
+-- The owner's row is locked first, as in rule_fire, so that what is set at the same moment is counted one by one. That can take a while, so the time is the clock's, not the transaction's.
 CREATE FUNCTION rule_remind(p_run uuid, p_claim uuid, p_words text) RETURNS TABLE (status text, due timestamptz) LANGUAGE plpgsql SECURITY DEFINER AS $f$
 DECLARE r record; person record; tz text; here timestamp; at timestamptz;
 BEGIN
   SELECT u.id, u.time_zone, u.paused_at, u.deleting_at INTO person FROM users u WHERE u.id = (SELECT x.user_id FROM runs x WHERE x.id = p_run) FOR NO KEY UPDATE;
-  SELECT x.bot_id, x.trigger_id, x.created_at, x.stop_asked_at, x.event->'spec'->>'later' AS later, x.event->'news'->'to' AS at_place, x.event->'news'->'own' AS own INTO r FROM runs x
+  SELECT x.bot_id, x.trigger_id, x.created_at, x.stop_asked_at, x.event->'spec'->>'later' AS later, x.event->'news'->'to' AS at_place INTO r FROM runs x
     WHERE x.id = p_run AND x.claim_id = p_claim AND x.status = 'running' AND x.lease_until > clock_timestamp() AND x.trigger_kind = 'rule'
       AND x.trigger_id IS NOT NULL AND x.event->'spec'->>'do' = 'remind' FOR UPDATE;
   IF NOT FOUND THEN RETURN QUERY SELECT 'over', NULL::timestamptz; RETURN; END IF;
@@ -21,7 +21,7 @@ BEGIN
     OR (r.at_place->>'surface' = 'slack' AND EXISTS (SELECT 1 FROM bot_slack_apps a WHERE a.bot_id = r.bot_id AND a.user_id = person.id AND a.version::text = r.at_place->>'gen' AND a.status = 'ok' AND a.channels)
       OR r.at_place->>'surface' = 'discord' AND EXISTS (SELECT 1 FROM bot_discord_apps a WHERE a.bot_id = r.bot_id AND a.user_id = person.id AND a.version::text = r.at_place->>'gen' AND a.status = 'ok')) IS NOT TRUE THEN RETURN QUERY SELECT 'off', NULL::timestamptz; RETURN; END IF;
   IF (SELECT count(*) FROM runs x WHERE x.user_id = person.id AND x.bot_id = r.bot_id AND x.trigger_kind = 'rule' AND x.status = 'succeeded'
-        AND x.event->'spec'->>'do' = 'remind' AND x.finished_at > now() - interval '1 day') >= 10
+        AND x.event->'spec'->>'do' = 'remind' AND x.finished_at > clock_timestamp() - interval '1 day') >= 10
     OR (SELECT count(*) FROM triggers t WHERE t.bot_id = r.bot_id AND t.kind = 'task' AND t.spec ? 'rule'
           AND (t.next_run_at IS NOT NULL OR EXISTS (SELECT 1 FROM runs x WHERE x.trigger_id = t.id AND x.status IN ('queued', 'running')))) >= 10 THEN
     RETURN QUERY SELECT 'full', NULL::timestamptz; RETURN;
@@ -33,10 +33,10 @@ BEGIN
     WHEN 'monday' THEN (here + (8 - extract(isodow FROM here)::integer) * interval '1 day') AT TIME ZONE tz END));
   IF r.later IS NULL OR r.later NOT IN ('hour', 'tomorrow', 'monday') OR change_wake_trigger(person.id, NULL, 'add', 'task', r.bot_id, at, NULL,
     jsonb_build_object('due', to_char(at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'), 'prompt', left(p_words, 1000), 'say', true, 'rule', r.trigger_id,
-      'from', r.at_place || jsonb_build_object('own', coalesce(r.own = 'true', false))), clock_timestamp()) IS NULL THEN
+      'from', r.at_place), clock_timestamp()) IS NULL THEN
     RETURN QUERY SELECT 'off', NULL::timestamptz; RETURN;
   END IF;
-  UPDATE runs x SET status = 'succeeded', error = NULL, finished_at = now(), lease_until = NULL WHERE x.id = p_run;
+  UPDATE runs x SET status = 'succeeded', error = NULL, finished_at = clock_timestamp(), lease_until = NULL WHERE x.id = p_run;
   RETURN QUERY SELECT 'set', at;
 END
 $f$;
