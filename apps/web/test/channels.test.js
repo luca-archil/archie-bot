@@ -18,7 +18,7 @@ after(() => db.close());
 
 let n = 100;
 /** Sam, whose bot has its own app on both: in Slack both are in #launch and the private #board, the app alone in #secret, and Sam alone in #sams. */
-async function start(t, { lookMs } = {}) {
+async function start(t, { lookMs, within = async () => {} } = {}) {
   for (const table of ['bot_discord_apps', 'bot_slack_apps']) await db.query(`DELETE FROM ${table}`); // the made-up services always have the same bot user
   const [team, slackApp, discordApp] = [`T${++n}`, `A${n}`, `${n}000`];
   const one = async (sql, args) => (await db.query(sql, args)).rows[0].id;
@@ -43,7 +43,8 @@ async function start(t, { lookMs } = {}) {
     [tokenName({ userId: sam, botId: bot, appId: discordApp, gen: 8 }), discord.botToken]]);
   const w = { sam, kim, bot, slack, discord, team, refused: new Set(), logged: [], before: async () => {}, asked: 0 };
   const through = (fake) => async (url, o) => { w.asked++; await w.before(String(url)); return fake.fetch(url, o); };
-  const web = asService(db, 'web');
+  const as = asService(db, 'web');
+  const web = { ...as, transaction: (run) => as.transaction((tx) => run({ query: async (sql, args) => { await within(sql, w); return tx.query(sql, args); } })) };
   w.own = createOwnChannels({ db: web, vault: { get: async (name) => kept.get(name) ?? null }, allowed: async ({ surface, externalUserId }) => !w.refused.has(`${surface}:${externalUserId}`), log: (...a) => w.logged.push(a),
     slack: (o) => createSlack({ ...o, fetch: through(slack) }), discord: (o) => createDiscord({ ...o, fetch: through(discord) }), ...(lookMs ? { lookMs } : {}) });
   /** Another Slack app in place of the first, with a token that works. */
@@ -555,6 +556,27 @@ test('a yes to more in a channel counts only for the app and the account it was 
     assert.deepEqual(await w.limits(), []);
   }
 });
+
+for (const [what, when] of [['its channels are shown', /^SELECT channel_id AS id, only_for/], ['a choice is saved', /^INSERT INTO channel_limits/]]) {
+  for (const change of ['version = version + 1', 'channels = false']) test(`a bot’s own app stays as it is while ${what}: ${change} waits`, async (t) => {
+    let on = false;
+    let asked = null;
+    let done = false;
+    const w = await start(t, { within: async (sql, { bot }) => {
+      if (on && !asked && when.test(sql)) {
+        asked = db.query(`UPDATE bot_slack_apps SET ${change} WHERE bot_id = $1`, [bot]).then(() => { done = true; });
+        await new Promise((resolve) => { setTimeout(resolve, 150); });
+      }
+      if (on && asked && /^(SELECT channel_id AS id, only_for|INSERT INTO channel_limits)/.test(sql)) before.push(done);
+    } });
+    const before = [];
+    const mark = await w.markOf('slack', 'C2');
+    on = true;
+    await (what.includes('saved') ? w.choose('slack', 'C2', 'owner', {}, mark) : w.list());
+    await asked;
+    assert.deepEqual([before[0], done], [false, true]);
+  });
+}
 
 test('no longer silent in new ones: the most counts a channel once, and one has one choice', async (t) => {
   const w = await start(t);

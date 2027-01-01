@@ -2034,7 +2034,7 @@ test('a channel offers only what makes a difference there, and doing more asks f
   const look = async () => { openSettings(page); rowOf(page, 'Where it is now').onclick(); await settle(); };
   await look();
   assert.deepEqual([offered('c1'), offered('c2')], ['usual,silent', 'usual,owner,silent'], 'what is chosen is always there');
-  assert.match(shown(), /silent in 1, less for others in 1[^]*#c3[^]*#c2[^]*It answers only you there\.[^]*#c1[^]*also does less than elsewhere in 2 channels that aren’t on this list[^]*As everywhere there again/);
+  assert.match(shown(), /silent in 1, less for others in 1[^]*#c3[^]*#c2[^]*It answers only you there\. Its rules still work\.[^]*#c1[^]*also does less than elsewhere in 2 channels that aren’t on this list[^]*As everywhere there again/);
   permissions = { channels: true, guests: true, joins: true };
   await refresh(page);
   await look();
@@ -2051,7 +2051,7 @@ test('a channel offers only what makes a difference there, and doing more asks f
   };
   for (const to of ['mentions', 'owner', 'silent']) assert.equal((await pick('c1', to))[0], false, `${to} is less than before`);
   assert.deepEqual(asked, [['C1', 'usual', 'mentions'], ['C1', 'mentions', 'owner'], ['C1', 'owner', 'silent']]);
-  for (const [to, says] of [['owner', /answers you there, and nobody else[^]*rules work there again/], ['mentions', /when it’s mentioned: you, and others if[^]*doesn’t join in/], ['usual', /what it does in its other channels/]]) {
+  for (const [to, says] of [['owner', /answers you there, and nobody else[^]*rules work there again/], ['mentions', /when it’s mentioned: you, and others if[^]*doesn’t join in there unasked\. Its rules still work there/], ['usual', /what it does in its other channels/]]) {
     const was = drops().c1.value;
     const [no] = await pick('c1', to, false);
     assert.deepEqual([no, drops().c1.value], [true, was], 'a no leaves it');
@@ -2061,6 +2061,9 @@ test('a channel offers only what makes a difference there, and doing more asks f
     assert.equal(/look back/.test(text), was === 'silent');
     assert.deepEqual(asked.at(-1), ['C1', was, to]);
   }
+  delete slack.less; // another tab made it silent in those instead
+  await pick('c1', 'mentions');
+  assert.match(shown(), /#c1[^]*doesn’t join in there unasked\. Its rules still work\.[^]*also silent in 2 channels that aren’t on this list[^]*Let it speak there again/);
 });
 
 test('silent in new channels: chosen for the list as shown, asks only before it may speak there again', async () => {

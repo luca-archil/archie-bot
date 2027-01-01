@@ -1974,7 +1974,7 @@ const NO_LIST = {
 const LISTED = 50; // channels shown at once: the rest are found by name
 /** What can be chosen for a channel, each doing more than the one before. */
 const HERE = ['silent', 'owner', 'mentions', 'usual'];
-const HERE_NOW = { silent: 'It reads and says nothing there.', owner: 'It answers only you there.', mentions: 'It only speaks there when it’s mentioned.' };
+const HERE_NOW = { silent: 'It reads and says nothing there.', owner: 'It answers only you there. Its rules still work.', mentions: 'It doesn’t join in there unasked. Its rules still work.' };
 /** The channels a bot's own apps are in, each with what it does there. Gives back what looks them up. Names come from others, so they are only ever set as text. */
 function channelsBox(card, b) {
   const { add, box, ask: send, shut } = askingBox(card, 'See its channels', () => list(), (next) => next());
@@ -1997,12 +1997,12 @@ function channelsBox(card, b) {
     const may = b[`${s.service}App`]?.permissions ?? {};
     const now = chosenIn(c);
     return [['usual', 'As everywhere', 'What you chose for all channels'],
-      ...may.joins || now === 'mentions' ? [['mentions', 'Only when mentioned', 'It doesn’t join in there']] : [],
+      ...may.joins || now === 'mentions' ? [['mentions', 'Only when mentioned', 'It doesn’t join in there. Rules still work']] : [],
       ...may.guests || now === 'owner' ? [['owner', 'Only you', 'Others get no answer. Rules still work']] : [],
       ['silent', 'Silent', 'It reads and says nothing there']];
   }
   /** A service as it stands after a change: another tab may have changed more of it. */
-  const take = (s, { now, planned }) => Object.assign(s, { mark: undefined, listed: undefined }, now, { planned });
+  const take = (s, { now, planned }) => Object.assign(s, { mark: undefined, listed: undefined, less: undefined }, now, { planned });
   async function change(s, c, pick) {
     const [was, choice, { mark }] = [chosenIn(c), pick.value, c]; // the mark of what they decide on
     if (choice === was) return;
@@ -2010,7 +2010,7 @@ function channelsBox(card, b) {
     const back = () => { if (pick.isConnected) { pick.value = was; pick.focus({ preventScroll: true }); } };
     const still = samePersonStill();
     if (HERE.indexOf(choice) > HERE.indexOf(was)) {
-      const then = { owner: 'It then answers you there, and nobody else.', mentions: 'It then answers there when it’s mentioned: you, and others if you let them talk to it in its other channels. It doesn’t join in there unasked.', usual: 'It then does there what it does in its other channels: it answers others and joins in unasked if you let it.' }[choice];
+      const then = { owner: 'It then answers you there, and nobody else.', mentions: 'It then answers there when it’s mentioned: you, and others if you let them talk to it in its other channels. It doesn’t join in there unasked.' + (was === 'silent' ? '' : ' Its rules still work there.'), usual: 'It then does there what it does in its other channels: it answers others and joins in unasked if you let it.' }[choice];
       const yes = await sure({ title: was === 'silent' ? `Let it speak in ${called(s, c)} again?` : `Let it do more in ${called(s, c)}?`, texts: [[then, was === 'silent' && 'Its rules work there again. It can look back at what was written while it was silent.'].filter(Boolean).join(' ')], yes: 'Let it' });
       if (!still()) return;
       if (!yes || !pick.isConnected) { back(); return; }

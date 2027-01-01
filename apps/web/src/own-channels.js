@@ -3,6 +3,7 @@
 // Only channels its owner can see there too are ever named, asked of the service each time as that very person. Any other it is silent in is only counted.
 // The shared archie is never looked at.
 import { createHmac, randomBytes } from 'node:crypto';
+import { holdOwnApp } from '@archie/db';
 import { createDiscord } from '@archie/discord';
 import { createSlack } from '@archie/slack';
 import { appChannels } from './discord-apps.js';
@@ -41,11 +42,13 @@ export function createOwnChannels({ db, vault, allowed, log = () => {}, slack = 
 
   /**
    * What a service said is only used in here, where it still holds: nobody is taken off the list and no account is unlinked until this is over (both take that lock alone).
-   * The session comes before the bot, as everywhere else, so that two of these never wait for each other.
+   * Its apps that work stay as they are too: no other one in its place, and the Slack switch for channels as it is. Whoever changes those doesn't take the bot's row for it.
+   * The session comes first, then the apps, then the bot, as everywhere else (own-rules.js), so that two of these never wait for each other.
    */
   const settled = (userId, botId, claim, run) => db.transaction(async (tx) => {
     await tx.query("SELECT pg_advisory_xact_lock_shared('people_policy'::regclass::oid::bigint)");
     await claim?.(tx); // asking takes a while: they may have signed out
+    for (const service of SERVICES) await holdOwnApp(tx, { userId, botId, service });
     await theirs(userId, botId, tx, 'FOR UPDATE'); // one at a time for a bot, and not for one that is being deleted
     return run(tx);
   });
@@ -87,7 +90,7 @@ export function createOwnChannels({ db, vault, allowed, log = () => {}, slack = 
       const isNew = !!known && !known.includes(c.id);
       const silent = isNew || quiet.includes(c.id);
       const only = silent ? undefined : limits.get(c.id);
-      return { ...c, silent, ...(isNew ? { isNew } : {}), ...(only ? { only } : {}), mark: markOf(userId, botId, `channel ${service}`, [JSON.stringify([app?.gen, now.account, c.id, silent ? 'silent' : only ?? 'usual', isNew && since])]) };
+      return { ...c, silent, ...(isNew ? { isNew } : {}), ...(only ? { only } : {}), mark: markOf(userId, botId, `channel ${service}`, [JSON.stringify([now.gen, now.account, c.id, silent ? 'silent' : only ?? 'usual', isNew && since])]) };
     });
     const gone = unseen([...new Set([...quiet, ...limits.keys()])], channels);
     const less = gone.filter((id) => !quiet.includes(id)).length;
