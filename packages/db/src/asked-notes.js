@@ -1,6 +1,6 @@
 import { asksOfMail } from './asked-cards.js';
 import { routineGrantsSql } from './runtime.js';
-import { APP, askerSql, pressBeginsSql, SLACK, STILL, WORKS } from './tool-notes.js';
+import { APP, askerSql, LISTED, openSql as toolOpenSql, pressBeginsSql, pressSql as toolPressSql, shows, SLACK, STILL, TOOL_NOTES_ROUTINES, WORKS } from './tool-notes.js';
 
 // An owner who asks for a schedule, a task or a watch in a channel can answer the card right there too, without the others seeing what it is about: as for a tool's request
 // (tool-notes.js). The cards in their direct messages stay as they are, and the answer here counts for the same change, so the first one is the only one.
@@ -8,6 +8,14 @@ import { APP, askerSql, pressBeginsSql, SLACK, STILL, WORKS } from './tool-notes
 const ASKER = `${askerSql('asked_id', 'p_id')} AND ${STILL}`;
 const NOTES = `asked_notes n JOIN asked_changes a ON a.id = n.asked_id AND a.user_id = n.user_id`;
 export const ASKED_NOTES_ROUTINES = Object.freeze(['asked_note_open(uuid, uuid, text, text, text, text, integer)', 'asked_note_press(uuid, uuid, boolean, text, text, text, text, text, integer)']);
+
+/** listed: since migration 0094. */
+const openSql = ({ listed = false } = {}) => `-- What the private card says, for the one who asked and nobody else (no row). key: only while it can still be answered.
+${listed ? 'CREATE OR REPLACE' : 'CREATE'} FUNCTION asked_note_open(p_user uuid, p_id uuid, p_surface text, p_workspace text, p_actor text, p_via text, p_gen integer)
+RETURNS TABLE (status text, says text, bot text, places jsonb, key uuid) ${shows(listed, `  SELECT CASE WHEN a.status = 'pending' AND a.expires_at <= now() THEN 'expired' ELSE a.status END, a.says, (SELECT b.name FROM bots b WHERE b.id = a.bot_id),
+      jsonb_path_query_array(a.changes, '$.add[*].spec.to') || jsonb_path_query_array(a.changes, '$.cancel[*].spec.to'), CASE WHEN a.status = 'pending' AND a.expires_at > now() THEN n.key END
+    FROM ${NOTES} WHERE ${ASKER}${listed ? ` AND ${LISTED}` : ''} AND ${APP} AND NOT ${asksOfMail('a.changes')};
+`)}`;
 
 /** Migration 0092. */
 export const askedNotesSql = () => `-- The note in the channel an owner asked in, for a change that waits for their Allow (asked_changes). One for each, tried once.
@@ -29,14 +37,7 @@ BEGIN
 END
 $rights$;
 
--- What the private card says, for the one who asked and nobody else (no row). key: only while it can still be answered.
-CREATE FUNCTION asked_note_open(p_user uuid, p_id uuid, p_surface text, p_workspace text, p_actor text, p_via text, p_gen integer)
-RETURNS TABLE (status text, says text, bot text, places jsonb, key uuid) LANGUAGE sql STABLE SECURITY DEFINER AS $f$
-  SELECT CASE WHEN a.status = 'pending' AND a.expires_at <= now() THEN 'expired' ELSE a.status END, a.says, (SELECT b.name FROM bots b WHERE b.id = a.bot_id),
-      jsonb_path_query_array(a.changes, '$.add[*].spec.to') || jsonb_path_query_array(a.changes, '$.cancel[*].spec.to'), CASE WHEN a.status = 'pending' AND a.expires_at > now() THEN n.key END
-    FROM ${NOTES} WHERE ${ASKER} AND ${APP} AND NOT ${asksOfMail('a.changes')};
-$f$;
-
+${openSql()}
 -- The answer on that private card. p_key: only its own buttons have it. It counts as a press on a card in a direct message that is still its owner's, the one that counts if it can be:
 -- asked_changes_press does all the rest, once. No row for anybody else.
 CREATE FUNCTION asked_note_press(p_user uuid, p_id uuid, p_yes boolean, p_surface text, p_workspace text, p_actor text, p_key text, p_via text, p_gen integer)
@@ -63,3 +64,12 @@ export const askedNotesUndoSql = () => `DROP FUNCTION asked_note_press(uuid, uui
 DROP FUNCTION asked_note_open(uuid, uuid, text, text, text, text, integer);
 DROP TABLE asked_notes;
 `;
+
+/**
+ * Migration 0094: a tool's card in a channel ends with the app it was asked through, and where the bot was made silent since, as the cards above do; and what a card of either kind says is
+ * given only to somebody who is on the list of people in that very moment.
+ */
+const NOTES_STILL = [...TOOL_NOTES_ROUTINES, ASKED_NOTES_ROUTINES[0]];
+export const stillNotesSql = () => `${toolOpenSql({ still: true })}${toolPressSql({ slack: true, still: true })}
+${openSql({ listed: true })}${routineGrantsSql(NOTES_STILL)}`;
+export const stillNotesUndoSql = () => `${[toolOpenSql(), toolPressSql({ slack: true }), `\n${openSql()}`].join('').replace(/CREATE FUNCTION/g, 'CREATE OR REPLACE FUNCTION')}${routineGrantsSql(NOTES_STILL)}`;

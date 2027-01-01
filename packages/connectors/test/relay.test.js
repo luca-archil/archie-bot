@@ -562,7 +562,7 @@ test('a note that is out does nothing any more once its bot can have words of ma
   assert.ok((await w.open(id)).buttons, 'silent in another channel');
   await startPeople(w.db, { owner: 'slack:UOWNER', workspaceId: 'T1', app: 'A1', generation: 'g1', first: { people: ['slack:USAM'], tools: ['slack:USAM'] } });
   await w.db.query("DELETE FROM people WHERE person = 'slack:USAM'");
-  assert.equal(await w.answer(id, true, key), null, 'taken off the list');
+  assert.deepEqual([await w.open(id), await w.answer(id, true, key)], [null, null], 'taken off the list');
   assert.equal((await w.pending()).length, 1);
   await w.db.query("INSERT INTO people (person, tools) VALUES ('slack:USAM', false)");
   assert.equal(await w.answer(id, false, key), 'declined');
@@ -585,6 +585,26 @@ test('access ends, the app changes or Gmail is turned on as a private card is pr
     'made silent there': [['SELECT 1 FROM bots WHERE id = $1 FOR UPDATE', [scout]], ["INSERT INTO quiet_channels (bot_id, surface, channel_id, name) VALUES ($1, 'discord', 'C7', 'x')", [scout]], ['DELETE FROM quiet_channels WHERE bot_id = $1', [scout]]],
     mail: [null, ['UPDATE runs SET had_mail = true WHERE id = $1', [w.runId]], ['UPDATE runs SET had_mail = false WHERE id = $1', [w.runId]]],
   };
+  // What it says is given as everything is once a change of that list is through: a silence saved meanwhile counts too.
+  const offList = ways['taken off the list'];
+  for (const [what, change, undo] of [['taken off the list', offList[1], offList[2]], ['made silent meanwhile', ways['made silent there'][1], ways['made silent there'][2]]]) {
+    const { done, id } = await w.ask();
+    await w.out();
+    await w.approvals.takeNote(['discord']);
+    await w.approvals.noteSent(id, NOTE_REF);
+    const key = keyOf(await w.open(id));
+    let seen;
+    await w.db.transaction(async (tx) => {
+      await tx.query(...offList[0]);
+      seen = w.open(id);
+      await wait(300);
+      if (change === offList[1]) await tx.query(...change); else await w.db.transaction((other) => other.query(...change)); // through another connection
+    });
+    assert.equal(await seen, null, `${what}: not shown`);
+    await w.db.query(...undo);
+    assert.equal(await w.answer(id, false, key), 'declined');
+    await done;
+  }
   for (const [what, [lock, change, undo]] of Object.entries(ways)) {
     const { done, id } = await w.ask();
     await w.out();

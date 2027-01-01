@@ -75,6 +75,16 @@ BEGIN
   RETURN QUERY SELECT CASE WHEN a.status = 'approved' AND a.expires_at < now() THEN 'expired' ELSE a.status END, a.outcome, false FROM tool_approvals a WHERE a.id = p_approval AND a.user_id = p_user;
 END
 $f$;
+
+-- What the private card says, for the one who asked and nobody else (no row). key: only while it can still be answered.
+CREATE OR REPLACE FUNCTION asked_note_open(p_user uuid, p_id uuid, p_surface text, p_workspace text, p_actor text, p_via text, p_gen integer)
+RETURNS TABLE (status text, says text, bot text, places jsonb, key uuid) LANGUAGE sql STABLE SECURITY DEFINER AS $f$
+  SELECT CASE WHEN a.status = 'pending' AND a.expires_at <= now() THEN 'expired' ELSE a.status END, a.says, (SELECT b.name FROM bots b WHERE b.id = a.bot_id),
+      jsonb_path_query_array(a.changes, '$.add[*].spec.to') || jsonb_path_query_array(a.changes, '$.cancel[*].spec.to'), CASE WHEN a.status = 'pending' AND a.expires_at > now() THEN n.key END
+    FROM asked_notes n JOIN asked_changes a ON a.id = n.asked_id AND a.user_id = n.user_id WHERE n.asked_id = p_id AND n.user_id = p_user AND n.place->>'surface' = p_surface AND coalesce(n.place->>'workspaceId', '') = p_workspace AND n.place->>'externalUserId' = p_actor
+      AND EXISTS (SELECT 1 FROM identities i JOIN users u ON u.id = i.user_id AND u.deleting_at IS NULL WHERE i.user_id = n.user_id AND i.surface = p_surface AND i.workspace_id = p_workspace AND i.external_user_id = p_actor) AND (p_via IS NULL OR n.place->>'gen' = p_gen::text) AND NOT quiet_there(n.place) AND (n.place->>'via' IS NULL AND p_via IS NULL OR n.place->>'via' = p_via AND EXISTS (SELECT 1 FROM bot_discord_apps d WHERE d.bot_id = a.bot_id AND d.user_id = a.user_id
+        AND p_via = 'discord:' || d.app_id AND d.version = p_gen AND d.status = 'ok')) AND NOT (jsonb_path_exists(a.changes, '$.add[*].spec ? (@.what == "mail")') OR jsonb_path_exists(a.changes, '$.cancel[*].spec ? (@.what == "mail")'));
+$f$;
 DO $grants$
 DECLARE
   s text := current_schema();
@@ -85,5 +95,8 @@ BEGIN
   EXECUTE format('ALTER FUNCTION %I.tool_note_press(uuid, uuid, boolean, text, text, text, text, text, integer) SET search_path = pg_catalog, %I, pg_temp', s, s);
   EXECUTE format('REVOKE ALL ON FUNCTION %I.tool_note_press(uuid, uuid, boolean, text, text, text, text, text, integer) FROM PUBLIC, %I, %I, %I', s, 'archie_gateway', 'archie_web', 'archie_worker');
   EXECUTE format('GRANT EXECUTE ON FUNCTION %I.tool_note_press(uuid, uuid, boolean, text, text, text, text, text, integer) TO %I', s, 'archie_gateway');
+  EXECUTE format('ALTER FUNCTION %I.asked_note_open(uuid, uuid, text, text, text, text, integer) SET search_path = pg_catalog, %I, pg_temp', s, s);
+  EXECUTE format('REVOKE ALL ON FUNCTION %I.asked_note_open(uuid, uuid, text, text, text, text, integer) FROM PUBLIC, %I, %I, %I', s, 'archie_gateway', 'archie_web', 'archie_worker');
+  EXECUTE format('GRANT EXECUTE ON FUNCTION %I.asked_note_open(uuid, uuid, text, text, text, text, integer) TO %I', s, 'archie_gateway');
 END
 $grants$;

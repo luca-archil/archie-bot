@@ -64,21 +64,33 @@ export const pressBeginsSql = ({ slack = true, lock = 'FOR SHARE' } = {}) => `  
  * since (quiet_there, 0090). The cards elsewhere stay.
  */
 export const STILL = "(p_via IS NULL OR n.place->>'gen' = p_gen::text) AND NOT quiet_there(n.place)";
-/** still: since migration 0094. */
-const openSql = ({ still = false } = {}) => `-- What the private card says, for the one who asked and nobody else (no row), nor when the bot can have words of their mail by now. Once it is over: only what it came to.
+/**
+ * Is who pressed on the list of people, when there is one? Asked in the statement that gives what the card says: after that nothing is waited for before it is sent. people_may waits for a
+ * change of that list, so that is waited for ahead of it (shows): the statement looks at everything as it is after that, and waits for nothing itself.
+ */
+export const LISTED = "(NOT EXISTS (SELECT 1 FROM people_policy) OR people_may(p_surface || ':' || p_actor, false))";
+/** The routine that gives it, around that statement. Not stable: each statement sees what is there when it begins. */
+export const shows = (listed, query) => (listed ? `LANGUAGE plpgsql SECURITY DEFINER AS $f$
+BEGIN
+  PERFORM pg_advisory_xact_lock_shared('people_policy'::regclass::oid::bigint);
+  RETURN QUERY ${query.trimStart()}END
+$f$;
+` : `LANGUAGE sql STABLE SECURITY DEFINER AS $f$
+${query}$f$;
+`);
+/** still: since migration 0094 (asked-notes.js). */
+export const openSql = ({ still = false } = {}) => `-- What the private card says, for the one who asked and nobody else (no row), nor when the bot can have words of their mail by now. Once it is over: only what it came to.
 ${still ? 'CREATE OR REPLACE' : 'CREATE'} FUNCTION tool_note_open(p_user uuid, p_approval uuid, p_surface text, p_workspace text, p_actor text, p_via text, p_gen integer)
-RETURNS TABLE (status text, outcome text, tool text, args_json text, shown jsonb, bot text, left_ms double precision, key uuid) LANGUAGE sql STABLE SECURITY DEFINER AS $f$
-  SELECT CASE WHEN a.status IN ('pending', 'approved') AND a.expires_at <= now() THEN 'expired' ELSE a.status END, a.outcome,
+RETURNS TABLE (status text, outcome text, tool text, args_json text, shown jsonb, bot text, left_ms double precision, key uuid) ${shows(still, `  SELECT CASE WHEN a.status IN ('pending', 'approved') AND a.expires_at <= now() THEN 'expired' ELSE a.status END, a.outcome,
       CASE WHEN w.waits THEN a.tool END, CASE WHEN w.waits THEN a.args_json END, CASE WHEN w.waits THEN a.shown END,
       CASE WHEN w.waits THEN (SELECT b.name FROM bots b WHERE b.id = a.bot_id) END,
       CASE WHEN w.waits THEN (EXTRACT(EPOCH FROM a.expires_at - now()) * 1000)::float8 END, CASE WHEN w.waits THEN n.key END
     FROM tool_notes n JOIN tool_approvals a ON a.id = n.approval_id AND a.user_id = n.user_id CROSS JOIN LATERAL (SELECT a.status = 'pending' AND a.expires_at > now() AS waits) w
-    WHERE ${ASKER}${still ? ` AND ${STILL}` : ''} AND ${APP} AND NOT ${NOTE_MAIL};
-$f$;
-
+    WHERE ${ASKER}${still ? ` AND ${STILL} AND ${LISTED}` : ''} AND ${APP} AND NOT ${NOTE_MAIL};
+`)}
 `;
 /** slack: since migration 0088, also through a bot's own Slack app. still: since 0094. */
-const pressSql = ({ slack, still = false }) => `-- The answer on that private card. p_key: only its own buttons have it. The card in the direct message stays the one that counts, and has to be in a direct message that
+export const pressSql = ({ slack, still = false }) => `-- The answer on that private card. p_key: only its own buttons have it. The card in the direct message stays the one that counts, and has to be in a direct message that
 -- is still its owner's: everything after this (consume, dispatch) goes by that one. made: this press decided; otherwise what the request came to. No row for anybody else.
 ${slack ? 'CREATE OR REPLACE' : 'CREATE'} FUNCTION tool_note_press(p_user uuid, p_approval uuid, p_yes boolean, p_surface text, p_workspace text, p_actor text, p_key text, p_via text, p_gen integer)
 RETURNS TABLE (status text, outcome text, made boolean) LANGUAGE plpgsql SECURITY DEFINER AS $f$
@@ -148,7 +160,3 @@ ${pressSql({ slack: true })}${routineGrantsSql([TOOL_NOTES_ROUTINES[1]])}`;
 export const slackNotesUndoSql = () => `${pressSql({ slack: false }).replace('CREATE FUNCTION', 'CREATE OR REPLACE FUNCTION')}${routineGrantsSql([TOOL_NOTES_ROUTINES[1]])}
 ALTER TABLE bot_slack_apps DROP COLUMN buttons_app;
 `;
-
-/** Migration 0094: a card in a channel ends with the app it was asked through, and where the bot was made silent since. */
-export const stillNotesSql = () => `${openSql({ still: true })}${pressSql({ slack: true, still: true })}${routineGrantsSql(TOOL_NOTES_ROUTINES)}`;
-export const stillNotesUndoSql = () => `${openSql().replace('CREATE FUNCTION', 'CREATE OR REPLACE FUNCTION')}${pressSql({ slack: true })}${routineGrantsSql(TOOL_NOTES_ROUTINES)}`;

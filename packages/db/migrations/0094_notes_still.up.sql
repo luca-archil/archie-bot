@@ -1,13 +1,15 @@
 -- What the private card says, for the one who asked and nobody else (no row), nor when the bot can have words of their mail by now. Once it is over: only what it came to.
 CREATE OR REPLACE FUNCTION tool_note_open(p_user uuid, p_approval uuid, p_surface text, p_workspace text, p_actor text, p_via text, p_gen integer)
-RETURNS TABLE (status text, outcome text, tool text, args_json text, shown jsonb, bot text, left_ms double precision, key uuid) LANGUAGE sql STABLE SECURITY DEFINER AS $f$
-  SELECT CASE WHEN a.status IN ('pending', 'approved') AND a.expires_at <= now() THEN 'expired' ELSE a.status END, a.outcome,
+RETURNS TABLE (status text, outcome text, tool text, args_json text, shown jsonb, bot text, left_ms double precision, key uuid) LANGUAGE plpgsql SECURITY DEFINER AS $f$
+BEGIN
+  PERFORM pg_advisory_xact_lock_shared('people_policy'::regclass::oid::bigint);
+  RETURN QUERY SELECT CASE WHEN a.status IN ('pending', 'approved') AND a.expires_at <= now() THEN 'expired' ELSE a.status END, a.outcome,
       CASE WHEN w.waits THEN a.tool END, CASE WHEN w.waits THEN a.args_json END, CASE WHEN w.waits THEN a.shown END,
       CASE WHEN w.waits THEN (SELECT b.name FROM bots b WHERE b.id = a.bot_id) END,
       CASE WHEN w.waits THEN (EXTRACT(EPOCH FROM a.expires_at - now()) * 1000)::float8 END, CASE WHEN w.waits THEN n.key END
     FROM tool_notes n JOIN tool_approvals a ON a.id = n.approval_id AND a.user_id = n.user_id CROSS JOIN LATERAL (SELECT a.status = 'pending' AND a.expires_at > now() AS waits) w
     WHERE n.approval_id = p_approval AND n.user_id = p_user AND n.place->>'surface' = p_surface AND coalesce(n.place->>'workspaceId', '') = p_workspace AND n.place->>'externalUserId' = p_actor
-      AND EXISTS (SELECT 1 FROM identities i JOIN users u ON u.id = i.user_id AND u.deleting_at IS NULL WHERE i.user_id = n.user_id AND i.surface = p_surface AND i.workspace_id = p_workspace AND i.external_user_id = p_actor) AND (p_via IS NULL OR n.place->>'gen' = p_gen::text) AND NOT quiet_there(n.place) AND (n.place->>'via' IS NULL AND p_via IS NULL OR n.place->>'via' = p_via AND EXISTS (SELECT 1 FROM bot_discord_apps d WHERE d.bot_id = a.bot_id AND d.user_id = a.user_id
+      AND EXISTS (SELECT 1 FROM identities i JOIN users u ON u.id = i.user_id AND u.deleting_at IS NULL WHERE i.user_id = n.user_id AND i.surface = p_surface AND i.workspace_id = p_workspace AND i.external_user_id = p_actor) AND (p_via IS NULL OR n.place->>'gen' = p_gen::text) AND NOT quiet_there(n.place) AND (NOT EXISTS (SELECT 1 FROM people_policy) OR people_may(p_surface || ':' || p_actor, false)) AND (n.place->>'via' IS NULL AND p_via IS NULL OR n.place->>'via' = p_via AND EXISTS (SELECT 1 FROM bot_discord_apps d WHERE d.bot_id = a.bot_id AND d.user_id = a.user_id
         AND p_via = 'discord:' || d.app_id AND d.version = p_gen AND d.status = 'ok')) AND NOT ((WITH RECURSIVE line AS (
           SELECT id, bot_id, had_mail, handed_from FROM runs WHERE id = a.run_id AND user_id = a.user_id
           UNION SELECT r.id, r.bot_id, r.had_mail, r.handed_from FROM runs r JOIN line l ON r.id = l.handed_from WHERE r.user_id = a.user_id),
@@ -23,6 +25,7 @@ RETURNS TABLE (status text, outcome text, tool text, args_json text, shown jsonb
         SELECT EXISTS (SELECT 1 FROM kin JOIN runs r ON r.bot_id = kin.bot_id AND r.user_id = a.user_id AND r.had_mail)
           OR EXISTS (SELECT 1 FROM kin JOIN bots b ON b.id = kin.bot_id AND b.mail_unknown)
           OR EXISTS (SELECT 1 FROM kin JOIN bot_connections bc ON bc.bot_id = kin.bot_id AND bc.user_id = a.user_id JOIN connections c ON c.id = bc.connection_id AND c.host = 'gmailmcp.googleapis.com')));
+END
 $f$;
 
 -- The answer on that private card. p_key: only its own buttons have it. The card in the direct message stays the one that counts, and has to be in a direct message that
@@ -77,6 +80,19 @@ BEGIN
   RETURN QUERY SELECT CASE WHEN a.status = 'approved' AND a.expires_at < now() THEN 'expired' ELSE a.status END, a.outcome, false FROM tool_approvals a WHERE a.id = p_approval AND a.user_id = p_user;
 END
 $f$;
+
+-- What the private card says, for the one who asked and nobody else (no row). key: only while it can still be answered.
+CREATE OR REPLACE FUNCTION asked_note_open(p_user uuid, p_id uuid, p_surface text, p_workspace text, p_actor text, p_via text, p_gen integer)
+RETURNS TABLE (status text, says text, bot text, places jsonb, key uuid) LANGUAGE plpgsql SECURITY DEFINER AS $f$
+BEGIN
+  PERFORM pg_advisory_xact_lock_shared('people_policy'::regclass::oid::bigint);
+  RETURN QUERY SELECT CASE WHEN a.status = 'pending' AND a.expires_at <= now() THEN 'expired' ELSE a.status END, a.says, (SELECT b.name FROM bots b WHERE b.id = a.bot_id),
+      jsonb_path_query_array(a.changes, '$.add[*].spec.to') || jsonb_path_query_array(a.changes, '$.cancel[*].spec.to'), CASE WHEN a.status = 'pending' AND a.expires_at > now() THEN n.key END
+    FROM asked_notes n JOIN asked_changes a ON a.id = n.asked_id AND a.user_id = n.user_id WHERE n.asked_id = p_id AND n.user_id = p_user AND n.place->>'surface' = p_surface AND coalesce(n.place->>'workspaceId', '') = p_workspace AND n.place->>'externalUserId' = p_actor
+      AND EXISTS (SELECT 1 FROM identities i JOIN users u ON u.id = i.user_id AND u.deleting_at IS NULL WHERE i.user_id = n.user_id AND i.surface = p_surface AND i.workspace_id = p_workspace AND i.external_user_id = p_actor) AND (p_via IS NULL OR n.place->>'gen' = p_gen::text) AND NOT quiet_there(n.place) AND (NOT EXISTS (SELECT 1 FROM people_policy) OR people_may(p_surface || ':' || p_actor, false)) AND (n.place->>'via' IS NULL AND p_via IS NULL OR n.place->>'via' = p_via AND EXISTS (SELECT 1 FROM bot_discord_apps d WHERE d.bot_id = a.bot_id AND d.user_id = a.user_id
+        AND p_via = 'discord:' || d.app_id AND d.version = p_gen AND d.status = 'ok')) AND NOT (jsonb_path_exists(a.changes, '$.add[*].spec ? (@.what == "mail")') OR jsonb_path_exists(a.changes, '$.cancel[*].spec ? (@.what == "mail")'));
+END
+$f$;
 DO $grants$
 DECLARE
   s text := current_schema();
@@ -87,5 +103,8 @@ BEGIN
   EXECUTE format('ALTER FUNCTION %I.tool_note_press(uuid, uuid, boolean, text, text, text, text, text, integer) SET search_path = pg_catalog, %I, pg_temp', s, s);
   EXECUTE format('REVOKE ALL ON FUNCTION %I.tool_note_press(uuid, uuid, boolean, text, text, text, text, text, integer) FROM PUBLIC, %I, %I, %I', s, 'archie_gateway', 'archie_web', 'archie_worker');
   EXECUTE format('GRANT EXECUTE ON FUNCTION %I.tool_note_press(uuid, uuid, boolean, text, text, text, text, text, integer) TO %I', s, 'archie_gateway');
+  EXECUTE format('ALTER FUNCTION %I.asked_note_open(uuid, uuid, text, text, text, text, integer) SET search_path = pg_catalog, %I, pg_temp', s, s);
+  EXECUTE format('REVOKE ALL ON FUNCTION %I.asked_note_open(uuid, uuid, text, text, text, text, integer) FROM PUBLIC, %I, %I, %I', s, 'archie_gateway', 'archie_web', 'archie_worker');
+  EXECUTE format('GRANT EXECUTE ON FUNCTION %I.asked_note_open(uuid, uuid, text, text, text, text, integer) TO %I', s, 'archie_gateway');
 END
 $grants$;

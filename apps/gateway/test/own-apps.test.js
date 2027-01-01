@@ -2,7 +2,7 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import pg from 'pg';
-import { defaultPictureId, migrateUp } from '@archie/db';
+import { defaultPictureId, migrateUp, startPeople } from '@archie/db';
 import { createDiscord, tokenName } from '@archie/discord';
 import { createFakeDiscord } from '../../../packages/discord/src/fake-discord.js';
 import { createRouter, NOT_YOURS } from '../src/router.js';
@@ -19,7 +19,7 @@ async function world({ withApp = true } = {}) {
   n += 1;
   await db.query('DELETE FROM bot_discord_apps'); // the manager looks at them all
   const { rows: [user] } = await db.query('INSERT INTO users DEFAULT VALUES RETURNING id');
-  await db.query("INSERT INTO identities (user_id, surface, workspace_id, external_user_id) VALUES ($1, 'discord', '', $2)", [user.id, `9${n}`]);
+  await db.query("INSERT INTO identities (user_id, surface, workspace_id, external_user_id) VALUES ($1, 'discord', '', $2)", [user.id, `90000${n}`]);
   const { rows: [bot] } = await db.query("INSERT INTO bots (user_id, name, job, display_name, ready_at) VALUES ($1, $2, 'x', 'Scout Bot', now()) RETURNING id", [user.id, `scout${n}`]);
   const appId = `55500000000000${String(n).padStart(4, '0')}`;
   const ref = tokenName({ userId: user.id, botId: bot.id, appId, gen: 1 });
@@ -170,7 +170,7 @@ test('only the owner is heard, in a direct message or a server, and nothing once
   await m.tick();
   const hear = w.made[0].hear;
   const base = { botId: w.bot.id, gen: 1, via: `discord:${w.appId}`, workspaceId: '', channelId: '555', kind: 'message', text: 'hi' };
-  const mine = `9${n}`;
+  const mine = `90000${n}`;
   await hear({ ...base, externalUserId: mine, private: true });
   await hear({ ...base, externalUserId: 'x1', private: true });
   await hear({ ...base, externalUserId: mine, private: false }); // in a server
@@ -248,7 +248,7 @@ test('others in a server: only with the switch on, never through the router, and
   await say();
   assert.deepEqual([await hears('x1'), (await kept()).length], [false, 0], 'off by default');
   await flip(true);
-  assert.deepEqual([await hears('x1'), await hears(`9${n}`)], [{ rev: 1 }, 'owner']);
+  assert.deepEqual([await hears('x1'), await hears(`90000${n}`)], [{ rev: 1 }, 'owner']);
   assert.equal(await say(), null);
   await say({ private: true });
   await say({ guest: undefined });
@@ -326,7 +326,7 @@ test('a rule is set off by what anyone writes to the bot in a server, once for e
   await say('4', { private: true });
   await say('5', { gen: 0 });
   await say('6', { guest: undefined });
-  await say('7', { guest: undefined, externalUserId: `9${n}`, text: 'my refund' });
+  await say('7', { guest: undefined, externalUserId: `90000${n}`, text: 'my refund' });
   assert.deepEqual(await runs(), [['a refund?', false], ['a refund?', false], ['my refund', true]]);
   assert.equal((await db.query('SELECT 1 FROM guest_messages WHERE bot_id = $1', [w.bot.id])).rows.length, 0);
   // One that goes by what it is about as well: the words come first, and a message without any is nothing to judge.
@@ -378,8 +378,8 @@ test('a rule on every message in Discord: the words are asked for only with one 
   const first = fake.chat('77', 'a refund please');
   fake.again(first);
   fake.chat('77', 'refunds');
-  fake.chat(`9${n}`, 'ask <@78>', { mentions: [{ id: '78', username: 'sam', global_name: 'Sam Lee' }] });
-  fake.mention(`9${n}`, 'and <@78> too', { mentions: [{ id: self }, { id: '78', username: 'sam', global_name: 'Sam Lee' }] });
+  fake.chat(`90000${n}`, 'ask <@78>', { mentions: [{ id: '78', username: 'sam', global_name: 'Sam Lee' }] });
+  fake.mention(`90000${n}`, 'and <@78> too', { mentions: [{ id: self }, { id: '78', username: 'sam', global_name: 'Sam Lee' }] });
   fake.chat('77', 'a refund by a bot', { author: { id: '79', bot: true } });
   await until(async () => (await runs()).length === 4, 'told of the three');
   const [, a, b, c] = await runs();
@@ -396,7 +396,7 @@ test('a rule on every message in Discord: the words are asked for only with one 
   await until(async () => { await m.tick(); return open().length === 1 && !open()[0]; }, 'on again without the words');
   assert.equal((await db.query('SELECT status FROM bot_discord_apps WHERE bot_id = $1', [w.bot.id])).rows[0].status, 'ok');
   assert.deepEqual(w.dms, []);
-  fake.mention(`9${n}`, 'still there?');
+  fake.mention(`90000${n}`, 'still there?');
   await until(() => routed.length === 2, 'heard as before');
 
   // Without the rule the words aren't looked at, and the connection is soon one that isn't sent them.
@@ -422,7 +422,7 @@ test('a rule on every message in Discord: the words are asked for only with one 
   assert.deepEqual(open(), [false], 'and it stays so');
   assert.equal((await db.query('SELECT 1 FROM live_sessions WHERE id LIKE $1', [`discord:${w.appId}#%+words`])).rows.length, 0, 'nor is the other one gone on with');
   fake.chat('77', 'another refund');
-  fake.mention(`9${n}`, 'done');
+  fake.mention(`90000${n}`, 'done');
   await until(() => routed.length === 3, 'the last one');
   assert.equal((await runs()).length, 4);
 });
@@ -442,13 +442,14 @@ async function noted({ db, user, bot, actor, place }) {
 
 test('approving in a channel with the bot\'s own Discord app: its owner alone sees the card there and answers it; others are told only that it is not for them', async (t) => {
   const w = await world();
-  const actor = `9${n}`;
+  const actor = `90000${n}`;
   const self = `66${w.appId}`;
   const fake = await createFakeDiscord({ appId: w.appId, self }).start();
   t.after(() => fake.stop());
   const routed = [];
   let invited = true;
-  const router = createRouter({ db: w.db, surfaces: w.surfaces, botsOn: true, allowed: () => invited, presses: [toolPress, wakesPress] });
+  let asLooked = null; // what somebody else does while the list of people is being looked at
+  const router = createRouter({ db: w.db, surfaces: w.surfaces, botsOn: true, allowed: async () => { const may = invited; await asLooked?.(); return may; }, presses: [toolPress, wakesPress] });
   const m = manageOwnApps({ db: w.db, vault: { get: async () => fake.botToken }, surfaces: w.surfaces, route: Object.assign(async (x) => { routed.push(x); return {}; }, router), log: (...a) => w.logged.push(a), pollMs: 3_600_000,
     make: (o) => createDiscord({ ...fake, ...o, publicKey: undefined, fetch: fake.fetch, live: { waitMs: 5, tickMs: 20, ...o.live } }) });
   t.after(() => m.stop());
@@ -456,7 +457,7 @@ test('approving in a channel with the bot\'s own Discord app: its owner alone se
   const until = async (ok, what) => { for (let i = 0; i < 400; i++) { if (await ok()) return; await new Promise((r) => { setTimeout(r, 10); }); } assert.fail(`never ${what}`); };
   await until(fake.connected, 'connected');
   const press = async (who, action, id = '70') => { const r = fake.pressLive(who, action, { id, channel: '300' }); await until(() => fake.answerTo(r), `answered ${action}`); return { text: fake.answerTo(r), ids: (fake.buttonsOf(r) ?? []).flatMap((x) => x.components.map((b) => b.custom_id)) }; };
-  const place = { surface: 'discord', workspaceId: '', externalUserId: actor, channelId: '300', threadId: '55', via: `discord:${w.appId}`, gen: (await db.query('SELECT version FROM bot_discord_apps WHERE bot_id = $1', [w.bot.id])).rows[0].version };
+  const place = { surface: 'discord', workspaceId: '', externalUserId: actor, channelId: '300', threadId: '55', botId: w.bot.id, via: `discord:${w.appId}`, gen: (await db.query('SELECT version FROM bot_discord_apps WHERE bot_id = $1', [w.bot.id])).rows[0].version };
   const status = async (id) => (await db.query('SELECT status FROM tool_approvals WHERE id = $1', [id])).rows[0].status;
   const kim = `8${n}`; // somebody else who has archie too
   await db.query("WITH u AS (INSERT INTO users DEFAULT VALUES RETURNING id) INSERT INTO identities (user_id, surface, workspace_id, external_user_id) SELECT id, 'discord', '', $1 FROM u", [kim]);
@@ -514,6 +515,33 @@ test('approving in a channel with the bot\'s own Discord app: its owner alone se
     assert.equal(await it.status(), is, 'answered once');
   }
   assert.deepEqual(fake.messages, [], 'nothing in the channel');
+  // Made silent there, moved to another app or taken off the list while the gateway looked whether they may use archie: nothing of what either card says.
+  const open = { tool: await noted({ db, user: w.user.id, bot: w.bot.id, actor, place }), wake: (await asked()).id };
+  const person = `discord:${actor}`;
+  const meanwhile = {
+    silent: ["INSERT INTO quiet_channels (bot_id, surface, channel_id, name) VALUES ($1, 'discord', '300', 'x')", 'DELETE FROM quiet_channels WHERE bot_id = $1'],
+    'another app': ['UPDATE bot_discord_apps SET version = version + 1 WHERE bot_id = $1', 'UPDATE bot_discord_apps SET version = version - 1 WHERE bot_id = $1'],
+    'off the list': ['DELETE FROM people WHERE person = $1', 'INSERT INTO people (person, tools) VALUES ($1, true)', [person]],
+  };
+  await startPeople(db, { owner: 'slack:UOWNER', workspaceId: 'T1', app: 'A1', generation: 'g1', first: { people: [person], tools: [person] } });
+  try {
+    for (const [what, [change, undo, of = [w.bot.id]]] of Object.entries(meanwhile)) {
+      // The connection of an app that was replaced gives no answer at all any more, so for that one the router is asked.
+      const look = what !== 'another app' ? (action) => press(actor, action) : async (action) => {
+        const { text, buttons = [] } = await router.aside({ kind: 'press', surface: 'discord', workspaceId: '', externalUserId: actor, channelId: '300', botId: w.bot.id, via: place.via, gen: place.gen, action });
+        return { text, ids: buttons.map((b) => b.action) };
+      };
+      for (const [kind, it] of Object.entries(open)) {
+        let times = 0;
+        asLooked = async () => { if (!times++) await db.query(change, of); };
+        assert.deepEqual(await look(`${kind}:see:${it}`), nothing, `${kind}, ${what}`);
+        assert.equal(times, 1);
+        asLooked = null;
+        await db.query(undo, of);
+        assert.equal((await look(`${kind}:see:${it}`)).ids.length, 2, `${kind}, ${what}, and back`);
+      }
+    }
+  } finally { asLooked = null; await db.query('DELETE FROM people'); await db.query('DELETE FROM people_policy'); }
   // Other buttons have no business there: a card of the shared archie can't be answered through somebody's own app.
   const third = await noted({ db, user: w.user.id, bot: w.bot.id, actor, place });
   const ok = fake.pressLive(actor, `tool:ok:${third}`, { id: '1', channel: 'D1' });
@@ -534,7 +562,7 @@ test('in a channel it is silent in nobody is heard, its threads too: no rule, no
   const [{ hear }] = w.made;
   let k = 0;
   const say = (more) => { k += 1; return hear({ botId: w.bot.id, userId: w.user.id, gen: 1, via: `discord:${w.appId}`, surface: 'discord', workspaceId: '1', channelId: '555', threadId: '777', react: { channelId: '777', messageId: String(k) }, kind: 'message', text: 'a refund?', externalUserId: 'x1', guest: { rev: 1 }, private: false, dedupeKey: `quiet:${w.appId}:${k}`, ...more }); };
-  const all = async (more) => { await say(more); await say({ kind: 'overheard', joins: { rev: 1 }, ...more }); await say({ guest: undefined, externalUserId: `9${n}`, ...more }); };
+  const all = async (more) => { await say(more); await say({ kind: 'overheard', joins: { rev: 1 }, ...more }); await say({ guest: undefined, externalUserId: `90000${n}`, ...more }); };
   const kept = async () => (await db.query("SELECT (SELECT count(*)::int FROM runs WHERE bot_id = $1) AS runs, (SELECT count(*)::int FROM guest_messages WHERE bot_id = $1) AS guests, (SELECT count(*)::int FROM join_looks WHERE bot_id = $1) AS joins", [w.bot.id])).rows[0];
   await db.query("INSERT INTO quiet_channels (bot_id, surface, channel_id, name) VALUES ($1, 'discord', '555', 'general')", [w.bot.id]);
   await all();
