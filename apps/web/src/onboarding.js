@@ -72,10 +72,11 @@ export class Refused extends Error {
  * @param {ReturnType<import('@archie/provision').createProvisioner>|null} o.provisioner  null: not configured yet
  * @param {ReturnType<import('./vault.js').openVault>|null} o.vault                        null: own API keys are off
  * @param {(event: string, fields?: Record<string, string>) => void} [o.log]
+ * @param {boolean} [o.passes]  can a rule pass a message on to another bot? See own-rules.js
  * @param {boolean} [o.relay]  connected tools go through the relay, which asks the owner about each request. Without it none can be used for others
  * @param {number} [o.roomMs]  how long to wait before asking again for room for a new machine; longer each time if Archil said no
  */
-export function createOnboarding({ db, provisioner, vault, log = () => {}, relay = false, roomMs = 15_000 }) {
+export function createOnboarding({ db, provisioner, vault, log = () => {}, relay = false, passes = false, roomMs = 15_000 }) {
   const gatePassed = !!provisioner?.approved;
   const busy = new Map(); // user id → what is going on
   const machineFailed = new Set();
@@ -202,6 +203,7 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, relay
           : gatePassed && u.sandbox_image_id !== provisioner.imageId ? 'old' : 'ready',
         signInOpen: gatePassed,
         webChoice: !!provisioner?.closesWeb, // can a bot be kept from searching the web?
+        rulesPass: passes, // can a rule pass a message on to another bot?
         ownKeyOpen: gatePassed && !!vault,
         claude: { auth: await keyRow(userId) ? 'api_key' : u.claude_auth, signedIn: u.claude_signed_in, checkedAt: u.claude_checked_at },
         bots: rows,

@@ -87,7 +87,7 @@ test('a channel it is silent in that can not be seen any more is only counted, a
   const told = await w.list();
   assert.deepEqual([ids(told.slack), told.slack.hidden, told.discord.hidden, told.discord.mark], [['G3'], 1, 0, undefined]);
   const { mark } = told.slack;
-  const unnamed = async () => assert.doesNotMatch(JSON.stringify(await w.list()), /launch|C2/);
+  const unnamed = async () => assert.doesNotMatch(JSON.stringify(await w.list(), (key, value) => (key === 'mark' && /^[\w-]{43}$/.test(value) ? undefined : value)), /launch|C2/); // but for the mark: those are random letters, so they can be C2 too;
   await unnamed();
   await assert.rejects(w.silent('slack', 'C2', false), { code: 'no_such_channel' });
   for (const bad of [1, null, undefined]) await assert.rejects(forget('slack', bad), { code: 'bad_request' });
