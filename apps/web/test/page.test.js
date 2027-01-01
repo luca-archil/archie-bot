@@ -1481,21 +1481,21 @@ test('a bot’s page says how each thing stands, in boxes, and stays where it wa
   const holds = (el, text) => within(el).some((x) => x.textContent === text);
   assert.deepEqual(boxes().map((el) => within(el).find((x) => ['Who it is', 'Its tools', 'Other people', 'By itself', 'Advanced'].includes(x.textContent)).textContent), ['Who it is', 'Its tools', 'Other people', 'By itself', 'Advanced']);
   assert.deepEqual(heads(), [['Look and personality', 'Name, picture and how it talks'], ['What others can use', 'Web search'], ['Channels', 'Where it is now, and where it stays silent'],
-    ['What it remembers', 'Its notes and latest conversations'], ['Undo', 'Put its memory and files back'], ['Without asking', 'Calls you told it not to ask about'], ['Everything in one list', 'Others can talk to it, it joins in'],
+    ['Rules', 'When this happens, do that'], ['What it remembers', 'Its notes and latest conversations'], ['Undo', 'Put its memory and files back'], ['Without asking', 'Calls you told it not to ask about'], ['Everything in one list', 'Others can talk to it, it joins in'],
     ['Its own Slack app', 'Its own app'], ['Its own Discord app', 'Its own app, others can talk to it, joins in'], ['Activity', 'How much it’s used, and why it was quiet'], ['Save as a file', 'To keep, or to make another bot from'], ['Share as a template', 'A link to its job and personality'], ['Delete this bot', 'With its memory and files']]);
   assert.deepEqual(picks(), [['talk-slack', 'Only you'], ['talk-discord', `Others too, up to ${GUEST_LEVELS.normal.perOwnerDay} replies a day`], ['joins-discord', 'When it can help'], ['channels', 'No'], ['first', 'Never'], ['hands', 'No']]);
   assert.deepEqual(inSight(), [], 'it starts with the page, and nothing over it');
-  for (const [i, text] of [[2, 'See its channels'], [3, 'See what it remembers'], [4, 'See earlier points'], [9, 'See how much it’s used'], [9, 'Why has it been quiet?']]) assert.ok(holds(parts()[i], text), text);
+  for (const [i, text] of [[2, 'See its channels'], [4, 'See what it remembers'], [5, 'See earlier points'], [10, 'See how much it’s used'], [10, 'Why has it been quiet?']]) assert.ok(holds(parts()[i], text), text);
   const folds = () => within(page.$('part-list')).filter((el) => el.className === 'more');
   assert.deepEqual(folds().map((el) => !!el.open), [false, false, false], 'explanations and what is rarely needed are folded at first');
   Object.assign(folds()[2], { open: true }).ontoggle();
 
-  list()[8].onclick();
+  list()[9].onclick();
   assert.deepEqual([inSight(), page.$('sheet-title').textContent], [['Its own Discord app'], 'Its own Discord app']);
   bot.guestTools = [];
   bot.slackApp = app({ public: true });
   await refresh(page);
-  assert.deepEqual([1, 6, 7, 8].map((i) => heads()[i][1]), ['Nothing yet, only answers', 'Others can talk to it, it joins in', 'Warning: its app is public', 'Its own app, others can talk to it, joins in']);
+  assert.deepEqual([1, 7, 8, 9].map((i) => heads()[i][1]), ['Nothing yet, only answers', 'Others can talk to it, it joins in', 'Warning: its app is public', 'Its own app, others can talk to it, joins in']);
   assert.match(textOf(boxes()[2]), /Warning: its app is public\./);
   assert.deepEqual(inSight(), ['Its own Discord app']);
   assert.deepEqual(folds().map((el) => !!el.open), [false, false, true], 'what was unfolded stays so');
@@ -3251,7 +3251,7 @@ test('home says on a bot’s card what is wrong with its app, and only that', as
   assert.equal(page.$('home-lead').textContent.includes('Slack'), true, 'where this person writes to them');
 });
 
-test('a rule is shown among the plans, with when one wasn’t sent, and nowhere among what comes next', async () => {
+test('a rule is shown on its bot’s page, with when one wasn’t sent, and not among the plans or what comes next', async () => {
   const rule = (id, more, spec) => ({ id, botId: 'b-notes', botName: 'notes', kind: 'rule', enabled: true, nextRunAt: null, spec: { on: 'mention', who: 'anyone', words: [], do: 'message', ...spec }, lookedAt: null, failedLooks: 0, missedAt: null, ...more });
   const triggers = [rule('a', {}, { words: ['refund', '<b>price</b>'] }), rule('b', { missedAt: '2026-02-03T12:00:00Z' }, { who: 'others' })];
   const see = async (apps) => {
@@ -3260,8 +3260,7 @@ test('a rule is shown among the plans, with when one wasn’t sent, and nowhere 
     const page = await open({ state: async () => ({ body }), other: (path) => (path === '/api/triggers/list' ? { body: { triggers } } : {}) });
     await settle();
     openSettings(page);
-    page.$('tab-plans').onclick();
-    return { page, rules: within(page.$('plans-list')).filter((el) => el.className === 'plan rule').map(textOf) };
+    return { page, rules: within(page.$('bot-parts')).find((el) => el.className === 'channel-list').children.map(textOf) };
   };
   const app = (status, channels) => ({ id: 'a', version: 1, name: 'O', status, permissions: { channels } });
   for (const [apps, hears] of [[{}, false], [{ slackApp: app('ok', false) }, false], [{ slackApp: app('broken', true) }, false], [{ discordApp: app('broken') }, false], [{ discordApp: app('ok') }, true]]) {
@@ -3273,6 +3272,9 @@ test('a rule is shown among the plans, with when one wasn’t sent, and nowhere 
   assert.doesNotMatch(first, /Couldn’t send|Watches|undefined/);
   assert.match(second, /When anyone but you writes to it in a channel, archie messages you[^]*Couldn’t send you one, or held it back, on /);
   assert.doesNotMatch(textOf(page.$('coming-list')), /channel/);
+  page.$('tab-plans').onclick();
+  assert.match(textOf(page.$('plans-list')), /See its 2 rules/);
+  assert.doesNotMatch(textOf(page.$('plans-list')), /in a channel/, 'they have one place');
   triggers.splice(0, 2, rule('c', {}, { on: 'channel', app: 'slack', words: ['refund'] }));
   const [deaf] = (await see({ discordApp: app('ok') })).rules;
   assert.match(deaf, /Can’t hear channels right now: it needs its own Slack app with channels on/, 'a Discord app is no help');
@@ -3300,8 +3302,111 @@ test('a rule is shown among the plans, with when one wasn’t sent, and nowhere 
   const [reminds] = (await see({ discordApp: app('ok') })).rules;
   triggers.splice(0, 1, rule('g', { missedAt: '2026-02-03T12:00:00Z' }, { words: [], do: 'pass', bot: { id: '00000000-0000-4000-8000-000000000001', name: '<b>Ledger</b>' }, job: 'sum <i>it</i> up' }));
   const [passes] = (await see({ discordApp: app('ok') })).rules;
-  assert.match(passes, /it passes it on to <b>Ledger<\/b>, a bot you deleted, to do this: “sum <i>it<\/i> up”[^]*Couldn’t pass one on, or held it back, on [^]*That bot answers in your direct messages with it/);
+  assert.match(passes, /it passes it on to <b>Ledger<\/b>, a bot you deleted, to do this: “sum <i>it<\/i> up”[^]*Couldn’t pass one on, or held it back, on [^]*That bot is gone, so nothing can be passed on to it/);
+  assert.doesNotMatch(passes, /That bot answers/);
   assert.match(reminds, /When anyone writes to it in a channel, it reminds you the next day[^]*Couldn’t set a reminder, or held it back, on [^]*Arrives in your direct messages/);
+});
+
+test('a bot’s rules are turned on and off and deleted on its page; only deleting asks first', async () => {
+  const rule = (id, more) => ({ id, botId: 'b-notes', botName: 'notes', kind: 'rule', enabled: true, nextRunAt: null, spec: { on: 'mention', who: 'anyone', words: [id], do: 'message' }, lookedAt: null, failedLooks: 0, missedAt: null, ...more });
+  let triggers = [];
+  const asked = [];
+  let answer = { ok: true };
+  const page = await open({ state: () => stateOf('Sam'), other: (path, body) => {
+    if (path === '/api/triggers/list') return triggers ? { body: { triggers: structuredClone(triggers) } } : { status: 500, body: { error: 'failed' } };
+    const [, what] = /^\/api\/triggers\/(pause|resume|delete)$/.exec(path) ?? [];
+    if (!what) return {};
+    asked.push([what, body]);
+    if (answer.ok) triggers = what === 'delete' ? triggers.filter((t) => t.id !== body.id) : triggers.map((t) => (t.id === body.id ? { ...t, enabled: what === 'resume' } : t));
+    return { body: answer };
+  } });
+  await settle();
+  openSettings(page);
+  const line = () => textOf(rowOf(page, 'Rules'));
+  const list = () => within(page.$('bot-parts')).find((el) => el.className === 'channel-list');
+  const drops = () => within(list()).filter((el) => el.choices).map((el) => Object.assign(el, { isConnected: true, focus() {} }));
+  const button = (text) => within(list()).find((el) => el.textContent === text);
+  assert.match(line(), /None yet/);
+  assert.match(textOf(list()), /None yet\. [^]*“message me when/);
+  triggers = [rule('refund'), rule('price', { enabled: false }), rule('other', { botId: 'b-else' })];
+  await refresh(page);
+  await settle();
+  assert.match(line(), /1 on, 1 off/, 'looked up afresh, though nothing about the bot itself changed');
+  assert.doesNotMatch(textOf(list()), /“other”/, 'that is another bot’s');
+  assert.deepEqual(drops().map((el) => el.value), ['on', 'off']);
+  const first = drops()[0];
+  first.value = 'off';
+  await first.onchange();
+  assert.deepEqual(asked, [['pause', { id: 'refund', kind: 'rule' }]]);
+  assert.equal(page.$('ask').open, false);
+  assert.match(textOf(page.$('saved')), /The rule is off\.[^]*Undo/);
+  await settle();
+  assert.match(line(), /2 off/);
+  within(page.$('saved')).find((el) => el.textContent === 'Undo').onclick();
+  await settle();
+  assert.equal(asked.at(-1)[0], 'resume');
+  assert.match(textOf(page.$('saved')), /Put back\./);
+  assert.deepEqual(drops().map((el) => el.value), ['on', 'off']);
+  for (const yes of [false, true]) {
+    const count = asked.length;
+    const done = button('Delete').onclick();
+    assert.match(textOf(page.$('ask-title')) + textOf(page.$('ask-text')), /Delete this rule\?[^]*“refund”/);
+    page.$(yes ? 'ask-yes' : 'ask-no').onclick();
+    await done;
+    await settle();
+    assert.equal(asked.length, count + yes);
+  }
+  assert.deepEqual(asked.at(-1), ['delete', { id: 'refund', kind: 'rule' }]);
+  assert.match(line(), /1 off/);
+  // One that couldn't be turned on is shown as it is, and one that is gone leaves the list.
+  answer = { ok: false, error: 'limit' };
+  const last = drops()[0];
+  last.value = 'on';
+  await last.onchange();
+  await settle();
+  assert.equal(page.$('notice').hidden, false);
+  assert.deepEqual(drops().map((el) => el.value), ['off']);
+  answer = { ok: false, error: 'not_found' };
+  triggers = [];
+  const gone = drops()[0];
+  gone.value = 'on';
+  await gone.onchange();
+  await settle();
+  assert.match(textOf(page.$('saved')), /gone already/);
+  assert.doesNotMatch(textOf(page.$('saved')), /Undo/, 'there is nothing to put back');
+  assert.match(line(), /None yet/);
+  triggers = null;
+  await refresh(page);
+  await settle();
+  assert.match(textOf(list()), /couldn’t look up its rules/);
+  assert.doesNotMatch(line(), /None yet/, 'not known is not none');
+});
+
+test('a rule’s words and the question that repeats them leave the page at once when it goes out of sight, and wait for a fresh answer', async () => {
+  const triggers = [{ id: 'r', botId: 'b-notes', botName: 'notes', kind: 'rule', enabled: true, nextRunAt: null, spec: { on: 'mention', who: 'anyone', words: ['refund'], do: 'message' }, lookedAt: null, failedLooks: 0, missedAt: null }];
+  let wait = null;
+  const asked = [];
+  const page = await open({ state: async () => { await wait; return stateOf('Sam'); }, other: (path) => { asked.push(path); return path === '/api/triggers/list' ? { body: { triggers } } : {}; } });
+  await settle();
+  openSettings(page);
+  const list = () => within(page.$('bot-parts')).find((el) => el.className === 'channel-list');
+  const everywhere = () => [page.$('bot-parts'), page.$('part-list'), page.$('ask-text')].map(textOf).join(' ');
+  const done = within(list()).find((el) => el.textContent === 'Delete').onclick();
+  assert.match(textOf(page.$('ask-text')), /“refund”/);
+  assert.match(textOf(list()), /“refund”/);
+  let go;
+  wait = new Promise((ok) => { go = ok; });
+  page.show(false);
+  assert.doesNotMatch(everywhere(), /refund|1 on/);
+  assert.equal(page.$('ask').open, false);
+  page.show(true);
+  await settle();
+  assert.doesNotMatch(everywhere(), /refund|1 on/, 'not before it is known whose session this is');
+  go();
+  await done;
+  await settle();
+  assert.match(textOf(list()), /“refund”/);
+  assert.ok(!asked.includes('/api/triggers/delete'), 'leaving is a no');
 });
 
 test('looking for mail, reviews and meetings is shown among the plans and in what comes next, and as switched off where archie looks for none', async () => {
