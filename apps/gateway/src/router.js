@@ -291,7 +291,9 @@ export function createRouter({ db, surfaces, origin, botsOn, allowed = () => fal
    * same as when there is nothing, and that is all.
    * later: it decides something, and does so only when this is called, after the service was told that we have it. What it gives goes in place of what was pressed,
    * or beside it with alone: it was not theirs.
-   * @returns {Promise<{ text: string, buttons?: object[], alone?: boolean }|{ later: () => Promise<{ text: string, alone?: boolean }> }|null>}
+   * Showing is the last thing that is waited for before it is sent: the database looks at everything in the moment it gives the card, the list of people too.
+   * now: it only shows something. Called when nothing else is waited for before that is sent.
+   * @returns {Promise<{ now: () => Promise<{ text: string, buttons?: object[], alone?: boolean }> }|{ later: () => Promise<{ text: string, alone?: boolean }> }|null>}
    */
   async function aside(m) {
     const asked = m.kind === 'press' && presses.find((p) => p.aside?.handles(m.action))?.aside;
@@ -299,9 +301,9 @@ export function createRouter({ db, surfaces, origin, botsOn, allowed = () => fal
     const show = async () => {
       const user = await refusal(m) ? null : await userOf(m);
       const shown = user && !user.deleting_at && await asked.show({ user, action: m.action, surface: m.surface, workspaceId: m.workspaceId, actor: m.externalUserId, via: m.via, gen: m.gen, db });
-      return shown && await allowed(m) ? shown : { text: NOT_YOURS, alone: true };
+      return shown || { text: NOT_YOURS, alone: true };
     };
-    return asked.decides(m.action) ? { later: show } : show();
+    return asked.decides(m.action) ? { later: show } : { now: show };
   }
 
   /**

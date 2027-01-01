@@ -106,7 +106,7 @@ test('Slack: a press on a card one person sees alone decides only once Slack too
   let slow = 0;
   let during;
   let m;
-  const route = Object.assign(async () => assert.fail('not routed'), { aside: async (p) => { await new Promise((r) => { setTimeout(r, slow); }); return ({ yes: { later: async () => { did += 1; during = m.text; return { text: 'Allowed.' }; } }, see: { text: 'x' } })[p.action] ?? null; } });
+  const route = Object.assign(async () => assert.fail('not routed'), { aside: async (p) => { await new Promise((r) => { setTimeout(r, slow); }); return ({ yes: { later: async () => { did += 1; during = m.text; return { text: 'Allowed.' }; } }, see: { now: async () => ({ text: 'x' }) } })[p.action] ?? null; } });
   const server = createGateway(loadConfig({}), { surfaces: { slack }, route, log: (...a) => logged.push(a) });
   server.listen(0);
   await once(server, 'listening');
