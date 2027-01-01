@@ -253,7 +253,7 @@ export function find(service, words) {
   const scored = Object.keys(it.all).map((id) => {
     const name = new Set(wordsIn(id.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/_/g, ' ')).map(stem));
     const says = new Set(wordsIn(saysOf(service, id)).map(stem));
-    const score = asked.reduce((n, w) => n + (name.has(stem(w)) ? 3 : 0) + (says.has(stem(w)) ? 2 : 0) + ((own(ALSO, w) ?? []).filter((o) => name.has(stem(o))).length), 0);
+    const score = asked.reduce((n, w) => n + (name.has(stem(w)) ? 3 : 0) + (says.has(stem(w)) ? 2 : 0) + ((own(ALSO, w) ?? own(ALSO, stem(w)) ?? []).filter((o) => name.has(stem(o))).length), 0);
     return { id, score, size: name.size };
   }).filter((x) => x.score > 0).sort((a, b) => b.score - a.score || a.size - b.size || (a.id < b.id ? -1 : 1));
   return scored.slice(0, MOST_FOUND).map(({ id }) => ({

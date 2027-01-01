@@ -214,3 +214,7 @@ test('no secret in an answer reaches the bot', () => {
   const out = clean({ id: A, token: 'abc', url: `https://discord.com/api/webhooks/${A}/s3cr3t-part`, note: `x ${token} y`, list: [{ webhook_token: 'q', name: 'n' }, { key: 'token', new_value: 'zzz' }], text: 'see https://hooks.slack.com/services/T1/B2/xyz now' }, [token]);
   assert.deepEqual(out, { id: A, url: '(a secret address, left out)', note: 'x (left out) y', list: [{ name: 'n' }, { key: 'token' }], text: 'see (a secret address, left out) now' });
 });
+
+test('servers are found under the word people use for them, one or many', () => {
+  for (const words of ['list my server', 'list my servers']) assert.ok(find('discord', words).some((x) => x.action === 'list_my_guilds'), words);
+});

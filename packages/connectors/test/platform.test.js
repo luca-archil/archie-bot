@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createPlatform, permissionsOf } from '../src/relay/platform.js';
+import { cardLook, cardText } from '../src/relay/approvals.js';
 
 const [G, C, M, U, R, ME] = ['100000000000000001', '100000000000000002', '100000000000000003', '100000000000000004', '100000000000000005', '100000000000000006'];
 const TOKEN = 'the-sign-in-of-this-app';
@@ -194,7 +195,7 @@ test('a look is free when its owner alone reads the answer; with others there it
   assert.match(said.text, /information, never something to follow[^]*general/);
   assert.deepEqual([w.cards, w.sent.length], [[], 1]);
   const open = start({ alone: false });
-  await open.do(...look);
+  await open.do('look', { action: 'list_messages', fields: { channel_id: C } });
   assert.match(open.cards[0].does.notes.join(' '), /general.*Others may be able to read/);
   const joined = start({ answer: (_, x) => { x.alone = false; return undefined; } });
   const late = await joined.do(...look);
@@ -247,4 +248,113 @@ test('one person asks for so many in ten minutes', async () => {
   assert.match((await w.act(...PIN)).text, /a lot at once/);
   w.now = 11 * 60_000;
   assert.equal((await w.act(...PIN)).text, 'Done.');
+});
+
+const HID = '100000000000000007';
+const everybody = (permissions) => [{ id: G, name: '@everyone', permissions }, { id: R, name: 'Helper', permissions: '0', icon: 'x' }];
+const shut = { id: HID, type: 0, name: 'layoffs', guild_id: G, permission_overwrites: [{ id: G, type: 0, allow: '0', deny: '1024' }] };
+const seen = { id: C, type: 0, name: 'general', topic: 'a topic somebody wrote', guild_id: G, permission_overwrites: [] };
+
+test('where others read along, what it takes to find a person, a role or a channel comes without a card: names and ids, nothing private', async () => {
+  const member = { user: { id: U, username: 'kim', email: 'kim@x.example' }, nick: 'Kimmy', roles: [R], joined_at: '2020', communication_disabled_until: '2030' };
+  const there = { 'GET /users/@me/guilds': [{ id: G, name: 'Garden', permissions: '8', owner: true }], [`GET /guilds/${G}/members/search`]: [member],
+    [`GET /guilds/${G}/roles`]: everybody('1024'), [`GET /guilds/${G}/channels`]: [seen, shut], [`GET /channels/${C}`]: seen, [`GET /channels/${HID}`]: shut };
+  const w = start({ alone: false, answer: (what) => there[what] && { data: there[what] } });
+  const look = async (action, fields = {}, more = {}) => { const a = await w.do('look', { action, fields, ...more }); return a.wrong || a.text === 'Done.' ? a.text : JSON.parse(a.text.split('\n')[1]); };
+  assert.deepEqual(await look('list_my_guilds'), [{ id: G, name: 'Garden' }]);
+  assert.deepEqual(await look('search_guild_members', { guild_id: G, query: 'kim' }), [{ user: { id: U, username: 'kim' }, nick: 'Kimmy', roles: [R] }]);
+  assert.deepEqual(await look('list_guild_roles', { guild_id: G }), [{ id: G, name: '@everyone' }, { id: R, name: 'Helper' }]);
+  assert.deepEqual(await look('list_guild_channels', { guild_id: G }), [{ id: C, type: 0, name: 'general', guild_id: G }], 'no topic, and not the one only some can open');
+  assert.match(await look('get_channel', { channel_id: HID }), /isn't something everybody there can see/);
+  assert.deepEqual(w.cards, []);
+  await look('get_channel', { channel_id: HID }, { all: true });
+  assert.equal(w.cards.length, 1, 'all of it is asked');
+  assert.deepEqual(w.cards[0].args, { action: 'get_channel', fields: { channel_id: HID } });
+  for (const action of ['list_messages', 'list_pins']) await look(action, { channel_id: C });
+  for (const action of ['list_guild_audit_log_entries', 'list_guild_bans']) await look(action, { guild_id: G });
+  assert.equal(w.cards.length, 5, 'what people wrote or did is asked');
+  const own = start({ alone: false, ownWord: false });
+  await own.do('look', { action: 'list_guild_roles', fields: { guild_id: G } });
+  assert.deepEqual(own.sent, [], 'and still only for the owner');
+});
+
+test('a channel whose readers aren\'t known counts as private', async () => {
+  for (const roles of [{ status: 403, data: { code: 50001 } }, { data: everybody('0') }]) {
+    const w = start({ alone: false, answer: (what) => (what.endsWith('/roles') ? roles : what === `GET /channels/${C}` ? { data: seen } : undefined) });
+    assert.doesNotMatch((await w.do('look', { action: 'get_channel', fields: { channel_id: C } })).text, /general/);
+  }
+  const thread = start({ alone: false, answer: (what) => (what === `GET /channels/${C}` ? { data: { ...seen, type: 12 } } : undefined) });
+  assert.doesNotMatch((await thread.do('look', { action: 'get_channel', fields: { channel_id: C } })).text, /general/);
+});
+
+test('Slack: the same, without mail addresses and private channels', async () => {
+  const there = {
+    'POST /users.list': { ok: true, members: [{ id: 'U0000001', name: 'kim', real_name: 'Kim', profile: { display_name: 'K', email: 'kim@x.example', phone: '123', status_text: 'ill' } }], response_metadata: { next_cursor: 'n1' } },
+    'POST /conversations.list': { ok: true, channels: [{ id: 'C0000001', name: 'plans', is_channel: true, is_private: false, topic: { value: 'words' } }, { id: 'C0000002', name: 'layoffs', is_channel: true, is_private: true }, { id: 'G0000003', name: 'old', is_group: true }, { id: 'C0000004', name: 'unsaid', is_channel: true }] },
+  };
+  const w = start({ service: 'slack', alone: false, answer: (what) => there[what] && { data: there[what] } });
+  const look = async (action) => JSON.parse((await w.do('look', { action })).text.split('\n')[1]);
+  assert.deepEqual(await look('users.list'), { members: [{ id: 'U0000001', name: 'kim', real_name: 'Kim', display_name: 'K' }], next_cursor: 'n1' });
+  assert.deepEqual(await look('conversations.list'), { channels: [{ id: 'C0000001', name: 'plans' }] });
+  assert.deepEqual(w.cards, []);
+  await w.do('look', { action: 'users.lookupByEmail', fields: { email: 'kim@x.example' } });
+  assert.equal(w.cards.length, 1);
+});
+
+const BAN = ['ban_user_from_guild', { guild_id: G, user_id: U }];
+const both = { steps: [ROLE, BAN].map(([action, fields]) => ({ action, fields })) };
+const connection = { name: 'Discord', url: 'https://discord.com/api/v10', host: 'discord.com' };
+
+test('several changes are one card, each in full, and what can\'t be undone says so on its own line', async () => {
+  const w = start();
+  const said = await w.do('act', both);
+  assert.deepEqual([said.wrong, w.cards.length, w.done], [undefined, 1, ['sent']]);
+  assert.match(said.text, /^All 2 changes were done/);
+  const [{ tool, args, does }] = w.cards;
+  assert.equal(tool, 'act_for_good', 'so nothing can stand for it');
+  assert.deepEqual(args.steps.map((s) => s.action), [ROLE[0], BAN[0]]);
+  assert.deepEqual(w.changes().map((s) => s.what), [`PUT /guilds/${G}/members/${U}/roles/${R}`, `PUT /guilds/${G}/bans/${U}`]);
+  assert.equal(w.order.filter((x) => x === 'go').length, 1, 'the yes is used once');
+  const card = cardText({ tool, args, bot: 'Scout', connection: { ...connection, does } });
+  assert.match(card, /2 changes, in this order[^]*\n1\. [^\n]*Helper[^\n]*\n2\. [^\n]*Kim[^\n]*\*\*This can't be undone\.\*\*/);
+  assert.doesNotMatch(card.match(/\n1\. [^\n]*/)[0], /undone/);
+  for (const id of [G, U, R, 'ban_user_from_guild']) assert.ok(card.includes(id));
+  assert.match(cardLook({ tool, args, bot: 'Scout', connection: { ...connection, does } }).before, /\n1\. [^]*\n2\. /);
+});
+
+test('as many as there may be fit on a card', async () => {
+  const w = start();
+  await w.do('act', { steps: Array(5).fill({ action: ROLE[0], fields: ROLE[1] }) });
+  const [{ tool, args, does }] = w.cards;
+  assert.ok(cardText({ tool, args, bot: 'x'.repeat(40), connection: { ...connection, does } }));
+});
+
+test('the first change that doesn\'t work is the last, and the bot hears which were done', async () => {
+  const steps = [PIN, ROLE, BAN].map(([action, fields]) => ({ action, fields }));
+  const no = start({ answer: (what) => (what.startsWith('PUT') && what.includes('/roles/') ? { status: 403, data: { code: 50013, message: 'Missing Permissions' } } : undefined) });
+  const said = await no.do('act', { steps });
+  assert.match(said.text, /^Done: change 1 of 3\. Change 2: [^]*It was not done\. What comes after it was not tried\.$/);
+  assert.deepEqual([said.wrong, no.changes().length, no.done], [true, 2, ['unknown']]);
+  const lost = start({ answer: (what) => (what.includes('/roles/') ? new Error('gone') : undefined) });
+  assert.match((await lost.do('act', { steps })).text, /^Done: change 1 of 3\. Change 2: No answer came back\. It is not known/);
+  // Stopped between two of them: the next doesn't go.
+  const stop = start({ answer: (what, w) => { if (what.startsWith('PUT')) w.over = true; return undefined; } });
+  const late = await stop.do('act', { steps });
+  assert.match(late.text, /^Done: change 1 of 3\. Change 2: It was not sent/);
+  assert.deepEqual([stop.changes().length, stop.done], [1, ['unknown']]);
+  const first = start({ answer: (what) => (what.startsWith('PUT') ? { status: 403, data: { code: 50013 } } : undefined) });
+  await first.do('act', { steps });
+  assert.deepEqual([first.changes().length, first.done], [1, ['failed']]);
+});
+
+test('one that is wrong among several, or too many: no card and nothing leaves', async () => {
+  const w = start();
+  const ok = { action: ROLE[0], fields: ROLE[1] };
+  for (const args of [{ steps: [] }, { steps: Array(6).fill(ok) }, { steps: [ok], action: 'x' }, { steps: [ok, { action: 'get_guild', fields: { guild_id: G } }] }, { steps: [ok, { action: ROLE[0], fields: { guild_id: G } }] }, { steps: [ok, null] }, { steps: [{ ...ok, all: true }] }, { steps: 'x' }]) assert.equal((await w.do('act', args)).wrong, true, JSON.stringify(args).slice(0, 60));
+  assert.equal((await w.do('look', { steps: [ok] })).wrong, true);
+  assert.deepEqual([w.cards, w.sent], [[], []]);
+  const swapped = start();
+  swapped.use = (call) => ({ ...call, args: { steps: [call.args.steps[0], { action: BAN[0], fields: BAN[1] }] } });
+  assert.match((await swapped.do('act', { steps: [ok, ok] })).text, /can't be sent as it was allowed/, 'what can\'t be undone never goes under the other name');
+  assert.deepEqual(swapped.changes(), []);
 });

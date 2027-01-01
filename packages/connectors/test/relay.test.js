@@ -2215,6 +2215,32 @@ test('Discord: what can\'t be undone says so, and nothing there goes by a rule: 
   assert.deepEqual(w.changed(), []);
 });
 
+test('Discord: several changes are one card and one yes, and a stop between them keeps the rest from going', async (t) => {
+  const w = await withDiscord(t);
+  const steps = { steps: [PIN, DELETE] };
+  let said = w.use('act', steps);
+  const { card, row } = await w.press(true);
+  assert.match((await said).content[0].text, /^All 2 changes were done/);
+  assert.equal(row.tool, 'act_for_good');
+  assert.match(card.text, /2 changes, in this order[^]*\n1\. Pin the message[^\n]*\n2\. [^\n]*\*\*This can't be undone\.\*\*/);
+  const both = [`PUT /channels/${CHANNEL}/messages/pins/${MESSAGE}`, `DELETE /channels/${CHANNEL}`];
+  assert.deepEqual(w.changed(), both);
+  assert.deepEqual((await w.db.query('SELECT status, outcome FROM tool_approvals')).rows, [{ status: 'consumed', outcome: 'sent' }]);
+  w.pause = async ({ approval }) => { if (approval && w.changed().length === 3) await w.db.query('UPDATE runs SET stop_asked_at = now() WHERE id = $1', [w.runId]); };
+  said = w.use('act', steps);
+  await w.press(true);
+  await said;
+  assert.deepEqual(w.changed(), [...both, both[0]], 'the one after the stop did not go');
+  assert.equal((await w.db.query("SELECT outcome FROM tool_approvals ORDER BY created_at DESC LIMIT 1")).rows[0].outcome, 'unknown');
+});
+
+test('Discord, where others read along: names and ids come without a card', async (t) => {
+  const w = await withDiscord(t);
+  await answersIn(w, { surface: 'discord', channelId: 'C1' });
+  const said = await w.use('look', { action: 'get_guild', fields: { guild_id: '100000000000000001' } });
+  assert.deepEqual([said.isError, JSON.parse(said.content[0].text.split('\n')[1]), (await w.pending()).length], [undefined, { name: 'general' }, 0]);
+});
+
 test('Discord: whatever ends while the last look waits, nothing goes out', async (t) => {
   const ends = {
     stop: ['UPDATE runs SET stop_asked_at = now() WHERE id = $1', (w) => [w.runId]],
