@@ -1,3 +1,22 @@
+DO $l$
+DECLARE was text := current_setting('lock_timeout');
+BEGIN
+  FOR i IN 1..200 LOOP
+    BEGIN
+      PERFORM set_config('lock_timeout', '250ms', true);
+      LOCK TABLE triggers, runs IN ACCESS EXCLUSIVE MODE;
+      PERFORM set_config('lock_timeout', was, true);
+      RETURN;
+    EXCEPTION WHEN lock_not_available OR deadlock_detected THEN PERFORM pg_sleep(0.05);
+    END;
+  END LOOP;
+  RAISE EXCEPTION 'too busy to change these tables now: try again' USING ERRCODE = 'lock_not_available';
+END
+$l$;
+
+-- Hand-offs were switched off while this one was there: it isn't started any more, also if they are on again.
+ALTER TABLE runs ADD COLUMN handed_revoked boolean NOT NULL DEFAULT false;
+
 -- What was passed on is gone from its run as well once that is over.
 DROP TRIGGER event_news_over ON runs;
 CREATE TRIGGER event_news_over BEFORE UPDATE ON runs FOR EACH ROW WHEN (NEW.trigger_kind IN ('event', 'rule', 'hook') AND NEW.status NOT IN ('queued', 'running')) EXECUTE FUNCTION event_news_over();

@@ -135,7 +135,7 @@ test('switching hand-offs off takes back what waits', async () => {
   await w.pass(await w.run());
   await db.query(STOP_HANDED, [w.botId, w.userId]);
   const [run] = await w.passed();
-  assert.equal(run.status, 'cancelled');
+  assert.deepEqual([run.status, run.handed_revoked], ['cancelled', true]);
   assert.equal(JSON.stringify(run.event).includes('secret'), false);
 });
 
@@ -157,4 +157,34 @@ test('undoing it takes those rules, what waits for them and what they passed on,
     assert.deepEqual((await own.query("SELECT id FROM triggers WHERE kind = 'rule'")).rows, [{ id: message }]);
     await migrateUp(own);
   } finally { await own.close(); }
+});
+
+// Each takes a row of the one table before the other, as live work does in both orders.
+const FIRST = {
+  'a rule takes a message in': ['SELECT 1 FROM triggers WHERE id = $1 FOR UPDATE', "INSERT INTO runs (user_id, bot_id, trigger_kind, event) SELECT b.user_id, b.id, 'watch', '{}' FROM triggers t JOIN bots b ON b.id = t.bot_id WHERE t.id = $1"],
+  'a run goes on': ["UPDATE runs SET waits = waits WHERE trigger_id = $1", 'SELECT 1 FROM triggers WHERE id = $1 FOR UPDATE'],
+};
+for (const way of ['up', 'down']) for (const [what, [first, then]] of Object.entries(FIRST)) test(`0086 ${way} while ${what}: neither stops the other`, { skip: !process.env.TEST_DATABASE_URL && 'needs two connections (TEST_DATABASE_URL)' }, async (t) => {
+  const own = await openTestDb();
+  t.after(() => own.close());
+  await migrateUp(own);
+  const w = await world(own);
+  const id = await w.rule({ on: 'mention', who: 'anyone', words: [], do: 'message' });
+  await own.query("INSERT INTO runs (user_id, bot_id, trigger_id, trigger_kind, event) VALUES ($1, $2, $3, 'rule', '{}')", [w.userId, w.botId, id]);
+  const steps = (await listMigrations()).filter((m) => m.version >= '0086').length;
+  if (way === 'up') await migrateDown(own, { steps });
+  let moved;
+  await own.transaction(async (tx) => {
+    await tx.query(first, [id]);
+    moved = way === 'up' ? migrateUp(own) : migrateDown(own, { steps });
+    moved.catch(() => {}); // looked at below
+    for (let i = 0; !(await tx.query("SELECT 1 FROM pg_locks WHERE NOT granted AND relation IN ('triggers'::regclass, 'runs'::regclass)")).rows.length; i++) {
+      assert.ok(i < 300, 'it never waited');
+      await new Promise((r) => { setTimeout(r, 5); });
+    }
+    await tx.query(then, [id]);
+  });
+  await moved;
+  assert.equal((await own.query("SELECT 1 FROM pg_attribute WHERE attrelid = 'runs'::regclass AND attname = 'handed_revoked'")).rows.length, way === 'up' ? 1 : 0);
+  assert.equal((await own.query('SHOW lock_timeout')).rows[0].lock_timeout, '0');
 });

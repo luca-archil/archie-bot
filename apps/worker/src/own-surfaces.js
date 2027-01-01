@@ -70,15 +70,16 @@ export async function lastLook(db, { runId, claimId, to }) {
 }
 
 /**
- * The same for a message that a rule of another bot passed on (packages/db/src/rule-pass.js), before this bot gets it and before anything of it is told.
+ * The same for what somebody wrote, before Claude gets it and before anything of it is told: a message that a rule goes by the topic of, or one that a rule of another bot
+ * passed on (packages/db/src/rule-pass.js). The app it came in by is that of the bot with the rule.
  * to: where it was written. reader: the owner's account there that can read it, as the chat app just said.
- * @returns {Promise<{ stopping: boolean, handing: boolean, heard: boolean, reads: boolean }|null>}   handing: the other bot may still hand work over. heard: and
+ * @returns {Promise<{ stopping: boolean, handing: boolean, heard: boolean, reads: boolean }|null>}   handing: the bot with the rule may still hand work over, and that wasn't off in between. heard: it
  *   still hears channels through the app it came in by. reads: that account is still theirs. null: the claim is over
  */
-export async function passLook(db, { runId, claimId, to, reader }) {
+export async function sourceLook(db, { runId, claimId, to, reader }) {
   const { rows } = await db.query(`SELECT r.stop_asked_at IS NOT NULL AS stopping,
-      EXISTS (SELECT 1 FROM bots b WHERE b.id = r.handed_path[1] AND b.user_id = r.user_id AND b.hands_off AND b.deleted_at IS NULL) AS handing,
-      ${stillHeard('r.handed_path[1]', 'r.user_id', '$3::jsonb')} AS heard, ${stillTheirs('r.user_id', '$3::jsonb', '$4')} AS reads
+      NOT r.handed_revoked AND EXISTS (SELECT 1 FROM bots b WHERE b.id = r.handed_path[1] AND b.user_id = r.user_id AND b.hands_off AND b.deleted_at IS NULL) AS handing,
+      ${stillHeard('coalesce(r.handed_path[1], r.bot_id)', 'r.user_id', '$3::jsonb')} AS heard, ${stillTheirs('r.user_id', '$3::jsonb', '$4')} AS reads
     FROM runs r WHERE r.id = $1 AND r.claim_id = $2 AND r.status = 'running' AND r.lease_until > now()`, [runId, claimId, JSON.stringify(to), reader]);
   return rows[0] ?? null;
 }

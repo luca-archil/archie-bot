@@ -27,7 +27,7 @@ import { createEventAnswers } from './event-answers.js';
 import { isAbout } from './rule-about.js';
 import { createGuests } from './guests.js';
 import { createJoins } from './joins.js';
-import { lastLook, ownSurfaces, passLook } from './own-surfaces.js';
+import { lastLook, ownSurfaces, sourceLook } from './own-surfaces.js';
 import { createDeleteAccount } from './steps/delete-account.js';
 import { botSince, createTalk, keep as forTalk, placeOf, sessionSince, PRIVATE, RECALL, talkContext, threadOf } from './talk.js';
 import { STEPS } from './steps/index.js';
@@ -230,7 +230,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
 
   /** What is needed of a run. `to`: where its answer goes. A run nobody asked for has no reply_to, so to the bot's home, or to the channel its wake was asked for in (wake.to): whereTo.
    * wake.say: its words are only to be said, without Claude. wake.from: for a reminder by a rule, where the message is that it is about. */
-  const RUN = `id, user_id, bot_id, trigger_kind, trigger_id, event, reply_to, attempts, waits, claim_id, created_at, wake_unstarted, handed_path, handed_stopped, stop_asked_at IS NOT NULL AS stopping,
+  const RUN = `id, user_id, bot_id, trigger_kind, trigger_id, event, reply_to, attempts, waits, claim_id, created_at, wake_unstarted, handed_path, handed_stopped, handed_revoked, stop_asked_at IS NOT NULL AS stopping,
     coalesce(reply_to, (SELECT home_channel FROM bots WHERE bots.id = runs.bot_id)) AS "to",
     (SELECT jsonb_build_object('to', t.spec->'to', 'say', t.spec->'say', 'from', t.spec->'from') FROM triggers t WHERE t.id = runs.trigger_id) AS wake,
     (SELECT jsonb_build_object('name', name, 'displayName', display_name, 'icon', icon, 'avatarId', avatar_id) FROM bots WHERE bots.id = runs.bot_id) AS bot`;
@@ -379,8 +379,8 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     }
     await claim.check();
     const endOff = () => end(run, claim, { status: 'cancelled', reason: 'hand-offs switched off' });
-    // Something a rule of another bot passed on is marked like that from the start, for versions before this one (packages/db/src/rule-pass.js). Here the switch itself is asked.
-    if (run.handed_stopped && !(run.trigger_kind === 'hook' && run.event?.passed === true)) { await endOff(); return; } // it was held when that happened, and put back
+    // Something a rule of another bot passed on has handed_stopped from the start, for versions before this one (packages/db/src/rule-pass.js), so there only the other mark counts.
+    if (run.trigger_kind === 'hook' && run.event?.passed === true ? run.handed_revoked : run.handed_stopped) { await endOff(); return; } // it was held when that happened, and put back
     const reminder = !asked && run.wake?.say === true && typeof run.event?.text === 'string';
     const rule = run.trigger_kind === 'rule';
     const decision = reminder || rule || stop.aborted ? null : await each('beforeRun', run); // those are about starting Claude, and a reminder or a rule doesn't
@@ -600,10 +600,12 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       const ready = async () => {
         if (refused) throw refused;
         if (!waits(0)) { refused = new RuleOver('no Claude to judge it'); throw refused; }
-        const look = await reads() && await lastLook(db, { runId: run.id, claimId: claim.id, to: news.to });
+        const reader = await reads();
+        // While the chat app was asked, that account can have been unlinked or the app changed. Nothing is waited for after this.
+        const look = reader && await sourceLook(db, { runId: run.id, claimId: claim.id, to: news.to, reader });
         if (look?.stopping) await marked();
         going.signal.throwIfAborted();
-        if (!look?.channels) { refused = new RuleOver('not heard or read there'); throw refused; }
+        if (!look || !look.heard || !look.reads) { refused = new RuleOver('not heard or read there'); throw refused; }
       };
       let said;
       try { said = await isAbout(run, news, { provisioner, claim: going, ready, log }); } catch (err) {
@@ -743,10 +745,10 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       const reader = await readsThere(run.user_id, passed.to);
       if (!reader || !await hearsThere(passed.to)) return false;
       await claim.check();
-      const look = await passLook(db, { runId: run.id, claimId: claim.id, to: passed.to, reader });
+      const look = await sourceLook(db, { runId: run.id, claimId: claim.id, to: passed.to, reader });
       if (!look) throw new ClaimLost();
-      if (start && look.stopping) await marked();
-      if (start) stop.throwIfAborted();
+      if (look.stopping) { await marked(); throw new Stopped(); }
+      stop.throwIfAborted();
       if (start && !look.handing) throw new SwitchedOff();
       claim.signal.throwIfAborted();
       return look.heard && look.reads;
@@ -1006,6 +1008,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     let undelivered;
     let gone = false;
     try { undelivered = later || !told ? null : await tell(told, words && !short ? guarded : undefined); } catch (err) {
+      if (passed && err instanceof Stopped) { await claim.check(); await stopped(); return; }
       if (err instanceof NewsOver) { await newsOver(); return; }
       if (!(err instanceof ChannelsOver)) throw err;
       gone = true;

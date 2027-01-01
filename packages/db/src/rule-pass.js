@@ -32,8 +32,33 @@ const listens = (passes) => `ALTER TABLE triggers DROP CONSTRAINT triggers_about
   AND ${passes ? `CASE WHEN coalesce(spec->>'do', '') = 'pass' THEN coalesce(spec->>'on', '') IN ('mention-pass', 'channel-pass')
     ELSE coalesce(spec->>'on', '') NOT IN ('mention-pass', 'channel-pass') AND ` : '('}(spec ? 'about') = (coalesce(spec->>'on', '') IN ('mention-about', 'channel-about'))${passes ? ' END' : ')'});`;
 
+/**
+ * All these locks or none: whoever holds one of them is let through before it is tried again, in whatever order they take theirs. A rule's message takes triggers
+ * before runs, and a wake's run is the other way round (the run, then the key to its trigger), so no fixed order would do. Gives up after a minute or so, with nothing changed.
+ */
+const lockAll = (locks) => `DO $l$
+DECLARE was text := current_setting('lock_timeout');
+BEGIN
+  FOR i IN 1..200 LOOP
+    BEGIN
+      PERFORM set_config('lock_timeout', '250ms', true);
+      ${locks.join('\n      ')}
+      PERFORM set_config('lock_timeout', was, true);
+      RETURN;
+    EXCEPTION WHEN lock_not_available OR deadlock_detected THEN PERFORM pg_sleep(0.05);
+    END;
+  END LOOP;
+  RAISE EXCEPTION 'too busy to change these tables now: try again' USING ERRCODE = 'lock_not_available';
+END
+$l$;`;
+
 /** Migration 0086. */
-export const rulePassSql = (L = RULE_PASSES) => `-- What was passed on is gone from its run as well once that is over.
+export const rulePassSql = (L = RULE_PASSES) => `${lockAll(['LOCK TABLE triggers, runs IN ACCESS EXCLUSIVE MODE;'])}
+
+-- Hand-offs were switched off while this one was there: it isn't started any more, also if they are on again.
+ALTER TABLE runs ADD COLUMN handed_revoked boolean NOT NULL DEFAULT false;
+
+-- What was passed on is gone from its run as well once that is over.
 ${newsOver("'event', 'rule', 'hook'")}
 
 ${listens(true)}
@@ -83,8 +108,7 @@ ${routineGrantsSql([...RULE_ROUTINES, ...RULE_PASS_ROUTINES])}`;
 
 /** Undoing it. Those rules go, as an older worker would message the owner instead, and what was passed on and isn't done ends. */
 export const rulePassUndoSql = () => `-- As in 0084: whoever is at it now is done first, and waits for nothing that this holds.
-LOCK TABLE users IN EXCLUSIVE MODE;
-LOCK TABLE asked_changes, triggers IN ACCESS EXCLUSIVE MODE;
+${lockAll(['LOCK TABLE users IN EXCLUSIVE MODE;', 'LOCK TABLE asked_changes, triggers, runs IN ACCESS EXCLUSIVE MODE;'])}
 UPDATE asked_changes SET status = 'expired' WHERE status = 'pending' AND jsonb_path_exists(changes, '$.add[*].spec ? (@.do == "pass")');
 UPDATE runs SET status = 'cancelled', finished_at = now(), claim_id = NULL, lease_until = NULL
   WHERE status IN ('queued', 'running') AND (trigger_kind = 'rule' AND event->'spec'->>'do' = 'pass' OR trigger_kind = 'hook' AND event ? 'passed');
@@ -93,4 +117,5 @@ ${listens(false)}
 DROP FUNCTION rule_pass(uuid, uuid, text, text);
 -- rule_fire stays as it is: it does the same for every other rule.
 ${newsOver("'event', 'rule'")}
+ALTER TABLE runs DROP COLUMN handed_revoked;
 `;

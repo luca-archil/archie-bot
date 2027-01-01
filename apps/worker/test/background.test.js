@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { allowList } from '@archie/core';
 import { PRESSES } from '../../gateway/src/presses/index.js';
 import { createRouter } from '@archie/gateway/router';
-import { connect, migrateUp } from '@archie/db';
+import { connect, migrateUp, STOP_HANDED } from '@archie/db';
 import { lastLook } from '../src/own-surfaces.js';
 import { createWorker } from '@archie/worker';
 import { UnresolvedRunError } from '@archie/provision';
@@ -306,7 +306,8 @@ test('a plain reminder is only its words, where it was asked for: no Claude, and
 const RULE = { on: 'mention', who: 'anyone', words: ['refund'], do: 'message' };
 async function ruled(w, { last = false, to = {}, spec = RULE, own = false } = {}) {
   const id = (await one("INSERT INTO triggers (bot_id, kind, spec) VALUES ($1, 'rule', $2) RETURNING id", [w.bot, spec])).id;
-  const news = { to: { surface: 'discord', workspaceId: '1', channelId: 'c9', react: { channelId: 'c9', messageId: '5' }, ...to }, text: 'a refund, @everyone', own };
+  if (spec.about) await db.query("INSERT INTO bot_discord_apps (bot_id, user_id, app_id, bot_user_id, app_name, version, status) VALUES ($1, $2, $3, $3, 'App', 1, 'ok') ON CONFLICT DO NOTHING", [w.bot, w.user, String(Date.now()) + Math.floor(Math.random() * 1e4)]);
+  const news = { to: { surface: 'discord', workspaceId: '1', channelId: 'c9', react: { channelId: 'c9', messageId: '5' }, ...(spec.about && { gen: 1 }), ...to }, text: 'a refund, @everyone', own };
   const event = { kind: 'rule', spec, last, news: spec.do === 'pass' ? { passing: news } : spec.about ? { unjudged: news } : news }; // as rule_fire makes it
   return { id, run: await inserted("INSERT INTO runs (user_id, bot_id, trigger_id, trigger_kind, event) VALUES ($1, $2, $3, 'rule', $4) RETURNING id", [w.user, w.bot, id, event]), missed: async () => (await createTriggerStore(asService(db, 'web')).list(w.user, 'rule', undefined, { looks: true })).find((r) => r.id === id).missedAt };
 }
@@ -1606,6 +1607,56 @@ test('the switch for handing work over is asked right before Claude gets a passe
   const [run] = await w.ends();
   assert.deepEqual([run.status, run.error, runs, w.posted], ['cancelled', 'hand-offs switched off', 0, []]);
 });
+test('hand-offs switched off and on again before Claude starts on a passed message: it isn\'t started any more', async (t) => {
+  let runs = 0;
+  const w = await passing(t, { run: async (o) => {
+    await db.query(STOP_HANDED, [w.bot, w.user]); // as the page does, and then on again
+    await o.ready();
+    runs += 1;
+  } });
+  await w.worker.start();
+  const [run] = await w.ends();
+  assert.deepEqual([run.status, run.error, runs, w.posted], ['cancelled', 'hand-offs switched off', 0, []]);
+});
+test('nor is one that was put back after that', async (t) => {
+  const w = await passing(t);
+  const claim = randomUUID();
+  await db.query("UPDATE runs SET status = 'running', claim_id = $2, lease_until = now() + interval '1 minute' WHERE id = $1", [w.rule.run, claim]);
+  assert.equal((await one('SELECT rule_pass($1, $2, $3, $4) AS s', [w.rule.run, claim, 'x', w.who])).s, 'done');
+  await db.query("UPDATE runs SET status = 'running' WHERE bot_id = $1", [w.other]);
+  await db.query(STOP_HANDED, [w.bot, w.user]);
+  await db.query("UPDATE runs SET status = 'queued' WHERE bot_id = $1", [w.other]);
+  await w.worker.start();
+  const [run] = await w.ends();
+  assert.deepEqual([run.status, run.error, w.ran, w.posted], ['cancelled', 'hand-offs switched off', [], []]);
+});
+for (const [what, tries] of [['before the answer to a passed message is sent', 1], ['before it is sent a second time', 2]]) {
+  test(`stopped during the last check ${what}: nothing of it goes out, and its owner is told that it stopped`, async (t) => {
+    const w = await passing(t, { run: async (o) => { await o.ready(); } });
+    let asked = 0;
+    w.surface.ownerThere = async () => { asked += 1; if (asked === 3 + tries) await db.query('UPDATE runs SET stop_asked_at = now() WHERE bot_id = $1', [w.other]); return true; };
+    const { dm } = w.surface;
+    if (tries === 2) w.surface.dm = async (to, text, o) => { await o?.last?.(); return dm.call(w.surface, to, text, o); }; // the first was turned away, and it is sent again
+    await w.worker.start();
+    const [run] = await w.ends();
+    assert.deepEqual([run.status, run.error, asked], ['cancelled', 'stopped', 3 + tries]);
+    assert.deepEqual(w.posted.map((p) => p.text), ['Stopped. I may have done part of it already.']);
+  });
+}
+// The account there, not the one this bot answers: without that no run goes on at all.
+const unlinkSlack = (w) => db.query("DELETE FROM identities WHERE user_id = $1 AND surface = 'slack'", [w.user]);
+for (const [what, [change, o]] of Object.entries({ ...CHANGES, 'that account is unlinked': [unlinkSlack, { slack: true }] })) {
+  for (const pass of [true, false]) {
+    test(`${what} while the chat app is asked, before Claude judges what a message is about (${pass ? 'passed on' : 'a message'}): it doesn't get it`, async (t) => {
+      let judged = 0;
+      const w = await passing(t, { ...o, spec: { about: 'late parcels', ...(!pass && { ...RULE, on: 'mention-about', bot: undefined, job: undefined }) }, guestReply: async (_u, _b, r) => { await r.ready(); judged += 1; return { ok: true, reply: 'yes' }; } });
+      let asked = 0;
+      w.there.ownerThere = async () => { asked += 1; if (asked === 2) await change(w); return true; };
+      await w.worker.start();
+      assert.deepEqual([(await w.ends()).length, judged, w.posted, (await w.status(w.rule.run)).error], [0, 0, [], 'not heard or read there']);
+    });
+  }
+}
 for (const says of ['yes', 'no']) {
   test(`a rule that passes on by what a message is about: ${says}`, async (t) => {
     const w = await passing(t, { spec: { about: 'late parcels' }, guestReply: async (_u, _b, o) => { await o.ready(); return { ok: true, reply: says }; } });
