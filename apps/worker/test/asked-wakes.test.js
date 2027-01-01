@@ -1178,6 +1178,45 @@ test('another card that went out as the change was answered says how it ended; o
   await v.tick();
   assert.deepEqual(v.open(), ['slack'], 'a later try has taken over');
   assert.deepEqual((await v.copies()).map((c) => c.showing), [[]]);
+
+  // Nor is it lost when it can't be taken off right then, whatever becomes of the later try.
+  for (const later of [false, true]) {
+    const u = await everywhere(['slack', 'discord']);
+    await u.say('daily at 9', DAILY);
+    const takeOver = () => db.query("UPDATE asked_cards SET tries = tries + 1, showing = showing || $2 WHERE user_id = $1 AND surface = 'discord'", [u.userId, JSON.stringify(later ? [{ try: 2, surface: 'discord', workspaceId: '' }] : [])]);
+    u.fails.discord = { after: takeOver, edit: async () => { throw new Error('not now'); } };
+    await u.tick();
+    const old = u.at('discord');
+    assert.deepEqual((await u.written()).filter(([on]) => on === 'discord'), [['discord', old.id], ...(later ? [['discord', null]] : [])]);
+    delete u.fails.discord;
+    await u.again();
+    await u.tick();
+    await u.press(u.at('slack'), false);
+    await u.again();
+    await u.tick();
+    assert.deepEqual([old.buttons, u.open()], [[], []]);
+    assert.deepEqual(await u.written(), later ? [['discord', null]] : []);
+  }
+});
+
+test('a card that came out in another chat than the one asked for never counts, and is taken off, later if it has to be', async () => {
+  for (const on of ['slack', 'discord']) {
+    const w = await everywhere(['slack', 'discord']);
+    await w.say('daily at 9', DAILY);
+    const { card } = w.surfaces[on];
+    w.surfaces[on].card = async (...a) => ({ ...await card(...a), channelId: 'C-other' });
+    w.fails[on] = { edit: async () => { throw new Error('not now'); } };
+    await w.tick();
+    const wrong = w.at(on);
+    assert.ok((await w.written()).some(([, id]) => id === wrong.id), on);
+    assert.notEqual((await w.waiting())[0].card_ref?.messageId, wrong.id);
+    w.surfaces[on].card = card;
+    w.fails[on] = {};
+    await db.query("UPDATE asked_changes SET status = 'declined' WHERE user_id = $1", [w.userId]);
+    await w.again();
+    await w.tick();
+    assert.deepEqual([w.open(), await w.written()], [[], []], on);
+  }
 });
 
 test('the other cards are closed also when the change is gone, by themselves, and wait for a service that is off', async () => {
@@ -1422,17 +1461,21 @@ test('the cards of an account that is deleted come off after it, also one that w
   await db.query("UPDATE asked_cards SET created_at = now() - interval '8 days' WHERE actor = $1", [u.actor]);
   await u.tick();
   assert.deepEqual(await left(u), []);
-  // One that is known but can't be taken off, for longer: 30 days.
+  // One that is known but can't be taken off is never forgotten.
   const x = await everywhere(['slack']);
   await x.say('daily at 9', DAILY);
   await x.tick();
   await gone(x);
   x.fails.slack = { edit: async () => { throw new Error('not now'); } };
-  for (const [days, n] of [[8, 1], [31, 0]]) {
+  for (const days of [8, 400]) {
     await db.query('UPDATE asked_cards SET created_at = now() - make_interval(days => $2) WHERE actor = $1', [x.actor, days]);
     await x.tick();
-    assert.equal((await left(x)).length, n, `${days} days`);
+    assert.equal((await left(x)).length, 1, `${days} days`);
   }
+  delete x.fails.slack;
+  await x.again();
+  await x.tick();
+  assert.deepEqual([x.open(), await left(x)], [[], []]);
 });
 
 test('no card on the page keeps what it asked once that is over, also one that nobody noted down', async () => {

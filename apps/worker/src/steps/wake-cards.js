@@ -50,12 +50,15 @@ export default function createWakeCardsStep({ db, surfaces, log, allowed, practi
         // Only into the direct message the person started (owner_dms), never one we open and never the channel they asked in.
         const ref = await surfaces[to.surface].card({ workspaceId: to.workspaceId, channelId: to.channelId, externalUserId: to.externalUserId, bot: c.bot_id }, card.text, card.buttons, { check, single: true, channels: card.channels, look: card.look });
         const over = () => surfaces[to.surface].edit(ref, askedCardOver({})).catch((err) => { if (!err.gone) throw err; })
-          .then(async () => { await none(to); if (!c.copy) await others.closed({ id: c.id, surface: to.surface, at: to.workspaceId, ref }); }).catch(() => {});
-        if (!c.copy) await others.known(c, to, ref);
-        const note = async () => (c.copy ? others.sent(c, to, ref) : (await rows(`UPDATE asked_changes a SET card_surface = $3, card_workspace = $4, card_actor = $5, card_dm = $8, card_ref = $9
-          WHERE a.id = $1 AND ${OPEN} AND ${OWNER} AND EXISTS (SELECT 1 FROM owner_dms d WHERE d.user_id = a.user_id AND ${SAME_DM}) RETURNING a.id`, [...dm, JSON.stringify(ref)])).length > 0);
+          .then(async () => { await none(to); await others.closed({ id: c.id, surface: to.surface, at: to.workspaceId, ref }); }).catch(() => {});
+        const note = async () => {
+          if (ref?.messageId) await others.known(c, to, ref); // first of all: whatever comes of it, it can be taken off
+          if (ref?.channelId !== to.channelId) return false;
+          return c.copy ? others.sent(c, to, ref) : (await rows(`UPDATE asked_changes a SET card_surface = $3, card_workspace = $4, card_actor = $5, card_dm = $8, card_ref = $9
+          WHERE a.id = $1 AND ${OPEN} AND ${OWNER} AND EXISTS (SELECT 1 FROM owner_dms d WHERE d.user_id = a.user_id AND ${SAME_DM}) RETURNING a.id`, [...dm, JSON.stringify(ref)])).length > 0;
+        };
         // Where another card is can't be written down: nothing would ever take it off, so it goes now. The same is asked elsewhere still.
-        if (ref?.channelId !== to.channelId || !await note().catch(async (err) => { if (c.copy) await over(); throw err; })) await over();
+        if (!await note().catch(async (err) => { if (c.copy) await over(); throw err; })) await over();
       } catch (err) {
         // Refused: the service itself said no, so nothing is there. After any other error it may be, and nobody can say: that stays written down.
         if (!passed || err.refused || err.name === 'NotOpen') await none(to);

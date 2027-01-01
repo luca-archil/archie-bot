@@ -37,9 +37,9 @@ export function createAskedCards(db) {
           showing = CASE WHEN c.showing @> jsonb_build_array(jsonb_build_object('first', $2::int)) THEN c.showing ELSE c.showing || excluded.showing END RETURNING 1`,
       [c.id, c.try, ...at(to), to.externalUserId, to.channelId, to.app, to.verif])).rows.length > 0;
     },
-    /** The first card is out: this is the one, before it counts. */
-    known: (c, to, ref) => rows(`UPDATE asked_cards c SET showing = (SELECT coalesce(jsonb_agg(CASE WHEN s->'first' = to_jsonb($2::int) THEN s || jsonb_build_object('messageId', $5::jsonb->>'messageId', 'ref', $5::jsonb) ELSE s END), '[]')
-        FROM jsonb_array_elements(c.showing) s) WHERE asked_id = $1 AND surface = $3 AND workspace_id = $4`, [c.id, c.try, ...at(to), JSON.stringify(ref)]),
+    /** A card is out: this is the one, before it counts. Also when a later try has taken over: then it is closed with the others. */
+    known: (c, to, ref) => rows(`UPDATE asked_cards c SET showing = (SELECT coalesce(jsonb_agg(CASE WHEN s @> $2::jsonb AND NOT s ? 'messageId' THEN s || jsonb_build_object('messageId', $3::jsonb->>'messageId', 'ref', $3::jsonb) ELSE s END), '[]')
+        FROM jsonb_array_elements(c.showing) s) WHERE asked_id = $1 AND showing @> jsonb_build_array($2::jsonb)`, [c.id, JSON.stringify({ ...name(c), surface: to.surface, workspaceId: to.workspaceId }), JSON.stringify(ref)]),
     /** The next one to send, with its one place (to). Nothing for a change that may say something of their mail. */
     async take() {
       const [r] = await rows(`WITH next AS (SELECT a.id, a.user_id, d.surface, d.workspace_id, d.external_user_id, d.verif,
@@ -62,8 +62,7 @@ export function createAskedCards(db) {
         JOIN owner_dms d ON d.user_id = a.user_id AND d.surface = $3 AND d.workspace_id = $4 AND d.external_user_id = $5 AND d.channel_id = $6 AND d.app = $7 AND d.verif = $8 AND d.verif = c.dm
       WHERE a.id = $1 AND ${OPEN}`, [c.id, c.try, ...at(to), to.externalUserId, to.channelId, to.app, to.verif])).rows.length > 0,
     /** It is out. Also when the change was answered meanwhile: then toClose says on it how. False: nobody will, so whoever sent it has to end it. */
-    sent: async (c, to, ref) => (await rows(`UPDATE asked_cards c SET ref = $5,
-        showing = (SELECT coalesce(jsonb_agg(CASE WHEN s->'try' = to_jsonb($2::int) THEN s || jsonb_build_object('messageId', $5::jsonb->>'messageId', 'ref', $5::jsonb) ELSE s END), '[]') FROM jsonb_array_elements(c.showing) s)
+    sent: async (c, to, ref) => (await rows(`UPDATE asked_cards SET ref = $5
       WHERE asked_id = $1 AND surface = $3 AND workspace_id = $4 AND tries = $2 AND ref IS NULL AND dm = $6 RETURNING 1`, [c.id, c.try, ...at(to), JSON.stringify(ref), to.verif])).length > 0,
     /** Nothing shows of that try: it was never posted, or is off again. Not when it is written down there after all: then toClose has it. */
     off: (c, to) => rows(`UPDATE asked_cards c SET showing = ${less("s @> $2::jsonb AND NOT s ? 'messageId'")} WHERE asked_id = $1 AND showing @> jsonb_build_array($2::jsonb)`,
@@ -93,7 +92,7 @@ export function createAskedCards(db) {
         : rows(`UPDATE asked_cards c SET closed_at = CASE WHEN c.surface = $2 AND c.workspace_id = $3 AND c.ref->>'messageId' = $4 THEN now() ELSE c.closed_at END, showing = ${gone('$3::text', '$4::text')}
           WHERE c.asked_id = $1`, [id, surface, workspace, String(ref.messageId)]);
     },
-    /** Where nothing shows any more. Of an account that is gone, one that nobody can find (no ref) is kept for a week and one that can't be taken off for 30 days. */
-    sweep: () => rows("DELETE FROM asked_cards c WHERE (c.showing = '[]' OR c.user_id IS NULL AND c.created_at < now() - CASE WHEN jsonb_path_exists(c.showing, '$[*].ref') THEN interval '30 days' ELSE interval '7 days' END) AND NOT EXISTS (SELECT 1 FROM asked_changes a WHERE a.id = c.asked_id)"),
+    /** Where nothing shows any more. Of an account that is gone, one that nobody can find (no ref) is kept for a week. One that is known stays until it is off, or somebody looked and cleared it by hand (0091's down file says how). */
+    sweep: () => rows("DELETE FROM asked_cards c WHERE (c.showing = '[]' OR c.user_id IS NULL AND c.created_at < now() - interval '7 days' AND NOT jsonb_path_exists(c.showing, '$[*].ref')) AND NOT EXISTS (SELECT 1 FROM asked_changes a WHERE a.id = c.asked_id)"),
   };
 }
