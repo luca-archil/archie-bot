@@ -51,10 +51,13 @@ export function createOwnChannels({ db, vault, allowed, log = () => {}, slack = 
   const settled = (userId, botId, claim, run, { owner = false } = {}) => db.transaction(async (tx) => {
     await tx.query("SELECT pg_advisory_xact_lock_shared('people_policy'::regclass::oid::bigint)");
     if (owner) await tx.query('SELECT 1 FROM users WHERE id = $1 FOR NO KEY UPDATE', [userId]);
-    await claim?.(tx); // asking takes a while: they may have signed out
+    const session = await claim?.(tx); // asking takes a while: they may have signed out
     for (const service of SERVICES) await holdOwnApp(tx, { userId, botId, service });
     await theirs(userId, botId, tx, 'FOR UPDATE'); // one at a time for a bot, and not for one that is being deleted
-    return run(tx);
+    const done = await run(tx);
+    // All of that may have waited. A sign-out waits for this, but time doesn't: by the clock, and last, so that nothing is saved or told once their session is over.
+    if (session?.expiresAt && !(await tx.query('SELECT $1::timestamptz > clock_timestamp() AS yes', [new Date(session.expiresAt)])).rows[0].yes) throw new Refused('signed_out');
+    return done;
   });
 
   /** Their account there, if they may use archie with it. There is one per service at most. An account id means somebody else in another workspace; Discord has none. */
@@ -77,10 +80,10 @@ export function createOwnChannels({ db, vault, allowed, log = () => {}, slack = 
   const silentIn = async (tx, botId, service) => (await tx.query('SELECT channel_id AS id FROM quiet_channels WHERE bot_id = $1 AND surface = $2', [botId, service])).rows.map((r) => r.id);
   /** Where it does less for others: channel -> what. */
   const limitsIn = async (tx, botId, service) => new Map((await tx.query('SELECT channel_id AS id, only_for FROM channel_limits WHERE bot_id = $1 AND surface = $2', [botId, service])).rows.map((r) => [r.id, r.only_for]));
-  /** Its rules that can hear this service. first: what stands for a rule however often it is changed. skips: the channels here it is off in. offIn: in how many it is, on both services. */
+  /** Its rules that can hear this service. first: what stands for a rule however often it is changed. skips: the channels here it is off in. offIn: in how many it is, on those it can hear: one that was changed to hear another service keeps what was chosen for the first. */
   const rulesOn = async (tx, botId, service) => (await tx.query(`SELECT t.id, t.enabled, t.spec, coalesce(t.first_id, t.id) AS first,
       ARRAY(SELECT channel_id FROM rule_skips s WHERE s.rule_id = coalesce(t.first_id, t.id) AND s.surface = $2) AS skips,
-      (SELECT count(*)::int FROM rule_skips s WHERE s.rule_id = coalesce(t.first_id, t.id)) AS "offIn"
+      (SELECT count(*)::int FROM rule_skips s WHERE s.rule_id = coalesce(t.first_id, t.id) AND s.surface = coalesce(t.spec->>'app', s.surface)) AS "offIn"
     FROM triggers t WHERE t.bot_id = $1 AND t.kind = 'rule' ORDER BY t.created_at, t.id`, [botId, service])).rows.filter(({ spec }) => !ruleHearsAll(spec) || spec.app === service);
   /** How many channels have a choice of their own, on both services. */
   const chosen = async (tx, botId) => (await tx.query('SELECT count(*)::int AS n FROM (SELECT surface, channel_id FROM quiet_channels WHERE bot_id = $1 UNION SELECT surface, channel_id FROM channel_limits WHERE bot_id = $1) c', [botId])).rows[0].n;
@@ -336,9 +339,12 @@ export function createOwnChannels({ db, vault, allowed, log = () => {}, slack = 
       const looked = await look(service, userId, botId);
       await settled(userId, botId, claim, async (tx) => {
         const is = await left(tx, service, userId, botId, looked);
-        const gone = unseen([...await silentIn(tx, botId, service), ...(await limitsIn(tx, botId, service)).keys(), ...(await rulesOn(tx, botId, service)).flatMap((r) => r.skips)], is.channels);
+        const rules = await rulesOn(tx, botId, service);
+        const gone = unseen([...await silentIn(tx, botId, service), ...(await limitsIn(tx, botId, service)).keys(), ...rules.flatMap((r) => r.skips)], is.channels);
         if (is.state === 'failed' || !gone.length || (await view(tx, userId, botId, service, is)).mark !== mark) throw new Refused('channels_changed');
-        for (const table of ['quiet_channels', 'channel_limits', 'rule_skips']) await tx.query(`DELETE FROM ${table} WHERE bot_id = $1 AND surface = $2 AND channel_id = ANY ($3)`, [botId, service, gone]);
+        for (const table of ['quiet_channels', 'channel_limits']) await tx.query(`DELETE FROM ${table} WHERE bot_id = $1 AND surface = $2 AND channel_id = ANY ($3)`, [botId, service, gone]);
+        // Only those the mark stands for: not those of a rule that hears another service now.
+        await tx.query('DELETE FROM rule_skips WHERE rule_id = ANY ($1::uuid[]) AND surface = $2 AND channel_id = ANY ($3)', [rules.map((r) => r.first), service, gone]);
         await notNew(tx, botId, service, gone);
       });
       return after(userId, botId, service, looked, claim);
