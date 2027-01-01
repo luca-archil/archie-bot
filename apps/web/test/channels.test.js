@@ -419,6 +419,30 @@ test('silent in new channels: the same channels are not enough, the app and wher
   assert.equal((await set(false, last.listed)).now.newSilent, false);
 });
 
+test('silent in new channels: what was shown before it was ended and chosen again elsewhere no longer counts, whatever is listed', async (t) => {
+  const w = await start(t);
+  const set = async (silent, listed) => w.own.silentInNew(w.sam, { id: w.bot, service: 'slack', silent, listed: listed ?? (await w.list()).slack.listed });
+  const shown = (s) => ({ ...s, listed: '', mark: '' });
+  await db.query("INSERT INTO quiet_channels (bot_id, surface, channel_id, name) VALUES ($1, 'slack', 'C9', 'old')", [w.bot]);
+  const { now: old } = await set(true);
+  await set(false);
+  const { now: again } = await set(true);
+  assert.deepEqual(shown(again), shown(old), 'it looks the same');
+  await assert.rejects(set(false, old.listed), { code: 'channels_changed' });
+  await assert.rejects(w.own.forget(w.sam, { id: w.bot, service: 'slack', mark: old.mark }), { code: 'channels_changed' });
+  await db.query("UPDATE quiet_new SET known = known || '{C77}' WHERE bot_id = $1", [w.bot]);
+  await assert.rejects(set(false, again.listed), { code: 'channels_changed' }, 'one that is not listed was let in');
+  const { slack: next } = await w.list();
+  await db.query("UPDATE quiet_channels SET channel_id = 'C78' WHERE bot_id = $1", [w.bot]);
+  assert.deepEqual(shown((await w.list()).slack), shown(next));
+  await assert.rejects(set(false, next.listed), { code: 'channels_changed' }, 'silent in another one that is not listed');
+  const { slack: last } = await w.list();
+  await w.replaceSlackApp();
+  await assert.rejects(w.own.forget(w.sam, { id: w.bot, service: 'slack', mark: last.mark }), { code: 'channels_changed' }, 'another app');
+  await w.own.forget(w.sam, { id: w.bot, service: 'slack', mark: (await w.list()).slack.mark });
+  assert.equal((await set(false)).now.newSilent, false);
+});
+
 test('silent in new channels: ending it never makes more than 500 silent one by one, nor some of them speak', async (t) => {
   const w = await start(t);
   await db.query("INSERT INTO quiet_channels (bot_id, surface, channel_id, name) SELECT $1, 'slack', 'C9' || i, 'x' FROM generate_series(1, 499) i", [w.bot]);

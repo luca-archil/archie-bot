@@ -62,25 +62,26 @@ export function createOwnChannels({ db, vault, allowed, log = () => {}, slack = 
     if (service === 'slack' && !await appChannels(tx, { botId, gen: app.gen })()) return nothing('dm');
     return await accountOf(service, userId, app, tx) === looked.account ? looked : nothing('account');
   }
-  /** The channels that aren't new, where it is silent in new ones; null where it isn't. */
-  const knownIn = async (tx, botId, service) => (await tx.query('SELECT known FROM quiet_new WHERE bot_id = $1 AND surface = $2', [botId, service])).rows[0]?.known ?? null;
+  /** Where it is silent in new channels: the channels that aren't new, and since when. */
+  const newIn = async (tx, botId, service) => (await tx.query('SELECT known, created_at::text AS since FROM quiet_new WHERE bot_id = $1 AND surface = $2', [botId, service])).rows[0];
   const notNew = (tx, botId, service, ids) => tx.query('UPDATE quiet_new SET known = known || ARRAY(SELECT x FROM unnest($3::text[]) x WHERE x <> ALL (known)) WHERE bot_id = $1 AND surface = $2', [botId, service, ids]);
   const silentIn = async (tx, botId, service) => (await tx.query('SELECT channel_id AS id FROM quiet_channels WHERE bot_id = $1 AND surface = $2', [botId, service])).rows.map((r) => r.id);
   // Stands for exactly those channels, and tells nothing of them: an id could be guessed from a plain hash. Good until the program starts anew.
   const key = randomBytes(32);
   const markOf = (userId, botId, service, gone) => createHmac('sha256', key).update(JSON.stringify([userId, botId, service, [...gone].sort()])).digest('base64url');
   const unseen = (quiet, channels) => quiet.filter((id) => !channels.some((c) => c.id === id));
-  /** What the page shows of a service as it stands now. now: what left gives. listed stands for all of it: the app, its owner's account there, every channel, and where it is silent. */
+  /** What the page shows of a service as it stands now. now: what left gives. 
+   * listed stands for all of it: the app, its owner's account there, every channel, and where it is silent, also in those not shown and since when in new ones. mark does so for forget. */
   async function view(tx, userId, botId, service, now) {
     const { state, more, lacks } = now;
-    const [quiet, known] = [await silentIn(tx, botId, service), await knownIn(tx, botId, service)];
+    const [quiet, { known, since } = {}] = [await silentIn(tx, botId, service), await newIn(tx, botId, service)];
     const channels = now.channels.map((c) => {
       const isNew = !!known && !known.includes(c.id);
       return { ...c, silent: isNew || quiet.includes(c.id), ...(isNew ? { isNew } : {}) };
     });
     const gone = unseen(quiet, channels);
-    const all = () => markOf(userId, botId, `listed ${service}`, [JSON.stringify([now.gen, now.account, !!known, more]), ...channels.map((c) => JSON.stringify([c.id, c.silent, !!c.isNew]))]);
-    return { service, state, channels, newSilent: !!known, ...(state === 'ok' ? { listed: all() } : {}), hidden: gone.length, ...(gone.length ? { mark: markOf(userId, botId, service, gone) } : {}), more, lacks };
+    const all = JSON.stringify([now.gen, now.account, more, since, [...known ?? []].sort(), [...quiet].sort(), channels.map((c) => c.id).sort()]);
+    return { service, state, channels, newSilent: !!known, ...(state === 'ok' ? { listed: markOf(userId, botId, `listed ${service}`, [all]) } : {}), hidden: gone.length, ...(gone.length ? { mark: markOf(userId, botId, `not listed ${service}`, [all]) } : {}), more, lacks };
   }
 
   /**
@@ -264,7 +265,7 @@ export function createOwnChannels({ db, vault, allowed, log = () => {}, slack = 
     },
 
     /**
-     * Ends the silence in every channel of a service that isn't on the list now, without telling which those are. Only if they are the very ones the page counted (mark),
+     * Ends the silence in every channel of a service that isn't on the list now, without telling which those are. Only if all is as it was when the page counted them (mark),
      * and not while the service can't be asked, as then none is on the list. Gives back what silent does. Throws Refused: no_such_bot, channels_changed.
      */
     async forget(userId, { id: botId, service, mark }, { claim } = {}) {
@@ -273,9 +274,8 @@ export function createOwnChannels({ db, vault, allowed, log = () => {}, slack = 
       const looked = await look(service, userId, botId);
       const now = await settled(userId, botId, claim, async (tx) => {
         const is = await left(tx, service, userId, botId, looked);
-        const { state, channels } = is;
-        const gone = unseen(await silentIn(tx, botId, service), channels);
-        if (state === 'failed' || !gone.length || markOf(userId, botId, service, gone) !== mark) throw new Refused('channels_changed');
+        const gone = unseen(await silentIn(tx, botId, service), is.channels);
+        if (is.state === 'failed' || !gone.length || (await view(tx, userId, botId, service, is)).mark !== mark) throw new Refused('channels_changed');
         await tx.query('DELETE FROM quiet_channels WHERE bot_id = $1 AND surface = $2 AND channel_id = ANY ($3)', [botId, service, gone]);
         await notNew(tx, botId, service, gone);
         return view(tx, userId, botId, service, is);

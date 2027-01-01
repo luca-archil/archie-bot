@@ -1974,7 +1974,15 @@ const NO_LIST = {
 const LISTED = 50; // channels shown at once: the rest are found by name
 /** The channels a bot's own apps are in, each with whether it is silent there. Gives back what looks them up. Names come from others, so they are only ever set as text. */
 function channelsBox(card, b) {
-  const { add, box, ask, shut } = askingBox(card, 'See its channels', () => list(), (next) => next());
+  const { add, box, ask: send, shut } = askingBox(card, 'See its channels', () => list(), (next) => next());
+  let busy = false;
+  /** One at a time: what a search draws meanwhile waits too (fill). */
+  const ask = async (path, what, then) => {
+    busy = true;
+    await send(path, what, (answer) => { busy = false; return then(answer); }); // over before it is drawn anew, or nothing there could get the focus
+    busy = false;
+    wait([...box.querySelectorAll('button')], false);
+  };
   let found = null;
   let typed = '';
   const list = () => ask('/api/bots/channels', { id: b.id }, ({ services }) => { found = services; typed = ''; return draw; });
@@ -2043,9 +2051,10 @@ function channelsBox(card, b) {
   /** Those not on the list are only counted: archie doesn’t tell which they are. */
   async function forget(s) {
     const still = samePersonStill();
+    const { mark } = s; // of those they are asked about
     const yes = await sure({ title: s.hidden === 1 ? 'Let it speak in that channel again?' : `Let it speak in those ${s.hidden} channels again?`, texts: ['archie can’t show which, as you may not be in there any more. Where the bot still is, it then answers as it does in its other channels, and its rules work there again.'], yes: 'Let it' });
     if (!yes || !still()) return;
-    await ask('/api/bots/channels/forget', { id: b.id, service: s.service, mark: s.mark }, (answer) => {
+    await ask('/api/bots/channels/forget', { id: b.id, service: s.service, mark }, (answer) => {
       take(s, answer);
       savedHere(b.id, 'Saved.');
       return () => draw();
@@ -2114,6 +2123,7 @@ function channelsBox(card, b) {
         }
       }
       if (fits.length > first.length) add(all, 'p', 'job', `${fits.length - first.length} more. Type part of a name to find one.`);
+      if (busy) wait([...all.querySelectorAll('button')], true);
     };
     fill();
     if (find) find.oninput = () => { typed = find.value; fill(); };

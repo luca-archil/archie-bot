@@ -2065,6 +2065,59 @@ test('silent in new channels: chosen for the list as shown, asks only before it 
   assert.equal(picks()[0].value, 'speak');
 });
 
+test('what is searched for while a channel is being saved waits too, and a question sends the mark it was asked with', async () => {
+  const slack = { service: 'slack', state: 'ok', channels: Array.from({ length: 20 }, (_, i) => ({ id: `C${i}`, name: `room-${i}`, private: false, silent: false })), newSilent: false, listed: 'l1', hidden: 1, mark: 'm1', more: false, lacks: [] };
+  const asked = [];
+  let answer = null;
+  const page = await open({ state: () => { const s = stateOf('Sam'); Object.assign(s.body, { ownApps: true, bots: [{ id: 'b1', name: 'owl', job: 'x', ready: true, slackApp: { id: 'b1', version: 7, name: 'Owl app', status: 'ok', permissions: { channels: true } } }] }); return s; }, other: (path, body) => {
+    if (!path.startsWith('/api/bots/channels')) return {};
+    asked.push([path.slice('/api/bots/channels'.length), body]);
+    if (path.endsWith('/channels')) return { body: { services: [slack] } };
+    return new Promise((resolve) => { answer = resolve; });
+  } });
+  await settle();
+  openSettings(page);
+  rowOf(page, 'Where it is now').onclick();
+  await settle();
+  const parts = page.$('bot-parts');
+  const rooms = (from = parts) => within(from).filter((el) => el.choices?.some(([one]) => one === 'silent'));
+  const box = within(parts).find((el) => within(el).includes(rooms()[0]) && el.className === 'bot-memory');
+  const list = within(box).find((el) => el.className === 'channel-list');
+  for (const el of [box, list]) el.querySelectorAll = () => rooms(el);
+  const [first] = rooms();
+  Object.assign(first, { isConnected: true, focus() {}, value: 'silent' });
+  const saving = first.onchange();
+  const find = within(box).find((el) => el.id === 'channel-find');
+  find.value = 'room-1';
+  find.oninput();
+  assert.ok(rooms().length > 1 && rooms().every((el) => el.disabled), 'no second one while the first is on its way');
+  answer({ status: 409, body: { error: 'no_such_channel' } });
+  await saving;
+  assert.ok(rooms().every((el) => !el.disabled), 'usable again, also when it failed');
+  find.value = '';
+  find.oninput();
+  const letting = within(parts).find((el) => el.textContent === 'Let it speak there again').onclick();
+  slack.mark = 'm2';
+  page.$('ask-yes').onclick();
+  await settle();
+  assert.deepEqual(asked.at(-1), ['/forget', { id: 'b1', service: 'slack', mark: 'm1' }]);
+  answer({ body: { ok: true, now: { ...slack, hidden: 0, mark: undefined } } });
+  await letting;
+  const now = within(box).find((el) => el.className === 'channel-list');
+  assert.ok(rooms(now).every((el) => !el.disabled));
+  const [again] = rooms(now);
+  Object.assign(again, { isConnected: true, focus() {}, value: 'silent' });
+  const drawn = [];
+  page.document.activeElement = page.document.body;
+  const { createElement } = page.document;
+  page.document.createElement = (tag) => { const el = createElement(tag); el.querySelectorAll = () => rooms(el); el.focus = () => { drawn.push([el.ariaLabel, !!el.disabled]); }; return el; };
+  const done = again.onchange();
+  await settle();
+  answer({ body: { ok: true, now: { ...slack, channels: slack.channels.map((c) => ({ ...c, silent: c.id === 'C0' })), hidden: 0, mark: undefined } } });
+  await done;
+  assert.deepEqual(drawn.at(-1), ['In #room-0', false], 'the focus goes to a choice that can have it');
+});
+
 test('making a bot silent asks at once about what it planned in Slack for there, and says so for as long as there is any', async () => {
   const asked = [];
   let silent = false;
