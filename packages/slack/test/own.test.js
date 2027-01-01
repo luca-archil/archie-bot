@@ -130,8 +130,8 @@ test('own app: a channel is the company\'s alone only when Slack clearly says so
   const internal = () => surface.internal({ channelId: 'C2' });
   assert.equal(await internal(), false, 'without the scope it can\'t be told');
   slack.scopes.push('channels:read');
-  const plain = { is_ext_shared: false };
-  for (const [room, yes] of [[plain, true], [{ is_ext_shared: true }, false], [{ ...plain, is_pending_ext_shared: true }, false], [{ is_ext_shared: undefined }, false], [{ ...plain, is_mpim: true }, false], [{ ...plain, id: 'C9' }, false], [plain, true]]) {
+  const plain = { is_ext_shared: false, is_pending_ext_shared: false };
+  for (const [room, yes] of [[plain, true], [{ is_ext_shared: true }, false], [{ ...plain, is_pending_ext_shared: true }, false], [{ ...plain, is_ext_shared: undefined }, false], [{ ...plain, is_pending_ext_shared: undefined }, false], [{ ...plain, is_pending_ext_shared: 'no' }, false], [{ ...plain, pending_shared: ['T9'] }, false], [{ ...plain, pending_connected_team_ids: ['T9'] }, false], [{ ...plain, pending_shared: 'T9' }, false], [{ ...plain, pending_shared: [], pending_connected_team_ids: [] }, true], [{ ...plain, is_mpim: true }, false], [{ ...plain, id: 'C9' }, false], [plain, true]]) {
     slack.rooms.C2 = room;
     assert.equal(await internal(), yes, JSON.stringify(room));
   }

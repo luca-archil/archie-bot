@@ -495,14 +495,24 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
    * is of this workspace. What Slack won't say is a no; what couldn't be asked throws, and Slack sends the mention again.
    */
   async function guestPlace(channelId, theirTeam, shared, o) {
+    const c = await roomOf(channelId, o);
+    return !!c && (theirTeam === teamId || (!shared && c.is_ext_shared === false && c.is_pending_ext_shared !== true));
+  }
+  /** Is it this company's alone? For what the app says there unasked, so stricter: Slack has to say no to both, and name no workspace that was invited. */
+  async function internal({ channelId }, o) {
+    const c = await roomOf(channelId, reading(o));
+    const none = (list) => list === undefined || (Array.isArray(list) && !list.length);
+    return !!c && c.is_ext_shared === false && c.is_pending_ext_shared === false && none(c.pending_shared) && none(c.pending_connected_team_ids);
+  }
+  /** What Slack says now about a public or private channel; null for anything else, and when it won't say. */
+  async function roomOf(channelId, o) {
     let c;
     try { ({ channel: c } = await call('conversations.info', { channel: channelId }, o)); } catch (err) {
       if (!err.refused) throw err;
       if (err.needed && !toldInfo) { toldInfo = true; log?.('slack install', { others: 'no', needed: err.needed }); } // the scope's name, nothing else
-      return false;
+      return null;
     }
-    if (c?.id !== channelId || c.is_im !== false || c.is_mpim !== false || !(c.is_channel === true || c.is_group === true)) return false;
-    return theirTeam === teamId || (!shared && c.is_ext_shared === false && c.is_pending_ext_shared !== true);
+    return c?.id === channelId && c.is_im === false && c.is_mpim === false && (c.is_channel === true || c.is_group === true) ? c : null;
   }
 
   const inside = (m) => ![m.user_team, m.source_team, m.team].some((t) => t && t !== teamId);
@@ -778,7 +788,7 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
     ...(own?.channels && { inChannels: own.channels }),
     ownerThere,
     /** Is that channel this company's alone right now? Only when Slack says so: shared, about to be, or what it won't say (channels:read, groups:read) is a no. */
-    internal: ({ channelId }, o) => guestPlace(channelId, null, false, reading(o)),
+    internal,
     async post({ channelId, as }, text, o) {
       const { ts } = await send(channelId, null, text, o, null, as);
       return { channelId, messageId: ts };
