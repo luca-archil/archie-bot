@@ -2066,6 +2066,61 @@ test('a channel offers only what makes a difference there, and doing more asks f
   assert.match(shown(), /#c1[^]*doesn’t join in there unasked\. Its rules still work\.[^]*also silent in 2 channels that aren’t on this list[^]*Let it speak there again/);
 });
 
+test('a rule is turned off in one channel under that channel, folded away, and nothing is shown without rules or where it is silent', async () => {
+  const c = (id, more = {}) => ({ id, name: id.toLowerCase(), private: false, silent: false, mark: `m${id}`, ...more });
+  const spec = (word) => ({ on: 'mention', who: 'anyone', words: [word], do: 'message' });
+  const slack = { service: 'slack', state: 'ok', channels: [c('C1'), c('C2', { rulesOff: ['r1'] }), c('C3', { silent: true, rulesOff: ['r1'] })], newSilent: false, listed: 'l1', hidden: 0, more: false, lacks: [] };
+  const asked = [];
+  let fails = null;
+  const page = await open({ state: () => { const s = stateOf('Sam'); Object.assign(s.body, { ownApps: true, bots: [{ id: 'b1', name: 'owl', job: 'x', ready: true, slackApp: { id: 'b1', version: 7, name: 'Owl app', status: 'ok', permissions: { channels: true } } }] }); return s; }, other: (path, body) => {
+    if (path === '/api/triggers/list') return { body: { triggers: [{ id: 'r1', botId: 'b1', botName: 'owl', kind: 'rule', enabled: true, nextRunAt: null, spec: spec('refund'), missedAt: null, offIn: 2 }] } };
+    if (!path.startsWith('/api/bots/channels')) return {};
+    if (path === '/api/bots/channels') return { body: { services: [structuredClone(slack)] } };
+    asked.push([path.split('/').at(-1), body]);
+    if (fails) return { status: 409, body: { error: fails } };
+    if (!path.endsWith('/rule')) { slack.channels[2].silent = false; return { body: structuredClone({ ok: true, now: slack }) }; }
+    const at = slack.channels.find((x) => x.id === body.channel);
+    at.rulesOff = body.on ? undefined : [body.rule];
+    at.mark += '+';
+    slack.rules[0].offIn += body.on ? -1 : 1;
+    return { body: structuredClone({ ok: true, now: slack }) };
+  } });
+  await settle();
+  const look = async () => { openSettings(page); rowOf(page, 'Where it is now').onclick(); await settle(); };
+  const folds = () => within(page.$('bot-parts')).filter((el) => el.className === 'more' && /^Rules in/.test(el.children[0]?.ariaLabel ?? ''));
+  await look();
+  assert.equal(folds().length, 0, 'no rules, nothing more to see');
+  slack.rules = [{ id: 'r1', enabled: true, spec: spec('refund'), offIn: 2 }, { id: 'r2', enabled: false, spec: spec('price'), offIn: 0 }];
+  await refresh(page);
+  await look();
+  assert.deepEqual(folds().map((el) => [el.children[0].ariaLabel, el.children[0].textContent, el.open]), [['Rules in #c1: 2, 1 off here', '2 rules, 1 off here', false], ['Rules in #c2: 2, 2 off here', '2 rules, 2 off here', false]].sort());
+  const pickIn = (i) => within(folds()[i]).filter((el) => el.choices).map((el) => Object.assign(el, { isConnected: true, focus() {} }));
+  assert.deepEqual([pickIn(0).map((el) => [el.ariaLabel, el.value]), pickIn(1).map((el) => el.value)], [[['In #c1: When anyone writes to it in a channel with “refund” in it, archie messages you what they wrote', 'on']], ['off']]);
+  assert.match(textOf(folds()[0]), /Off everywhere\. You turn it on under Rules\.[^]*A reminder it has set, or a message it has passed on, still goes ahead/);
+  Object.assign(folds()[0], { open: true }).ontoggle();
+  const [pick] = pickIn(0);
+  pick.value = 'off';
+  await pick.onchange();
+  assert.equal(page.$('ask').open, false);
+  assert.deepEqual(asked.splice(0), [['rule', { id: 'b1', service: 'slack', channel: 'C1', rule: 'r1', on: false, mark: 'mC1' }]]);
+  assert.deepEqual([folds().map((el) => el.open), pickIn(0)[0].value], [[true, false], 'off'], 'it stays open');
+  assert.match(textOf(page.$('bot-parts')), /Off in 3 channels, as you chose under Channels/, 'the Rules window too');
+  fails = 'rule_gone';
+  const [back] = pickIn(1);
+  back.value = 'on';
+  await back.onchange();
+  assert.deepEqual([asked.splice(0)[0][1].on, back.value], [true, 'off'], 'as it was');
+  assert.match(textOf(page.$('bot-parts')), /changed or deleted in the meantime, so nothing was saved/);
+  fails = null;
+  const speak = within(page.$('bot-parts')).find((el) => el.ariaLabel === 'In #c3');
+  Object.assign(speak, { isConnected: true, focus() {}, value: 'usual' });
+  const done = speak.onchange();
+  assert.match(textOf(page.$('ask-text')), /Its rules work there again, except those you turned off there\./);
+  page.$('ask-yes').onclick();
+  await done;
+  assert.equal(folds().length, 3);
+});
+
 test('silent in new channels: chosen for the list as shown, asks only before it may speak there again', async () => {
   const slack = { service: 'slack', state: 'ok', channels: Array.from({ length: 60 }, (_, i) => ({ id: `C${i}`, name: `room-${i}`, private: false, silent: i < 2 })), newSilent: false, listed: 'l1', hidden: 0, more: false, lacks: [] };
   const asked = [];
@@ -3463,7 +3518,7 @@ test('home says on a bot’s card what is wrong with its app, and only that', as
 
 test('a rule is shown on its bot’s page, with when one wasn’t sent, and not among the plans or what comes next', async () => {
   const rule = (id, more, spec) => ({ id, botId: 'b-notes', botName: 'notes', kind: 'rule', enabled: true, nextRunAt: null, spec: { on: 'mention', who: 'anyone', words: [], do: 'message', ...spec }, lookedAt: null, failedLooks: 0, missedAt: null, ...more });
-  const triggers = [rule('a', {}, { words: ['refund', '<b>price</b>'] }), rule('b', { missedAt: '2026-02-03T12:00:00Z' }, { who: 'others' })];
+  const triggers = [rule('a', {}, { words: ['refund', '<b>price</b>'] }), rule('b', { missedAt: '2026-02-03T12:00:00Z', offIn: 2 }, { who: 'others' })];
   const see = async (apps) => {
     const { body } = stateOf('Sam');
     Object.assign(body.bots.find((b) => b.id === 'b-notes'), apps);
@@ -3480,7 +3535,8 @@ test('a rule is shown on its bot’s page, with when one wasn’t sent, and not 
   assert.doesNotMatch(first, /Can’t hear/);
   assert.match(first, /When anyone writes to it in a channel with “refund” or “<b>price<\/b>” in it, archie messages you what they wrote/);
   assert.doesNotMatch(first, /Couldn’t send|Watches|undefined/);
-  assert.match(second, /When anyone but you writes to it in a channel, archie messages you[^]*Couldn’t send you one, or held it back, on /);
+  assert.match(second, /When anyone but you writes to it in a channel, archie messages you[^]*Off in 2 channels, as you chose under Channels[^]*Couldn’t send you one, or held it back, on /);
+  assert.doesNotMatch(first, /Off in/);
   assert.doesNotMatch(textOf(page.$('coming-list')), /channel/);
   page.$('tab-plans').onclick();
   assert.match(textOf(page.$('plans-list')), /See its 2 rules/);

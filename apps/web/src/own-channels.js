@@ -1,17 +1,19 @@
 // The channels a bot's own Slack or Discord app is in, for its owner's page, and in which of them it stays silent (quiet_channels, packages/db/migrations/0090),
-// or in every new one (quiet_new, 0093), or does less for others than elsewhere (channel_limits, 0097).
+// or in every new one (quiet_new, 0093), or does less for others than elsewhere (channel_limits, 0097), or one of its rules doesn't go (rule_skips, 0098).
 // Only channels its owner can see there too are ever named, asked of the service each time as that very person. Any other it is silent in is only counted.
 // The shared archie is never looked at.
 import { createHmac, randomBytes } from 'node:crypto';
 import { holdOwnApp } from '@archie/db';
 import { createDiscord } from '@archie/discord';
 import { createSlack } from '@archie/slack';
+import { ruleHearsAll } from '@archie/triggers';
 import { appChannels } from './discord-apps.js';
 import { Refused } from './onboarding.js';
 import { platformApps } from './platform-apps.js';
 
 const SERVICES = Object.freeze(['slack', 'discord']);
 const MAX_SILENT = 500; // channels of one bot with a choice of their own, silent or not
+const MAX_SKIPS = 500; // rules of one bot that are off in a channel, each channel counted
 /** What can be chosen for a channel. usual: as everywhere. mentions, owner: see channel_limits. silent: nothing, for its owner neither. */
 const CHOICES = Object.freeze(['usual', 'mentions', 'owner', 'silent']);
 const LOOK_MS = 20_000; // for one service, however many questions that takes
@@ -44,9 +46,11 @@ export function createOwnChannels({ db, vault, allowed, log = () => {}, slack = 
    * What a service said is only used in here, where it still holds: nobody is taken off the list and no account is unlinked until this is over (both take that lock alone).
    * Its apps that work stay as they are too: no other one in its place, and the Slack switch for channels as it is. Whoever changes those doesn't take the bot's row for it.
    * The session comes first, then the apps, then the bot, as everywhere else (own-rules.js), so that two of these never wait for each other.
+   * owner: also their own row, ahead of all that, for what takes it later on (rule_skip_add).
    */
-  const settled = (userId, botId, claim, run) => db.transaction(async (tx) => {
+  const settled = (userId, botId, claim, run, { owner = false } = {}) => db.transaction(async (tx) => {
     await tx.query("SELECT pg_advisory_xact_lock_shared('people_policy'::regclass::oid::bigint)");
+    if (owner) await tx.query('SELECT 1 FROM users WHERE id = $1 FOR NO KEY UPDATE', [userId]);
     await claim?.(tx); // asking takes a while: they may have signed out
     for (const service of SERVICES) await holdOwnApp(tx, { userId, botId, service });
     await theirs(userId, botId, tx, 'FOR UPDATE'); // one at a time for a bot, and not for one that is being deleted
@@ -73,6 +77,11 @@ export function createOwnChannels({ db, vault, allowed, log = () => {}, slack = 
   const silentIn = async (tx, botId, service) => (await tx.query('SELECT channel_id AS id FROM quiet_channels WHERE bot_id = $1 AND surface = $2', [botId, service])).rows.map((r) => r.id);
   /** Where it does less for others: channel -> what. */
   const limitsIn = async (tx, botId, service) => new Map((await tx.query('SELECT channel_id AS id, only_for FROM channel_limits WHERE bot_id = $1 AND surface = $2', [botId, service])).rows.map((r) => [r.id, r.only_for]));
+  /** Its rules that can hear this service. first: what stands for a rule however often it is changed. skips: the channels here it is off in. offIn: in how many it is, on both services. */
+  const rulesOn = async (tx, botId, service) => (await tx.query(`SELECT t.id, t.enabled, t.spec, coalesce(t.first_id, t.id) AS first,
+      ARRAY(SELECT channel_id FROM rule_skips s WHERE s.rule_id = coalesce(t.first_id, t.id) AND s.surface = $2) AS skips,
+      (SELECT count(*)::int FROM rule_skips s WHERE s.rule_id = coalesce(t.first_id, t.id)) AS "offIn"
+    FROM triggers t WHERE t.bot_id = $1 AND t.kind = 'rule' ORDER BY t.created_at, t.id`, [botId, service])).rows.filter(({ spec }) => !ruleHearsAll(spec) || spec.app === service);
   /** How many channels have a choice of their own, on both services. */
   const chosen = async (tx, botId) => (await tx.query('SELECT count(*)::int AS n FROM (SELECT surface, channel_id FROM quiet_channels WHERE bot_id = $1 UNION SELECT surface, channel_id FROM channel_limits WHERE bot_id = $1) c', [botId])).rows[0].n;
   // Stands for exactly those channels, and tells nothing of them: an id could be guessed from a plain hash. Good until the program starts anew.
@@ -85,17 +94,20 @@ export function createOwnChannels({ db, vault, allowed, log = () => {}, slack = 
     const { state, more, lacks } = now;
     const [quiet, { known, since } = {}] = [await silentIn(tx, botId, service), await newIn(tx, botId, service)];
     const limits = await limitsIn(tx, botId, service);
+    const rules = await rulesOn(tx, botId, service);
     const app = await platformApps({ db: tx, vault })(service, { userId, botId }); // not now.gen: that is only there where its channels could be looked for
     const channels = now.channels.map((c) => {
       const isNew = !!known && !known.includes(c.id);
       const silent = isNew || quiet.includes(c.id);
       const only = silent ? undefined : limits.get(c.id);
-      return { ...c, silent, ...(isNew ? { isNew } : {}), ...(only ? { only } : {}), mark: markOf(userId, botId, `channel ${service}`, [JSON.stringify([now.gen, now.account, c.id, silent ? 'silent' : only ?? 'usual', isNew && since])]) };
+      const off = rules.filter((r) => r.skips.includes(c.id));
+      return { ...c, silent, ...(isNew ? { isNew } : {}), ...(only ? { only } : {}), ...(off.length ? { rulesOff: off.map((r) => r.id) } : {}),
+        mark: markOf(userId, botId, `channel ${service}`, [JSON.stringify([now.gen, now.account, c.id, silent ? 'silent' : only ?? 'usual', isNew && since, off.map((r) => r.first).sort()])]) };
     });
-    const gone = unseen([...new Set([...quiet, ...limits.keys()])], channels);
+    const gone = unseen([...new Set([...quiet, ...limits.keys(), ...rules.flatMap((r) => r.skips)])], channels);
     const less = gone.filter((id) => !quiet.includes(id)).length;
-    const all = JSON.stringify([state, app?.gen, now.account, more, since, [...known ?? []].sort(), [...quiet].sort(), channels.map((c) => c.id).sort(), [...limits].map((l) => l.join(' ')).sort()]);
-    return { service, state, channels, newSilent: !!known, ...(state === 'ok' ? { listed: markOf(userId, botId, `listed ${service}`, [all]) } : {}), hidden: gone.length, ...(less ? { less } : {}), ...(gone.length ? { mark: markOf(userId, botId, `not listed ${service}`, [all]) } : {}), more, lacks };
+    const all = JSON.stringify([state, app?.gen, now.account, more, since, [...known ?? []].sort(), [...quiet].sort(), channels.map((c) => c.id).sort(), [...limits].map((l) => l.join(' ')).sort(), rules.flatMap((r) => r.skips.map((id) => `${r.first} ${id}`)).sort()]);
+    return { service, state, channels, ...(rules.length ? { rules: rules.map(({ id, enabled, spec, offIn }) => ({ id, enabled, spec, offIn })) } : {}), newSilent: !!known, ...(state === 'ok' ? { listed: markOf(userId, botId, `listed ${service}`, [all]) } : {}), hidden: gone.length, ...(less ? { less } : {}), ...(gone.length ? { mark: markOf(userId, botId, `not listed ${service}`, [all]) } : {}), more, lacks };
   }
 
   /**
@@ -185,11 +197,12 @@ export function createOwnChannels({ db, vault, allowed, log = () => {}, slack = 
   return {
     /**
      * only: what it does there for others, if that is less than elsewhere (see CHOICES). A channel's mark: stands for that and the app and account it was seen with, for choose.
-     * hidden: how many more channels of that service it is silent in or does less in (less: how many of them that is), which aren't on the list now. Which ones is not told: its owner may not be let into them any more.
+     * rules: those of its rules that can hear that service, as the page shows them, and in how many channels each is off, on both. A channel's rulesOff: the ids of those that are off there.
+     * hidden: how many more channels of that service it is silent in or does less in, or has a rule off in (less: how many of them that is), which aren't on the list now. Which ones is not told: its owner may not be let into them any more.
      * mark: stands for those, for forget.
      * newSilent: is it silent in every channel that is new? Those among the channels here have isNew. listed: stands for all that is shown here, for silentInNew.
      * planned: messages that Slack will still send to channels where the bot is silent, and a mark for unplan (see told).
-     * @returns {Promise<{ services: { service: string, state: string, channels: { id: string, name: string, place?: string, private: boolean, silent: boolean, isNew?: boolean, only?: 'mentions'|'owner', mark: string }[], newSilent: boolean, listed?: string, hidden: number, less?: number, mark?: string, more: boolean, lacks: string[], planned?: { count: number|null, more?: boolean, mark?: string } }[] }>}
+     * @returns {Promise<{ services: { service: string, state: string, channels: { id: string, name: string, place?: string, private: boolean, silent: boolean, isNew?: boolean, only?: 'mentions'|'owner', rulesOff?: string[], mark: string }[], rules?: { id: string, enabled: boolean, spec: object, offIn: number }[], newSilent: boolean, listed?: string, hidden: number, less?: number, mark?: string, more: boolean, lacks: string[], planned?: { count: number|null, more?: boolean, mark?: string } }[] }>}
      */
     async list(userId, botId, { claim } = {}) {
       await theirs(userId, botId);
@@ -227,6 +240,31 @@ export function createOwnChannels({ db, vault, allowed, log = () => {}, slack = 
         await (choice === 'silent' ? tx.query('INSERT INTO quiet_channels (bot_id, surface, channel_id, name) VALUES ($1, $2, $3, $4)', [botId, service, channel, c.name])
           : tx.query('INSERT INTO channel_limits (bot_id, surface, channel_id, name, only_for) VALUES ($1, $2, $3, $4, $5)', [botId, service, channel, c.name, choice]));
       });
+      return after(userId, botId, service, looked, claim);
+    },
+
+    /**
+     * Turns one of its rules off in a channel, from the next message on, or on there again. It can only keep a rule from going where it goes by itself. Only where the list shows that channel now,
+     * as choose has it, mark too. rule: its id as it is now, so not one that was changed since. What waits by that rule from there is called off (rule_skip_add).
+     * Gives back what choose does. Throws Refused: no_such_bot, no_such_channel, channels_changed, rule_gone, too_many_skips.
+     */
+    async ruleThere(userId, { id: botId, service, channel, rule, on, mark }, { claim } = {}) {
+      await theirs(userId, botId);
+      if (!SERVICES.includes(service) || typeof channel !== 'string' || !/^[A-Z0-9]{1,40}$/.test(channel) || !isId(rule) || typeof on !== 'boolean' || typeof mark !== 'string') throw new Refused('bad_request');
+      const looked = await look(service, userId, botId);
+      await settled(userId, botId, claim, async (tx) => {
+        await tx.query("SELECT 1 FROM triggers WHERE bot_id = $1 AND id = $2 AND kind = 'rule' FOR UPDATE", [botId, rule]); // not deleted until this is saved
+        const now = await view(tx, userId, botId, service, await left(tx, service, userId, botId, looked));
+        const c = now.channels.find((one) => one.id === channel);
+        if (!c) throw new Refused('no_such_channel');
+        const r = (await rulesOn(tx, botId, service)).find((one) => one.id === rule);
+        if (!r) throw new Refused('rule_gone');
+        if (c.mark !== mark) throw new Refused('channels_changed');
+        if (on !== r.skips.includes(channel)) return; // it is so already
+        if (on) { await tx.query('DELETE FROM rule_skips WHERE rule_id = $1 AND surface = $2 AND channel_id = $3', [r.first, service, channel]); return; }
+        if ((await tx.query('SELECT count(*)::int AS n FROM rule_skips WHERE bot_id = $1', [botId])).rows[0].n >= MAX_SKIPS) throw new Refused('too_many_skips');
+        await tx.query('INSERT INTO rule_skips (rule_id, bot_id, surface, channel_id, name) VALUES ($1, $2, $3, $4, $5)', [r.first, botId, service, channel, c.name]);
+      }, { owner: true });
       return after(userId, botId, service, looked, claim);
     },
 
@@ -298,9 +336,9 @@ export function createOwnChannels({ db, vault, allowed, log = () => {}, slack = 
       const looked = await look(service, userId, botId);
       await settled(userId, botId, claim, async (tx) => {
         const is = await left(tx, service, userId, botId, looked);
-        const gone = unseen([...await silentIn(tx, botId, service), ...(await limitsIn(tx, botId, service)).keys()], is.channels);
+        const gone = unseen([...await silentIn(tx, botId, service), ...(await limitsIn(tx, botId, service)).keys(), ...(await rulesOn(tx, botId, service)).flatMap((r) => r.skips)], is.channels);
         if (is.state === 'failed' || !gone.length || (await view(tx, userId, botId, service, is)).mark !== mark) throw new Refused('channels_changed');
-        for (const table of ['quiet_channels', 'channel_limits']) await tx.query(`DELETE FROM ${table} WHERE bot_id = $1 AND surface = $2 AND channel_id = ANY ($3)`, [botId, service, gone]);
+        for (const table of ['quiet_channels', 'channel_limits', 'rule_skips']) await tx.query(`DELETE FROM ${table} WHERE bot_id = $1 AND surface = $2 AND channel_id = ANY ($3)`, [botId, service, gone]);
         await notNew(tx, botId, service, gone);
       });
       return after(userId, botId, service, looked, claim);

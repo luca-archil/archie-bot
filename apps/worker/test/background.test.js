@@ -821,7 +821,7 @@ for (const when of ['while it is being sent', 'while the switch is read', 'while
 }
 
 // Once it is being sent, pausing leaves the run to its worker, which looks before each request.
-for (const [what, spec, how] of [['set reply', SET_REPLY, 'reply'], ['message to its owner', RULE, 'dm']]) for (const act of ['pause', 'delete']) for (const tried of [0, 1]) {
+for (const [what, spec, how] of [['set reply', SET_REPLY, 'reply'], ['message to its owner', RULE, 'dm']]) for (const act of ['pause', 'delete', 'off in that channel']) for (const tried of [0, 1]) {
   test(`a rule's ${what}: ${act} while it waits ${tried ? 'to be sent again' : 'to be sent'}, and nothing more goes out`, async (t) => {
     const w = await start(t);
     w.surface.inChannels = async () => true;
@@ -831,7 +831,8 @@ for (const [what, spec, how] of [['set reply', SET_REPLY, 'reply'], ['message to
     w.surface[how] = async (to, text, o) => {
       if (tried) { await o.last(); tries += 1; } // that one was turned away for now
       const store = createTriggerStore(asService(db, 'web'));
-      await (act === 'pause' ? store.pause(w.user, 'rule', r.id) : store.remove(w.user, 'rule', r.id));
+      await (act === 'pause' ? store.pause(w.user, 'rule', r.id) : act === 'delete' ? store.remove(w.user, 'rule', r.id)
+        : asService(db, 'web').query("INSERT INTO rule_skips (rule_id, bot_id, surface, channel_id, name) VALUES ($1, $2, 'discord', 'c9', 'plans')", [r.id, w.bot]));
       await o.last(); tries += 1;
       w.posted.push({ how, text });
       return { channelId: 'c9', messageId: '1' };
@@ -841,7 +842,7 @@ for (const [what, spec, how] of [['set reply', SET_REPLY, 'reply'], ['message to
     assert.deepEqual([tries, w.posted], [tried, []]);
     const run = await one('SELECT status, error, event FROM runs WHERE id = $1', [r.run]);
     assert.deepEqual([run.status, run.error, run.event.news], ['cancelled', 'the rule was switched off', undefined]);
-    if (act === 'pause') assert.equal(await r.missed(), null, 'nothing went wrong, so the page does not say so');
+    if (act !== 'delete') assert.equal(await r.missed(), null, 'nothing went wrong, so the page does not say so');
   });
 }
 

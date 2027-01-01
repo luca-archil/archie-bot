@@ -376,7 +376,7 @@ test('web routes enforce ownership and the wake migration rolls back cleanly', a
   const { trigger } = await call('create', f.user, input);
   assert.equal(trigger.spec.intervalMinutes, 15);
   assert.deepEqual(await call('list', f.other, { botId: f.bot }), { triggers: [] });
-  assert.deepEqual(await call('list', f.user, {}), { triggers: [{ ...trigger, botName: 'helper', lookedAt: null, failedLooks: 0, missedAt: null }] });
+  assert.deepEqual(await call('list', f.user, {}), { triggers: [{ ...trigger, botName: 'helper', lookedAt: null, failedLooks: 0, missedAt: null, offIn: 0 }] });
   assert.deepEqual(await call('delete', f.other, { id: trigger.id, kind: 'watch' }), { error: 'not_found' });
   assert.deepEqual(await call('delete', f.user, { id: trigger.id, kind: 'watch' }), { ok: true });
   // Later ones go down first, whatever they are.
