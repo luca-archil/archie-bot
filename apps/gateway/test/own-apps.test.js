@@ -456,7 +456,7 @@ test('approving in a channel with the bot\'s own Discord app: its owner alone se
   const until = async (ok, what) => { for (let i = 0; i < 400; i++) { if (await ok()) return; await new Promise((r) => { setTimeout(r, 10); }); } assert.fail(`never ${what}`); };
   await until(fake.connected, 'connected');
   const press = async (who, action, id = '70') => { const r = fake.pressLive(who, action, { id, channel: '300' }); await until(() => fake.answerTo(r), `answered ${action}`); return { text: fake.answerTo(r), ids: (fake.buttonsOf(r) ?? []).flatMap((x) => x.components.map((b) => b.custom_id)) }; };
-  const place = { surface: 'discord', workspaceId: '', externalUserId: actor, channelId: '300', threadId: '55', via: `discord:${w.appId}` };
+  const place = { surface: 'discord', workspaceId: '', externalUserId: actor, channelId: '300', threadId: '55', via: `discord:${w.appId}`, gen: (await db.query('SELECT version FROM bot_discord_apps WHERE bot_id = $1', [w.bot.id])).rows[0].version };
   const status = async (id) => (await db.query('SELECT status FROM tool_approvals WHERE id = $1', [id])).rows[0].status;
   const kim = `8${n}`; // somebody else who has archie too
   await db.query("WITH u AS (INSERT INTO users DEFAULT VALUES RETURNING id) INSERT INTO identities (user_id, surface, workspace_id, external_user_id) SELECT id, 'discord', '', $1 FROM u", [kim]);

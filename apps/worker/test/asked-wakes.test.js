@@ -1200,6 +1200,43 @@ test('a card in a channel does nothing any more for what turned out to be about 
   await db.query("INSERT INTO identities (user_id, surface, workspace_id, external_user_id) VALUES ($1, 'discord', '', $2)", [other.userId, moved]);
   for (const action of [`wake:see:${other.id}`, ...shown.buttons.map((b) => b.action)]) for (const actor of [moved, other.actor]) assert.equal(await other.aside(action, { actor }), null);
   assert.equal((await other.waiting())[0].status, 'pending');
+  // The same app with a new token, and pressed through that one: what was asked through the old one is answered elsewhere.
+  for (const surface of ['discord', 'slack']) {
+    const old = await inRoom(surface, { own: true });
+    await old.tick();
+    await old.notes.tick();
+    const { buttons: had } = surface === 'slack' ? old.alone[0] : await old.see();
+    await db.query(`UPDATE bot_${surface}_apps SET version = 2 WHERE bot_id = $1`, [old.botId]);
+    for (const action of [`wake:see:${old.id}`, ...had.map((b) => b.action)]) for (const gen of [1, 2]) assert.equal(await old.aside(action, { gen }), null, `${surface} ${gen} ${action.slice(0, 11)}`);
+    assert.deepEqual([(await old.waiting())[0].status, (await old.set()).length], ['pending', 0]);
+  }
+  // Made silent there since: nothing of it in that channel, and the card in the direct message still works.
+  for (const surface of ['discord', 'slack']) {
+    const hushed = await inRoom(surface, { own: true });
+    await hushed.tick();
+    await hushed.notes.tick();
+    const { buttons: had } = surface === 'slack' ? hushed.alone[0] : await hushed.see();
+    const hush = (channel) => db.query('INSERT INTO quiet_channels (bot_id, surface, channel_id, name) VALUES ($1, $2, $3, $3)', [hushed.botId, surface, channel]);
+    await hush('C301');
+    if (surface === 'discord') assert.ok((await hushed.see())?.buttons, 'another channel'); // in Slack there is no note to open
+    await hush('C300');
+    for (const action of [`wake:see:${hushed.id}`, ...had.map((b) => b.action)]) assert.equal(await hushed.aside(action), null, `${surface} ${action.slice(0, 11)}`);
+    assert.equal((await hushed.waiting())[0].status, 'pending');
+    assert.match(await hushed.press(hushed.at('slack'), true), /^Done/);
+  }
+  // While that is being saved the press waits for it, as the page has the bot locked meanwhile (own-channels.js).
+  const racing = await inRoom('discord', { own: true });
+  await racing.tick();
+  await racing.notes.tick();
+  const { buttons: late } = await racing.see();
+  let pressed;
+  await db.transaction(async (tx) => {
+    await tx.query('SELECT 1 FROM bots WHERE id = $1 FOR UPDATE', [racing.botId]);
+    await tx.query("INSERT INTO quiet_channels (bot_id, surface, channel_id, name) VALUES ($1, 'discord', 'C300', 'x')", [racing.botId]);
+    pressed = racing.aside(late[0].action);
+    await new Promise((r) => { setTimeout(r, 300); });
+  });
+  assert.deepEqual([await pressed, (await racing.waiting())[0].status], [null, 'pending']);
   const none = await inRoom();
   await none.tick();
   await none.notes.tick();

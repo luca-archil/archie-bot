@@ -23,7 +23,7 @@ RETURNS TABLE (status text, says text, bot text, places jsonb, key uuid) LANGUAG
   SELECT CASE WHEN a.status = 'pending' AND a.expires_at <= now() THEN 'expired' ELSE a.status END, a.says, (SELECT b.name FROM bots b WHERE b.id = a.bot_id),
       jsonb_path_query_array(a.changes, '$.add[*].spec.to') || jsonb_path_query_array(a.changes, '$.cancel[*].spec.to'), CASE WHEN a.status = 'pending' AND a.expires_at > now() THEN n.key END
     FROM asked_notes n JOIN asked_changes a ON a.id = n.asked_id AND a.user_id = n.user_id WHERE n.asked_id = p_id AND n.user_id = p_user AND n.place->>'surface' = p_surface AND coalesce(n.place->>'workspaceId', '') = p_workspace AND n.place->>'externalUserId' = p_actor
-      AND EXISTS (SELECT 1 FROM identities i JOIN users u ON u.id = i.user_id AND u.deleting_at IS NULL WHERE i.user_id = n.user_id AND i.surface = p_surface AND i.workspace_id = p_workspace AND i.external_user_id = p_actor) AND (n.place->>'via' IS NULL AND p_via IS NULL OR n.place->>'via' = p_via AND EXISTS (SELECT 1 FROM bot_discord_apps d WHERE d.bot_id = a.bot_id AND d.user_id = a.user_id
+      AND EXISTS (SELECT 1 FROM identities i JOIN users u ON u.id = i.user_id AND u.deleting_at IS NULL WHERE i.user_id = n.user_id AND i.surface = p_surface AND i.workspace_id = p_workspace AND i.external_user_id = p_actor) AND (p_via IS NULL OR n.place->>'gen' = p_gen::text) AND NOT quiet_there(n.place) AND (n.place->>'via' IS NULL AND p_via IS NULL OR n.place->>'via' = p_via AND EXISTS (SELECT 1 FROM bot_discord_apps d WHERE d.bot_id = a.bot_id AND d.user_id = a.user_id
         AND p_via = 'discord:' || d.app_id AND d.version = p_gen AND d.status = 'ok')) AND NOT (jsonb_path_exists(a.changes, '$.add[*].spec ? (@.what == "mail")') OR jsonb_path_exists(a.changes, '$.cancel[*].spec ? (@.what == "mail")'));
 $f$;
 
@@ -48,6 +48,8 @@ BEGIN
   END IF;
   PERFORM 1 FROM identities i WHERE i.user_id = p_user AND i.surface = p_surface AND i.workspace_id = p_workspace AND i.external_user_id = p_actor FOR KEY SHARE;
   IF NOT FOUND THEN RETURN; END IF;
+  -- The bot it was asked through, as the page takes it to make it silent in a channel: that comes before all of this or after it.
+  PERFORM 1 FROM bots b WHERE b.user_id = p_user AND b.id = (SELECT (n.place->>'botId')::uuid FROM asked_notes n WHERE n.asked_id = p_id AND n.user_id = p_user) FOR NO KEY UPDATE;
   -- After its owner, as asked_changes_press takes them: nobody else answers, and no cards change places, until this is done.
   PERFORM 1 FROM asked_changes a WHERE a.id = p_id AND a.user_id = p_user FOR UPDATE;
   SELECT c.* INTO card FROM asked_notes n JOIN asked_changes a ON a.id = n.asked_id AND a.user_id = n.user_id CROSS JOIN LATERAL (
@@ -55,7 +57,7 @@ BEGIN
       UNION ALL SELECT 2, o.surface, o.workspace_id, o.actor, o.dm, o.ref FROM asked_cards o WHERE o.asked_id = a.id) c
     JOIN owner_dms d ON d.user_id = a.user_id AND d.surface = c.surface AND d.workspace_id = c.workspace AND d.external_user_id = c.actor AND d.channel_id = c.ref->>'channelId' AND d.verif = c.dm
     WHERE n.asked_id = p_id AND n.user_id = p_user AND n.place->>'surface' = p_surface AND coalesce(n.place->>'workspaceId', '') = p_workspace AND n.place->>'externalUserId' = p_actor
-      AND EXISTS (SELECT 1 FROM identities i JOIN users u ON u.id = i.user_id AND u.deleting_at IS NULL WHERE i.user_id = n.user_id AND i.surface = p_surface AND i.workspace_id = p_workspace AND i.external_user_id = p_actor) AND n.key::text = p_key AND ((n.place->>'via' IS NULL AND p_via IS NULL OR n.place->>'via' = p_via AND EXISTS (SELECT 1 FROM bot_discord_apps d WHERE d.bot_id = a.bot_id AND d.user_id = a.user_id
+      AND EXISTS (SELECT 1 FROM identities i JOIN users u ON u.id = i.user_id AND u.deleting_at IS NULL WHERE i.user_id = n.user_id AND i.surface = p_surface AND i.workspace_id = p_workspace AND i.external_user_id = p_actor) AND (p_via IS NULL OR n.place->>'gen' = p_gen::text) AND NOT quiet_there(n.place) AND n.key::text = p_key AND ((n.place->>'via' IS NULL AND p_via IS NULL OR n.place->>'via' = p_via AND EXISTS (SELECT 1 FROM bot_discord_apps d WHERE d.bot_id = a.bot_id AND d.user_id = a.user_id
         AND p_via = 'discord:' || d.app_id AND d.version = p_gen AND d.status = 'ok')) OR (n.place->>'via' = p_via AND EXISTS (SELECT 1 FROM bot_slack_apps d WHERE d.bot_id = a.bot_id AND d.user_id = a.user_id AND p_surface = 'slack'
         AND p_via = 'slack:' || d.app_id AND d.team_id = p_workspace AND d.version = p_gen AND d.status = 'ok' AND d.channels))) AND NOT (jsonb_path_exists(a.changes, '$.add[*].spec ? (@.what == "mail")') OR jsonb_path_exists(a.changes, '$.cancel[*].spec ? (@.what == "mail")')) ORDER BY c.place LIMIT 1;
   IF NOT FOUND THEN RETURN; END IF;

@@ -5,7 +5,9 @@ import { APP, askerSql, pressBeginsSql, SLACK, WORKS } from './tool-notes.js';
 // An owner who asks for a schedule, a task or a watch in a channel can answer the card right there too, without the others seeing what it is about: as for a tool's request
 // (tool-notes.js). The cards in their direct messages stay as they are, and the answer here counts for the same change, so the first one is the only one.
 
-const ASKER = askerSql('asked_id', 'p_id');
+// Through a bot's own app: also the one it was asked through, and not only the one there is now. With a new token it is another one. And not in a channel its owner made the bot
+// silent in since (quiet_there, 0090). The cards elsewhere stay.
+const ASKER = `${askerSql('asked_id', 'p_id')} AND (p_via IS NULL OR n.place->>'gen' = p_gen::text) AND NOT quiet_there(n.place)`;
 const NOTES = `asked_notes n JOIN asked_changes a ON a.id = n.asked_id AND a.user_id = n.user_id`;
 export const ASKED_NOTES_ROUTINES = Object.freeze(['asked_note_open(uuid, uuid, text, text, text, text, integer)', 'asked_note_press(uuid, uuid, boolean, text, text, text, text, text, integer)']);
 
@@ -43,7 +45,9 @@ CREATE FUNCTION asked_note_press(p_user uuid, p_id uuid, p_yes boolean, p_surfac
 RETURNS TABLE (status text, says text, bot text) LANGUAGE plpgsql SECURITY DEFINER AS $f$
 DECLARE card record;
 BEGIN
-${pressBeginsSql({ lock: 'FOR NO KEY UPDATE' })}  -- After its owner, as asked_changes_press takes them: nobody else answers, and no cards change places, until this is done.
+${pressBeginsSql({ lock: 'FOR NO KEY UPDATE' })}  -- The bot it was asked through, as the page takes it to make it silent in a channel: that comes before all of this or after it.
+  PERFORM 1 FROM bots b WHERE b.user_id = p_user AND b.id = (SELECT (n.place->>'botId')::uuid FROM asked_notes n WHERE n.asked_id = p_id AND n.user_id = p_user) FOR NO KEY UPDATE;
+  -- After its owner, as asked_changes_press takes them: nobody else answers, and no cards change places, until this is done.
   PERFORM 1 FROM asked_changes a WHERE a.id = p_id AND a.user_id = p_user FOR UPDATE;
   SELECT c.* INTO card FROM ${NOTES} CROSS JOIN LATERAL (
       SELECT 1 AS place, a.card_surface AS surface, a.card_workspace AS workspace, a.card_actor AS actor, a.card_dm AS dm, a.card_ref AS ref
