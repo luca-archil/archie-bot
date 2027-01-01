@@ -3190,6 +3190,13 @@ test('a rule is shown among the plans, with when one wasn’t sent, and nowhere 
   assert.doesNotMatch(first, /Couldn’t send|Watches|undefined/);
   assert.match(second, /When anyone but you writes to it in a channel, archie messages you[^]*Couldn’t send you one, or held it back, on /);
   assert.doesNotMatch(textOf(page.$('coming-list')), /channel/);
+  triggers.splice(0, 2, rule('c', {}, { on: 'channel', app: 'slack', words: ['refund'] }));
+  const [deaf] = (await see({ discordApp: app('ok') })).rules;
+  assert.match(deaf, /Can’t hear channels right now: it needs its own Slack app with channels on/, 'a Discord app is no help');
+  assert.doesNotMatch(deaf, /joins in unasked/, 'which isn’t on the page then');
+  const [every] = (await see({ slackApp: app('ok', true) })).rules;
+  assert.match(every, /When anyone writes in a Slack channel it is in, to it or not, with “refund” in it, archie messages you[^]*has to be sent every message/);
+  assert.doesNotMatch(every, /Can’t hear/);
 });
 
 test('looking for mail, reviews and meetings is shown among the plans and in what comes next, and as switched off where archie looks for none', async () => {

@@ -39,7 +39,7 @@ const EVENTS_HELP = `
 - {"add": "event", "what": "meeting", "minutes_before": 10, "prompt": "..."} for some minutes before each meeting in their calendar: 5 to 240, and 10 if they don't say.
 Those are looked for every 5 minutes, and always arrive in their direct messages. "prompt" says what to do then, and which of them they want to hear of if not all. Nothing else that happens in a tool can wake it.`;
 const RULES_HELP = `
-- {"add": "rule", "words": ["pricing", "discount"], "who": "anyone"} for a message to them whenever somebody writes to the assistant in a channel, that is, mentions it there. "words" are the words or names to look for, at most 5, any of them, letter for letter as they gave them; [] for every such message. "who" is "others" only when they say that their own messages don't count. It is matched word for word, without the assistant, and they get what was written, with a link. So a topic or a meaning can't be looked for, only words: ask which ones. Messages in a channel that don't mention the assistant can't be looked for, nor can only one channel or one person be: say so in "ask". It has no "prompt", and nothing else can be done then.`;
+- {"add": "rule", "words": ["pricing", "discount"], "who": "anyone"} for a message to them whenever somebody writes to the assistant in a channel, that is, mentions it there. With "where": "channels" as well it is for every message in the Slack channels the assistant is in, also those not to it: only when they ask for what is said in channels, not for what is written to the assistant. If it could be either, ask. "words" are the words or names to look for, at most 5, any of them, letter for letter as they gave them; [] for every such message. "who" is "others" only when they say that their own messages don't count. It is matched word for word, without the assistant, and they get what was written, with a link. So a topic or a meaning can't be looked for, only words: ask which ones. Only one channel or one person can't be looked for, nor can Discord messages that don't mention the assistant: say so in "ask". It has no "prompt", and nothing else can be done then.`;
 
 const systemFor = (events) => `You turn what one person wrote to their assistant into changes to when that assistant wakes on its own, and to its settings. You write one JSON object and nothing else.
 
@@ -136,6 +136,7 @@ const SAY = {
   events_many: `I can look for ${EVENTS_PER_BOT} of these at most. Cancel one first. Nothing has changed.`,
   rule_dm: 'Ask me that in a direct message: others can read this here, and the messages would be for you alone. Nothing has changed.',
   rule_app: 'For that I need a Slack or Discord app of my own, and in Slack answering in channels has to be on. Both are on my settings page. Nothing has changed.',
+  rule_slack: 'For that I need a Slack app of my own, with answering in channels on. Both are on my settings page. Nothing has changed.',
   rules_many: `I can keep ${RULES_PER_BOT} of these rules at most. Cancel one first. Nothing has changed.`,
   bad_zone: "I don't know that time zone. Tell me the nearest big city. Nothing is set yet.",
 };
@@ -148,7 +149,7 @@ function inputOf(d, zone, now, tool) {
   if (d.add === 'schedule') return { when: d.when, prompt };
   if (d.add === 'watch') return { url: d.url, intervalMinutes: d.every_minutes ?? 60, prompt: d.prompt ?? '' };
   if (d.add === 'event') return { what: d.what, from: d.from, word: d.word, minutes: d.minutes_before ?? undefined, prompt: d.prompt ?? '', ...tool };
-  if (d.add === 'rule') return { on: 'mention', who: d.who ?? undefined, words: d.words ?? [], do: 'message' };
+  if (d.add === 'rule') return { ...((d.where ?? 'mention') === 'mention' ? { on: 'mention' } : { on: d.where === 'channels' ? 'channel' : null, app: 'slack' }), who: d.who ?? undefined, words: d.words ?? [], do: 'message' };
   if (d.add !== 'task') throw new TriggerError('That is nothing I can set.');
   const due = Number.isFinite(d.in_minutes) && d.in_minutes > 0 && d.in_minutes < 1e7 ? new Date(now + d.in_minutes * 60_000) : momentOf(d.at, zone);
   return { due: due?.toISOString(), prompt };
@@ -240,6 +241,7 @@ export function createAskedWakes({ rows, provisioner, log, events = null, clock 
     if (rules.length) {
       if (!alone) return SAY.rule_dm;
       if (!settings.some((s) => s.app === 'discord' || (s.app === 'slack' && s.name === 'channels' && s.value === 'true'))) return SAY.rule_app;
+      if (rules.some((d) => d.where === 'channels') && !settings.some((s) => s.app === 'slack' && s.name === 'channels' && s.value === 'true')) return SAY.rule_slack;
       if (before.filter((w) => w.kind === 'rule' && !gone.includes(w)).length + rules.length > RULES_PER_BOT) return SAY.rules_many;
     }
     const unsure = new Set(); // asked for in a channel that it couldn't be sent to now: those go to the direct messages, and the card says why
@@ -275,7 +277,8 @@ export function createAskedWakes({ rows, provisioner, log, events = null, clock 
         ...(moved ? [cardLine('Time zone', `${zone}, for all your bots`)] : []),
         ...news.map((w) => cardLine('Set', `${inWords(w, zone, Infinity)}${w.kind === 'schedule' ? ` (first on ${dayAndTime(w.next, zone)})` : ''}${!['watch', 'event', 'rule'].includes(w.kind) && zone ? ` (${zone})` : ''}.${w.kind === 'event' ? ` ${eventAllows(w.spec)}.` : ''} It arrives ${arrives(w)}.`)),
         ...(news.some((w) => w.kind === 'event') ? [cardLine('Note', `each time something new comes up, that is one of the ${RUNS_PER_DAY} times a day I start by myself. After that nothing starts until the next day: reminders wait, and you can miss something new, such as a meeting.`)] : []),
-        ...(news.some((w) => w.kind === 'rule') ? [cardLine('Note', 'archie checks the words itself, exactly as they are here, without your Claude plan. It counts for everyone who mentions the bot in a channel, also those it doesn\'t answer. What they wrote is shown only if archie can make sure that you can read that channel: in Slack its app needs channels:read for that, and groups:read for private ones. When a lot comes at once, the rest is held back, and the bot\'s page says so.')] : []),
+        ...(news.some((w) => w.kind === 'rule') ? [cardLine('Note', 'archie checks the words itself, exactly as they are here, without your Claude plan. It counts for everyone who writes there, also those the bot doesn\'t answer. What they wrote is shown only if archie can make sure that you can read that channel: in Slack its app needs channels:read for that, and groups:read for private ones. When a lot comes at once, the rest is held back, and the bot\'s page says so.')] : []),
+        ...(news.some((w) => w.kind === 'rule' && w.spec.on === 'channel') ? [cardLine('In Slack', 'This only works once the bot\'s own Slack app is sent every message in the channels it is in, and archie can\'t tell whether it is. For public channels add the bot event message.channels and the scopes channels:history and channels:read, for private ones message.groups, groups:history and groups:read, then reinstall the app. With those scopes the bot also reads the channel when you mention it. Channels shared with another company are left out.')] : []),
         ...gone.map((w) => cardLine('Cancel', `${inWords(w, zone, Infinity)}${w.spec.to ? `, ${whereOf(w.spec)} (${idOf(w.spec.to)})` : ''}`)),
         ...settingLines(switched, settings, owner.bot),
       ].join('\n');

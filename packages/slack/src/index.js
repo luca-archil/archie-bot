@@ -84,7 +84,8 @@ const FILES_AT = 'https://files.slack.com';
  *   a direct message with is its owner, and what it hears carries botId and via, so the answer goes back through this app. fence() is asked before every request; hears(externalUserId) says
  *   whether a person may talk to it, and without it nobody is heard: true or 'owner', or for somebody else, only where they mention it in a channel,
  *   an object that the message then carries as guest. joins(place) is asked when people talk in a channel without mentioning it: what it gives goes on the
- *   'overheard' event, which has none of their words, and nothing means there is none.
+ *   'overheard' event, which has none of their words, and nothing means there is none. follows() says whether the bot has a rule on every message: only
+ *   then does that event also carry what was said and by whom.
  *   face() gives the bot (BotIdentity) for a message that comes without one, so that everybody sees the same picture.
  *   allowed: config.allowed, like ['slack:U0123ABC'], or a function like allowList() gives, asked each time; the gateway needs both secrets, the worker only the token
  */
@@ -564,16 +565,17 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
   }
 
   /**
-   * People talking in a channel without mentioning the bot. Slack sends their words too: nothing of them is used or passed on, only where it is.
-   * Asks nobody anything, because this is every message in every channel the app is in.
+   * People talking in a channel without mentioning the bot. Slack sends their words too: nothing of them is used or passed on, only where it is, unless
+   * the owner has a rule on them (follows). Without one it asks nobody anything, because this is every message in every channel the app is in.
    */
-  function overheard(e, shared) {
-    if (!own?.joins || shared || !['channel', 'group'].includes(e.channel_type) || String(e.text ?? '').includes(`<@${own.botUserId}`)) return null;
+  async function overheard(e, shared) {
+    if (!own || shared || !['channel', 'group'].includes(e.channel_type) || String(e.text ?? '').includes(`<@${own.botUserId}`)) return null;
     const threadId = e.thread_ts ?? e.ts;
     const place = threadId === e.ts ? e.channel : `${e.channel}:${threadId}`; // a thread is a conversation of its own
-    const joins = own.joins(place);
-    if (!joins) return null;
-    return { kind: 'overheard', surface: 'slack', workspaceId: teamId, botId: own.botId, userId: own.userId, gen: own.gen, via, joins, place, channelId: e.channel, threadId, react: { channelId: e.channel, messageId: e.ts } };
+    const joins = own.joins?.(place);
+    const said = own.follows?.() === true && { externalUserId: e.user, text: await whole(e) };
+    if (!joins && !said) return null;
+    return { kind: 'overheard', surface: 'slack', workspaceId: teamId, botId: own.botId, userId: own.userId, gen: own.gen, via, ...(joins && { joins }), ...(said && { said }), place, channelId: e.channel, threadId, react: { channelId: e.channel, messageId: e.ts } };
   }
 
   /** Somebody else's words with names for the people mentioned, the bot too: Claude knows nobody by id. Who can't be looked up in time stays an id. */
@@ -585,6 +587,9 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
     })));
     return text.replace(/<@([UW][A-Z0-9]+)(?:\|[^<>]*)?>/g, (it, id) => (names.get(id) ? `@${names.get(id)}` : it));
   }
+
+  /** All of a message, for a rule on every message: the same however it was heard, also where it mentions the bot. */
+  const whole = async (e) => unescape(await withNames(String(e.text ?? ''))).trim().slice(0, TEXT_IN);
 
   /** What a person said, as archie knows it; null: nothing to do. */
   async function event(body) {
@@ -614,7 +619,7 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
     const said = String(e.text ?? '').replace(self ? new RegExp(`^\\s*<@${String(self).replace(/\W/g, '')}(\\|[^>]*)?>[\\s,:]*`) : /^\s*<@[A-Z0-9]+(\|[^>]*)?>[\s,:]*/, dm && !self ? '$&' : '');
     const files = filesOf(e);
     return {
-      kind: 'message', dedupeKey: `${own ? via : 'slack'}:event:${body.event_id}`, surface: 'slack', workspaceId: teamId, externalUserId: e.user, ...(own ? { botId: own.botId, userId: own.userId, gen: own.gen, via } : {}), ...(guest ? { guest } : {}),
+      kind: 'message', dedupeKey: `${own ? via : 'slack'}:event:${body.event_id}`, surface: 'slack', workspaceId: teamId, externalUserId: e.user, ...(own ? { botId: own.botId, userId: own.userId, gen: own.gen, via } : {}), ...(guest ? { guest } : {}), ...(own && body.is_ext_shared_channel === true ? { shared: true } : {}), ...(own && !dm && own.follows?.() === true ? { whole: await whole(e) } : {}),
       channelId: e.channel, threadId: e.thread_ts ?? e.ts, ...(e.thread_ts && e.thread_ts !== e.ts ? { inReply: true } : {}), private: dm, text: unescape(guest ? await withNames(said) : said).trim().slice(0, TEXT_IN),
       react: { channelId: e.channel, messageId: e.ts }, ...(files.length ? { files } : {}),
     };
