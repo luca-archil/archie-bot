@@ -2524,7 +2524,7 @@ async function readingFromPage(t, bot) {
   const { w, id } = got;
   const discord = await createFakeDiscord().start();
   t.after(() => discord.stop());
-  const sue = w.newId().replace(/\D/g, '').padStart(6, '7');
+  const sue = String(randomBytes(6).readUIntBE(0, 6) + 1000); // an id of its own: every test here shares one database
   discord.flags = 1 << 19; // Message Content
   discord.guilds.set('400', { id: '400', name: 'Team', owner_id: '99', roles: [{ id: '400', permissions: String(1n << 10n | 1n << 16n) }], members: { [discord.self]: [], [sue]: [] } });
   discord.channels.set('30200', { id: '30200', guild_id: '400', type: 0, name: 'plans', permission_overwrites: [] });
