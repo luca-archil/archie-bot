@@ -1548,6 +1548,24 @@ async function passing(t, { spec = {}, slack = false, ...o } = {}) {
   w.ends = async () => { await w.over(w.rule.run); await until(async () => (await w.passed()).every((r) => !['queued', 'running'].includes(r.status)), 'what was passed on is over'); return w.passed(); };
   return w;
 }
+for (const [what, spec] of [['message', RULE], ['set reply', SET_REPLY], ['reminder', REMIND], ['message by topic', ABOUT], ['set reply by topic', ABOUT_REPLY], ['passing on', {}]]) {
+  test(`a rule's ${what} for what was written in what may be a thread kept as a channel: nothing comes of it, and Claude isn't asked`, async (t) => {
+    const no = async () => assert.fail('asked Claude');
+    const o = { guestReply: no, run: no };
+    const w = what === 'passing on' ? await passing(t, { ...o, spec }) : await start(t, o);
+    w.surface.ownerThere = async () => true;
+    const where = [];
+    w.surface.placed = async (to) => { where.push(to.channelId); return false; };
+    const r = w.rule ?? await ruled(w, { spec });
+    await w.worker.start();
+    if (w.rule) await w.ends(); else await w.over(r.run);
+    assert.ok(where.length && where.every((c) => c === 'c9'));
+    assert.deepEqual([w.posted.filter((p) => /refund|Ana/.test(p.text)), w.ran], [[], []]);
+    assert.equal((await one("SELECT count(*)::int AS n FROM triggers WHERE bot_id = $1 AND kind = 'reminder'", [w.bot])).n, 0);
+    assert.equal((await w.status(r.run)).status, 'failed');
+  });
+}
+
 test('a rule passes a message on once, and the other bot answers its owner alone, without tools, with a link', async (t) => {
   const plans = [];
   const w = await passing(t, { run: async (o) => { plans.push([o.noTools && o.noWeb, o.event, !!o.grants]); } });

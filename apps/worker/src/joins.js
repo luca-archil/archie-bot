@@ -39,6 +39,7 @@ export function createJoins({ rows, provisioner, surfaceOf, invited, talk, LEASE
       era = await talk.era(j.bot_id);
       const bot = await botOf(j);
       const surface = bot && await surfaceOf(j.reply_to);
+      if (await surface?.placed?.(j.reply_to) === false) { status = 'dropped'; return; } // before anything there is read
       const heard = await surface?.listenIn?.(j.reply_to, { check, last: check });
       if (!heard) { status = 'dropped'; why = surface ? 'unread' : null; return; }
       // Right before Claude gets the words, and before every try to answer them: may the app still read them there? The owner's switch is asked last.

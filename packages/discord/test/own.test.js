@@ -692,7 +692,7 @@ async function everywhere(t, o = {}) {
     await until(() => heard.some((m) => m.channelId === '300' && m.threadId !== '301' && m.text === 'after'), 'the one after');
     return heard.filter((m) => m.react.channelId === '301').map((m) => [m.kind, m.channelId, m.threadId]);
   };
-  return { fake, clock, asked, say };
+  return { d, fake, clock, asked, say };
 }
 const TALK = { mentions: [] }; // not to the bot
 
@@ -712,6 +712,16 @@ test('own app: where Discord doesn\'t say which channel a thread is in, nobody i
   w.clock.at += 3_600_000;
   await w.say('1', 'hi');
   assert.equal(w.asked(), 3, 'what is known is kept');
+});
+
+test('own app: a place kept under a thread, or under what Discord says nothing about, is told from one kept under its channel', async (t) => {
+  const w = await everywhere(t);
+  const placed = (channelId, threadId = '9') => w.d.placed({ channelId, threadId });
+  assert.deepEqual([await placed('300'), await placed('300', '301'), await placed('301')], [true, true, false]);
+  w.fake.channels.set('301', { id: '301', type: 11, parent_id: '300' });
+  w.clock.at += 61_000;
+  assert.deepEqual([await placed('301'), await placed('301', '301')], [false, false], 'also the first message of a forum post, which has the id of its thread');
+  assert.equal((await everywhere(t, { shared: true })).d.placed, undefined);
 });
 
 test('the shared archie, which no channel choice is for, answers there as before, and learns later that it is a thread', async (t) => {

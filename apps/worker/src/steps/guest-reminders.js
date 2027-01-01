@@ -40,6 +40,7 @@ export default function createGuestRemindersStep({ db, surfaceOf, log, allowed }
     try {
       const surface = await surfaceOf(r.reply_to);
       if (!surface) throw Object.assign(new Error('no app to send it with'), { refused: true });
+      if (await surface.placed?.(r.reply_to) === false) throw Object.assign(new Error('not clear which channel that is in'), { refused: true });
       await surface.reply(r.reply_to, `you asked me to remind you: ${r.words}`, { last, single: true, mention: r.guest });
     } catch (err) {
       log('reminder for somebody else not sent', { id: r.id, ...dbError(err) });

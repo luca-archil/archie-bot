@@ -247,11 +247,11 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       return !!surface && await surface.inChannels?.() !== false && await surface.ownerThere?.(there) !== false;
     } catch (err) { log('channel not checked', dbError(err)); return false; }
   }
-  /** Does the bot still hear channels through the app a message came in by: that installation is there, and channels are on. What can't be told is a no. */
+  /** Does the bot still hear channels through the app a message came in by: that installation is there, channels are on, and it is clear which channel that was. What can't be told is a no. */
   async function hearsThere(to) {
     try {
       const surface = await surfaceOf(to);
-      return !!surface && await surface.inChannels?.() !== false;
+      return !!surface && await surface.inChannels?.() !== false && await surface.placed?.(to) !== false;
     } catch (err) { log('channel not checked', dbError(err)); return false; }
   }
   /** May others be written to there, as far as the company goes? Asked now: a channel can have been shared since a message was heard. Not knowing is a no. Discord has no such channels. */
