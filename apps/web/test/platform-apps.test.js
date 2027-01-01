@@ -18,9 +18,12 @@ test('a bot acts with its own working app and nobody else\'s, by a sign-in read 
   const [discord, slack] = [await app('discord', { userId: sam, botId: bot }), await app('slack', { userId: sam, botId: bot })];
   assert.deepEqual([discord.botUserId, await discord.token(), slack.botUserId, await slack.token()], ['101', 'of-discord', 'UBOT', 'of-slack']);
   assert.deepEqual([await app('discord', { userId: kim, botId: bot }), await app('discord', { userId: sam, botId: other })], [null, null]);
-  assert.deepEqual([await discord.silent(), await slack.silent()], [[], []]);
+  const nowhere = { silent: [], known: null };
+  assert.deepEqual([await discord.silent(), await slack.silent()], [nowhere, nowhere]);
   await asService(db, 'web').query("INSERT INTO quiet_channels (bot_id, surface, channel_id, name) VALUES ($1, 'slack', 'C2', 'x'), ($1, 'slack', 'C10', 'y'), ($2, 'slack', 'C3', 'z')", [bot, other]);
-  assert.deepEqual([await discord.silent(), await slack.silent()], [[], ['C10', 'C2']], 'this bot, this service');
+  assert.deepEqual([await discord.silent(), await slack.silent()], [nowhere, { silent: ['C10', 'C2'], known: null }], 'this bot, this service');
+  await asService(db, 'web').query("INSERT INTO quiet_new (bot_id, surface, known) VALUES ($1, 'discord', '{9,8}'), ($2, 'slack', '{}')", [bot, other]);
+  assert.deepEqual([await discord.silent(), await slack.silent()], [{ silent: [], known: ['9', '8'] }, { silent: ['C10', 'C2'], known: null }], 'and where it is silent in new ones');
   await discord.fence();
   kept.clear();
   assert.equal(await discord.token(), null, 'nothing is kept');

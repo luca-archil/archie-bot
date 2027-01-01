@@ -3128,7 +3128,7 @@ async function withDiscord(t, { lists } = {}) {
   const web = asService(w.db, 'web');
   const sentTo = [];
   const platform = createPlatform({
-    app: async () => ({ botUserId: '1', gen: 7, fence: async () => {}, token: async () => 'the-token', silent: async () => [] }),
+    app: async () => ({ botUserId: '1', gen: 7, fence: async () => {}, token: async () => 'the-token', silent: async () => ({ silent: [], known: null }) }),
     fetch: async (url, { method }) => { sentTo.push(`${method} ${new URL(url).pathname.slice('/api/v10'.length)}`); return method === 'GET' ? { status: 200, headers: {}, text: '{"name":"general","guild_id":"100000000000000001"}' } : { status: 204, headers: {}, text: '' }; },
   });
   const approvals = createApprovals({ db: web, pollMs: 5 });
@@ -3362,6 +3362,17 @@ test('Discord: only a run that began with the owner\'s own words or schedule may
 test('Discord: a channel the bot is made silent in at the very last moment gets nothing, allowed or not', async (t) => {
   const w = await withDiscord(t);
   w.pause = async ({ approval }) => { if (approval) await w.db.query("INSERT INTO quiet_channels (bot_id, surface, channel_id, name) VALUES ($1, 'discord', $2, 'general') ON CONFLICT DO NOTHING", [w.sam.bots.scout, CHANNEL]); };
+  const said = w.use('act', PIN);
+  await w.press(true);
+  const { isError, content: [{ text }] } = await said;
+  assert.equal(isError, true);
+  assert.match(text, /silent was changed meanwhile/);
+  assert.deepEqual(w.changed(), []);
+});
+
+test('Discord: made silent in new channels at the very last moment, it does nothing in one that isn\'t known, allowed or not', async (t) => {
+  const w = await withDiscord(t);
+  w.pause = async ({ approval }) => { if (approval) await w.db.query("INSERT INTO quiet_new (bot_id, surface, known) VALUES ($1, 'discord', '{}') ON CONFLICT DO NOTHING", [w.sam.bots.scout]); };
   const said = w.use('act', PIN);
   await w.press(true);
   const { isError, content: [{ text }] } = await said;

@@ -40,11 +40,11 @@ export function ownSurfaces({ db, vault, surfaces, origin, log = () => {}, make 
     const { rows } = await db.query(
       `SELECT a.*, quiet_there($5::jsonb) AS quiet FROM ${kind.table} a JOIN bots b ON b.id = a.bot_id
        WHERE '${service}:' || a.app_id = $1 AND a.status = 'ok' AND b.deleted_at IS NULL AND a.bot_id::text = $2 AND a.user_id::text = $3 AND a.version = $4`,
-      [via, String(to.botId), String(to.userId), Number(to.gen), JSON.stringify({ surface: service, botId: to.botId, channelId: to.channelId })]);
+      [via, String(to.botId), String(to.userId), Number(to.gen), JSON.stringify({ surface: service, botId: to.botId, channelId: to.channelId, threadId: to.threadId, private: to.private })]);
     const row = rows[0];
     if (!row) { if (made.has(via)) { delete surfaces[via]; made.delete(via); } return undefined; }
     if (row.quiet) return undefined;
-    const inChannel = to.channelId && to.private !== true && !(service === 'slack' && to.channelId.startsWith('D'));
+    const inChannel = to.channelId && to.private !== true && !(service === 'slack' ? to.channelId.startsWith('D') : to.channelId === to.threadId);
     const there = () => {
       const { make: makeOne, places } = made.get(via);
       if (!inChannel) return surfaces[via];
