@@ -13,7 +13,8 @@ import { events } from '../src/relay/upstream.js';
 import { readRequest, strictJson } from '../src/relay/protocol.js';
 import { fakeTool } from './fake-tool.js';
 import { PRESETS } from '../src/presets.js';
-import createToolCards, { NOTE, UNSURE } from '../../../apps/worker/src/steps/tool-cards.js';
+import { NOTE, UNSURE } from '../../../apps/worker/src/notes.js';
+import createToolCards from '../../../apps/worker/src/steps/tool-cards.js';
 
 const back = { redirectUri: 'https://archie.test/tools/back' };
 const KEYED = { name: 'keyed', url: 'https://keyed.docs.dev/mcp', key: 'key-of-sam' };

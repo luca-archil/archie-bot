@@ -5,11 +5,12 @@ import { routineGrantsSql } from './runtime.js';
 // (tool-cards.js), and the answer here counts for the same request, so the first one is the only one.
 
 /** The one who asked, in the service they asked in, and still the same person's account there. */
-const ASKER = `n.approval_id = p_approval AND n.user_id = p_user AND n.place->>'surface' = p_surface AND coalesce(n.place->>'workspaceId', '') = p_workspace AND n.place->>'externalUserId' = p_actor
+export const askerSql = (id = 'approval_id', asked = 'p_approval') => `n.${id} = ${asked} AND n.user_id = p_user AND n.place->>'surface' = p_surface AND coalesce(n.place->>'workspaceId', '') = p_workspace AND n.place->>'externalUserId' = p_actor
       AND EXISTS (SELECT 1 FROM identities i JOIN users u ON u.id = i.user_id AND u.deleting_at IS NULL WHERE i.user_id = n.user_id AND i.surface = p_surface AND i.workspace_id = p_workspace AND i.external_user_id = p_actor)`;
+const ASKER = askerSql();
 
 /** Through the app the note is a message of: a bot's own, as it is now (the generation is a new one with each token), or the shared one. a: the request. */
-const APP = `(n.place->>'via' IS NULL AND p_via IS NULL OR n.place->>'via' = p_via AND EXISTS (SELECT 1 FROM bot_discord_apps d WHERE d.bot_id = a.bot_id AND d.user_id = a.user_id
+export const APP = `(n.place->>'via' IS NULL AND p_via IS NULL OR n.place->>'via' = p_via AND EXISTS (SELECT 1 FROM bot_discord_apps d WHERE d.bot_id = a.bot_id AND d.user_id = a.user_id
         AND p_via = 'discord:' || d.app_id AND d.version = p_gen AND d.status = 'ok'))`;
 /**
  * Can the bot of request a have words of its owner's mail? As the worker asks before it posts a note (mail() in packages/connectors/src/relay/approvals.js), word for word: a test
@@ -32,26 +33,24 @@ export const NOTE_MAIL = `((WITH RECURSIVE line AS (
           OR EXISTS (SELECT 1 FROM kin JOIN bot_connections bc ON bc.bot_id = kin.bot_id AND bc.user_id = a.user_id JOIN connections c ON c.id = bc.connection_id AND c.host = 'gmailmcp.googleapis.com')))`;
 
 /** The same for a bot's own Slack app (migration 0088), which is in one workspace, and only while it answers in channels: its owner can switch that off. */
-const SLACK = `(n.place->>'via' = p_via AND EXISTS (SELECT 1 FROM bot_slack_apps d WHERE d.bot_id = a.bot_id AND d.user_id = a.user_id AND p_surface = 'slack'
+export const SLACK = `(n.place->>'via' = p_via AND EXISTS (SELECT 1 FROM bot_slack_apps d WHERE d.bot_id = a.bot_id AND d.user_id = a.user_id AND p_surface = 'slack'
         AND p_via = 'slack:' || d.app_id AND d.team_id = p_workspace AND d.version = p_gen AND d.status = 'ok' AND d.channels))`;
 const SLACK_APP = `IF p_via LIKE 'slack:%' THEN
     PERFORM 1 FROM bot_slack_apps d WHERE d.user_id = p_user AND p_via = 'slack:' || d.app_id AND d.version = p_gen AND d.status = 'ok' AND d.channels FOR UPDATE;
     IF NOT FOUND THEN RETURN; END IF;
   ELS`;
-const WORKS = `  -- Its buttons reach us, then: the next cards needn't say what to do when they don't.
+export const WORKS = `  -- Its buttons reach us, then: the next cards needn't say what to do when they don't.
   UPDATE bot_slack_apps d SET buttons_app = d.app_id WHERE d.user_id = p_user AND p_via = 'slack:' || d.app_id AND d.buttons_app IS DISTINCT FROM d.app_id;
 `;
-/** slack: since migration 0088, also through a bot's own Slack app. */
-const pressSql = ({ slack }) => `-- The answer on that private card. p_key: only its own buttons have it. The card in the direct message stays the one that counts, and has to be in a direct message that
--- is still its owner's: everything after this (consume, dispatch) goes by that one. made: this press decided; otherwise what the request came to. No row for anybody else.
-${slack ? 'CREATE OR REPLACE' : 'CREATE'} FUNCTION tool_note_press(p_user uuid, p_approval uuid, p_yes boolean, p_surface text, p_workspace text, p_actor text, p_key text, p_via text, p_gen integer)
-RETURNS TABLE (status text, outcome text, made boolean) LANGUAGE plpgsql SECURITY DEFINER AS $f$
-BEGIN
-  -- In the order a removal from the list and disconnecting take them (people.js): the list, the owner, the account pressed with, the request; the app after its owner. So each of those
+/**
+ * How a press on a private card in a channel begins: what it goes by is locked, and it ends there when that isn't so any more. lock: of the owner. The same for what an owner asked for in
+ * chat (asked-notes.js).
+ */
+export const pressBeginsSql = ({ slack = true, lock = 'FOR SHARE' } = {}) => `  -- In the order a removal from the list and disconnecting take them (people.js): the list, the owner, the account pressed with, the request; the app after its owner. So each of those
   -- comes before this press or after all of it, and what is looked at below is as of then.
   PERFORM pg_advisory_xact_lock_shared('people_policy'::regclass::oid::bigint);
   IF EXISTS (SELECT 1 FROM people_policy) AND people_may(p_surface || ':' || p_actor, false) IS NOT TRUE THEN RETURN; END IF;
-  PERFORM 1 FROM users u WHERE u.id = p_user AND u.deleting_at IS NULL FOR SHARE;
+  PERFORM 1 FROM users u WHERE u.id = p_user AND u.deleting_at IS NULL ${lock};
   IF NOT FOUND THEN RETURN; END IF;
   ${slack ? SLACK_APP : ''}IF p_via IS NOT NULL THEN
     PERFORM 1 FROM bot_discord_apps d WHERE d.user_id = p_user AND p_via = 'discord:' || d.app_id AND d.version = p_gen AND d.status = 'ok' FOR SHARE;
@@ -59,7 +58,14 @@ BEGIN
   END IF;
   PERFORM 1 FROM identities i WHERE i.user_id = p_user AND i.surface = p_surface AND i.workspace_id = p_workspace AND i.external_user_id = p_actor FOR KEY SHARE;
   IF NOT FOUND THEN RETURN; END IF;
-  PERFORM 1 FROM tool_approvals a WHERE a.id = p_approval AND a.user_id = p_user FOR UPDATE;
+`;
+/** slack: since migration 0088, also through a bot's own Slack app. */
+const pressSql = ({ slack }) => `-- The answer on that private card. p_key: only its own buttons have it. The card in the direct message stays the one that counts, and has to be in a direct message that
+-- is still its owner's: everything after this (consume, dispatch) goes by that one. made: this press decided; otherwise what the request came to. No row for anybody else.
+${slack ? 'CREATE OR REPLACE' : 'CREATE'} FUNCTION tool_note_press(p_user uuid, p_approval uuid, p_yes boolean, p_surface text, p_workspace text, p_actor text, p_key text, p_via text, p_gen integer)
+RETURNS TABLE (status text, outcome text, made boolean) LANGUAGE plpgsql SECURITY DEFINER AS $f$
+BEGIN
+${pressBeginsSql({ slack })}  PERFORM 1 FROM tool_approvals a WHERE a.id = p_approval AND a.user_id = p_user FOR UPDATE;
   IF NOT EXISTS (SELECT 1 FROM tool_notes n JOIN tool_approvals a ON a.id = n.approval_id AND a.user_id = n.user_id WHERE ${ASKER} AND n.key::text = p_key AND ${slack ? `(${APP} OR ${SLACK})` : APP} AND NOT ${NOTE_MAIL}) THEN RETURN; END IF;
 ${slack ? WORKS : ''}  RETURN QUERY UPDATE tool_approvals a SET status = CASE WHEN p_yes THEN 'approved' ELSE 'declined' END, decided_at = now()
     WHERE a.id = p_approval AND a.user_id = p_user AND a.status = 'pending' AND a.expires_at > clock_timestamp()
@@ -71,6 +77,16 @@ ${slack ? WORKS : ''}  RETURN QUERY UPDATE tool_approvals a SET status = CASE WH
 END
 $f$;
 `;
+
+/**
+ * Was it asked in a channel, by the one who owns it, through an app that can still be used there? a: the request; r: its run. Through a bot's own Slack app: only while that app is as it was
+ * and answers in channels.
+ */
+export const IN_CHANNEL = `r.reply_to->>'channelId' IS NOT NULL AND r.reply_to->'private' IS DISTINCT FROM 'true'::jsonb
+      AND EXISTS (SELECT 1 FROM identities i WHERE i.user_id = a.user_id AND i.surface = r.reply_to->>'surface' AND i.workspace_id = coalesce(r.reply_to->>'workspaceId', '') AND i.external_user_id = r.reply_to->>'externalUserId')
+      AND (coalesce(r.reply_to->>'via', '') NOT LIKE 'slack:%' OR EXISTS (SELECT 1 FROM bot_slack_apps s WHERE s.bot_id = a.bot_id AND s.user_id = a.user_id AND 'slack:' || s.app_id = r.reply_to->>'via' AND s.version::text = r.reply_to->>'gen' AND s.status = 'ok' AND s.channels))`;
+/** Of note n for a bot b (SQL for its id): it goes through an app of the bot's own whose buttons never reached us yet. */
+export const unsureSql = (b) => `n.place->>'via' IS NOT NULL AND NOT EXISTS (SELECT 1 FROM bot_slack_apps s WHERE s.bot_id = ${b} AND s.buttons_app = s.app_id)`;
 
 export const TOOL_NOTES_ROUTINES = Object.freeze(['tool_note_open(uuid, uuid, text, text, text, text, integer)', 'tool_note_press(uuid, uuid, boolean, text, text, text, text, text, integer)']);
 

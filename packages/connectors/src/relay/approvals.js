@@ -8,7 +8,7 @@
 //    goes the rest of the way like any other.
 //  - Anything that can't be shown whole and safely is not asked: the call is refused instead.
 import { createHash } from 'node:crypto';
-import { dmFits, DM_ORDER, mayStand, ruleStands } from '@archie/db';
+import { dmFits, DM_ORDER, IN_CHANNEL, mayStand, ruleStands, unsureSql } from '@archie/db';
 import { editable } from './edit.js';
 import { GOING, GOING_BY_CLOCK, listedSql, knowsMailSql, listParams, readsMailSql, RECIPIENT } from './grants.js';
 
@@ -30,9 +30,7 @@ const CARD_OF = `a.id, a.bot_id, ${mayStand('a')} AS stands, a.tool, a.args_json
 const DM = "jsonb_build_object('surface', d.surface, 'workspaceId', d.workspace_id, 'externalUserId', d.external_user_id, 'channelId', d.channel_id, 'app', d.app, 'verif', d.verif)";
 /** A request its owner asked for themselves in a channel, which is out in a direct message of theirs and waits. Through a bot's own Slack app: only while that app is as it was and answers in channels. */
 const NOTED = `FROM tool_approvals a JOIN users u ON u.id = a.user_id AND u.deleting_at IS NULL JOIN runs r ON r.id = a.run_id AND r.user_id = a.user_id AND r.trigger_kind = 'message'
-    WHERE a.status = 'pending' AND a.card_ref IS NOT NULL AND a.guest_id IS NULL AND a.shown IS NOT NULL AND r.reply_to->>'channelId' IS NOT NULL AND r.reply_to->'private' IS DISTINCT FROM 'true'::jsonb
-      AND NOT ${mail('a')} AND EXISTS (SELECT 1 FROM identities i WHERE i.user_id = a.user_id AND i.surface = r.reply_to->>'surface' AND i.workspace_id = coalesce(r.reply_to->>'workspaceId', '') AND i.external_user_id = r.reply_to->>'externalUserId')
-      AND (coalesce(r.reply_to->>'via', '') NOT LIKE 'slack:%' OR EXISTS (SELECT 1 FROM bot_slack_apps s WHERE s.bot_id = a.bot_id AND s.user_id = a.user_id AND 'slack:' || s.app_id = r.reply_to->>'via' AND s.version::text = r.reply_to->>'gen' AND s.status = 'ok' AND s.channels))`;
+    WHERE a.status = 'pending' AND a.card_ref IS NOT NULL AND a.guest_id IS NULL AND a.shown IS NOT NULL AND NOT ${mail('a')} AND ${IN_CHANNEL}`;
 /** linkTo: see takeCard. */
 async function cardOf(r, linkTo) {
   const where = r.place && await linkTo(r.place).catch(() => null);
@@ -352,7 +350,7 @@ export function createApprovals({ db, eligible = async () => true, lists = [], s
      * @returns {Promise<{ text: string, buttons: object[], unsure: boolean }|null>}   null: it is over, or can't be shown whole. It is in their direct messages
      */
     async noteCard(id) {
-      const [r] = await rows(`SELECT ${CARD_OF}, n.key, n.place->>'via' IS NOT NULL AND NOT EXISTS (SELECT 1 FROM bot_slack_apps s WHERE s.bot_id = a.bot_id AND s.buttons_app = s.app_id) AS unsure
+      const [r] = await rows(`SELECT ${CARD_OF}, n.key, ${unsureSql('a.bot_id')} AS unsure
         FROM tool_notes n JOIN tool_approvals a ON a.id = n.approval_id AND a.user_id = n.user_id WHERE a.id = $1 AND a.status = 'pending' AND a.expires_at > now()`, [id]);
       const card = r && asideCard(r);
       return card ? { ...card, unsure: r.unsure } : null;
