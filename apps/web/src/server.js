@@ -95,7 +95,7 @@ const RELAY_AT_ONCE = 32;
 const RELAY_BODY_MS = 10_000;
 const RELAY_STREAM = { afterMs: 10_000, everyMs: 15_000 };
 
-export function createWeb({ db, origin, oauth, onboarding, connections = null, discordApps = null, slackApps = null, ownChannels = null, relay = null, people = null, owner = null, slackTeam = null, pageChat = false, hooks = null, events = false, phoneKey = null, allowed = () => false, api = API, log = () => {}, recheckMs = RECHECK_MS, relayStream = RELAY_STREAM }) {
+export function createWeb({ db, origin, oauth, onboarding, connections = null, discordApps = null, slackApps = null, ownChannels = null, ownRules = null, relay = null, people = null, owner = null, slackTeam = null, pageChat = false, hooks = null, events = false, phoneKey = null, allowed = () => false, api = API, log = () => {}, recheckMs = RECHECK_MS, relayStream = RELAY_STREAM }) {
   const accounts = createAccounts(db, { slackTeam, people: !!people });
   const hookIn = createHookIn({ hooks });
   let uploads = 0; // messages with files being read or written down
@@ -481,7 +481,7 @@ export function createWeb({ db, origin, oauth, onboarding, connections = null, d
     const claim = (tx) => still(id, tx);
     const answer = async (body) => {
       await claim(); // the body can take its time
-      return run({ id: user }, body, { db, onboarding, connections, discordApps, slackApps, ownChannels, origin, claim, pageChat, phoneKey, allowed, hooks: !!hooks });
+      return run({ id: user }, body, { db, onboarding, connections, discordApps, slackApps, ownChannels, ownRules, origin, claim, pageChat, phoneKey, allowed, hooks: !!hooks });
     };
     if (at === 'POST /api/chat/send' && req.headers['content-type'] === 'application/octet-stream') return send(res, 200, await withFiles(req, user, answer));
     const body = at === 'POST /api/bots/avatar' ? await json(req, AVATAR_BODY_MAX, 'image_too_big') : at === 'POST /api/bots/import' ? await json(req, FILE_BODY_MAX, 'bad_file') : await json(req, ['POST /api/bots', 'POST /api/bots/persona'].includes(at) ? TEXTS_BODY_MAX : at === 'POST /api/chat/send' ? LINE_MAX : BODY_MAX);

@@ -3382,6 +3382,157 @@ test('a bot’s rules are turned on and off and deleted on its page; only deleti
   assert.doesNotMatch(line(), /None yet/, 'not known is not none');
 });
 
+/** A page with a bot that hears channels, open at its settings, and the form for a rule. */
+async function ruleForm({ bot = {}, rulesPass = true, triggers = [], answer = () => ({ ok: true, id: 'new' }), wait = () => null } = {}) {
+  const asked = [];
+  const browser = new Set();
+  const app = { id: 'a', version: 1, name: 'O', status: 'ok', permissions: { channels: true } };
+  const page = await open({ state: async () => {
+    await wait();
+    const { body } = stateOf('Sam');
+    Object.assign(body, { rulesPass }).bots.find((b) => b.id === 'b-notes').slackApp = app;
+    Object.assign(body.bots.find((b) => b.id === 'b-notes'), bot);
+    body.bots.push({ ...body.bots.find((b) => b.id === 'b-notes'), id: 'b-ledger', name: 'ledger', displayName: '<b>Ledger</b>' });
+    return { body };
+  }, other: (path, body) => {
+    if (path === '/api/triggers/list') return { body: { triggers: structuredClone(triggers) } };
+    if (path !== '/api/rules/create' && path !== '/api/triggers/delete') return {};
+    asked.push([path, body]);
+    return path === '/api/rules/create' ? { body: answer(body) } : { body: { ok: true } };
+  } }, browser);
+  await settle();
+  openSettings(page);
+  const all = () => within(within(page.$('bot-parts')).find((el) => el.className === 'rule-new'));
+  const part = (key) => all().find((el) => el.dataset.key === `rule ${key}`);
+  const pick = (key, value) => { const drop = part(key); assert.ok(drop.choices.some(([v]) => v === value), `${key} has ${value}`); drop.value = value; drop.onchange(); };
+  const write = (key, value) => { const field = part(key); field.value = value; field.oninput(); };
+  const says = () => textOf(all().find((el) => el.className === 'rule-says'));
+  const send = () => all().find((el) => el.onsubmit).onsubmit({ preventDefault() {} });
+  return { page, asked, browser, part, pick, write, says, send, text: () => all().length && textOf(all()[0]) };
+}
+
+test('a rule is made on the bot’s page: the sentence says what is saved, and one that only tells its owner starts at once', async () => {
+  const triggers = [];
+  const f = await ruleForm({ triggers, answer: (body) => { triggers.push({ id: 'new', botId: 'b-notes', botName: 'notes', kind: 'rule', enabled: true, nextRunAt: null, spec: { on: 'mention', who: 'anyone', words: body.words, do: 'message' }, missedAt: null }); return { ok: true, id: 'new' }; } });
+  assert.equal(f.part('when'), undefined, 'folded away until it is asked for');
+  f.part('add').onclick();
+  assert.match(f.says(), /^ ?When anyone writes to it in a channel with “…” in it, archie messages you what they wrote\./);
+  await f.send();
+  assert.match(f.text(), /Write the words it should look for/);
+  assert.deepEqual(f.asked, []);
+  f.write('words', ' refund, <b>price</b> ,, ');
+  assert.match(f.says(), /with “refund” or “<b>price<\/b>” in it/);
+  await f.send();
+  await settle();
+  assert.equal(f.page.$('ask').open ?? false, false);
+  assert.deepEqual(f.asked, [['/api/rules/create', { botId: 'b-notes', on: 'mention', who: 'anyone', words: ['refund', '<b>price</b>'], do: 'message' }]]);
+  assert.match(textOf(f.page.$('saved')), /The rule is on\.[^]*Undo/);
+  assert.equal(f.part('when'), undefined);
+  assert.match(textOf(rowOf(f.page, 'Rules')), /1 on/);
+  within(f.page.$('saved')).find((el) => el.textContent === 'Undo').onclick();
+  await settle();
+  assert.deepEqual(f.asked.at(-1), ['/api/triggers/delete', { id: 'new', kind: 'rule' }]);
+});
+
+test('every choice of a rule is sent as it stands there, and what is not chosen any more is not', async () => {
+  const f = await ruleForm({ bot: { handsOff: true } });
+  f.part('add').onclick();
+  assert.deepEqual(f.part('when').choices.map(([v]) => v), ['mention', 'slack'], 'only where it has an app that hears');
+  f.write('words', 'refund');
+  f.pick('when', 'slack');
+  f.pick('who', 'others');
+  f.pick('which', 'both');
+  assert.equal(f.part('words').value, 'refund', 'what was typed stays');
+  f.write('about', 'late parcels');
+  assert.match(f.says(), /When anyone but you writes in a Slack channel[^]*about “late parcels”, as Claude judges it[^]*uses your Claude plan/);
+  f.pick('do', 'remind');
+  f.pick('later', 'monday');
+  await f.send();
+  f.part('add').onclick();
+  f.write('words', 'refund');
+  f.pick('which', 'all');
+  f.pick('do', 'reply');
+  await f.send();
+  assert.match(f.text(), /Write what it should reply/);
+  f.write('reply', 'Write to Ana.');
+  assert.match(f.says(), /“Write to Ana\.” /, 'no second full stop');
+  f.write('reply', 'Write to <i>Ana</i>');
+  for (const yes of [false, true]) {
+    const done = f.send();
+    assert.match(textOf(f.page.$('ask-title')) + textOf(f.page.$('ask-text')), /Start this rule\?[^]*it replies there with “Write to <i>Ana<\/i>”[^]*Everyone in that channel can read it/);
+    f.page.$(yes ? 'ask-yes' : 'ask-no').onclick();
+    await done;
+    assert.equal(f.asked.length, yes ? 2 : 1);
+  }
+  f.part('add').onclick();
+  f.pick('which', 'about');
+  f.write('about', 'x');
+  f.pick('do', 'pass');
+  f.pick('pass', 'b-ledger');
+  f.write('job', ' add it up ');
+  const done = f.send();
+  assert.match(textOf(f.page.$('ask-text')), /passes it on to <b>Ledger<\/b>, to do this: “add it up”/);
+  f.page.$('ask-yes').onclick();
+  await done;
+  assert.deepEqual(f.asked.map(([, body]) => body), [
+    { botId: 'b-notes', on: 'channel', app: 'slack', who: 'others', words: ['refund'], about: 'late parcels', do: 'remind', later: 'monday' },
+    { botId: 'b-notes', on: 'mention', who: 'anyone', words: [], do: 'reply', reply: 'Write to <i>Ana</i>' },
+    { botId: 'b-notes', on: 'mention', who: 'anyone', words: [], about: 'x', do: 'pass', pass: 'b-ledger', job: 'add it up' },
+  ]);
+});
+
+test('a rule can’t be started where it couldn’t work, and what is wrong with one is said there with nothing lost', async () => {
+  const deaf = await ruleForm({ bot: { slackApp: undefined } });
+  assert.match(deaf.text(), /To make one here, it needs its own Discord app, or its own Slack app/);
+  assert.equal(deaf.part('add'), undefined);
+  const full = await ruleForm({ triggers: Array.from({ length: 10 }, (_, i) => ({ id: `r${i}`, botId: 'b-notes', kind: 'rule', enabled: false, nextRunAt: null, spec: { on: 'mention', who: 'anyone', words: [], do: 'message' } })) });
+  assert.match(full.text(), /10 rules already/);
+  assert.equal(full.part('add'), undefined);
+  const f = await ruleForm({ rulesPass: false, answer: () => ({ error: 'bad_trigger', message: 'Give each word in plain letters.' }) });
+  f.part('add').onclick();
+  assert.ok(!f.part('do').choices.some(([v]) => v === 'pass'), 'not where no bot can be passed anything');
+  f.write('words', '<b>');
+  await f.send();
+  assert.match(f.text(), /Give each word in plain letters/);
+  assert.equal(f.part('words').value, '<b>');
+  assert.doesNotMatch(textOf(f.page.$('saved')), /The rule is on/);
+  f.part('cancel').onclick();
+  assert.doesNotMatch(f.text(), /<b>|plain letters/);
+  const off = await ruleForm({ bot: { handsOff: false } });
+  off.part('add').onclick();
+  off.pick('do', 'pass');
+  assert.match(off.says(), /First turn on “Passes work to your other bots”/);
+});
+
+test('a rule that is being made leaves the page with everything else, its question too, and is there again with the next answer', async () => {
+  let go;
+  let wait = null;
+  const f = await ruleForm({ wait: () => wait });
+  f.part('add').onclick();
+  f.write('words', 'refund');
+  f.pick('do', 'reply');
+  f.write('reply', 'Write to Ana');
+  const done = f.send();
+  assert.match(textOf(f.page.$('ask-text')), /refund/);
+  wait = new Promise((ok) => { go = ok; });
+  f.page.show(false);
+  assert.doesNotMatch(textOf(f.page.$('bot-parts')) + textOf(f.page.$('ask-text')), /refund|Ana/);
+  assert.equal(f.part('words'), undefined);
+  f.page.show(true);
+  assert.doesNotMatch(textOf(f.page.$('bot-parts')), /refund|Ana/);
+  go();
+  await done;
+  await settle();
+  assert.deepEqual([f.part('words').value, f.part('reply').value], ['refund', 'Write to Ana']);
+  assert.deepEqual(f.asked, []);
+  // After a sign-in in another tab it is gone for good, whoever that was.
+  for (const other of f.browser) other.onmessage?.({ data: 'session' });
+  await settle();
+  assert.equal(f.part('words'), undefined);
+  f.part('add').onclick();
+  assert.equal(f.part('words').value, '');
+});
+
 test('a rule’s words and the question that repeats them leave the page at once when it goes out of sight, and wait for a fresh answer', async () => {
   const triggers = [{ id: 'r', botId: 'b-notes', botName: 'notes', kind: 'rule', enabled: true, nextRunAt: null, spec: { on: 'mention', who: 'anyone', words: ['refund'], do: 'message' }, lookedAt: null, failedLooks: 0, missedAt: null }];
   let wait = null;
