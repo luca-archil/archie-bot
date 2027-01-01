@@ -512,7 +512,7 @@ Frankfurter. archie doesn't add your name or account, but whatever is in the wor
 if you put it there. To stop it, remove the look-up on a bot's page, or disconnect it under **Tools**. Weather goes up to 9 days ahead, exchange rates are reference
 rates and not what your bank charges, and your bots can't use look-ups for other people. They don't count towards the 8 tools you can connect.
 
-**Do things in Discord and Slack.** A bot with its own Discord or Slack app (sections 8 and 9) can do most of what an app can do there, as far as you allow that app to: pin a message, give somebody a role, make
+**Do things in Discord and Slack.** A bot with its own Discord or Slack app (sections 8 and 9) can do things there for you. The action has to be on archie's own list, and the app has to have the permission for it. On the list are, for example: pin a message, give somebody a role, make
 or rename a channel, start a thread, plan an event, and so on. It is off for every bot until you turn it on: type `/archie tools <bot>` and pick **Discord** or **Slack**, or on the web page open
 the bot's **About** and pick it under **Its tools** at **Add a tool**. It is only offered for a bot whose own app works, and once your operator has turned approvals on. Then ask, for example:
 
