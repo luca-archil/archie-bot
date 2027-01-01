@@ -2012,6 +2012,52 @@ test('a bot with its own app lists its channels when that is opened; silent is s
   assert.doesNotMatch(shown(), /Looking them up/, 'not once it failed');
 });
 
+test('silent in new channels: chosen for the list as shown, asks only before it may speak there again', async () => {
+  const asked = [];
+  let fail = false;
+  const app = { id: 'b1', version: 7, name: 'Owl app', status: 'ok', permissions: { channels: true } };
+  const page = await open({ state: () => { const s = stateOf('Sam'); Object.assign(s.body, { ownApps: true, bots: [{ id: 'b1', name: 'owl', job: 'x', ready: true, slackApp: app, discordApp: { ...app } }] }); return s; }, other: (path, body) => {
+    if (!path.startsWith('/api/bots/channels')) return {};
+    asked.push([path.slice('/api/bots/channels'.length), body]);
+    if (fail) return { status: 409, body: { error: 'channels_changed' } };
+    if (path.endsWith('/new')) return { body: { ok: true, ...(body.silent ? { planned: { count: 1, more: false, mark: 'p1' } } : {}) } };
+    return { body: { services: [{ service: 'slack', state: 'ok', channels: [], newSilent: false, listed: 'l1', hidden: 0, more: false, lacks: [] }, { service: 'discord', state: 'failed', channels: [], newSilent: true, hidden: 0, more: false, lacks: [] }] } };
+  } });
+  await settle();
+  openSettings(page);
+  const shown = () => textOf(page.$('bot-parts'));
+  const picks = () => within(page.$('bot-parts')).filter((el) => el.choices?.some(([one]) => one === 'quiet')).map((el) => Object.assign(el, { isConnected: true, focus() {} }));
+  rowOf(page, 'Where it is now').onclick();
+  await settle();
+  assert.equal(picks().length, 1, 'before it is in any, and not for a service that did not answer');
+  assert.match(shown(), /When it’s added to a new channel[^]*It’s silent in new channels\./);
+  const choose = (value) => { const [pick] = picks(); pick.value = value; return [pick, pick.onchange()]; };
+  const [, on] = choose('quiet');
+  await settle();
+  assert.match(textOf(page.$('ask-text')), /1 message it planned in Slack[^]*One due within a minute goes out anyway/);
+  page.$('ask-no').onclick();
+  await on;
+  assert.deepEqual(asked.at(-1), ['/new', { id: 'b1', service: 'slack', silent: true, listed: 'l1' }]);
+  assert.match(shown(), /Silent in any channel that isn’t on this list, until you let it speak here/);
+  const count = asked.length;
+  const [kept, no] = choose('speak');
+  assert.match(textOf(page.$('ask-text')), /any it’s in already that isn’t on this list/);
+  page.$('ask-no').onclick();
+  await no;
+  assert.deepEqual([kept.value, asked.length], ['quiet', count]);
+  fail = true;
+  const [same, bad] = choose('speak');
+  page.$('ask-yes').onclick();
+  await bad;
+  assert.equal(same.value, 'quiet', 'not saved, not shown as saved');
+  fail = false;
+  const [, off] = choose('speak');
+  page.$('ask-yes').onclick();
+  await off;
+  assert.equal(asked.at(-1)[1].silent, false);
+  assert.equal(picks()[0].value, 'speak');
+});
+
 test('making a bot silent asks at once about what it planned in Slack for there, and says so for as long as there is any', async () => {
   const asked = [];
   let silent = false;

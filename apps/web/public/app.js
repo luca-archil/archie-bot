@@ -1993,6 +1993,7 @@ function channelsBox(card, b) {
     await ask('/api/bots/channels/silent', { id: b.id, service: s.service, channel: c.id, silent }, ({ planned }) => {
       saved = true;
       c.silent = silent;
+      if (!silent) c.isNew = false;
       s.planned = planned;
       savedHere(b.id, 'Saved.');
       return () => draw(keyOf(s, c));
@@ -2001,12 +2002,35 @@ function channelsBox(card, b) {
     if (!saved) back(); // it didn't work: nothing was drawn anew
     else if (silent && s.planned?.count) await unplan(s);
   }
+  /** Every channel that isn’t on the list as it is shown. */
+  async function changeNew(s, pick) {
+    const silent = pick.value === 'quiet';
+    const back = () => { if (pick.isConnected) { pick.value = silent ? 'speak' : 'quiet'; pick.focus({ preventScroll: true }); } };
+    const still = samePersonStill();
+    if (!silent) {
+      const yes = await sure({ title: `Let it speak in new ${SERVICE[s.service]} channels?`, texts: ['It then answers in every channel it’s added to, and in any it’s in already that isn’t on this list, as it does in its other channels. Where this list says Silent, it stays silent.'], yes: 'Let it' });
+      if (!still()) return;
+      if (!yes || !pick.isConnected) { back(); return; }
+    }
+    let saved = false;
+    await ask('/api/bots/channels/new', { id: b.id, service: s.service, silent, listed: s.listed }, ({ planned }) => {
+      saved = true;
+      s.newSilent = silent;
+      if (!silent) for (const c of s.channels) c.isNew = false;
+      s.planned = planned;
+      savedHere(b.id, 'Saved.');
+      return () => draw(`${s.service} new`);
+    });
+    if (!still()) return;
+    if (!saved) back();
+    else if (silent && s.planned?.count) await unplan(s);
+  }
   /** Slack sends what was planned there whether or not the bot is silent by then. Said as soon as it is silent, and for as long as there is any. */
   const waits = ({ count, more }) => `${more ? 'At least ' : ''}${count === 1 ? '1 message' : `${count} messages`}`;
   async function unplan(s) {
     const still = samePersonStill();
     const { planned } = s;
-    const yes = await sure({ title: 'Cancel what it planned in Slack?', texts: [`${waits(planned)} it planned in Slack will still be sent where it’s silent now. Slack sends ${planned.count === 1 && !planned.more ? 'it' : 'them'} by itself, unless you cancel. This can’t be undone.`], yes: planned.count === 1 && !planned.more ? 'Cancel it' : 'Cancel them' });
+    const yes = await sure({ title: 'Cancel what it planned in Slack?', texts: [`${waits(planned)} it planned in Slack will still be sent where it’s silent now. Slack sends ${planned.count === 1 && !planned.more ? 'it' : 'them'} by itself, unless you cancel. One due within a minute goes out anyway. This can’t be undone.`], yes: planned.count === 1 && !planned.more ? 'Cancel it' : 'Cancel them' });
     if (!yes || !still() || s.planned !== planned) return;
     await ask('/api/bots/channels/unplan', { id: b.id, mark: planned.mark }, (now) => {
       s.planned = now.planned;
@@ -2027,11 +2051,11 @@ function channelsBox(card, b) {
       return () => draw();
     });
   }
-  /** to: the channel whose choice gets the focus. */
+  /** to: the choice that gets the focus: a channel’s, or that for new ones. */
   function draw(to = '') {
     const here = document.activeElement === document.body || box.contains(document.activeElement); // or they went on to something else meanwhile
     box.replaceChildren();
-    const shown = found.filter((s) => b[`${s.service}App`] || s.hidden || s.planned);
+    const shown = found.filter((s) => b[`${s.service}App`] || s.hidden || s.planned || s.newSilent);
     const picks = new Map();
     const title = add(box, 'p', 'job', '', { tabIndex: -1, role: 'status' });
     const rows = shown.flatMap((s) => s.channels.map((c) => [s, c]));
@@ -2052,14 +2076,26 @@ function channelsBox(card, b) {
         const its = first.filter(([one]) => one === s);
         const notes = [s.state === 'ok' ? '' : NO_LIST[s.state](SERVICE[s.service]),
           s.lacks.length ? `Its Slack app may not list ${s.lacks.length > 1 ? 'channels' : s.lacks[0] === 'groups:read' ? 'private channels' : 'public channels'}. Add ${s.lacks.join(' and ')} under OAuth & Permissions in the app’s settings on api.slack.com, then reinstall it.` : '',
-          s.more ? 'There are more than archie looks through, so some may be missing.' : ''].filter(Boolean);
-        if (!its.length && (!(notes.length || s.hidden || s.planned) || typed.trim())) continue;
+          s.more ? 'There are more than archie looks through, so some may be missing.' : '',
+          s.newSilent && s.state !== 'ok' ? 'It’s silent in new channels.' : ''].filter(Boolean);
+        const both = s.state === 'ok' && s.listed; // can it be chosen for new ones?
+        if (!its.length && (!(both || notes.length || s.hidden || s.planned) || typed.trim())) continue;
         if (shown.length > 1) add(all, 'h3', '', SERVICE[s.service]);
+        if (both && !typed.trim()) {
+          const el = add(all, 'div', 'set', '');
+          const words = add(el, 'div', 'words', '');
+          add(words, 'p', 'name', 'When it’s added to a new channel');
+          add(words, 'p', 'status', s.newSilent ? 'Silent in any channel that isn’t on this list, until you let it speak here.' : '');
+          const pick = dropdown(`In new ${SERVICE[s.service]} channels`, [['speak', 'As everywhere', 'It answers as it does in its other channels'], ['quiet', 'Silent', 'In every channel that isn’t on this list, until you let it speak']], s.newSilent ? 'quiet' : 'speak');
+          pick.onchange = () => changeNew(s, pick);
+          el.append(pick);
+          picks.set(`${s.service} new`, pick);
+        }
         for (const [, c] of its) {
           const el = add(all, 'div', 'set', '');
           const words = add(el, 'div', 'words', '');
           add(words, 'p', 'name', called(s, c));
-          add(words, 'p', 'status', [c.private && 'Private.', c.silent && 'It reads and says nothing there.'].filter(Boolean).join(' '));
+          add(words, 'p', 'status', [c.isNew && 'New.', c.private && 'Private.', c.silent && 'It reads and says nothing there.'].filter(Boolean).join(' '));
           const pick = dropdown(`In ${called(s, c)}`, [['usual', 'As everywhere', 'What you chose for all channels'], ['silent', 'Silent', 'It reads and says nothing there']], c.silent ? 'silent' : 'usual');
           pick.onchange = () => change(s, c, pick);
           el.append(pick);
