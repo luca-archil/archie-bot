@@ -26,7 +26,7 @@ export function appFence(db, { botId, gen, surface = 'discord', at = null }) {
   if (!table) throw new TypeError(`no own apps on ${surface}`);
   let over = false;
   const refuse = (why = 'this app was changed or removed') => Object.assign(new Error(why), { refused: true, fenced: true });
-  const place = at && JSON.stringify({ surface, botId, channelId: at.channelId });
+  const place = at && JSON.stringify({ surface, botId, channelId: at.channelId, threadId: at.threadId, private: at.private }); // the last two: is it a direct message?
   return async () => {
     if (over) throw refuse();
     // The owner and the bot are read live too: an account that is going, or a bot that is gone, sends nothing, before any job runs.
