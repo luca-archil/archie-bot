@@ -1600,6 +1600,10 @@ test('one list says everything a bot may do, for its owner and for others, and c
   assert.match(row.about, /^notion, /, 'only the tools this bot has');
   const again = await look({}, {}, {}, [{ name: 'notion', url: 'https://x.test', auth: 'sign_in', state: 'sign_in_again', bots: ['owl'] }]);
   assert.deepEqual([again.on(), again.read().find((x) => x.what === 'Use tools you connected').state], [[own], 'Not now'], 'a sign-in that is over');
+  for (const [status, state, says] of [['ok', 'On', /^discord, /], ['broken', 'Not now', /discord can’t be used until its own app there works again/]]) {
+    const r = (await look({}, {}, { discordApp: { ...app({}), status } }, [{ name: 'discord', url: 'https://discord.archie-look-up/', auth: 'none', state: 'ready', asks: true, acts: 'discord', bots: ['owl'] }])).read().find((x) => x.what === 'Use tools you connected');
+    assert.deepEqual([r.state, says.test(r.about)], [state, true], r.about);
+  }
   for (const [tool, says] of [[{ state: 'ready', off: true }, /can’t be used here for now/], [{ state: 'off' }, /can’t be used here for now/], [{ state: 'removing' }, /is being removed/]]) {
     const r = (await look({}, {}, {}, [{ name: 'notion', url: 'https://x.test', auth: 'key', bots: ['owl'], ...tool }])).read().find((x) => x.what === 'Use tools you connected');
     assert.equal(r.state, 'Not now');
@@ -5400,6 +5404,38 @@ test('the tool’s own window adds it only to bots whose own app there works', a
   await done;
   await settle();
   assert.match(textOf(page.$('notice')), /its own app there, and this one has none that works/);
+});
+
+test('what a bot does in Discord itself can only be taken away while it is off here, and its window names a bot whose app broke', async () => {
+  const bots = [withApp(), withApp({ id: 'b2', name: 'cat', displayName: 'Cat' })];
+  const mine = (more) => ({ name: 'discord', url: DOES[0].url, auth: 'none', state: 'ready', asks: true, acts: 'discord', bots: ['cat'], mark: 'c1.1', ...more });
+  const { page, now, calls, pick, offered } = await withTools({ bots, acts: DOES, tools: [mine()] });
+  assert.ok(offered().includes('have:discord'), 'while it is on here');
+  const el = choiceOf(page, 'add-tool');
+  el.value = 'have:discord';
+  const done = el.onchange();
+  now.tools[0].state = 'off'; // switched off while the question is open
+  now.acts = [];
+  page.$('ask-yes').onclick();
+  await done;
+  await settle();
+  assert.deepEqual(calls, [], 'a yes from before doesn’t count');
+  assert.ok(!offered().includes('have:discord') && !offered().includes('look:discord'));
+  await assert.rejects(pick('have:discord'));
+
+  page.$('to-tools').onclick();
+  await settle();
+  openTool(page, 'discord');
+  const labels = () => within(page.$('tool-parts')).map((e) => e.ariaLabel).filter(Boolean);
+  assert.ok(!labels().some((l) => /^(Add it to a bot|Connect again)/.test(l)), labels().join());
+  assert.ok(labels().some((l) => l.startsWith('Remove: ')) && labels().some((l) => l.startsWith('Disconnect')), 'both ways out stay');
+
+  Object.assign(now, { acts: DOES, tools: [mine()] });
+  bots[1].discordApp.status = 'broken';
+  await refresh(page);
+  await settle();
+  assert.match(textOf(page.$('tool-parts')), /its own Discord app isn’t working/);
+  assert.ok(labels().some((l) => l.startsWith('Remove: ')));
 });
 
 test('a yes for a tool that changed while the question was open adds nothing', async () => {

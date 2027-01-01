@@ -1733,7 +1733,8 @@ function mayBox(card, b, goTo) {
   tellTools = () => {
     const its = tools?.list?.filter((t) => t.bots.includes(b.name)) ?? [];
     const named = (fits) => its.filter(fits).map((t) => t.name);
-    const works = named(toolWorks);
+    const works = named((t) => toolWorks(t) && canAct(b, t));
+    const broken = named((t) => toolWorks(t) && !canAct(b, t));
     const off = named((t) => tools.open && (t.state === 'off' || (t.state === 'ready' && t.off)));
     const again = named((t) => tools.open && !['ready', 'removing', 'off'].includes(t.state));
     const shut = tools?.open ? [] : named((t) => t.state !== 'removing'); // they may not use tools any more, and what they had stays saved
@@ -1741,6 +1742,7 @@ function mayBox(card, b, goTo) {
     tell(row.state, its.length, !works.length).hidden = !tools?.list;
     row.about.textContent = !tools ? 'Looking them up…' : tools.failed ? 'Couldn’t look them up.' : !its.length ? 'None yet.' : [
       works.length && `${all(works)}, in channels too.`,
+      broken.length && `${all(broken)} can’t be used until its own app there works again.`,
       off.length && `${all(off)} can’t be used here for now. You don’t need to connect ${off.length > 1 ? 'them' : 'it'} again.`,
       again.length && `${all(again)} can’t be used until you connect ${again.length > 1 ? 'them' : 'it'} again.`,
       shut.length && `${all(shut)} can’t be used: connecting your own tools isn’t open to you now.`,
@@ -3126,12 +3128,12 @@ function drawTools() {
         const off = make('button', 'Remove', { type: 'button', className: 'quiet small', onclick: () => takeTool(b.id, t.name, inItsWindow(t.name)) });
         off.ariaLabel = `Remove: ${called(b.name)}`;
         off.dataset.off = 'yes';
-        li.append(smallFace(b, bots.indexOf(b)), make('span', called(b.name), { className: 'words' }), off);
+        li.append(smallFace(b, bots.indexOf(b)), make('span', canAct(b, t) ? called(b.name) : `${called(b.name)}: its own ${nameOf(t)} app isn’t working`, { className: 'words' }), off);
         return li;
       }));
       page.append(its);
     }
-    const others = bots.filter((b) => !users.includes(b) && canAct(b, t));
+    const others = bots.filter((b) => !users.includes(b) && mayAdd(b, t));
     if (open && others.length && !['removing', 'address'].includes(t.state)) { // with such an address it can't be turned on
       const add = dropdown('Add it to a bot', others.map((b) => [b.id, called(b.name)]), '');
       add.onchange = () => { const id = add.value; add.value = ''; return giveTool(id, `have:${t.name}`, inItsWindow(t.name)); };
@@ -3143,7 +3145,7 @@ function drawTools() {
     const button = (label, onclick, className = 'quiet small') => { const b = make('button', label, { className, onclick }); b.ariaLabel = `${label}: ${t.name}`; row.append(b); return b; };
     if (open && !['removing', 'address'].includes(t.state)) {
       if (t.auth === 'key') button('Use a new key', () => newKey(t));
-      else if (t.state !== 'ready') button(t.auth === 'sign_in' ? 'Sign in again' : 'Connect again', () => connectTool({ name: t.name, url: t.url }), 'small');
+      else if (t.state !== 'ready' && !offActs(t)) button(t.auth === 'sign_in' ? 'Sign in again' : 'Connect again', () => connectTool({ name: t.name, url: t.url }), 'small');
       if (appFor(t.url)) button('Use a new client ID or secret', () => newKey(t));
     }
     const remove = () => changeTool('remove', { name: t.name });
@@ -3182,7 +3184,9 @@ const inItsWindow = (name) => ({
 });
 /** A well-known tool by the name people know it by. */
 const nameOf = (t) => bare([...tools?.presets ?? [], ...tools?.everyday ?? [], ...tools?.acts ?? []].find((p) => p.name === t.name && p.url === t.url)?.label ?? t.name);
-/** What a bot does with its own app is only for one whose app there works. Anything else is for every bot. */
+/** What a bot does with its own app is only for one whose app there works, and can't be added or connected again while it is off here (the server refuses both). Anything else is for every bot. */
+const offActs = (t) => !!t.acts && t.state === 'off';
+const mayAdd = (b, t) => !offActs(t) && canAct(b, t);
 const canAct = (b, t) => !t.acts || b[{ discord: 'discordApp', slack: 'slackApp' }[t.acts]]?.status === 'ok';
 const ACTS_ASK = 'Each change waits for your Allow, and one that can’t be undone says so. Looking something up asks you only where others can read the answer.';
 const bare = (label) => label.replace(/ \(.*/, ''); // without what it is for
@@ -3296,7 +3300,7 @@ function toolChoices(b) {
   const { list = [], everyday = [], acts = [] } = tools;
   const free = (e) => !list.some((t) => t.name === e.name || t.url === e.url);
   return [
-    ...list.filter((t) => !['removing', 'address'].includes(t.state) && !t.bots.includes(b.name) && canAct(b, t)).map((t) => [`have:${t.name}`, nameOf(t), t.everyday ? 'Look-up, no account' : t.acts ? 'With its own app' : 'Connected already']),
+    ...list.filter((t) => !['removing', 'address'].includes(t.state) && !t.bots.includes(b.name) && mayAdd(b, t)).map((t) => [`have:${t.name}`, nameOf(t), t.everyday ? 'Look-up, no account' : t.acts ? 'With its own app' : 'Connected already']),
     ...acts.filter((e) => free(e) && canAct(b, e)).map((e) => [`look:${e.name}`, e.label, 'With its own app']),
     ...everyday.filter(free).map((e) => [`look:${e.name}`, e.label, 'Look-up, no account']),
     ...unconnected().map((p) => [`new:${p.name}`, bare(p.label), [aboutOf(p), 'Connect it first'].filter(Boolean).join('. ')]),
@@ -3311,7 +3315,7 @@ async function giveTool(id, pick, at = onItsPage(id)) {
     const b = state?.bots.find((one) => one.id === id);
     const name = pick.slice(5);
     const t = pick.startsWith('have:') ? tools?.list?.find((one) => one.name === name && !['removing', 'address'].includes(one.state)) : [...tools?.everyday ?? [], ...tools?.acts ?? []].find((one) => one.name === name);
-    return b && t && canAct(b, t) && { b, t, rests: JSON.stringify([b.name, t.mark, t.name, t.url, t.auth, t.state, t.asks, t.everyday ?? t.sends, t.acts]) };
+    return b && t && mayAdd(b, t) && { b, t, rests: JSON.stringify([b.name, t.mark, t.name, t.url, t.auth, t.state, t.asks, t.everyday ?? t.sends, t.acts]) };
   };
   at.say();
   if (pick === 'own' || pick.startsWith('new:')) {
@@ -3335,7 +3339,7 @@ async function giveTool(id, pick, at = onItsPage(id)) {
   const still = samePersonStill();
   await loadTools(); // it may have been changed elsewhere
   if (!still() || !at.here()) return;
-  if (find()?.rests !== has.rests) { at.back(); return at.say('Nothing was saved: your tools changed in the meantime. This is how they are now.'); }
+  if (find()?.rests !== has.rests) { render(); at.back(); return at.say('Nothing was saved: your tools changed in the meantime. This is how they are now.'); }
   if (pick.startsWith('have:')) await changeTool('enable', { name: t.name, bot: b.name, id, mark: t.mark }); // the server checks it is still that very one
   else await act(async () => { try { await askTools('/api/connections', { name: t.name, url: t.url, bot: id, onlyNew: true }); } finally { await loadTools(); } });
   const now = tools?.list?.find((one) => one.name === t.name && one.url === t.url);
