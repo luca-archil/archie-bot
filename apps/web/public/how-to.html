@@ -56,7 +56,7 @@
       <li><code>/archie new shopper "Keep my shopping list."</code></li>
       <li><code>/archie new shopper Playful "Keep my shopping list."</code> with a ready-made personality</li>
       <li><code>/archie list</code> to see your bots</li>
-      <li><code>/archie delete shopper</code> to delete one. It asks first.</li>
+      <li><code>/archie delete shopper</code> to delete one. It asks first. On your page: <b>About</b>, <b>Advanced</b>, <b>Delete this bot</b>.</li>
     </ul>
     <p>archie writes to you when the bot is ready.</p>
     <h3>On your page</h3>
@@ -212,8 +212,10 @@
     <ul class="type">
       <li><code>shopper do I need an umbrella in Lisbon tomorrow?</code></li>
       <li><code>shopper what’s on my TickTick list for today?</code></li>
+      <li><code>@shopper pin my last message here</code> to a bot with its own app</li>
     </ul>
-    <p>When you ask a bot something and it wants to use a tool you connected, you get a card in your direct messages that shows what it will send. It goes out only if you press Allow once within 10 minutes. The look-ups don’t ask, except that a bot asks before it opens a web page if it has Gmail, shares a folder with a bot that has it, or got the job from one. <b>Don’t ask again</b> on that card lets this bot make that one kind of call without a card for up to 30 days, at most 20 times a day; you see what it covers before you say yes, and stop it in the bot’s settings under Without asking. Gmail always asks. With GitHub, Notion, Google Calendar and Gmail a bot can only read, and Gmail works only in your direct messages and on your page.</p>
+    <p>A bot with its own Slack or Discord app can also do things there: pin a message, give a role, make a channel, whatever its app is allowed to. Turn on Slack or Discord for it in the same places. Only you can ask for it. Each change waits for your Allow, and the card says what happens, where, and if it can’t be undone. If its app lacks a permission, the bot tells you which one to add.</p>
+    <p>When you ask a bot something and it wants to use a tool you connected, you get a card in your direct messages that shows what it will send. It goes out only if you press Allow once within 10 minutes. The look-ups don’t ask, except that a bot asks before it opens a web page if it has Gmail, shares a folder with a bot that has it, or got the job from one. <b>Don’t ask again</b> on that card lets this bot make that one kind of call without a card for up to 30 days, at most 20 times a day; you see what it covers before you say yes, and stop it in the bot’s settings under Without asking. Gmail and changes in Slack or Discord always ask. With GitHub, Notion, Google Calendar and Gmail a bot can only read, and Gmail works only in your direct messages and on your page.</p>
   </section>
 
   <section id="own-app">
