@@ -131,7 +131,7 @@ export function manageOwnSlackApps({ db, vault, surfaces, route, log, origin, po
 
   async function look() {
     const { rows } = await db.query(`SELECT a.bot_id, a.user_id, a.app_id, a.team_id, a.bot_user_id, a.version, a.channels AND a.joins AS joins, a.joins_rev, b.name,
-        a.channels AND EXISTS (SELECT 1 FROM triggers t WHERE t.bot_id = a.bot_id AND t.kind = 'rule' AND t.enabled AND t.spec->>'on' IN ('channel', 'channel-about')) AS follows
+        a.channels AND EXISTS (SELECT 1 FROM triggers t WHERE t.bot_id = a.bot_id AND t.kind = 'rule' AND t.enabled AND t.spec->>'on' IN ('channel', 'channel-about', 'channel-pass')) AS follows
       FROM bot_slack_apps a JOIN bots b ON b.id = a.bot_id WHERE a.status = 'ok' AND b.deleted_at IS NULL`);
     const current = new Map(rows.map((r) => [r.bot_id, r]));
     for (const [botId, one] of [...running]) {

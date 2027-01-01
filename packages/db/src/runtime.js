@@ -138,6 +138,7 @@ export const RUNTIME_ROUTINES = Object.freeze({
   'asked_changes_propose(uuid, uuid, jsonb, text, integer)': ['worker'], // what the owner asked a bot in chat to set or cancel
   'asked_changes_press(uuid, uuid, boolean, text, text, text, text, text)': ['gateway'], // and their Allow, which does it
   'asked_changes_practice(uuid, uuid, text, text, text, text, text)': ['gateway'], // migration 0073: or their Try it now, which saves nothing
+  'rule_pass(uuid, uuid, text, text)': ['worker'], // migration 0086: a message a rule passes on to another bot, queued as the run of that rule ends
   'rule_remind(uuid, uuid, text)': ['worker'], // migration 0083: a reminder by a rule, set as the run of that rule ends
   'reminder_press(text, text, text, uuid, text)': ['gateway'], // migration 0068: a button under a reminder, for the person it reminded
   'bot_switches(uuid, uuid)': ['gateway'], // migration 0051: the form with a bot's switches, for its owner in chat

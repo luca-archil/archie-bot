@@ -13,8 +13,9 @@ const SIGNATURE = 'bot_hand_off(uuid, uuid, uuid, jsonb, integer)';
 /**
  * Switched off for bot $1 of person $2: what it handed over and nobody began is dropped. One a worker holds right now may not have begun either, and can go
  * back to the queue: it is marked, and the worker looks at that right before it starts Claude.
+ * handed_revoked (0086) says the same: what a rule passed on has handed_stopped from the start.
  */
-export const STOP_HANDED = `UPDATE runs SET handed_stopped = true, status = CASE status WHEN 'queued' THEN 'cancelled' ELSE status END,
+export const STOP_HANDED = `UPDATE runs SET handed_stopped = true, handed_revoked = true, status = CASE status WHEN 'queued' THEN 'cancelled' ELSE status END,
     error = CASE status WHEN 'queued' THEN 'hand-offs switched off' ELSE error END, finished_at = CASE status WHEN 'queued' THEN now() ELSE finished_at END
   WHERE user_id = $2 AND status IN ('queued', 'running') AND handed_from IN (SELECT id FROM runs WHERE bot_id = $1)`;
 

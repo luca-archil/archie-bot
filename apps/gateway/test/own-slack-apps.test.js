@@ -308,6 +308,13 @@ test('own Slack app: a rule on every message is set off once by each, also when 
   assert.deepEqual((await runs()).map((r) => [r.trigger_id, r.event.news.text, r.event.news.unjudged.text]), [[topic, undefined, 'a refund for my parcel']]);
   await db.query("DELETE FROM runs WHERE user_id = $1 AND trigger_kind = 'rule'", [w.user.id]);
   await db.query('DELETE FROM triggers WHERE id = $1', [topic]);
+  // One that passes it on: the same, in a place of its own.
+  const on = await add({ on: 'channel-pass', app: 'slack', do: 'pass', bot: { id: w.bot.id, name: 'x' } });
+  await w.m.tick();
+  await deliver(say('UOTHER', 'a refund for her'));
+  assert.deepEqual((await runs()).map((r) => [r.trigger_id, r.event.news.text, r.event.news.passing.text]), [[on, undefined, 'a refund for her']]);
+  await db.query("DELETE FROM runs WHERE user_id = $1 AND trigger_kind = 'rule'", [w.user.id]);
+  await db.query('DELETE FROM triggers WHERE id = $1', [on]);
   const every = await add({ on: 'channel', app: 'slack' });
   await w.m.tick();
   const one = say('UOTHER', 'a refund, please');

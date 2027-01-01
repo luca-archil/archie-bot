@@ -3219,6 +3219,9 @@ test('a rule is shown among the plans, with when one wasn’t sent, and nowhere 
   assert.match(there, /Arrives in your direct messages/);
   triggers.splice(0, 1, rule('f', { missedAt: '2026-02-03T12:00:00Z' }, { words: [], do: 'remind', later: 'tomorrow' }));
   const [reminds] = (await see({ discordApp: app('ok') })).rules;
+  triggers.splice(0, 1, rule('g', { missedAt: '2026-02-03T12:00:00Z' }, { words: [], do: 'pass', bot: { id: '00000000-0000-4000-8000-000000000001', name: '<b>Ledger</b>' }, job: 'sum <i>it</i> up' }));
+  const [passes] = (await see({ discordApp: app('ok') })).rules;
+  assert.match(passes, /it passes it on to <b>Ledger<\/b>, a bot you deleted, to do this: “sum <i>it<\/i> up”[^]*Couldn’t pass one on, or held it back, on [^]*That bot answers in your direct messages with it/);
   assert.match(reminds, /When anyone writes to it in a channel, it reminds you the next day[^]*Couldn’t set a reminder, or held it back, on [^]*Arrives in your direct messages/);
 });
 
