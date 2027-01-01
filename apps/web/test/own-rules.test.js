@@ -159,6 +159,16 @@ test('a change puts a new one in its place: as far up the list, on or off as it 
   assert.deepEqual(await w.rows(), rows);
 });
 
+test('a changed rule stays off in the channels it was off in', async (t) => {
+  const w = await start(t);
+  const id = await w.make();
+  await asService(db, 'web').query("INSERT INTO rule_skips (rule_id, bot_id, surface, channel_id, name) VALUES ($1, $2, 'slack', 'C1', 'general')", [id, w.scout]);
+  const last = await w.change(await w.change(id, { words: ['a'] }), { words: ['b'] });
+  assert.deepEqual((await db.query('SELECT rule_id, channel_id FROM rule_skips WHERE bot_id = $1', [w.scout])).rows, [{ rule_id: id, channel_id: 'C1' }]);
+  const fire = async (channelId, key) => (await asService(db, 'gateway').query("SELECT rule_fire($1, 'slack', 7, $2, $3, 'b', false) AS came", [last, key, JSON.stringify({ surface: 'slack', botId: w.scout, gen: 7, channelId })])).rows[0].came;
+  assert.deepEqual([await fire('C1', '1'), await fire('C2', '2')], ['off', 'sent']);
+});
+
 test('one that was turned on or off meanwhile isn’t changed: its owner was told otherwise', async (t) => {
   const w = await start(t);
   const id = await w.make();
