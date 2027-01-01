@@ -23,6 +23,7 @@ export const UNASKED = 'Nobody asked me: my owner lets me read along here and jo
 const REFUSALS = [400, 401, 403, 404, 405]; // the answers of Discord itself that mean nothing was done
 const LONGEST_WAIT_S = 30;
 const IN_THREAD = [10, 11, 12]; // kinds of channel that are a thread
+const UNKNOWN_MS = 60_000; // how long a channel Discord said nothing about isn't asked for again
 const COMMAND = {
   name: 'archie', type: 1, description: 'Your bots: make, list or delete them', contexts: [0, 1], integration_types: [0],
   options: [{ type: 3, name: 'text', description: 'For example: list. Leave it empty for help', required: false }],
@@ -187,7 +188,7 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
   const dm = async ({ externalUserId }, text, o) => send(await open(externalUserId, o), body(plain(text)), o);
 
   const emojis = new Map(); // path -> { at, answer }: what was asked for emojis()
-  const channels = new Map(); // id -> the channel it is a thread of, or null
+  const channels = new Map(); // id -> { parent: the channel it is a thread of, or null }, or while that isn't known { until: when it is asked again }
   const direct = new Map(); // id -> is it a one-to-one direct message (not a group of people)?
   async function oneToOne(channelId) {
     if (!direct.has(channelId)) {
@@ -197,13 +198,17 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
     }
     return direct.get(channelId);
   }
+  /** The channel this is a thread of, null when it is none, undefined when Discord doesn't say: then it may be a thread of any channel. Asked again after a minute, as Discord counts what it refuses. */
   async function parentOf(channelId) {
-    if (!channels.has(channelId)) {
-      const c = await call('GET', `/channels/${id(channelId)}`).catch((err) => { if (err.refused && err.code) return null; throw err; }); // not for us to see
-      if (channels.size >= 1000) channels.clear();
-      channels.set(channelId, IN_THREAD.includes(c?.type) ? c.parent_id : null);
-    }
-    return channels.get(channelId);
+    const kept = channels.get(channelId);
+    if (kept && !(kept.until <= now())) return kept.parent;
+    const c = await call('GET', `/channels/${id(channelId)}`).catch((err) => { if (err.refused && err.code) return null; throw err; }); // not for us to see
+    const thread = IN_THREAD.includes(c?.type);
+    const known = Number.isInteger(c?.type) && (!thread || /^\d{1,20}$/.test(c.parent_id ?? ''));
+    if (!known) log('discord does not say which channel a message is in', { channel: channelId });
+    if (channels.size >= 1000) channels.clear();
+    channels.set(channelId, known ? { parent: thread ? c.parent_id : null } : { until: now() + UNKNOWN_MS });
+    return channels.get(channelId).parent;
   }
   const linkTo = async ({ react }) => {
     const { guild_id: server } = react ? await call('GET', `/channels/${id(react.channelId)}`) : {};
@@ -218,7 +223,9 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
     const joins = (m.mentions?.some((u) => u.bot) ? null : own?.joins?.(m.channel_id)) ?? null;
     const said = sentWords && own?.follows?.() ? { externalUserId: m.author.id, text: whole(m) } : null;
     if (!joins && !said) return null;
-    return { kind: 'overheard', surface: 'discord', workspaceId: '', botId: own.botId, userId: own.userId, gen: own.gen, via, ...(joins && { joins }), ...(said && { said }), ...place(m, await parentOf(m.channel_id)), react: { channelId: m.channel_id, messageId: m.id } };
+    const parent = await parentOf(m.channel_id);
+    if (parent === undefined) return null; // as in message()
+    return { kind: 'overheard', surface: 'discord', workspaceId: '', botId: own.botId, userId: own.userId, gen: own.gen, via, ...(joins && { joins }), ...(said && { said }), ...place(m, parent), react: { channelId: m.channel_id, messageId: m.id } };
   }
   /** People's own new messages only, to us: no bots (us included), joins or other notices. */
   async function message(m, self) {
@@ -237,6 +244,8 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
     const alone = dmed && await oneToOne(m.channel_id);
     if (own && dmed && !alone) return null; // a group of people is neither a server nor a direct message
     const parent = dmed ? null : await parentOf(m.channel_id);
+    // What its owner chose for a channel, like being silent there, holds in its threads too. So where the channel isn't known, an own app hears nobody, its owner neither.
+    if (own && parent === undefined) return null;
     // Inline in a channel, a conversation is the message that began it. A person who replies to one of our answers goes on in the
     // same one, but Discord only shows the message that answer was to: follows says that threadId is that, and archie looks up its conversation.
     const answered = m.referenced_message;
