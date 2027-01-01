@@ -9,8 +9,9 @@ export const RULE_LIMITS = Object.freeze({ perRuleHour: 20, perOwnerDay: 100, te
 
 export const RULE_ROUTINES = Object.freeze(['rule_fire(uuid, text, integer, text, jsonb, text, boolean)']);
 
-/** judged: as 0084 made it. What has to be judged first is one step further in, so that a worker from before that, which wouldn't ask, finds no place it came from and does nothing. */
-export const ruleFireSql = (L = RULE_LIMITS, { judged = false } = {}) => {
+/** judged: as 0084 made it. What has to be judged first is one step further in, so that a worker from before that, which wouldn't ask, finds no place it came from and does nothing.
+ * passes: as 0086 made it. The same for what is passed on to another bot, in a place of its own, judged or not: a worker from before that would message the owner. */
+export const ruleFireSql = (L = RULE_LIMITS, { judged = false, passes = false } = {}) => {
   const news = `jsonb_build_object('to', p_to, 'text', left(p_text, ${L.text}), 'own', p_own)`;
   return `CREATE FUNCTION rule_fire(p_rule uuid, p_surface text, p_gen integer, p_key text, p_to jsonb, p_text text, p_own boolean) RETURNS text
 LANGUAGE plpgsql SECURITY DEFINER AS $f$
@@ -32,7 +33,7 @@ BEGIN
     RETURN 'held';
   END IF;
   INSERT INTO runs (user_id, bot_id, trigger_id, trigger_kind, event) VALUES (r.user_id, r.bot_id, p_rule, 'rule',
-    jsonb_build_object('kind', 'rule', 'spec', r.spec, 'last', n + 1 >= ${L.perRuleHour} OR d + 1 >= ${L.perOwnerDay}, 'news', ${judged ? `CASE WHEN r.spec ? 'about' THEN jsonb_build_object('unjudged', ${news}) ELSE ${news} END` : news}));
+    jsonb_build_object('kind', 'rule', 'spec', r.spec, 'last', n + 1 >= ${L.perRuleHour} OR d + 1 >= ${L.perOwnerDay}, 'news', ${judged ? `CASE ${passes ? `WHEN r.spec->>'do' = 'pass' THEN jsonb_build_object('passing', ${news}) ` : ''}WHEN r.spec ? 'about' THEN jsonb_build_object('unjudged', ${news}) ELSE ${news} END` : news}));
   RETURN 'sent';
 END
 $f$;`;

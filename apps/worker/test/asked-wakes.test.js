@@ -24,7 +24,7 @@ const ASKED = /^I'm sending you a card in your direct message with archie.*Nothi
 const LA = 'America/Los_Angeles';
 const NOW = Date.parse('2027-01-14T18:00:00Z'); // Thursday, 10:00 in Los Angeles
 
-async function world({ zone = LA, home = true, dm = true, practises = true, events = null } = {}) {
+async function world({ zone = LA, home = true, dm = true, practises = true, events = null, closes = true } = {}) {
   const { rows: [{ id: userId }] } = await db.query('INSERT INTO users (time_zone) VALUES ($1) RETURNING id', [zone]);
   const bot = async (name) => (await db.query('INSERT INTO bots (user_id, name, ready_at, home_channel) VALUES ($1, $2, now(), $3) RETURNING id', [userId, name, home ? { surface: 'slack', workspaceId: 'T1', channelId: 'D1' } : null])).rows[0].id;
   const botId = await bot('scout');
@@ -34,7 +34,7 @@ async function world({ zone = LA, home = true, dm = true, practises = true, even
   const [given, logged] = [[], []];
   const worker = asService(db, 'worker');
   let reply = {};
-  const asked = createAskedWakes({ rows: async (sql, params) => (await worker.query(sql, params)).rows, log: (...a) => logged.push(a), clock: () => NOW, events,
+  const asked = createAskedWakes({ rows: async (sql, params) => (await worker.query(sql, params)).rows, log: (...a) => logged.push(a), clock: () => NOW, events, closes,
     provisioner: { guestReply: async (...a) => { given.push(a); const r = typeof reply === 'function' ? await reply() : reply; return r.ok === undefined ? { ok: true, reply: JSON.stringify(r) } : r; } } });
   const message = async (text, { kind = 'message', to = DM, status = 'running', bot: b = botId, trigger = null } = {}) => (await db.query(
     `INSERT INTO runs (user_id, bot_id, trigger_kind, trigger_id, event, reply_to, status, claim_id, lease_until, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now() + interval '5 minutes', clock_timestamp()) RETURNING *`,
@@ -1230,4 +1230,31 @@ test('a rule: asked for in chat, saved as the fields on the card, and only where
   await db.query("DELETE FROM triggers WHERE bot_id = $1 AND spec->'words' = '[]'", [w.botId]);
   assert.match(await w.allow('stop those', { ...none, do: (await w.set()).map((_, i) => ({ cancel: i + 1 })) }), /^Done/);
   assert.deepEqual(await w.set(), []);
+});
+
+test('a rule that passes on: only to a bot they name, which answers them alone, and only while this one may hand work over', async () => {
+  const w = await world();
+  await db.query("INSERT INTO bot_discord_apps (bot_id, user_id, app_id, bot_user_id, app_name, version) VALUES ($1, $2, $3, $3, 'App', 1)", [w.botId, w.userId, String(n += 1)]);
+  const made = async (name, shown, home) => (await db.query('INSERT INTO bots (user_id, name, display_name, ready_at, home_channel) VALUES ($1, $2, $3, now(), $4) RETURNING id', [w.userId, name, shown, home])).rows[0].id;
+  const dm = { surface: 'slack', workspaceId: 'T1', externalUserId: 'U1' };
+  const ledger = await made('ledger', 'The Books', dm);
+  await made('loud', null, { surface: 'slack', workspaceId: 'T1', channelId: 'C1' });
+  const rule = { add: 'rule', words: ['refund'], pass: 'the books', job: 'say what it costs' };
+  const asked = 'when somebody asks for a refund, pass it to The Books to say what it costs';
+  const say = (more) => w.say(asked, { ...none, do: [{ ...rule, ...more }] });
+  await db.query('UPDATE bots SET hands_off = false WHERE id = $1', [w.botId]);
+  assert.match(await say(), /that is off\. You can turn it on/);
+  assert.equal((await db.query('SELECT hands_off FROM bots WHERE id = $1', [w.botId])).rows[0].hands_off, false, 'and nothing turns it on');
+  await db.query('UPDATE bots SET hands_off = true WHERE id = $1', [w.botId]);
+  for (const pass of ['nobody', 'scout']) assert.match(await say({ pass }), /which of your other bots/, pass);
+  assert.match(await say({ pass: 'loud' }), /doesn't answer you in direct messages/);
+  assert.match(await say({ remind: 'hour' }), /Nothing has changed|can only|remind/, 'one thing for each rule');
+  assert.deepEqual(await w.set(), []);
+  const done = await w.allow(asked, { ...none, do: [rule] });
+  assert.match(done, /pass it on to The Books, which is told: “say what it costs”, and answers you\. The answer arrives in your direct messages with The Books/);
+  assert.match(done, /somebody else's words[^]*without its notes, files and tools[^]*uses your Claude plan[^]*10 a day/);
+  const open = await world({ closes: false });
+  await db.query("INSERT INTO bot_discord_apps (bot_id, user_id, app_id, bot_user_id, app_name, version) VALUES ($1, $2, $3, $3, 'App', 1)", [open.botId, open.userId, String(n += 1)]);
+  assert.match(await open.say(asked, { ...none, do: [rule] }), /couldn't keep that bot from its tools/);
+  assert.deepEqual((await w.set()).map((r) => r.spec), [{ on: 'mention-pass', who: 'anyone', words: ['refund'], do: 'pass', bot: { id: ledger, name: 'The Books' }, job: 'say what it costs' }]);
 });

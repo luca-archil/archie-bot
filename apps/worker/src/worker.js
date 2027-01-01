@@ -11,7 +11,7 @@ import { randomUUID } from 'node:crypto';
 import { botIdentity, customEmoji, emojiOf, FILE_LIMITS, previewText, previewWithoutRequests, reactionNote, renderAgents, SIGN_IN_SURFACES, takeReactions } from '@archie/core';
 import { noteMail } from '@archie/connectors';
 import { ImageNotApprovedError, MachineLimitError, UnresolvedRunError } from '@archie/provision';
-import { fitsReminder, reminderButtons, reminderSource, reminderText, ruleKept, ruleMessage, ruleReminder, saysNothing } from '@archie/triggers';
+import { fitsReminder, reminderButtons, reminderSource, reminderText, passedOn, passText, ruleKept, ruleMessage, ruleReminder, saysNothing } from '@archie/triggers';
 import { Refused } from '@archie/web';
 import { createConnectLink, isInvited, isTheirs } from '@archie/web/access';
 import { createAskedMemory, memoryNote, previewWithoutMemory, takeMemory } from './asked-memory.js';
@@ -27,7 +27,7 @@ import { createEventAnswers } from './event-answers.js';
 import { isAbout } from './rule-about.js';
 import { createGuests } from './guests.js';
 import { createJoins } from './joins.js';
-import { lastLook, ownSurfaces } from './own-surfaces.js';
+import { lastLook, ownSurfaces, sourceLook } from './own-surfaces.js';
 import { createDeleteAccount } from './steps/delete-account.js';
 import { botSince, createTalk, keep as forTalk, placeOf, sessionSince, PRIVATE, RECALL, talkContext, threadOf } from './talk.js';
 import { STEPS } from './steps/index.js';
@@ -41,6 +41,8 @@ class ChannelsOver extends Error {}
 class NewsOver extends ChannelsOver {}
 /** Somebody wrote it where the bot isn't, or its owner can't read, any more: Claude doesn't get it. */
 class RuleOver extends Error {}
+/** Why rule_pass (packages/db/src/rule-pass.js) passed nothing on. */
+const PASS_FAILED = { deaf: 'no longer heard there', left: 'not heard or read there', off: 'may not hand work to others', gone: 'no such bot any more', home: 'that bot has no direct messages', full: 'that bot had enough for today' };
 /** Whoever it is for was taken off the list meanwhile, or may not have the tools it holds. Handled like a lost claim: what runs is stopped, and nothing more goes out. */
 class NotInvited extends ClaimLost {}
 /** A step no longer wants this run to start. */
@@ -78,6 +80,7 @@ const SAY = {
   no_channels: "I can't answer you in channels right now. Send me a direct message instead.",
   not_there: "I can't post this where you asked for it, so here it is:",
   practice: 'A practice run, without my notes and connected tools:',
+  no_passed: 'Another bot of yours passed me a message, but I can’t work on those right now, so I left it.',
   no_practice: "I can't do a practice run right now. You can still allow or decline the schedule.",
   no_room: "I'm busy, I'll start as soon as there's room.",
   key_pending: "Your API key is still being changed on your machine. Open this to finish that:",
@@ -142,6 +145,8 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
   // A practice run gets none of the person's tools. Without the relay the sandbox's way out adds the keys by itself, also of one that is connected
   // while the run goes on, for another bot in the same sandbox: then there are none, whatever is connected now.
   const practises = !tools || !!grants;
+  // Whether a run can be kept from the bot's notes and from its owner's tools, as one is that somebody else's words set off.
+  const closes = provisioner?.closesNotes === true && provisioner.closesWeb === true && !!grants;
   const steps = makers.map((make) => make({ db, surfaces, surfaceOf, origin, log, allowed, watchAllowed, provisioner, profileWrites, push, practises, events }));
   /** Each step's part, in turn. A hold ends it: the run isn't for the steps after that yet. */
   async function each(part, ...args) {
@@ -160,7 +165,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
   const withSent = async (run, text) => [text, await calls.withoutAsking(run.id).catch((err) => { log('not said what was sent without asking', { run: run.id, ...dbError(err) }); return ''; })].filter(Boolean).join('\n\n');
   const [guests, joins] = [createGuests({ ...others, talk, grants }), createJoins({ ...others, talk })];
   const checkIns = createCheckIns({ ...others, talk, reaches });
-  const askedWakes = createAskedWakes({ rows, provisioner, log, events });
+  const askedWakes = createAskedWakes({ rows, provisioner, log, events, closes });
   const eventAnswers = createEventAnswers({ rows, provisioner, events, log });
   const askedMemory = createAskedMemory({ rows, provisioner, talk, log });
   // Without the relay a tool is in the sandbox itself, for all of a person's bots, and nobody is asked about its calls.
@@ -225,7 +230,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
 
   /** What is needed of a run. `to`: where its answer goes. A run nobody asked for has no reply_to, so to the bot's home, or to the channel its wake was asked for in (wake.to): whereTo.
    * wake.say: its words are only to be said, without Claude. wake.from: for a reminder by a rule, where the message is that it is about. */
-  const RUN = `id, user_id, bot_id, trigger_kind, trigger_id, event, reply_to, attempts, waits, claim_id, created_at, wake_unstarted, handed_path, handed_stopped, stop_asked_at IS NOT NULL AS stopping,
+  const RUN = `id, user_id, bot_id, trigger_kind, trigger_id, event, reply_to, attempts, waits, claim_id, created_at, wake_unstarted, handed_path, handed_stopped, handed_revoked, stop_asked_at IS NOT NULL AS stopping,
     coalesce(reply_to, (SELECT home_channel FROM bots WHERE bots.id = runs.bot_id)) AS "to",
     (SELECT jsonb_build_object('to', t.spec->'to', 'say', t.spec->'say', 'from', t.spec->'from') FROM triggers t WHERE t.id = runs.trigger_id) AS wake,
     (SELECT jsonb_build_object('name', name, 'displayName', display_name, 'icon', icon, 'avatarId', avatar_id) FROM bots WHERE bots.id = runs.bot_id) AS bot`;
@@ -256,12 +261,12 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       return !!surface && (!surface.internal || await surface.internal(to) === true);
     } catch (err) { log('channel not checked', dbError(err)); return false; }
   }
-  /** Can that person read the channel or thread a message was written in, with any account of theirs there? Only a clear yes is one, for an account that is still theirs once it comes. */
-  async function readsThere(userId, { surface: name, workspaceId, react, ...to }) {
+  /** Can that person read the channel or thread a message was written in, with any account of theirs there? Only a clear yes is one, for an account that is still theirs once it comes. That account, or false. */
+  async function readsThere(userId, { surface: name, workspaceId, react, ...to } = {}) {
     try {
       const surface = await surfaceOf({ surface: name, workspaceId, ...to });
       const accounts = async () => (await rows('SELECT external_user_id AS id FROM identities WHERE user_id = $1 AND surface = $2 AND workspace_id = $3', [userId, name, name === 'discord' ? '' : workspaceId])).map(({ id }) => id);
-      for (const id of await accounts()) if (await surface?.ownerThere?.({ ...to, channelId: react.channelId, externalUserId: id }) === true && (await accounts()).includes(id)) return true;
+      for (const id of await accounts()) if (await surface?.ownerThere?.({ ...to, channelId: react.channelId, externalUserId: id }) === true && (await accounts()).includes(id)) return id;
     } catch (err) { log('channel not checked', dbError(err)); }
     return false;
   }
@@ -374,7 +379,8 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     }
     await claim.check();
     const endOff = () => end(run, claim, { status: 'cancelled', reason: 'hand-offs switched off' });
-    if (run.handed_stopped) { await endOff(); return; } // it was held when that happened, and put back
+    // Something a rule of another bot passed on has handed_stopped from the start, for versions before this one (packages/db/src/rule-pass.js), so there only the other mark counts.
+    if (run.trigger_kind === 'hook' && run.event?.passed === true ? run.handed_revoked : run.handed_stopped) { await endOff(); return; } // it was held when that happened, and put back
     const reminder = !asked && run.wake?.say === true && typeof run.event?.text === 'string';
     const rule = run.trigger_kind === 'rule';
     const decision = reminder || rule || stop.aborted ? null : await each('beforeRun', run); // those are about starting Claude, and a reminder or a rule doesn't
@@ -523,6 +529,15 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       if (!await closeCut(run, claim, place, text)) throw new ClaimLost();
       await each('afterRun', run, { status: 'cancelled', reason: 'stopped' });
     };
+    /** For what asks about a stop itself, before Claude is started: it ends here then, and not only when the claim runs out. */
+    const orStopped = async (work) => {
+      try { return await work(); } catch (err) {
+        if (!(err instanceof Stopped)) throw err;
+        await claim.check();
+        await stopped();
+        return null;
+      }
+    };
     if (stop.aborted) { await stopped(); return; }
     if (typeof decision?.reply === 'string') { await onlySay(decision.reply); return; }
     /** From here on a wake that is cancelled isn't stopped, and one that breaks off isn't started again. */
@@ -570,8 +585,9 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     /** For whatever works in the sandbox: over also when its owner stopped it. */
     const going = { signal: AbortSignal.any([claim.signal, stop]), check: async () => { stop.throwIfAborted(); await claim.check(); } };
     /** Is the message about what the rule is for? Only then it goes on. Everything else ends the run here, or puts it back for a short while: nothing was done for it yet. */
+    let unjudged = false; // not yet, by an earlier try
     const judged = async () => {
-      const news = run.event.news.unjudged ?? run.event.news;
+      const { news } = run.event;
       const failed = async (reason) => { await end(run, claim, { status: 'failed', reason }); return false; };
       const waits = (ms) => Date.now() + ms < +new Date(run.created_at) + JUDGE_WAIT_MS; // after that it is old news: its page says that it didn't work
       const limits = steps.find((s) => s.name === 'limits');
@@ -586,17 +602,19 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       // A yes or a no tells its owner something of what was written, so it is only asked about what they can read there, and the same for what they wrote themselves: the card says so.
       const reads = async () => await hearsThere(news.to) && await readsThere(run.user_id, news.to);
       // Also when it had to wait for something else, as for the bot's run before it, or for the sandbox to wake.
-      if (run.event.news.unjudged && !waits(0)) return failed('no Claude to judge it');
+      if (unjudged && !waits(0)) return failed('no Claude to judge it');
       if (!await reads()) return failed('not heard or read there');
-      if (!run.event.news.unjudged) return true; // it was a yes already
+      if (!unjudged) return true; // it was a yes already
       let refused = null; // a no holds for that whole start: what it sends was packed before
       const ready = async () => {
         if (refused) throw refused;
         if (!waits(0)) { refused = new RuleOver('no Claude to judge it'); throw refused; }
-        const look = await reads() && await lastLook(db, { runId: run.id, claimId: claim.id, to: news.to });
+        const reader = await reads();
+        // While the chat app was asked, that account can have been unlinked or the app changed. Nothing is waited for after this.
+        const look = reader && await sourceLook(db, { runId: run.id, claimId: claim.id, to: news.to, reader });
         if (look?.stopping) await marked();
         going.signal.throwIfAborted();
-        if (!look?.channels) { refused = new RuleOver('not heard or read there'); throw refused; }
+        if (!look || !look.heard || !look.reads) { refused = new RuleOver('not heard or read there'); throw refused; }
       };
       let said;
       try { said = await isAbout(run, news, { provisioner, claim: going, ready, log }); } catch (err) {
@@ -623,12 +641,19 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       if (!await reads()) return failed('not heard or read there');
       if (!said.fits) { await end(run, claim, { status: 'cancelled', reason: 'not what the rule is about' }); return false; }
       // From here on it is a run like any other rule's.
-      const { rowCount } = await db.query("UPDATE runs SET event = jsonb_set(event, '{news}', event->'news'->'unjudged') WHERE id = $1 AND claim_id = $2 AND status = 'running' AND event->'news' ? 'unjudged'", [run.id, claim.id]);
+      // What is passed on stays where it is, only marked: rule_pass takes it from there.
+      const { rowCount } = await db.query(run.event.spec.do === 'pass'
+        ? "UPDATE runs SET event = jsonb_set(event, '{news,fits}', 'true') WHERE id = $1 AND claim_id = $2 AND status = 'running' AND event->'news' ? 'passing'"
+        : "UPDATE runs SET event = jsonb_set(event, '{news}', event->'news'->'unjudged') WHERE id = $1 AND claim_id = $2 AND status = 'running' AND event->'news' ? 'unjudged'", [run.id, claim.id]);
       if (!rowCount) throw new ClaimLost();
-      run.event = { ...run.event, news };
       return true;
     };
-    if (rule) {
+    const byRule = async () => {
+      // Where rule_fire puts the message: further in if it is to be judged first or passed on, so that no older worker takes it for an ordinary one.
+      const kept = run.event.news ?? {};
+      const passes = run.event.spec.do === 'pass';
+      unjudged = passes ? !!run.event.spec.about && kept.fits !== true : !!kept.unjudged;
+      run.event = { ...run.event, news: (passes ? kept.passing : kept.unjudged ?? kept) ?? {} };
       if (run.event.spec.about && !await judged()) return;
       if (run.event.spec.do === 'reply') {
         // A text its owner allowed, to the letter, under the message that set it off. What was written there goes nowhere.
@@ -675,6 +700,20 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
         await each('afterRun', run, { status: 'succeeded', reason: null });
         return;
       }
+      if (spec.do === 'pass') {
+        if (!closes) { await end(run, claim, { status: 'failed', reason: 'no closed runs here' }); return; }
+        // Queued for the other bot by the database in the same step that ends this: once, or not at all. That one answers the owner.
+        const [{ from }] = await rows("SELECT coalesce(nullif(display_name, ''), name) AS from FROM bots WHERE id = $1", [run.bot_id]);
+        // The chat app is asked first, as that can take a while. The app the message came in by, its channels and that account are asked once more in the step that passes it on.
+        const reader = await readsThere(run.user_id, news.to);
+        if (!reader) { await end(run, claim, { status: 'failed', reason: 'not heard or read there' }); return; }
+        const [{ status }] = await rows('SELECT rule_pass($1, $2, $3, $4) AS status', [run.id, claim.id, passText({ spec, news }, from), reader]);
+        if (status === 'stop') { await marked(); throw new Stopped(); }
+        if (status === 'over') throw new ClaimLost();
+        if (status !== 'done') { await end(run, claim, { status: 'failed', reason: PASS_FAILED[status] ?? 'not passed on' }); return; }
+        await each('afterRun', run, { status: 'succeeded', reason: null });
+        return;
+      }
       // Being the bot's owner lets nobody read a channel they aren't in. What they wrote there themselves they know.
       const known = news.own === true && !spec.about; // what it is about is asked of Claude only for what they can read, also of their own
       const shown = known || await readsThere(run.user_id, news.to);
@@ -698,18 +737,39 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       };
       const delivery = await tell(ruleMessage({ spec, news, last }, { shown, link }), { ...claim, last: still });
       await end(run, claim, delivery ? { status: 'failed', reason: delivery } : { status: 'succeeded', reason: null, kept: { place, text: forTalk(ruleKept({ spec })), era } });
-      return;
-    }
+    };
+    if (rule) { await orStopped(byRule); return; }
     // Where others can read the answer the bot works without its notes, files, logs and profile. A sandbox image that can't keep them from it
     // (after a rollback) isn't started for that at all: the logs hold what was said in direct messages.
     // The same for what came in at a bot's link: only its owner reads the answer, but anyone may have sent it, and that must not get at the notes, or into them.
     // What came up in a tool of its owner's goes nowhere but to their direct messages, and the bot itself isn't started for it (event-answers.js).
     const isNew = run.trigger_kind === 'event';
     if (isNew && place !== PRIVATE) { await onlySay(SAY.no_events); return; }
+    // Nor for a message that a rule of another bot passed on to it (rule_pass): somebody else may have written that too.
     const cameIn = isNew || run.trigger_kind === 'hook';
+    const passed = run.trigger_kind === 'hook' && run.event?.passed === true ? run.event.news ?? {} : null;
+    // It can have waited for a day. Its owner is told something of it only while they can read it where it was written, and while that is still heard.
+    // The chat app is asked first, as that can take a while. All that is archie's own to know comes last, in one look, and nothing is waited for after that.
+    const passStands = async ({ start = false } = {}) => {
+      const reader = await readsThere(run.user_id, passed.to);
+      if (!reader || !await hearsThere(passed.to)) return false;
+      await claim.check();
+      const look = await sourceLook(db, { runId: run.id, claimId: claim.id, to: passed.to, reader });
+      if (!look) throw new ClaimLost();
+      if (look.stopping) { await marked(); throw new Stopped(); }
+      stop.throwIfAborted();
+      if (start && !look.handing) throw new SwitchedOff();
+      claim.signal.throwIfAborted();
+      return look.heard && look.reads;
+    };
+    if (passed) {
+      const stands = place === PRIVATE && await orStopped(passStands);
+      if (stands === null) return; // stopped meanwhile
+      if (!stands) { await end(run, claim, { status: 'failed', reason: 'not heard or read there' }); return; }
+    }
     const inChannel = practice || place !== PRIVATE || cameIn;
     // Nor at a tool that doesn't ask: only at the relay does each call wait for the owner. And what it says of it isn't told to the bot again later, when its notes are open (saidAt).
-    if (inChannel && !isNew && (provisioner.closesNotes !== true || (practice && !practises) || (cameIn && !grants))) { await onlySay(practice ? SAY.no_practice : cameIn ? SAY.no_links : SAY.no_channels); return; }
+    if (inChannel && !isNew && (provisioner.closesNotes !== true || (practice && !practises) || (cameIn && !grants) || (passed && !closes))) { await onlySay(practice ? SAY.no_practice : passed ? SAY.no_passed : cameIn ? SAY.no_links : SAY.no_channels); return; }
     // Where the surface can show it is at work, that and no message; where it can't, or that failed, "On it…".
     // They know already if it had to wait for room.
     if (asked && surface.working) working.stop = await aside(() => surface.working(to, claim));
@@ -731,9 +791,10 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       if (readThere && still) await still().catch((err) => { throw err instanceof ClaimLost ? err : refuse(); });
       if (isNew && !await eventAnswers.stands(run)) throw refuse(new NewsOver());
       // Last of all: whatever is asked above can take a while, and its owner can switch it off meanwhile. (Such a run has nothing it read there.)
-      if (run.handed_path && (await rows('SELECT 1 FROM runs WHERE id = $1 AND handed_stopped', [run.id])).length) throw new SwitchedOff();
+      if (run.handed_path && !passed && (await rows('SELECT 1 FROM runs WHERE id = $1 AND handed_stopped', [run.id])).length) throw new SwitchedOff();
       await marked(); // not only what the last look found
       stop.throwIfAborted();
+      if (passed && !await passStands({ start: true })) throw refuse(new NewsOver());
       started = true;
     };
     // The message that started the run can be reacted to, where the surface can.
@@ -770,7 +831,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     // Not for what came in at a link, or something new in a tool: others wrote that, so the run has no tools, and the bot it hands work to would have them.
     if (!inChannel && typeof run.event?.text === 'string') hands = await openHandOffs(run);
     const notes = `${reactable ? reactionNote({ list: custom, tell: emojis?.tell }, run.event.text) : ''}${mayAsk ? `${wakesNote(!!events)}${memoryNote()}` : ''}${hands?.note ?? ''}`; // with every start: only the last reply counts for them
-    const bare = { ...run.event, ...(written && { text: wrote }), ...(practice && { kind: 'schedule', text: `${run.event.prompt}${PRACTICE_NOTE}`, prompt: undefined }), files: undefined };
+    const bare = { ...run.event, ...(written && { text: wrote }), ...(practice && { kind: 'schedule', text: `${run.event.prompt}${PRACTICE_NOTE}`, prompt: undefined }), ...(passed && { text: passedOn(run.event.text, passed), passed: undefined, news: undefined }), files: undefined };
     let said = notes || reader ? { ...bare, text: `${bare.text}${notes}${reader?.note ?? ''}` } : bare; // without what was read
     // And what was said with the bot there lately: every message starts from that, a new conversation too. In one that goes on, only what its session doesn't have.
     const remembers = asked && provisioner.takesContext && run.event?.kind === 'message' && place;
@@ -798,7 +859,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       refused = null;
       doing?.(null);
       if (isNew) return eventAnswers.answer(run, { claim: going, ready });
-      return provisioner.runBot(run.user_id, run.bot_id, { event, ...(typeof run.event?.text === 'string' && { last: `${voiceNote()}${run.trigger_kind === 'watch' ? quietNote() : ''}` }), ...(files.length ? { files } : {}), runId: run.id, approvedOnly: true, inChannel, othersRead: practice || place !== PRIVATE, ...((practice || cameIn) && { noTools: true }), waited, onText: show, ...(doing && { onStep: doing }), claim: going.check, ready, signal: going.signal, ...(own ? { grants: own } : {}), ...(session ? { resumeSessionId: session } : {}), ...again });
+      return provisioner.runBot(run.user_id, run.bot_id, { event, ...(typeof run.event?.text === 'string' && { last: `${voiceNote()}${run.trigger_kind === 'watch' ? quietNote() : ''}` }), ...(files.length ? { files } : {}), runId: run.id, approvedOnly: true, inChannel, othersRead: practice || place !== PRIVATE, ...((practice || cameIn) && { noTools: true }), ...(passed && { noWeb: true }), waited, onText: show, ...(doing && { onStep: doing }), claim: going.check, ready, signal: going.signal, ...(own ? { grants: own } : {}), ...(session ? { resumeSessionId: session } : {}), ...again });
     };
     // For tools at the relay (grants: it is on): good for this run, this bot and one tool, only while we hold this claim.
     // None for what came in at a link: even looking up which tools there are asks the service, and the everyday ones never ask the owner.
@@ -807,7 +868,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       revoke: () => grants.revokeRun(run.id, claim.id),
     };
     /** Nobody is told here: the next look finds the same, stops and says so. */
-    const newsOver = async () => { log('new thing left out', { run: run.id }); await end(run, claim, { status: 'cancelled', reason: 'tool not there any more' }); };
+    const newsOver = async () => { log('new thing left out', { run: run.id }); await end(run, claim, passed ? { status: 'failed', reason: 'not heard or read there' } : { status: 'cancelled', reason: 'tool not there any more' }); };
     let out;
     try {
       for (let [i, round] = [1, 1]; !out; i++) {
@@ -929,7 +990,8 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     // Made from other channels: before each request, a second try and an edit too, whoever asked must still be able to read them. The claim is asked last.
     const guarded = reader?.looked ? { ...claim, last: async () => {
       await reader.still().catch((err) => { throw err instanceof ClaimLost ? err : new ChannelsOver(); });
-    } } : isNew ? { ...claim, last: async () => {
+    } } : isNew || passed ? { ...claim, last: async () => {
+      if (passed) { if (!await passStands()) throw new NewsOver(); return; } // it asks for the claim itself, last of all
       if (!await eventAnswers.stands(run)) throw new NewsOver();
       await claim.check();
     } } : claim;
@@ -953,11 +1015,13 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     const words = [spoken, recalled?.says].filter(Boolean).join('\n\n') || (reactable && result?.status === 'succeeded' && taken.names.length ? taken.names.map((name) => ownEmoji(name)?.shown ?? emojiOf(name)).join(' ') : '');
     // For the morning digest: kept here instead of sent, and sent by steps/digest.js. What came from other channels goes by itself: whether they may still be read is asked as it is sent.
     const nothing = reader && ok && result.reply ? SAY.no_answer : SAY.failed;
-    const told = await withSent(run, quiet ? '' : short ? (asked ? short : '') : words || nothing);
-    const later = told && !short && !reader?.looked && !begun && await keepForDigest(rows, run, claim, told);
+    const source = passed && ok && words ? await linkOf(passed.to) : null;
+    const told = await withSent(run, quiet ? '' : short ? (asked ? short : '') : `${words || nothing}${source ? `\n\n${source}` : ''}`);
+    const later = told && !short && !passed /* asked about right before it goes out */ && !reader?.looked && !begun && await keepForDigest(rows, run, claim, told);
     let undelivered;
     let gone = false;
     try { undelivered = later || !told ? null : await tell(told, words && !short ? guarded : undefined); } catch (err) {
+      if (passed && err instanceof Stopped) { await claim.check(); await stopped(); return; }
       if (err instanceof NewsOver) { await newsOver(); return; }
       if (!(err instanceof ChannelsOver)) throw err;
       gone = true;
