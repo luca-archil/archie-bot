@@ -2517,7 +2517,7 @@ function renderPlans() {
       next: enabled && kind === 'schedule' && nextRunAt ? `Next: ${whenText(nextRunAt)}` : '',
       // So that a watch with nothing to tell can be told from one that sees nothing.
       looks: !looksFor({ kind }) || !enabled || (kind === 'event' && !state.events) ? '' : kind === 'event' ? (failedLooks ? `Can’t look right now. ${lookedAt ? `Last looked ${at(lookedAt)}` : 'It hasn’t worked yet'}` : lookedAt ? `Last looked ${at(lookedAt)}, looks every 5 minutes` : 'Looks every 5 minutes') : failedLooks ? `Can’t read the page right now. ${lookedAt ? `Last read ${at(lookedAt)}` : 'It hasn’t been read yet'}` : lookedAt ? `Last looked ${at(lookedAt)}` : '',
-      where: spec.to ? `Arrives in the ${spec.to.surface === 'slack' ? 'Slack' : 'Discord'} channel where you asked for it` : 'Arrives in your direct messages' }));
+      where: spec.do === 'reply' ? 'Everyone in that channel can read it' : spec.to ? `Arrives in the ${spec.to.surface === 'slack' ? 'Slack' : 'Discord'} channel where you asked for it` : 'Arrives in your direct messages' }));
   if (comingShown) links.render(b.id, !!state.links); else links.hide();
   const now = JSON.stringify([b.id, name, comingShown, list, plan, !!state.chat, !!state.links, !!state.events, !!state.paused, hears]);
   const box = $('plans-list');
