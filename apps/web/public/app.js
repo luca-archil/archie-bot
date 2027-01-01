@@ -75,7 +75,7 @@ const PROBLEMS = {
   no_such_channel: 'archie couldn’t find that channel just now, so nothing was changed. Close this and open it again to see the channels as they are.',
   planned_changed: 'What it planned in Slack has changed, or Slack didn’t answer, so nothing was cancelled. Close this and open it again to see how it is now.',
   channels_changed: 'archie couldn’t check its channels just now, or they have changed, so nothing was changed. Close this and open it again to see them as they are.',
-  too_many_silent: 'It’s silent in 500 channels already, which is the most. Let it speak in one of those first.',
+  too_many_silent: '500 channels have a choice of their own already, which is the most. Set one of those back to As everywhere first.',
   search_too_long: 'That’s too long to search for. A few words work best.',
   bad_folder: 'A folder’s name is lowercase letters, numbers and dashes, at most 30, starting with a letter or number.',
   folder_taken: 'You already have a folder with that name.',
@@ -1972,7 +1972,10 @@ const NO_LIST = {
   failed: (name) => `${name} didn’t give its channels just now. Close this and open it again to try once more.`,
 };
 const LISTED = 50; // channels shown at once: the rest are found by name
-/** The channels a bot's own apps are in, each with whether it is silent there. Gives back what looks them up. Names come from others, so they are only ever set as text. */
+/** What can be chosen for a channel, each doing more than the one before. */
+const HERE = ['silent', 'owner', 'mentions', 'usual'];
+const HERE_NOW = { silent: 'It reads and says nothing there.', owner: 'It answers only you there.', mentions: 'It only speaks there when it’s mentioned.' };
+/** The channels a bot's own apps are in, each with what it does there. Gives back what looks them up. Names come from others, so they are only ever set as text. */
 function channelsBox(card, b) {
   const { add, box, ask: send, shut } = askingBox(card, 'See its channels', () => list(), (next) => next());
   let busy = false;
@@ -1988,19 +1991,32 @@ function channelsBox(card, b) {
   const list = () => ask('/api/bots/channels', { id: b.id }, ({ services }) => { found = services; typed = ''; return draw; });
   const called = (s, c) => (s.service === 'slack' || !c.place ? `#${c.name}` : `#${c.name} in ${c.place}`);
   const keyOf = (s, c) => `${s.service} ${c.id}`;
+  const chosenIn = (c) => (c.silent ? 'silent' : c.only ?? 'usual');
+  /** Only what makes a difference with its settings as they are, and what was chosen there before. */
+  function choicesIn(s, c) {
+    const may = b[`${s.service}App`]?.permissions ?? {};
+    const now = chosenIn(c);
+    return [['usual', 'As everywhere', 'What you chose for all channels'],
+      ...may.joins || now === 'mentions' ? [['mentions', 'Only when mentioned', 'It doesn’t join in there']] : [],
+      ...may.guests || now === 'owner' ? [['owner', 'Only you', 'Others get no answer. Rules still work']] : [],
+      ['silent', 'Silent', 'It reads and says nothing there']];
+  }
   /** A service as it stands after a change: another tab may have changed more of it. */
   const take = (s, { now, planned }) => Object.assign(s, { mark: undefined, listed: undefined }, now, { planned });
   async function change(s, c, pick) {
-    const silent = pick.value === 'silent';
-    const back = () => { if (pick.isConnected) { pick.value = silent ? 'usual' : 'silent'; pick.focus({ preventScroll: true }); } };
+    const [was, choice] = [chosenIn(c), pick.value];
+    if (choice === was) return;
+    const silent = choice === 'silent';
+    const back = () => { if (pick.isConnected) { pick.value = was; pick.focus({ preventScroll: true }); } };
     const still = samePersonStill();
-    if (!silent) {
-      const yes = await sure({ title: `Let it speak in ${called(s, c)} again?`, texts: ['It then answers there as it does in its other channels, and its rules work there again. It can look back at what was written while it was silent.'], yes: 'Let it' });
+    if (HERE.indexOf(choice) > HERE.indexOf(was)) {
+      const then = { owner: 'It then answers you there, and nobody else.', mentions: 'It then answers there when it’s mentioned: you, and others if you let them talk to it in its other channels. It doesn’t join in there unasked.', usual: 'It then does there what it does in its other channels: it answers others and joins in unasked if you let it.' }[choice];
+      const yes = await sure({ title: was === 'silent' ? `Let it speak in ${called(s, c)} again?` : `Let it do more in ${called(s, c)}?`, texts: [[then, was === 'silent' && 'Its rules work there again. It can look back at what was written while it was silent.'].filter(Boolean).join(' ')], yes: 'Let it' });
       if (!still()) return;
       if (!yes || !pick.isConnected) { back(); return; }
     }
     let saved = false;
-    await ask('/api/bots/channels/silent', { id: b.id, service: s.service, channel: c.id, silent }, (answer) => {
+    await ask('/api/bots/channels/choose', { id: b.id, service: s.service, channel: c.id, choice, was }, (answer) => {
       saved = true;
       take(s, answer);
       savedHere(b.id, 'Saved.');
@@ -2011,7 +2027,7 @@ function channelsBox(card, b) {
     else if (silent && s.planned?.count) await unplan(s);
   }
   const foundIn = (s) => (s.channels.length === 1 ? 'The channel found here stays as it is' : `The ${s.channels.length} channels found here stay as they are`);
-  const silentHere = (s) => { const n = s.channels.filter((c) => c.silent).length; return n ? `silent in ${n === s.channels.length ? (n === 1 ? 'it' : 'all of them') : n}` : 'silent in none'; };
+  const silentHere = (s) => { const [n, all] = [s.channels.filter((c) => c.silent).length, s.channels.length]; return all === 1 ? `${foundIn(s)}${n ? ', silent' : ''}.` : `${foundIn(s)}: ${!n ? 'none' : n === all ? 'all' : n} of them silent.`; };
   /** Every channel that archie didn’t find: the list shows the first ones, and a search any of them. */
   async function changeNew(s, pick) {
     const { listed } = s; // what they decide on
@@ -2019,7 +2035,7 @@ function channelsBox(card, b) {
     const back = () => { if (pick.isConnected) { pick.value = silent ? 'speak' : 'quiet'; pick.focus({ preventScroll: true }); } };
     const still = samePersonStill();
     if (!silent) {
-      const yes = await sure({ title: `Let it speak in new ${SERVICE[s.service]} channels?`, texts: [`It then answers in every channel it’s added to, and in any it’s in already that archie didn’t find here, as it does in its other channels. ${s.channels.length ? `${foundIn(s)}: ${silentHere(s)}.` : ''}`.trim()], yes: 'Let it' });
+      const yes = await sure({ title: `Let it speak in new ${SERVICE[s.service]} channels?`, texts: [`It then answers in every channel it’s added to, and in any it’s in already that archie didn’t find here, as it does in its other channels. ${s.channels.length ? silentHere(s) : ''}`.trim()], yes: 'Let it' });
       if (!still()) return;
       if (!yes || !pick.isConnected) { back(); return; }
     }
@@ -2052,7 +2068,7 @@ function channelsBox(card, b) {
   async function forget(s) {
     const still = samePersonStill();
     const { mark } = s; // of those they are asked about
-    const yes = await sure({ title: s.hidden === 1 ? 'Let it speak in that channel again?' : `Let it speak in those ${s.hidden} channels again?`, texts: ['archie can’t show which, as you may not be in there any more. Where the bot still is, it then answers as it does in its other channels, and its rules work there again.'], yes: 'Let it' });
+    const yes = await sure({ title: s.less ? (s.hidden === 1 ? 'As everywhere in that channel again?' : `As everywhere in those ${s.hidden} channels again?`) : s.hidden === 1 ? 'Let it speak in that channel again?' : `Let it speak in those ${s.hidden} channels again?`, texts: ['archie can’t show which, as you may not be in there any more. Where the bot still is, it then does what it does in its other channels, and its rules work there again.'], yes: 'Let it' });
     if (!yes || !still()) return;
     await ask('/api/bots/channels/forget', { id: b.id, service: s.service, mark }, (answer) => {
       take(s, answer);
@@ -2079,8 +2095,8 @@ function channelsBox(card, b) {
       picks.clear();
       const fits = rows.filter(([s, c]) => called(s, c).toLowerCase().includes(typed.trim().toLowerCase()));
       title.textContent = !rows.length ? (shown.some((s) => s.state === 'ok' && !s.lacks.length) && !shown.some((s) => s.hidden) ? 'It isn’t in a channel yet that you are in too. Invite it in Slack or Discord and it shows up here.' : 'No channels to show.')
-        : typed.trim() ? `${fits.length} of ${rows.length} channels` : `${rows.length} ${rows.length === 1 ? 'channel' : 'channels'}${rows.some(([, c]) => c.silent) ? `, silent in ${rows.filter(([, c]) => c.silent).length}` : ''}`;
-      const first = fits.sort(([, x], [, y]) => y.silent - x.silent || x.name.localeCompare(y.name)).slice(0, LISTED);
+        : typed.trim() ? `${fits.length} of ${rows.length} channels` : `${rows.length} ${rows.length === 1 ? 'channel' : 'channels'}${rows.some(([, c]) => c.silent) ? `, silent in ${rows.filter(([, c]) => c.silent).length}` : ''}${rows.some(([, c]) => c.only) ? `, less for others in ${rows.filter(([, c]) => c.only).length}` : ''}`;
+      const first = fits.sort(([, x], [, y]) => HERE.indexOf(chosenIn(x)) - HERE.indexOf(chosenIn(y)) || x.name.localeCompare(y.name)).slice(0, LISTED);
       for (const s of shown) {
         const its = first.filter(([one]) => one === s);
         const notes = [s.state === 'ok' ? '' : NO_LIST[s.state](SERVICE[s.service]),
@@ -2104,8 +2120,8 @@ function channelsBox(card, b) {
           const el = add(all, 'div', 'set', '');
           const words = add(el, 'div', 'words', '');
           add(words, 'p', 'name', called(s, c));
-          add(words, 'p', 'status', [c.isNew && 'New.', c.private && 'Private.', c.silent && 'It reads and says nothing there.'].filter(Boolean).join(' '));
-          const pick = dropdown(`In ${called(s, c)}`, [['usual', 'As everywhere', 'What you chose for all channels'], ['silent', 'Silent', 'It reads and says nothing there']], c.silent ? 'silent' : 'usual');
+          add(words, 'p', 'status', [c.isNew && 'New.', c.private && 'Private.', HERE_NOW[chosenIn(c)]].filter(Boolean).join(' '));
+          const pick = dropdown(`In ${called(s, c)}`, choicesIn(s, c), chosenIn(c));
           pick.onchange = () => change(s, c, pick);
           el.append(pick);
           picks.set(keyOf(s, c), pick);
@@ -2118,8 +2134,8 @@ function channelsBox(card, b) {
           if (s.planned.count) add(all, 'button', 'small', 'Cancel what it planned', { onclick: () => unplan(s) });
         }
         if (s.hidden && !typed.trim()) {
-          add(all, 'p', 'job', `It’s ${its.length ? 'also ' : ''}silent in ${s.hidden === 1 ? 'a channel that isn’t' : `${s.hidden} channels that aren’t`} on this list now.`);
-          if (s.state !== 'failed') add(all, 'button', 'small', 'Let it speak there again', { onclick: () => forget(s) });
+          add(all, 'p', 'job', `It ${s.less ? `${its.length ? 'also ' : ''}does less than elsewhere` : `is ${its.length ? 'also ' : ''}silent`} in ${s.hidden === 1 ? 'a channel that isn’t' : `${s.hidden} channels that aren’t`} on this list now.`);
+          if (s.state !== 'failed') add(all, 'button', 'small', s.less ? 'As everywhere there again' : 'Let it speak there again', { onclick: () => forget(s) });
         }
       }
       if (fits.length > first.length) add(all, 'p', 'job', `${fits.length - first.length} more. Type part of a name to find one.`);
@@ -3367,7 +3383,7 @@ function renderSettings() {
     const tool = GUEST_TOOLS.findLast((t) => b.guestTools?.includes(t.name) && !(b.noWeb && t.name === 'web_search'))?.name;
     row(add(people, 'ul', 'lines'), 'tools', 'What others can use', [{ web_search: 'Web search', linear: 'Linear, when you allow it' }[tool], b.guestReminders && 'Reminders'].filter(Boolean).join(', ') || 'Nothing yet, only answers', (to) => { guestToolsBox(to, b); remindersBox(to, b); });
   }
-  if (b.slackApp || b.discordApp) row(add(people, 'ul', 'lines'), 'places', 'Channels', 'Where it is now, and where it stays silent', (to) => { to.opened = channelsBox(panel(to, 'Where it is now', undefined, 'The channels that you and its own app are both in. Silent means it reads nothing and says nothing there. The shared archie still works there.'), b); });
+  if (b.slackApp || b.discordApp) row(add(people, 'ul', 'lines'), 'places', 'Channels', 'Where it is now, and what it does in each', (to) => { to.opened = channelsBox(panel(to, 'Where it is now', undefined, 'The channels that you and its own app are both in. Silent means it reads nothing and says nothing there. The shared archie still works there.'), b); });
   choice(people, choices.find((c) => c.key === 'channels'));
   for (const c of choices) if (c.group === 'tools') choice(itsTools, c);
   know(people, choices.filter((c) => !c.group));
