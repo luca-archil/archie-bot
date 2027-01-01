@@ -1143,8 +1143,8 @@ test('a rule with a set reply: the card shows the whole text and who can read it
   assert.match(await w.say(asked, { ...none, do: [{ ...rule, reply: 'x'.repeat(501) }] }), /at most 500/);
   const done = await w.allow(asked, { ...none, do: [rule] });
   assert.match(done, /Set: when anyone writes to me in a channel with “refund” in it, reply there with “Write to Ana, please\.”/);
-  assert.match(done, /Everyone in that channel can read it/);
-  assert.doesNotMatch(done, /arrives|direct messages|What they wrote|channels:read/);
+  assert.match(done, /Everyone in that channel can read it[^]*isn't shared with another company: the bot's app needs channels:read/);
+  assert.doesNotMatch(done, /arrives|direct messages|What they wrote/);
   assert.deepEqual((await w.set()).map((r) => r.spec), [{ on: 'mention', who: 'anyone', words: ['refund'], do: 'reply', reply: 'Write to Ana, please.' }]);
   const both = await w.allow('and tell me too', { ...none, do: [{ add: 'rule', words: [] }, { ...rule, reply: 'y'.repeat(500) }] });
   assert.match(both, /message you what they wrote, with a link\. It arrives in your direct messages/);

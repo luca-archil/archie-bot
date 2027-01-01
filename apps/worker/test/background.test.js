@@ -447,6 +447,34 @@ for (const [what, answers] of [['off', [false]], ['switched off right before it 
   });
 }
 
+const shares = { 'shared by then': [async () => false], 'shared right before it goes': [async () => true, async () => false], 'not known': [async () => undefined], 'not to be asked': [async () => true, async () => { throw new Error('away'); }] };
+for (const [what, answers] of Object.entries(shares)) {
+  test(`a set reply waiting for a channel that is ${what} isn't sent`, async (t) => {
+    const w = await start(t);
+    const asked = [];
+    w.surface.internal = async (to) => { asked.push(to.channelId); return answers[Math.min(asked.length, answers.length) - 1](); };
+    const r = await ruled(w, { spec: SET_REPLY });
+    await w.worker.start();
+    await w.over(r.run);
+    assert.deepEqual(w.posted, []);
+    assert.deepEqual(asked, answers.map(() => 'c9'), 'that very channel, and again right before sending');
+    assert.equal((await w.status(r.run)).status, 'failed');
+    assert.ok(await r.missed());
+  });
+}
+
+test('a set reply: the channels switch is read after the chat app was asked about the channel, before each try', async (t) => {
+  const w = await start(t);
+  const order = [];
+  w.surface.internal = async () => { order.push('company'); return true; };
+  w.surface.inChannels = async () => { order.push('switch'); return true; };
+  w.surface.post = async (to, text, o) => { for (let i = 0; i < 2; i++) { order.push('try'); await o.last(); } w.posted.push(text); return { channelId: 'c9', messageId: '1' }; };
+  const r = await ruled(w, { spec: SET_REPLY });
+  await w.worker.start();
+  await w.over(r.run);
+  assert.deepEqual([w.posted, order.slice(order.indexOf('try'))], [[SET_REPLY.reply], ['try', 'company', 'switch', 'try', 'company', 'switch']]);
+});
+
 test('a set reply that the chat app refuses is on record, and isn\'t sent to its owner instead', async (t) => {
   const w = await start(t, { sending: async () => { throw Object.assign(new Error('closed'), { refused: true }); } });
   const r = await ruled(w, { spec: SET_REPLY });

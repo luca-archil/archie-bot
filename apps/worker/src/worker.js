@@ -244,6 +244,13 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       return !!surface && await surface.inChannels?.() !== false;
     } catch (err) { log('channel not checked', dbError(err)); return false; }
   }
+  /** May others be written to there, as far as the company goes? Asked now: a channel can have been shared since a message was heard. Not knowing is a no. Discord has no such channels. */
+  async function internalThere(to) {
+    try {
+      const surface = await surfaceOf(to);
+      return !!surface && (!surface.internal || await surface.internal(to) === true);
+    } catch (err) { log('channel not checked', dbError(err)); return false; }
+  }
   /** Can that person read the channel or thread a message was written in, with any account of theirs there? Only a clear yes is one, for an account that is still theirs once it comes. */
   async function readsThere(userId, { surface: name, workspaceId, react, ...to }) {
     try {
@@ -540,8 +547,10 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
         // A text its owner allowed, to the letter, under the message that set it off. What was written there goes nowhere.
         const { spec, news } = run.event;
         if (!await hearsThere(news.to)) { await end(run, claim, { status: 'failed', reason: 'no longer heard there' }); return; }
+        if (!await internalThere(news.to)) { await end(run, claim, { status: 'failed', reason: 'shared with another company, or not known' }); return; }
         await dispatch(); // from here on it isn't sent again
         const still = async (x) => {
+          if (!await internalThere(news.to)) throw Object.assign(new Error('shared with another company, or not known'), { refused: true });
           await claim.last?.(x);
           await claim.check();
           if (!await hearsThere(news.to)) throw Object.assign(new Error('no longer heard there'), { refused: true });

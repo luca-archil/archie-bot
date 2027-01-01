@@ -777,6 +777,8 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
     /** May it write in channels at all? An own app's owner can switch that off. */
     ...(own?.channels && { inChannels: own.channels }),
     ownerThere,
+    /** Is that channel this company's alone right now? Only when Slack says so: shared, about to be, or what it won't say (channels:read, groups:read) is a no. */
+    internal: ({ channelId }, o) => guestPlace(channelId, null, false, reading(o)),
     async post({ channelId, as }, text, o) {
       const { ts } = await send(channelId, null, text, o, null, as);
       return { channelId, messageId: ts };
