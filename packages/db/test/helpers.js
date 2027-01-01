@@ -52,6 +52,19 @@ export function asService(db, service) {
   return { query: (sql, params) => transaction((tx) => tx.query(sql, params)), transaction };
 }
 
+/**
+ * For a test that counts up to a day's limit: the day is the database's, in UTC, so a midnight on the way starts the count over.
+ * Close to one, this waits until it has passed.
+ */
+export async function clearOfMidnight(db, { withinMs = 30_000, wait = (ms) => new Promise((r) => { setTimeout(r, ms); }) } = {}) {
+  for (;;) {
+    const { rows } = await db.query("SELECT 86400000 - extract(epoch FROM (clock_timestamp() AT TIME ZONE 'UTC')::time)::float8 * 1000 AS left");
+    const left = Number(rows[0].left);
+    if (left > withinMs) return;
+    await wait(left + 50);
+  }
+}
+
 export async function tableNames(db) {
   const { rows } = await db.query(
     `SELECT table_name FROM information_schema.tables
