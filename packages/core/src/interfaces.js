@@ -106,8 +106,8 @@ export class NotFromSurface extends Error {}
  *   answer: only that one and those everybody there could read anyway. more: there are more than it looked at; lacks: permissions of the app without which some are missing.
  *   Asked in another service, where nobody else reads the answer: `to` has private: true, no channelId, and their account of this surface; as in a direct message.
  *   This and the next two go together, and are the only way to them. What they throw may carry `tell`, a sentence for the bot about what is wrong
- * @property {(to: object, id: string, o?: { check?: () => Promise<void>, room?: number }) => Promise<string|null>} [readChannel]   the latest messages of one that channels()
- *   would give, looked up again, as background text of at most about `room` characters; null: nothing there
+ * @property {(to: object, id: string, o?: { check?: () => Promise<void>, last?: () => Promise<void>, room?: number }) => Promise<string|null>} [readChannel]   the latest messages of one that channels()
+ *   would give, looked up again, as background text of at most about `room` characters; null: nothing there. o.last is asked right before every request of it
  * @property {(to: object, ids: string[], o?: { check?: () => Promise<void> }) => Promise<void>} [stillReads]   right before Claude is given them, and before each request
  *   that sends what it made of them (as o.last there): throws unless all can still be read
  * @property {(to: { workspaceId?: string, channelId?: string, bot: string }) => string} [chatUrl]   the address that opens the direct message with the bot there, for a notification on a

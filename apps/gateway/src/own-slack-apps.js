@@ -71,18 +71,19 @@ export function manageOwnSlackApps({ db, vault, surfaces, route, log, origin, po
   /** The owner is heard, and others where the owner allows it. Anybody else is dropped with no answer at all, and so is anything for an installation that is over. */
   const gate = (row, entry) => async ({ whole, shared, ...m }) => { // those two are for the rules alone
     if (running.get(row.bot_id) !== entry || m.gen !== row.version || m.botId !== row.bot_id) return null;
+    const fence = appFence(db, { surface: 'slack', botId: row.bot_id, gen: row.version, at: m }); // as in own-apps.js: also whether it is silent in that channel
     if (m.kind === 'overheard') {
       // A look is not worth hearing from Slack again.
-      if (m.joins) await entry.fence().then(() => overhear(row, m)).catch((err) => { if (!err.fenced) log('could not ask for a look at a conversation', { bot: row.bot_id, ...dbError(err) }); });
+      if (m.joins) await fence().then(() => overhear(row, m)).catch((err) => { if (!err.fenced) log('could not ask for a look at a conversation', { bot: row.bot_id, ...dbError(err) }); });
       // A rule is: what couldn't be looked at is when Slack sends it again. It sets off rules and nothing else, and nobody is let in or answered.
       if (m.said) {
-        try { await entry.fence(); } catch (err) { if (err.fenced) return null; throw err; }
+        try { await fence(); } catch (err) { if (err.fenced) return null; throw err; }
         const { said: { externalUserId, text }, ...where } = m;
         await rules.run(row, { ...where, text, ...(!await isOwner(row, externalUserId) && { guest: { rev: null } }) });
       }
       return null;
     }
-    try { await entry.fence(); } catch (err) { if (err.fenced) return null; throw err; } // not known: Slack sends it again
+    try { await fence(); } catch (err) { if (err.fenced) return null; throw err; } // not known: Slack sends it again
     // Let in as somebody else, it is never heard as the owner, and the other way round: who they are may have changed in between.
     const owner = await isOwner(row, m.externalUserId);
     if (owner !== !m.guest) return null;

@@ -11,12 +11,14 @@ import * as actions from '../actions/index.js';
 import { PERMISSIONS } from '../actions/discord.js';
 import { isOpen, ofChannels, openly } from '../actions/open.js';
 import { safeFetch } from '../safe-fetch.js';
+import { LEFT_OUT_THERE, silentPlaces } from './silent.js';
 
 const LABEL = Object.freeze({ discord: 'Discord', slack: 'Slack' });
 const BASE = Object.freeze({ discord: 'https://discord.com/api/v10', slack: 'https://slack.com/api' });
 const MOST = Object.freeze({ calls: 60, ms: 10 * 60_000 }); // for one person
 const MOST_NAMES = 12; // looked up for one card, and MORE_NAMES for every further change on it
 const MORE_NAMES = 6;
+const MOST_PLACES = 60; // channels looked up for one call of a bot that is silent somewhere
 const MOST_NAMED = 2000; // grants kept in mind; one that was forgotten asks again
 const MOST_CHANGES = 5; // on one card
 const LONG = 16_000; // characters of an answer
@@ -29,6 +31,7 @@ const clip = (s, n) => (s.length > n ? s.slice(0, n).toWellFormed() : s);
 
 /** Said to the bot instead of an answer. */
 class Say extends Error {}
+const MOVED = 'Where this bot is silent was changed meanwhile.';
 
 const text = (description) => ({ type: 'string', description });
 const ONE = { action: text('The name of the action, as find gives it.'), fields: { type: 'object', description: 'Its fields, as find lists them. Ids are texts.' } };
@@ -141,8 +144,8 @@ const slim = (v) => (Array.isArray(v) ? v.map(slim) : v === null || typeof v !==
 
 /**
  * @param {object} o
- * @param {(service: string, of: { userId: string, botId: string }) => Promise<{ botUserId: string, gen: number, fence: () => Promise<void>, token: () => Promise<string|null> }|null>} o.app
- *   the bot's own app there, or null. fence throws once it was changed or removed. Never the shared one
+ * @param {(service: string, of: { userId: string, botId: string }) => Promise<{ botUserId: string, gen: number, fence: () => Promise<void>, token: () => Promise<string|null>, silent: () => Promise<string[]> }|null>} o.app
+ *   the bot's own app there, or null. fence throws once it was changed or removed. silent: the channels the bot is silent in, in order. Never the shared one
  * @param {typeof safeFetch} [o.fetch]
  */
 export function createPlatform({ app, fetch = safeFetch, now = Date.now }) {
@@ -194,7 +197,7 @@ export function createPlatform({ app, fetch = safeFetch, now = Date.now }) {
         have.set(k, (async () => {
           if ((n += 1) > most) return null;
           const request = service === 'discord' ? { method: 'GET', path: what[0], query: [] } : { method: 'POST', path: `/${what[0]}`, query: [], body: Object.entries(what[1]).map(([f, v]) => [f, String(v)]) };
-          return send(service, own, request, at).then((a) => (a.ok ? a.data : null), (err) => { if (err.ended || err.fenced || err.busy) throw err; return null; }); // anything else only leaves out a name
+          return send(service, own, request, at).then((a) => (a.ok ? a.data : null), (err) => { if (err.ended || err.fenced || err.busy || err.moved) throw err; return null; }); // anything else only leaves out a name
         })());
       }
       return have.get(k);
@@ -226,7 +229,7 @@ export function createPlatform({ app, fetch = safeFetch, now = Date.now }) {
       const server = g && await get(`/guilds/${g}`);
       const member = server && await get(`/guilds/${g}/members/${own.botUserId}`);
       return member ? permissionsOf(server, member, channel) : null;
-    } catch (err) { if (err.ended || err.fenced) throw err; return null; } // busy too: the service has already said no to the call itself, and that is what the bot hears
+    } catch (err) { if (err.ended || err.fenced || err.moved) throw err; return null; } // busy too: the service has already said no to the call itself, and that is what the bot hears
   }
 
   /** bare: for where others read along: the code, or archie's own advice for it, and none of the service's words. */
@@ -271,7 +274,7 @@ export function createPlatform({ app, fetch = safeFetch, now = Date.now }) {
      * @param {object|null} [o.to]   where it answers (grants.js), null when that isn't known
      * @param {string} o.grantId   for this run and this service alone
      * @param {() => Promise<{ alone: boolean, to?: object|null }>} o.live   throws once the run or the tool is over
-     * @param {(of: { gen: number, approval: string|null }) => Promise<{ alone: boolean, to?: object|null }|{ busy: true }|null>} o.last   the same, the app and the yes, all at once; null once any is over
+     * @param {(of: { gen: number, approval: string|null }) => Promise<{ alone: boolean, to?: object|null, silent: string[] }|{ busy: true }|null>} o.last   the same, the app and the yes, all at once, and where the bot is silent; null once any is over
      * @param {() => Promise<boolean>} o.ownWord   did this run begin with the owner's own message or schedule?
      * @param {(call: { tool: string, args: object, does: object }) => Promise<object>} o.ask   relay.js: approve
      * @returns {Promise<{ text: string, wrong?: boolean, busy?: boolean }>}   busy: archie's own words, and asking once more whether the run goes on would only wait
@@ -316,11 +319,20 @@ export function createPlatform({ app, fetch = safeFetch, now = Date.now }) {
       const said = []; // by each change that was done
       const mine = (at) => { if (secret && at && !at.busy && at.alone !== true) throw new Say('Others can read this answer now, so nothing was looked up.'); if (name === 'look' && !alone && at && !at.busy && JSON.stringify(at.to ?? null) !== place) throw new Say('This is answered somewhere else now, so what was looked up isn\'t passed on. Look again.'); return at; };
       const still = async () => mine(await live());
-      const at = { live: still, last: async (of) => mine(await last(of)) };
+      let silent = []; // what follows is judged by this list (silent.js), and nothing goes once it is another one
+      const same = (now) => JSON.stringify(now) === JSON.stringify(silent);
+      const moved = () => Object.assign(new Say(MOVED), { moved: true });
+      const at = { live: still, last: async (of) => { const now = mine(await last(of)); if (now && !now.busy && !same(now.silent)) throw moved(); return now; } };
       /** What the bot hears when it ends early: also what was done before, and what wasn't tried. */
       const ended = (words) => no(steps.length === 1 ? words : [said.length ? `Done: ${said.length === 1 ? 'change 1' : `changes 1 to ${said.length}`} of ${steps.length}.` : `None of the ${steps.length} changes is known to be done.`,
         `Change ${said.length + 1}: ${words}`, said.length + 1 < steps.length && 'What comes after it was not tried.'].filter(Boolean).join(' '));
       try {
+        silent = await own.silent();
+        const places = silentPlaces({ service, channels: silent, get: reader(service, own, at, MOST_PLACES) });
+        const refused = async (all) => { for (const [i, s] of all.entries()) { const words = await places.refuses(s); if (words) return no(`${nth(i)}${words} Nothing was sent.`); } return null; };
+        const not = await refused(steps);
+        if (not) return not;
+        let partly = false; // was anything left out of an answer?
         if (open && yesFor && named.get(grantId) === yesFor) free = true;
         else if (open && service === 'discord' && ROW.test(room)) {
           const { action, fields } = steps[0];
@@ -344,6 +356,8 @@ export function createPlatform({ app, fetch = safeFetch, now = Date.now }) {
         const sent = !ok ? steps : steps.length === 1 ? [ok.args] : ok.args.steps;
         const made = sent.map((s) => actions.requestOf(service, s.action, s.fields));
         if (made.some((m) => m.problem) || (ok && ok.tool !== (sent.some((s) => actions.forGood(service, s.action, s.fields)) ? FOR_GOOD : name))) return no('That can\'t be sent as it was allowed. Nothing was sent.');
+        const notNow = ok && await refused(sent);
+        if (notNow) return notNow;
         for (const [i, { request }] of made.entries()) {
           // The yes is used up once, for all of them. That it is still good is looked at before each (last).
           const a = await send(service, own, request, { ...at, go: async () => (!ok ? null : i ? ok.approval : await ok.go() && ok.approval), leaves: () => { left = true; flying = true; } });
@@ -351,20 +365,27 @@ export function createPlatform({ app, fetch = safeFetch, now = Date.now }) {
           if (naming && ok) { if (named.size >= MOST_NAMED) named.delete(named.keys().next().value); named.set(grantId, yesFor); }
           // Some done and some not: no word for a card says that, so it says to look. The bot hears which.
           how = a.ok && i + 1 === made.length ? 'sent' : a.refused && !i ? 'failed' : 'unknown';
-          if (a.ok) said.push(a.data);
+          const told = a.ok ? await places.without(a.data) : null;
+          if (told) { said.push(told.data); partly ||= told.some; }
           await still(); // it may have ended, or others may have come, while we waited
           if (a.ok) continue;
           if (!a.refused) return ended(`${LABEL[service]} gave no clear answer. ${name === 'act' ? NOT_KNOWN : ''}`.trim());
           return ended(`${await why(service, own, sent[i].action, sent[i].fields, a, at, open)} It was not done.`);
         }
+        if (!same(await own.silent())) { // what came back was judged by the list before
+          if (name === 'look') throw moved();
+          return { text: `${steps.length === 1 ? 'Done.' : `All ${steps.length} changes were done.`} ${MOVED} So what came back isn't passed on.` };
+        }
+        const note = partly || (name === 'look' && silent.length) ? `\n${LEFT_OUT_THERE}` : '';
+        if (name === 'look' && partly && said[0] === null) return no(LEFT_OUT_THERE);
         if (open) {
           const some = await forEverybody(service, sent[0], { data: said[0] }, reader(service, own, at), home);
           await still();
           return some === null ? no('That isn\'t something everybody here can see, and others can read this answer. Look again with "all": true to ask the person.')
-            : { text: `${answer(service, some)}\nOthers can read your answer, so these are names and ids only, without what is private there. "all": true gets the rest, and asks the person first.` };
+            : { text: `${answer(service, some)}\nOthers can read your answer, so these are names and ids only, without what is private there. "all": true gets the rest, and asks the person first.${note}` };
         }
-        if (said.length === 1) return { text: answer(service, said[0]) };
-        return { text: `All ${said.length} changes were done.\n${said.map((data, i) => `${i + 1}. ${answer(service, data, Math.floor(LONG / said.length))}`).join('\n')}` };
+        if (said.length === 1) return { text: `${answer(service, said[0])}${note}` };
+        return { text: `All ${said.length} changes were done.\n${said.map((data, i) => `${i + 1}. ${answer(service, data, Math.floor(LONG / said.length))}`).join('\n')}${note}` };
       } catch (err) {
         if (left && how === 'not_sent') how = 'unknown';
         if (err.ended) throw err;

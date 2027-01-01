@@ -539,7 +539,7 @@ test('/archie new has no limit of bots for the owner of this archie', async (t) 
 test('/archie new, list and delete', async (t) => {
   const w = await start(t);
   const { who, id } = await w.person('one');
-  await w.work();
+  await w.work({ db: asService(db, 'worker') }); // with the rights it has in real life
   const heard = (re) => until(() => w.fake.texts(`D${who}`).find((x) => re.test(x)), String(re));
   assert.match(await w.command(who, ''), /\/archie new/);
   assert.match(await w.command(who, 'new Bad_Name "x"'), /A name is/);
@@ -559,8 +559,10 @@ test('/archie new, list and delete', async (t) => {
   assert.equal(w.archil.disks.size, disks, 'asked first');
   assert.match(await w.command(who, 'delete nope yes'), /no bot called nope/);
   await db.query("UPDATE bots SET avatar_id = $2, avatar_png = $3, avatar_figure = 'cat', avatar_background = 'sky', avatar_drawn_id = $2 WHERE user_id = $1 AND name = 'two'", [id, randomBytes(16).toString('hex'), Buffer.from('png')]);
+  await db.query("INSERT INTO quiet_channels (bot_id, surface, channel_id, name) SELECT id, 'slack', 'C1', 'plans' FROM bots WHERE user_id = $1 AND name IN ('one', 'two')", [id]);
   await w.command(who, 'delete two yes');
   await heard(/two is gone/);
+  assert.deepEqual((await db.query('SELECT b.name FROM quiet_channels q JOIN bots b ON b.id = q.bot_id WHERE b.user_id = $1', [id])).rows, [{ name: 'one' }], 'where it was silent is forgotten');
   assert.deepEqual((await db.query("SELECT avatar_id, avatar_png, avatar_figure, avatar_background, avatar_drawn_id FROM bots WHERE user_id = $1 AND name = 'two'", [id])).rows, [{ avatar_id: null, avatar_png: null, avatar_figure: null, avatar_background: null, avatar_drawn_id: null }], 'its picture goes with it');
   assert.equal(w.archil.disks.size, disks - 1);
   assert.equal(await w.command(who, 'list'), 'one: be one\nthree: x');

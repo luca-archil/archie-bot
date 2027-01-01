@@ -119,3 +119,17 @@ test('own Slack app: its owner switches channels on and off from the page they s
   await apps.permit(userId, { id, version }, 'channels', false);
   assert.deepEqual([(await row()).channels, (await row()).guests, (await row()).joins], [false, false, false]);
 });
+
+test('the fence for a place also refuses while the bot is silent in that channel, and lets go when that ends', async (t) => {
+  const { db, web, userId, apps, row } = await start(t);
+  await apps.set(userId, 'notes', TOKENS);
+  const { bot_id: botId, version: gen } = await row();
+  const [there, elsewhere, any] = [{ channelId: 'C1' }, { channelId: 'C2' }, null].map((at) => appFence(web, { surface: 'slack', botId, gen, at }));
+  await there();
+  await db.query("INSERT INTO quiet_channels (bot_id, surface, channel_id, name) VALUES ($1, 'slack', 'C1', 'general')", [botId]);
+  await assert.rejects(there(), { fenced: true, refused: true });
+  await elsewhere();
+  await any();
+  await db.query('DELETE FROM quiet_channels WHERE bot_id = $1', [botId]);
+  await there();
+});

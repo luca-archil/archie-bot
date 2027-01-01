@@ -1760,3 +1760,16 @@ test('nothing is passed on once the bot may not hand work over, and its page say
   assert.deepEqual([(await w.status(w.rule.run)).error, w.ran, w.posted], ['may not hand work to others', [], []]);
   assert.ok(await w.rule.missed());
 });
+
+test('a bot made silent in a channel after a rule heard something there: its owner is shown none of it', async (t) => {
+  const w = await start(t);
+  w.surface.parts = (x) => [x];
+  w.surface.linkTo = async () => 'https://discord.com/channels/1/c9/5';
+  w.surface.ownerThere = async () => true;
+  const r = await ruled(w, { to: { botId: w.bot, userId: w.user } });
+  await db.query("INSERT INTO quiet_channels (bot_id, surface, channel_id, name) VALUES ($1, 'discord', 'c9', 'general')", [w.bot]);
+  await w.worker.start();
+  await w.over(r.run);
+  assert.doesNotMatch(JSON.stringify(w.posted), /everyone|refund|https/);
+  assert.equal((await one('SELECT event FROM runs WHERE id = $1', [r.run])).event.news, undefined);
+});
