@@ -1490,7 +1490,9 @@ test('all bots of a person are being paused just as a queued run is taken: it is
 });
 
 /** Another bot of the same owner, and a message that a rule of this one passes on to it. */
-async function passing(t, { spec = {}, ...o } = {}) {
+/** slack: what it passes on was written in Slack. w.there is the chat app that is asked about the channel. */
+async function passing(t, { spec = {}, slack = false, ...o } = {}) {
+  if (slack) o.more = { slack: { ownerThere: async () => true, linkTo: async () => LINKED } };
   const w = await start(t, { grants: { endDead: async () => {}, mint: async () => null, revokeRun: async () => {} }, ...o });
   w.surface.parts = (x) => [x];
   w.surface.linkTo = async () => LINKED;
@@ -1498,7 +1500,12 @@ async function passing(t, { spec = {}, ...o } = {}) {
   await db.query('UPDATE bots SET hands_off = true WHERE id = $1', [w.bot]);
   w.other = (await one("INSERT INTO bots (user_id, name, job, ready_at, home_channel) SELECT user_id, 'ledger', 'x', now(), home_channel FROM bots WHERE id = $1 RETURNING id", [w.bot])).id;
   await db.query("INSERT INTO bot_discord_apps (bot_id, user_id, app_id, bot_user_id, app_name, version, status) VALUES ($1, $2, $3, $3, 'App', 1, 'ok')", [w.bot, w.user, String(Date.now()) + Math.floor(Math.random() * 1e4)]);
-  w.rule = await ruled(w, { spec: { ...RULE, on: 'mention-pass', do: 'pass', bot: { id: w.other, name: 'ledger' }, job: 'say what it costs', ...spec }, to: { gen: 1 } });
+  w.rule = await ruled(w, { spec: { ...RULE, on: 'mention-pass', do: 'pass', bot: { id: w.other, name: 'ledger' }, job: 'say what it costs', ...spec }, to: { gen: 1, ...(slack && { surface: 'slack', workspaceId: 'T1' }) } });
+  w.there = slack ? o.more.slack : w.surface;
+  if (slack) {
+    await db.query("INSERT INTO identities (user_id, surface, workspace_id, external_user_id) VALUES ($1, 'slack', 'T1', $2)", [w.user, `U${w.who}`]);
+    await db.query("INSERT INTO bot_slack_apps (bot_id, user_id, app_id, team_id, bot_user_id, app_name, version, channels) VALUES ($1, $2, $3, 'T1', 'U1', 'App', 1, true)", [w.bot, w.user, `A${w.who}`]);
+  }
   w.passed = async () => (await db.query('SELECT id, status, error, event FROM runs WHERE bot_id = $1', [w.other])).rows;
   w.ends = async () => { await w.over(w.rule.run); await until(async () => (await w.passed()).every((r) => !['queued', 'running'].includes(r.status)), 'what was passed on is over'); return w.passed(); };
   return w;
@@ -1522,6 +1529,13 @@ test('a rule passes a message on once, and the other bot answers its owner alone
 });
 const unlink = (w) => db.query('DELETE FROM identities WHERE user_id = $1', [w.user]);
 const newApp = (w) => db.query('UPDATE bot_discord_apps SET version = 2 WHERE bot_id = $1', [w.bot]);
+const channelsOff = (w) => db.query('UPDATE bot_slack_apps SET channels = false WHERE bot_id = $1', [w.bot]);
+const CHANGES = { 'the app it came in by is changed': [newApp], 'that account is unlinked': [unlink], 'channels are switched off in Slack': [channelsOff, { slack: true }] };
+test('a message written in Slack is passed on as well', async (t) => {
+  const w = await passing(t, { slack: true });
+  await w.worker.start();
+  assert.deepEqual([(await w.ends()).map((r) => r.status), w.posted.length], [['succeeded'], 1]);
+});
 for (const [what, lose] of Object.entries({
   'before it is passed on': (w) => { w.surface.ownerThere = async () => false; return 0; },
   'or that isn\'t known': (w) => { w.surface.ownerThere = async () => { throw new Error('away'); }; return 0; },
@@ -1549,12 +1563,12 @@ test('a passed message whose owner can\'t read the channel any more when its tur
 });
 // While the chat app is asked, the nth time: 1 as it is passed on, 2 as the other bot's turn comes, 3 right before Claude starts, 4 right before the answer is sent.
 for (const [n, started] of [[1, 0], [2, 0], [3, 0], [4, 1]]) {
-  for (const [what, change] of Object.entries({ 'the app it came in by is changed': newApp, 'that account is unlinked': unlink })) {
+  for (const [what, [change, o]] of Object.entries(CHANGES)) {
     test(`${what} while the chat app is asked for the ${n}. time: nothing of a passed message goes further`, async (t) => {
       let runs = 0;
-      const w = await passing(t, { allowed: () => true, run: async (o) => { await o.ready(); runs += 1; } });
+      const w = await passing(t, { ...o, allowed: () => true, run: async (r) => { await r.ready(); runs += 1; } });
       let asked = 0;
-      w.surface.ownerThere = async () => { asked += 1; if (asked === n) await change(w); return true; };
+      w.there.ownerThere = async () => { asked += 1; if (asked === n) await change(w); return true; };
       await w.worker.start();
       const passed = await w.ends();
       assert.deepEqual([passed.length, runs, w.posted], [n > 1 ? 1 : 0, started, []]);
@@ -1564,16 +1578,16 @@ for (const [n, started] of [[1, 0], [2, 0], [3, 0], [4, 1]]) {
   }
 }
 for (const [n, started] of [[3, 0], [4, 1]]) {
-  for (const [what, change] of Object.entries({ 'the app it came in by is changed': newApp, 'that account is unlinked': unlink })) {
+  for (const [what, [change, o]] of Object.entries(CHANGES)) {
     test(`${what} while the claim is looked at, ${started ? 'before the answer is sent' : 'before Claude starts'}: nothing of a passed message goes further`, async (t) => {
       let runs = 0;
-      const w = await passing(t, { run: async (o) => { await o.ready(); runs += 1; } });
+      const w = await passing(t, { ...o, run: async (r) => { await r.ready(); runs += 1; } });
       const { query } = db;
       t.after(() => { db.query = query; });
       let asked = 0;
       let waits = false;
       let changed = 0;
-      w.surface.ownerThere = async () => { asked += 1; waits = asked === n; return true; };
+      w.there.ownerThere = async () => { asked += 1; waits = asked === n; return true; };
       db.query = async (sql, ...more) => {
         const r = await query.call(db, sql, ...more);
         if (waits && /claim_id = \$2/.test(sql) && !/AS heard/.test(sql)) { waits = false; changed += 1; db.query = query; await change(w); }
