@@ -125,14 +125,16 @@ export function createGrants({ db, ttlMs = GRANT_MS, eligible = async () => true
 
     /**
      * The very last look before something goes out with a bot's own app (platform.js): the run and its grant, the app as it was, who reads the answer, and the yes, if one was
-     * needed. One statement that waits for nothing, so that none of them can end while another is looked at.
+     * needed. One statement that waits for nothing, so that none of them can end while another is looked at. The lists of people are in it too. In the database, reading them takes a
+     * lock: it is only tried for, and while somebody is changing them nothing goes.
      * @param {{ token: string, userId: string, service: 'discord'|'slack', gen: number, approval?: string|null }} o   approval: already marked as going out
      * @returns {Promise<{ alone: boolean }|null>} null: it must not go
      */
     async goes({ token, userId, service, gen, approval = null }) {
       if (typeof token !== 'string' || !TOKEN.test(token) || !Object.hasOwn(APPS, service) || !await eligible(userId)) return null;
-      const { rows: [r] } = await db.query(`SELECT ${ALONE} AS alone
-        FROM relay_grants g
+      const { rows: [r] } = await db.query(`WITH k AS MATERIALIZED (SELECT ${lists === IN_DATABASE ? "pg_try_advisory_xact_lock_shared('people_policy'::regclass::oid::bigint)" : 'true'} AS got)
+        SELECT ${ALONE} AS alone
+        FROM k CROSS JOIN relay_grants g
           JOIN bots b ON b.id = g.bot_id AND b.user_id = g.user_id AND b.deleted_at IS NULL
           JOIN users u ON u.id = g.user_id AND u.deleting_at IS NULL
           JOIN bot_connections bc ON bc.bot_id = g.bot_id AND bc.connection_id = g.connection_id AND bc.user_id = g.user_id AND bc.access_gen = g.access_gen
@@ -141,7 +143,8 @@ export function createGrants({ db, ttlMs = GRANT_MS, eligible = async () => true
           JOIN ${APPS[service]} app ON app.bot_id = g.bot_id AND app.user_id = g.user_id AND app.version = $3 AND app.status = 'ok'
         WHERE g.token_hash = $1 AND g.user_id = $2 AND g.revoked_at IS NULL AND g.expires_at > now() AND ${GOING}
           AND ($4::uuid IS NULL OR EXISTS (SELECT 1 FROM tool_approvals a WHERE a.id = $4 AND a.grant_id = g.id AND a.status = 'consumed' AND a.outcome IS NULL
-            AND a.dispatched_at IS NOT NULL AND a.expires_at > now() AND ${RECIPIENT('a')}))`, [hash(token), userId, gen, approval]);
+            AND a.dispatched_at IS NOT NULL AND a.expires_at > now() AND ${RECIPIENT('a')}))
+          AND CASE WHEN k.got THEN true${listedSql('g.user_id', 5, lists)} ELSE false END`, [hash(token), userId, gen, approval, ...listParams(lists)]);
       return r ? { alone: r.alone === true } : null;
     },
 

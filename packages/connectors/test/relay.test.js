@@ -2129,7 +2129,7 @@ test('Gmail: an answer that comes back when others read along by then is not pas
 });
 
 /** Discord with the bot's own app, through the relay, as the web program runs it. */
-async function withDiscord(t) {
+async function withDiscord(t, { lists } = {}) {
   const w = await asked(t);
   const web = asService(w.db, 'web');
   const sentTo = [];
@@ -2138,7 +2138,7 @@ async function withDiscord(t) {
     fetch: async (url, { method }) => { sentTo.push(`${method} ${new URL(url).pathname.slice('/api/v10'.length)}`); return method === 'GET' ? { status: 200, headers: {}, text: '{"name":"general","guild_id":"100000000000000001"}' } : { status: 204, headers: {}, text: '' }; },
   });
   const approvals = createApprovals({ db: web, pollMs: 5 });
-  const grants = createGrants({ db: web });
+  const grants = createGrants({ db: web, ...(lists && { lists, eligible: async () => { await w.asking?.(); return true; } }) }); // yes to everything asked beforehand: only the statement itself can refuse
   const { goes } = grants;
   grants.goes = async (of) => { await w.pause?.(of); return goes(of); }; // what happens while the last look waits for its turn
   await w.db.query("INSERT INTO bot_discord_apps (bot_id, user_id, app_id, bot_user_id, app_name, version) VALUES ($1, $2, '100', '1', 'App', 7)", [w.sam.bots.scout, w.sam.id]);
@@ -2235,6 +2235,50 @@ test('Discord: whatever ends while the last look waits, nothing goes out', async
       assert.ok(hit > 0, 'it did end meanwhile');
       assert.deepEqual([w.changed(), change ? 0 : w.sentTo.length - before], [[], 0]);
       if (change) assert.deepEqual((await w.db.query('SELECT outcome FROM tool_approvals')).rows, [{ outcome: 'not_sent' }]);
+    }
+  })));
+});
+
+test('Discord: somebody taken off a list right before the last look, or while the list is being changed: nothing goes out', async (t) => {
+  const SLACK = ['slack:USAM'];
+  const first = { people: SLACK, tools: SLACK };
+  const ends = {
+    'on both lists': [async () => {}, 1],
+    'taken off': [(w) => w.db.query("DELETE FROM people WHERE person = 'slack:USAM'"), 0],
+    'may not connect tools any more': [(w) => w.db.query("UPDATE people SET tools = false WHERE person = 'slack:USAM'"), 0],
+    'held after a restore': [(w) => startPeople(w.db, { owner: 'slack:UOWNER', workspaceId: 'T1', app: 'A1', generation: 'g2' }), 0],
+    'the list is being changed': [async (w, tt) => {
+      let free;
+      const freed = new Promise((x) => { free = x; });
+      let over;
+      await new Promise((held, failed) => {
+        over = w.db.transaction(async (tx) => { await tx.query("SELECT pg_advisory_xact_lock('people_policy'::regclass::oid::bigint)"); w.held = true; held(); await freed; });
+        over.catch(failed);
+      });
+      w.free = () => { free(); return over; };
+      tt.after(w.free);
+    }, 0],
+    'the settings\' lists: on them': [async () => {}, 1, [SLACK, SLACK]],
+    'the settings\' lists: that account is gone': [(w) => w.db.query("DELETE FROM identities WHERE user_id = $1 AND surface = 'slack'", [w.sam.id]), 0, [SLACK, SLACK]],
+  };
+  await Promise.all(Object.entries(ends).map(([what, [change, goes, lists = IN_DATABASE]]) => t.test(what, async (tt) => {
+    for (const act of [true, false]) {
+      const w = await withDiscord(tt, { lists });
+      if (lists === IN_DATABASE) await startPeople(w.db, { owner: 'slack:UOWNER', workspaceId: 'T1', app: 'A1', generation: 'g1', first });
+      let now = false;
+      w.pause = async ({ approval }) => { now = Boolean(approval) === act; };
+      w.asking = async () => { if (now) { now = false; await change(w, tt); } }; // between what is asked beforehand and the statement
+      const said = act ? w.use('act', PIN) : w.use('look', { action: 'get_channel', fields: { channel_id: CHANNEL } });
+      if (act) await w.press(true);
+      const before = act ? 0 : w.sentTo.length;
+      const late = setTimeout(() => w.free?.(), 5000); // had it waited, this would let it go on
+      const at = Date.now();
+      await said;
+      clearTimeout(late);
+      assert.ok(Date.now() - at < 4000, 'it waits for nobody');
+      await w.free?.();
+      if (what === 'the list is being changed') assert.ok(w.held, 'somebody really held it');
+      assert.equal(act ? w.changed().length : w.sentTo.length - before, goes);
     }
   })));
 });
