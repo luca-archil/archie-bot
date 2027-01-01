@@ -2105,7 +2105,7 @@ function channelsBox(card, b) {
   async function forget(s) {
     const still = samePersonStill();
     const { mark } = s; // of those they are asked about
-    const yes = await sure({ title: s.less ? (s.hidden === 1 ? 'As everywhere in that channel again?' : `As everywhere in those ${s.hidden} channels again?`) : s.hidden === 1 ? 'Let it speak in that channel again?' : `Let it speak in those ${s.hidden} channels again?`, texts: ['archie can’t show which, as you may not be in there any more. Where the bot still is, it then does what it does in its other channels, and its rules work there again.' + (s.less && s.newSilent ? ' It stays silent in those that count as new.' : '')], yes: 'Let it' });
+    const yes = await sure({ title: s.less ? (s.hidden === 1 ? 'As everywhere in that channel again?' : `As everywhere in those ${s.hidden} channels again?`) : s.hidden === 1 ? 'Let it speak in that channel again?' : `Let it speak in those ${s.hidden} channels again?`, texts: ['archie can’t show which, as you may not be in there any more. Where the bot still is, it then does what it does in its other channels, and its rules work there again.' + (!s.less || !s.newSilent ? '' : s.less === s.hidden ? ' It stays silent in those that count as new.' : ' Of those where it only does less now, it stays silent in any that count as new.')], yes: 'Let it' });
     if (!yes || !still()) return;
     await ask('/api/bots/channels/forget', { id: b.id, service: s.service, mark }, (answer) => {
       take(s, answer);

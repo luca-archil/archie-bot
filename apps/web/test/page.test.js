@@ -2061,11 +2061,12 @@ test('a channel offers only what makes a difference there, and doing more asks f
     assert.equal(/look back/.test(text), was === 'silent');
     assert.deepEqual(asked.at(-1), ['C1', was, to]);
   }
-  for (const newSilent of [true, false]) {
-    slack.newSilent = newSilent;
+  for (const [newSilent, less, says] of [[true, 1, /Of those where it only does less now, it stays silent in any that count as new/], [true, 2, /again\. It stays silent in those that count as new/], [false, 1, null]]) {
+    Object.assign(slack, { newSilent, less }); // of 2: the other one it is silent in by itself, and that ends
     await look();
     const ending = within(page.$('bot-parts')).find((el) => el.textContent === 'As everywhere there again').onclick();
-    assert.equal(/stays silent in those that count as new/.test(textOf(page.$('ask-text'))), newSilent);
+    const text = textOf(page.$('ask-text'));
+    if (says) assert.match(text, says); else assert.doesNotMatch(text, /stays silent/);
     page.$('ask-no').onclick();
     await ending;
   }
