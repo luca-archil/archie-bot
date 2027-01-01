@@ -672,3 +672,52 @@ test('own app: a button pressed on its messages comes over the live connection, 
   assert.equal(pressed.length, before + 2, 'an installation that is over hears nothing');
   assert.equal(fake.calls.length, calls);
 });
+
+/** An app that hears everybody, joins in and has a rule on every message, whose clock is moved by hand. */
+async function everywhere(t, o = {}) {
+  const fake = await createFakeDiscord({ appId: '321' }).start();
+  t.after(() => fake.stop());
+  fake.flags = 1 << 18; // it may have the words of every message
+  const [heard, clock] = [[], { at: Date.now() }];
+  const d = createDiscord({ ...fake, publicKey: undefined, now: () => clock.at, live: { waitMs: 5, tickMs: 20 },
+    ...(o.shared ? {} : { own: own({ hears: async (who) => (who === '1' ? 'owner' : { rev: 1 }), joins: () => ({ rev: 1 }), follows: () => true }) }) });
+  t.after(d.listen(async (m) => { heard.push(m); }, undefined, { words: !o.shared }));
+  await until(fake.connected, 'connected');
+  const asked = () => fake.calls.filter(([, path]) => path.endsWith('/channels/301')).length;
+  /** One in the thread, and then one in a channel that is known: by then the first was dealt with. */
+  const say = async (who, text, more) => {
+    heard.length = 0;
+    fake.mention(who, text, { channel_id: '301', ...more });
+    fake.mention('1', 'after', { channel_id: '300' });
+    await until(() => heard.some((m) => m.channelId === '300' && m.threadId !== '301' && m.text === 'after'), 'the one after');
+    return heard.filter((m) => m.react.channelId === '301').map((m) => [m.kind, m.channelId, m.threadId]);
+  };
+  return { fake, clock, asked, say };
+}
+const TALK = { mentions: [] }; // not to the bot
+
+test('own app: where Discord doesn\'t say which channel a thread is in, nobody is heard, and it is heard again once Discord says so', async (t) => {
+  const w = await everywhere(t);
+  const none = async (why) => { for (const [who, more] of [['1'], ['2'], ['2', TALK]]) assert.deepEqual(await w.say(who, 'hi', more), [], why); };
+  await none('refused');
+  assert.equal(w.asked(), 1, 'asked once, not for every message');
+  w.clock.at += 61_000;
+  w.fake.channels.set('301', { id: '301', type: 11 });
+  await none('a thread of no channel');
+  assert.equal(w.asked(), 2);
+  w.fake.channels.set('301', { id: '301', type: 11, parent_id: '300' });
+  await none('not asked again yet');
+  w.clock.at += 61_000;
+  assert.deepEqual([await w.say('1', 'hi'), await w.say('2', 'hi'), await w.say('2', 'hi', TALK)], [[['message', '300', '301']], [['message', '300', '301']], [['overheard', '300', '301']]]);
+  w.clock.at += 3_600_000;
+  await w.say('1', 'hi');
+  assert.equal(w.asked(), 3, 'what is known is kept');
+});
+
+test('the shared archie, which no channel choice is for, answers there as before, and learns later that it is a thread', async (t) => {
+  const w = await everywhere(t, { shared: true });
+  assert.deepEqual((await w.say('1', 'hi')).map(([kind, channel]) => [kind, channel]), [['message', '301']]);
+  w.fake.channels.set('301', { id: '301', type: 11, parent_id: '300' });
+  w.clock.at += 61_000;
+  assert.deepEqual(await w.say('1', 'hi'), [['message', '300', '301']]);
+});
