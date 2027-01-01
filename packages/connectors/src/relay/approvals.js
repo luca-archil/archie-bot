@@ -313,7 +313,7 @@ export function createApprovals({ db, eligible = async () => true, lists = [], s
       AND EXISTS (SELECT 1 FROM owner_dms d WHERE d.user_id = a.user_id AND d.surface = $3 AND d.workspace_id = $4 AND d.external_user_id = $5 AND d.channel_id = $6 AND d.app = $7 AND d.verif = $8 AND d.verif = c.dm)`, [id, n, to.surface, String(to.workspaceId ?? ''), to.externalUserId, to.channelId, String(to.app ?? ''), to.verif])).rows.length > 0,
     /** It is out. Also when the request was answered or ended meanwhile: then toClose says on it how. False: nobody will, so whoever sent it has to end it. */
     copySent: async (id, n, { surface, workspaceId, actor, verif }, ref) => (await rows(`UPDATE tool_cards SET ref = $6,
-        showing = (SELECT coalesce(jsonb_agg(CASE WHEN s->'try' = to_jsonb($2::int) THEN s || jsonb_build_object('messageId', $6::jsonb->>'messageId') ELSE s END), '[]') FROM jsonb_array_elements(showing) s)
+        showing = (SELECT coalesce(jsonb_agg(CASE WHEN s->'try' = to_jsonb($2::int) THEN s || jsonb_build_object('messageId', $6::jsonb->>'messageId', 'ref', $6::jsonb) ELSE s END), '[]') FROM jsonb_array_elements(showing) s)
       WHERE approval_id = $1 AND surface = $3 AND workspace_id = $4 AND actor = $5 AND dm = $7 AND tries = $2 AND ref IS NULL RETURNING approval_id`,
     [id, n, surface, String(workspaceId ?? ''), String(actor ?? ''), JSON.stringify(ref), verif])).length > 0,
     /** Nothing shows of that try: it was never posted, or is off again. By its place, as the card that counts may have changed places since. Not when it is written down there after all: then toClose has it. */
@@ -327,19 +327,26 @@ export function createApprovals({ db, eligible = async () => true, lists = [], s
       AND EXISTS (SELECT 1 FROM owner_dms d WHERE d.user_id = tool_approvals.user_id AND d.surface = $3 AND d.workspace_id = $4 AND d.external_user_id = $5 AND d.channel_id = $6::jsonb->>'channelId' AND d.app = $7 AND d.verif = $8)
       AND ${LIVE('tool_approvals')} AND EXISTS (SELECT 1 FROM users u WHERE u.id = tool_approvals.user_id AND u.deleting_at IS NULL) RETURNING id`, [id, n, surface, String(workspaceId ?? ''), String(actor ?? ''), JSON.stringify(ref), String(app ?? ''), verif])).length > 0,
 
-    /** Cards whose request is over but still show buttons. at: of the other cards, the workspace it is in. places: the services there are now; another card in one that isn't there waits for it. Another card whose request is gone, with its tool say, counts as over. Tried for a week. @returns {Promise<{ id: string, surface: string, at: string|null, ref: object, status: string }[]>} */
+    /** Cards whose request is over but still show buttons. at: of the other cards, the workspace it is in. places: the services there are now; another card in one that isn't there waits for it. Where the request is gone, with its tool say, each card that is known to show is over, the answered one too. Tried for a week. @returns {Promise<{ id: string, surface: string, at: string|null, ref: object, status: string }[]>} */
     async toClose(places = null) {
       const over = "(a.status IN ('expired', 'cancelled', 'declined') OR (a.status = 'consumed' AND a.outcome IS NOT NULL) OR (a.status = 'approved' AND a.expires_at < now())) AND a.created_at > now() - interval '7 days'";
       const how = 'a.status, a.outcome, a.changed_to IS NOT NULL AS changed FROM tool_approvals a';
-      return rows(`(SELECT a.id, a.card_surface AS surface, NULL AS at, a.card_ref AS ref, ${how} WHERE a.card_ref IS NOT NULL AND a.card_closed_at IS NULL AND ${over} LIMIT 20)
-        UNION ALL (SELECT c.approval_id, c.surface, c.workspace_id, c.ref, coalesce(a.status, 'gone'), a.outcome, a.changed_to IS NOT NULL FROM tool_cards c LEFT JOIN tool_approvals a ON a.id = c.approval_id
-          WHERE c.ref IS NOT NULL AND c.closed_at IS NULL AND c.created_at > now() - interval '7 days' AND ($1::text[] IS NULL OR c.surface = ANY ($1)) AND (a.id IS NULL OR ${over}) LIMIT 20)`, [places]);
+      return rows(`(SELECT a.id, a.card_surface AS surface, NULL AS at, a.card_ref AS ref, ${how} WHERE a.card_ref IS NOT NULL AND a.card_closed_at IS NULL AND ${over}
+          AND ($1::text[] IS NULL OR a.card_surface = ANY ($1) OR NOT EXISTS (SELECT 1 FROM tool_cards c WHERE c.approval_id = a.id AND c.showing @> jsonb_build_array(jsonb_build_object('surface', a.card_surface, 'workspaceId', a.card_workspace, 'messageId', a.card_ref->>'messageId')))) LIMIT 20)
+        UNION ALL (SELECT c.approval_id, c.surface, c.workspace_id, c.ref, a.status, a.outcome, a.changed_to IS NOT NULL FROM tool_cards c JOIN tool_approvals a ON a.id = c.approval_id
+          WHERE c.ref IS NOT NULL AND c.closed_at IS NULL AND c.created_at > now() - interval '7 days' AND ($1::text[] IS NULL OR c.surface = ANY ($1)) AND ${over} LIMIT 20)
+        UNION ALL (SELECT c.approval_id, s->>'surface', s->>'workspaceId', s->'ref', 'gone', NULL, false FROM tool_cards c, jsonb_array_elements(c.showing) s
+          WHERE s ? 'ref' AND c.created_at > now() - interval '7 days' AND ($1::text[] IS NULL OR s->>'surface' = ANY ($1)) AND NOT EXISTS (SELECT 1 FROM tool_approvals a WHERE a.id = c.approval_id) LIMIT 20)`, [places]);
     },
     /** It is off, or its message is gone. */
-    closed: ({ id, surface, at }) => (at === null ? rows('UPDATE tool_approvals SET card_closed_at = now() WHERE id = $1', [id])
-      : rows(`UPDATE tool_cards c SET closed_at = now(), showing = (SELECT coalesce(jsonb_agg(s), '[]') FROM jsonb_array_elements(c.showing) s
-          WHERE NOT (s @> jsonb_build_object('surface', c.surface, 'workspaceId', c.workspace_id, 'messageId', c.ref->>'messageId')))
-        WHERE approval_id = $1 AND surface = $2 AND workspace_id = $3 AND closed_at IS NULL`, [id, surface, at])),
+    closed: ({ id, surface, at, ref }) => {
+      // By the message: a card that was answered is the request's own by then, and its place still stands with the others.
+      const off = (place, message) => `showing = (SELECT coalesce(jsonb_agg(s), '[]') FROM jsonb_array_elements(c.showing) s WHERE NOT (s @> jsonb_build_object('surface', $2::text, 'workspaceId', ${place}, 'messageId', ${message})))`;
+      return at === null ? rows(`WITH a AS (UPDATE tool_approvals SET card_closed_at = now() WHERE id = $1 AND card_surface = $2 RETURNING id, card_workspace, card_ref)
+          UPDATE tool_cards c SET ${off('a.card_workspace', "a.card_ref->>'messageId'")} FROM a WHERE c.approval_id = a.id`, [id, surface])
+        : rows(`UPDATE tool_cards c SET closed_at = CASE WHEN c.surface = $2 AND c.workspace_id = $3 AND c.ref->>'messageId' = $4 THEN now() ELSE c.closed_at END, ${off('$3::text', '$4::text')}
+          WHERE c.approval_id = $1`, [id, surface, at, String(ref.messageId)]);
+    },
     /** Old rows go. */
     async sweep() {
       // What was asked is not kept once it is over; the rest, who and what happened, goes after a week. The row of another card stays while that may still show: only it says so (the way back from 0085 looks there).

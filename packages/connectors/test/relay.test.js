@@ -770,14 +770,15 @@ test('a card nobody can be sure is gone keeps its own place, also when a later o
   assert.deepEqual([next.try, next.to[0].channelId], [2, 'DNEW']);
   assert.ok(await w.approvals.copySent(id, 2, sentAs(next.to[0]), message));
   await w.approvals.copyOff(id, 2, next.to[0]); // it was written down after all: closing it is what ends it
-  assert.deepEqual(await places(), [lostAt, { ...lostAt, try: 2, ...message }]);
+  const nextAt = { ...lostAt, try: 2, ...message, ref: message };
+  assert.deepEqual(await places(), [lostAt, nextAt]);
   assert.ok(await w.press(to.surface, id, false, { message }));
   await done;
   assert.equal((await w.db.query('SELECT card_surface AS s FROM tool_approvals')).rows[0].s, to.surface, 'that card counts now');
   const was = w.at[first];
-  const wasAt = { surface: first, workspaceId: was.workspaceId, actor: was.actor, channelId: was.message.channelId, messageId: was.message.messageId };
+  const wasAt = { surface: first, workspaceId: was.workspaceId, actor: was.actor, channelId: was.message.channelId, messageId: was.message.messageId, ref: was.message };
   const known = (all) => all.map((p) => JSON.stringify(p, Object.keys(p).sort())).sort();
-  assert.deepEqual(known(await places()), known([lostAt, wasAt]), 'the lost one is still said to be where it went, not where the first card is');
+  assert.deepEqual(known(await places()), known([lostAt, nextAt, wasAt]), 'the lost one is still said to be where it went, not where the first card is');
   for (const c of await w.approvals.toClose()) await w.approvals.closed(c);
   assert.deepEqual(await places(), [lostAt], 'the others are off');
   await w.approvals.copyOff(id, 1, to);
@@ -807,6 +808,46 @@ test('another card that is out is taken off also when its request went with its 
   assert.deepEqual(await left(), [{ surface: lost.surface, at: lost.channelId }]);
   assert.equal((await w.db.query('SELECT 1 FROM tool_cards')).rows.length, 1, 'the one that is off goes');
   await assert.rejects(w.db.transaction(async (tx) => { await tx.exec?.(toolCardsUndoSql()) ?? await tx.query(toolCardsUndoSql()); }), /may still be open/);
+});
+
+test('another card that was answered is taken off also when the request went with its tool right after, and its place goes only then', async (t) => {
+  const w = await everywhere(t);
+  const places = async () => (await w.db.query("SELECT s->>'surface' AS p FROM tool_cards, jsonb_array_elements(showing) s ORDER BY 1")).rows.map((r) => r.p);
+  const undo = () => w.db.transaction(async (tx) => { await tx.exec?.(toolCardsUndoSql()) ?? await tx.query(toolCardsUndoSql()); });
+  for (const p of Object.values(w.at)) p.message = { ...p.message, card: true }; // what a service needs to take the buttons off: all of it is kept
+  const answered = async () => {
+    const done = callOf(w);
+    const { id } = await w.waitFor();
+    const order = (await w.out()).map(([name]) => name);
+    return { id, done, order };
+  };
+  // As usual: the request is still there. A service that isn't there keeps its card for later, the answered one too.
+  const usual = await answered();
+  assert.equal(await w.press(usual.order[1], usual.id, false), 'declined');
+  await usual.done;
+  assert.deepEqual(await places(), [...usual.order].sort(), 'the answered one is still among them');
+  assert.ok(!(await w.approvals.toClose(usual.order.filter((name) => name !== usual.order[1]))).some((c) => c.surface === usual.order[1]));
+  for (const c of await w.approvals.toClose()) await w.approvals.closed(c);
+  assert.deepEqual([await places(), await w.approvals.toClose()], [[], []]);
+  // And when the tool is removed before any of them is off.
+  const { id, done, order } = await answered();
+  assert.equal(await w.press(order[1], id, false), 'declined');
+  await done;
+  await w.c.remove(w.sam.id, 'keyed');
+  await w.c.settled(w.sam.id, await w.c.forSandbox(w.sam.id));
+  assert.equal((await w.db.query('SELECT 1 FROM tool_approvals')).rows.length, 0);
+  await w.approvals.sweep();
+  const closing = await w.approvals.toClose();
+  assert.deepEqual(closing.map((c) => [c.surface, c.ref, closedText(c)]).sort(), order.map((name) => [name, w.at[name].message, 'That request is over.']).sort());
+  const last = closing.find((c) => c.surface === order[1]);
+  for (const c of closing) if (c !== last) await w.approvals.closed(c);
+  await w.approvals.sweep();
+  assert.deepEqual(await places(), [order[1]]);
+  await assert.rejects(undo(), /may still be open/);
+  await w.approvals.closed(last);
+  await w.approvals.sweep();
+  assert.equal((await w.db.query('SELECT 1 FROM tool_cards')).rows.length, 0);
+  await undo();
 });
 
 test('another card whose place can not be written down is taken off at once', async (t) => {

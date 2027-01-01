@@ -11,8 +11,8 @@ CREATE TABLE tool_cards (
   tries        integer NOT NULL DEFAULT 1,
   after        timestamptz NOT NULL,
   closed_at    timestamptz,
-  -- Where what was asked may still show: each try to send a card with the place it went to (try, surface, workspaceId, actor, channelId, and messageId once that is known).
-  -- One goes only when it is sure that nothing shows there. The card that counts can change places with another (tool_card_here): these keep their own place.
+  -- Where what was asked may still show: each try to send a card with the place it went to (try, surface, workspaceId, actor, channelId, and messageId and the whole ref once that is known).
+  -- One goes only when it is sure that nothing shows there. The card that counts can change places with another (tool_card_here): then both stay in here, as the request can go first.
   showing      jsonb NOT NULL DEFAULT '[]' CHECK (jsonb_typeof(showing) = 'array'),
   PRIMARY KEY (approval_id, surface, workspace_id)
 );
@@ -74,9 +74,9 @@ BEGIN
     FOR UPDATE OF c;
   IF NOT FOUND THEN RETURN; END IF;
   UPDATE tool_cards c SET surface = was.card_surface, workspace_id = was.card_workspace, actor = was.card_actor, dm = was.card_dm, ref = was.card_ref,
-      showing = (SELECT coalesce(jsonb_agg(s), '[]') FROM jsonb_array_elements(c.showing) s
-          WHERE NOT (s @> jsonb_build_object('surface', here.surface, 'workspaceId', here.workspace_id, 'messageId', here.ref->>'messageId')))
-        || jsonb_build_object('surface', was.card_surface, 'workspaceId', was.card_workspace, 'actor', was.card_actor, 'channelId', was.card_ref->>'channelId', 'messageId', was.card_ref->>'messageId')
+      showing = c.showing || CASE WHEN c.showing @> jsonb_build_array(jsonb_build_object('surface', was.card_surface, 'workspaceId', was.card_workspace, 'messageId', was.card_ref->>'messageId')) THEN '[]'
+        ELSE jsonb_build_array(jsonb_build_object('surface', was.card_surface, 'workspaceId', was.card_workspace, 'actor', was.card_actor, 'channelId', was.card_ref->>'channelId',
+          'messageId', was.card_ref->>'messageId', 'ref', was.card_ref)) END
     WHERE c.approval_id = here.approval_id AND c.surface = here.surface AND c.workspace_id = here.workspace_id;
   UPDATE tool_approvals a SET card_surface = here.surface, card_workspace = here.workspace_id, card_actor = here.actor, card_dm = here.dm, card_ref = here.ref WHERE a.id = was.id;
 END
