@@ -15,6 +15,16 @@ test('a rule is only what it can be, in the same few fields', () => {
   }
 });
 
+test('one that goes by what a message is about keeps that in its owner\'s words, and the words to look for still come first', () => {
+  const spec = ruleSpec({ on: 'mention', do: 'message', words: ['refund'], about: '  late\n deliveries ' });
+  assert.deepEqual(spec, { on: 'mention', who: 'anyone', words: ['refund'], about: 'late deliveries', do: 'message' });
+  for (const about of ['', ' ', 7, null, ['x'], 'x'.repeat(201), 'a\u202eb']) assert.throws(() => ruleSpec({ on: 'mention', do: 'message', words: [], about }), TriggerError, JSON.stringify(about));
+  assert.equal(ruleWords(spec), 'when anyone writes to me in a channel with “refund” in it and about “late deliveries”, as Claude judges it, message you what they wrote, with a link');
+  assert.match(ruleWords({ ...spec, words: [] }), /^when anyone writes to me in a channel about “late deliveries”, as Claude judges it, message you/);
+  const at = (s, text) => ruleHolds(s, { text, own: false, surface: 'slack' });
+  assert.deepEqual([at(spec, 'a refund'), at(spec, 'late deliveries'), at({ ...spec, words: [] }, 'x'), at({ ...spec, words: [] }, ' '), at({ ...spec, words: [] }, undefined)], [true, false, true, false, false]);
+});
+
 test('it holds for whole words, in capitals or not, and for nothing else', () => {
   for (const [word, text] of [['refund', 'a Refund, please'], ['refund', 'REFUND?'], ['refund', "the refund's late"], ['price list', 'your price\n list'], ['C++', 'is C++ ok'], ['#help', 'see #help'], ['a/b-test', 'the A/B-Test'], ['$5', 'for $5.'],
     ['R&D', 'r&d?'], ['me@x.co', 'to me@x.co!'], ['50%', '50% off'], ['über', 'ÜBER uns'], ["don't", 'I don’t'], ['é', 'e\u0301'], ['v1.2', 'v1.2']]) assert.equal(holds([word], text), true, `${word} in ${text}`);

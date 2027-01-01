@@ -326,6 +326,10 @@ test('a rule is set off by what anyone writes to the bot in a server, once for e
   await say('7', { guest: undefined, externalUserId: `9${n}`, text: 'my refund' });
   assert.deepEqual(await runs(), [['a refund?', false], ['a refund?', false], ['my refund', true]]);
   assert.equal((await db.query('SELECT 1 FROM guest_messages WHERE bot_id = $1', [w.bot.id])).rows.length, 0);
+  // One that goes by what it is about as well: the words come first, and a message without any is nothing to judge.
+  await db.query("UPDATE triggers SET spec = $2 WHERE bot_id = $1", [w.bot.id, { on: 'mention', who: 'anyone', words: ['refund'], about: 'late parcels', do: 'message' }]);
+  for (const [id, text] of [['8', 'late parcels'], ['9', ''], ['10', 'refund my late parcel'], ['10', 'refund my late parcel']]) await say(id, { text });
+  assert.deepEqual((await runs()).slice(3), [['refund my late parcel', false]]);
   await db.query('UPDATE triggers SET enabled = false WHERE bot_id = $1', [w.bot.id]);
   assert.equal(await hears('x1'), false, 'paused, nobody is listened to for it');
 });

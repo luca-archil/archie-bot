@@ -1,5 +1,5 @@
 // A bot's rules, for what is written to it in a channel through its own app. Whether one holds is worked out here from its saved fields, without any
-// model, and the database takes each message once for each rule (packages/db/src/rules.js). A rule lets nobody in: whoever sets one off gets no answer.
+// model (what a message is about, if the rule goes by that, is judged later: apps/worker/src/rule-about.js), and the database takes each message once for each rule (packages/db/src/rules.js). A rule lets nobody in: whoever sets one off gets no answer.
 import { dbError } from '@archie/db';
 import { ruleHolds } from '@archie/triggers';
 
