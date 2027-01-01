@@ -10,7 +10,7 @@ const WORDS_MAX = 5;
 const WORD_MAX = 60;
 /** Of a set reply: one message in every chat app, and short enough to be read whole on the card. */
 const REPLY_MAX = 500;
-/** When a rule reminds its owner: after an hour, or the next day or Monday at the time of day it was written (rule_remind, packages/db/src/rule-remind.js). */
+/** When a rule reminds its owner: after an hour, or the next day or Monday at the time of day it came in (rule_remind, packages/db/src/rule-remind.js). */
 const LATER = { hour: 'an hour later', tomorrow: 'the next day at the same time', monday: 'the next Monday at the same time' };
 /** Of what somebody wrote, in the message to the owner; there is a link to the rest. */
 export const RULE_TEXT = 1200;
