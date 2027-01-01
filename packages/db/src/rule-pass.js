@@ -36,7 +36,7 @@ const listens = (passes) => `ALTER TABLE triggers DROP CONSTRAINT triggers_about
  * All these locks or none: whoever holds one of them is let through before it is tried again, in whatever order they take theirs. A rule's message takes triggers
  * before runs, and a wake's run is the other way round (the run, then the key to its trigger), so no fixed order would do. Gives up after a minute or so, with nothing changed.
  */
-const lockAll = (locks) => `DO $l$
+export const lockAll = (locks) => `DO $l$
 DECLARE was text := current_setting('lock_timeout');
 BEGIN
   FOR i IN 1..200 LOOP
