@@ -443,6 +443,30 @@ test('silent in new channels: what was shown before it was ended and chosen agai
   assert.equal((await set(false)).now.newSilent, false);
 });
 
+test('a change gives back no channel its owner may not see any more once Slack was asked what is planned', async (t) => {
+  for (const [what, state] of [['app', 'failed'], ['account', 'account'], ['allowed', 'account']]) {
+    for (const how of ['silent', 'new', 'forget']) {
+      const w = await start(t);
+      await db.query("INSERT INTO quiet_channels (bot_id, surface, channel_id, name) VALUES ($1, 'slack', 'C9', 'old')", [w.bot]);
+      if (how === 'forget') await db.query("INSERT INTO quiet_channels (bot_id, surface, channel_id, name) VALUES ($1, 'slack', 'G3', 'board')", [w.bot]); // so that Slack is asked at all
+      const { listed, mark } = (await w.list()).slack;
+      let once = false;
+      w.before = async (url) => {
+        if (!/scheduledMessages/.test(url) || once) return;
+        once = true;
+        if (what === 'app') await w.replaceSlackApp();
+        else if (what === 'account') await db.query("DELETE FROM identities WHERE user_id = $1 AND surface = 'slack'", [w.sam]);
+        else w.refused.add('slack:U7');
+      };
+      const now = how === 'silent' ? await w.silent('slack', 'C2') : how === 'new' ? await w.own.silentInNew(w.sam, { id: w.bot, service: 'slack', silent: true, listed })
+        : await w.own.forget(w.sam, { id: w.bot, service: 'slack', mark });
+      assert.ok(once, `${what} ${how}`);
+      assert.deepEqual([now.now.state, now.now.channels, now.now.listed], [state, [], undefined], `${what} ${how}`);
+      assert.doesNotMatch(JSON.stringify(now), /launch|board|C2|G3/);
+    }
+  }
+});
+
 test('silent in new channels: ending it never makes more than 500 silent one by one, nor some of them speak', async (t) => {
   const w = await start(t);
   await db.query("INSERT INTO quiet_channels (bot_id, surface, channel_id, name) SELECT $1, 'slack', 'C9' || i, 'x' FROM generate_series(1, 499) i", [w.bot]);

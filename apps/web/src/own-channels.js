@@ -123,6 +123,15 @@ export function createOwnChannels({ db, vault, allowed, log = () => {}, slack = 
     return settled(userId, botId, claim, async (tx) => told(userId, botId, looked, await waiting(tx, userId, botId, looked)));
   }
 
+  /** What the page gets once a change is saved: that service as it stands after Slack was asked, as the app, their account or the list may have changed while it was. */
+  async function after(userId, botId, service, looked, claim) {
+    const plans = service === 'slack' ? await planned(userId, botId) : null;
+    return settled(userId, botId, claim, async (tx) => ({
+      now: await view(tx, userId, botId, service, await left(tx, service, userId, botId, looked)),
+      ...(service === 'slack' ? told(userId, botId, plans, await waiting(tx, userId, botId, plans)) : {}),
+    }));
+  }
+
   /** Runs look with what ends it, ahead of its next question, once it takes too long: last is asked before each one, check also after a wait. */
   async function inTime(look) {
     let over = false;
@@ -189,21 +198,20 @@ export function createOwnChannels({ db, vault, allowed, log = () => {}, slack = 
       await theirs(userId, botId);
       if (!SERVICES.includes(service) || typeof channel !== 'string' || !/^[A-Z0-9]{1,40}$/.test(channel) || typeof silent !== 'boolean') throw new Refused('bad_request');
       const looked = await look(service, userId, botId);
-      const now = await settled(userId, botId, claim, async (tx) => {
+      await settled(userId, botId, claim, async (tx) => {
         const is = await left(tx, service, userId, botId, looked);
         const c = is.channels.find((one) => one.id === channel);
         if (!c) throw new Refused('no_such_channel');
         if (!silent) {
           await tx.query('DELETE FROM quiet_channels WHERE bot_id = $1 AND surface = $2 AND channel_id = $3', [botId, service, channel]);
           await notNew(tx, botId, service, [channel]);
-          return view(tx, userId, botId, service, is);
+          return;
         }
         const { rows: [{ n, there }] } = await tx.query('SELECT count(*)::int AS n, coalesce(bool_or(surface = $2 AND channel_id = $3), false) AS there FROM quiet_channels WHERE bot_id = $1', [botId, service, channel]);
         if (!there && n >= MAX_SILENT) throw new Refused('too_many_silent');
         if (!there) await tx.query('INSERT INTO quiet_channels (bot_id, surface, channel_id, name) VALUES ($1, $2, $3, $4)', [botId, service, channel, c.name]);
-        return view(tx, userId, botId, service, is);
       });
-      return { now, ...(service === 'slack' ? await toldNow(userId, botId, claim) : {}) };
+      return after(userId, botId, service, looked, claim);
     },
 
     /**
@@ -215,13 +223,13 @@ export function createOwnChannels({ db, vault, allowed, log = () => {}, slack = 
       await theirs(userId, botId);
       if (!SERVICES.includes(service) || typeof silent !== 'boolean' || typeof listed !== 'string') throw new Refused('bad_request');
       const looked = await look(service, userId, botId);
-      const now = await settled(userId, botId, claim, async (tx) => {
+      await settled(userId, botId, claim, async (tx) => {
         const is = await left(tx, service, userId, botId, looked);
         const { state, channels, newSilent, listed: same } = await view(tx, userId, botId, service, is);
         if (state !== 'ok' || same !== listed || newSilent === silent) throw new Refused('channels_changed');
         if (silent) {
           await tx.query('INSERT INTO quiet_new (bot_id, surface, known) VALUES ($1, $2, $3)', [botId, service, channels.map((c) => c.id)]);
-          return view(tx, userId, botId, service, is);
+          return;
         }
         const quiet = await silentIn(tx, botId, service);
         const fresh = channels.filter((c) => c.isNew && !quiet.includes(c.id));
@@ -229,9 +237,8 @@ export function createOwnChannels({ db, vault, allowed, log = () => {}, slack = 
         if (fresh.length && n + fresh.length > MAX_SILENT) throw new Refused('too_many_silent');
         await tx.query('INSERT INTO quiet_channels (bot_id, surface, channel_id, name) SELECT $1, $2, * FROM unnest($3::text[], $4::text[])', [botId, service, fresh.map((c) => c.id), fresh.map((c) => c.name)]);
         await tx.query('DELETE FROM quiet_new WHERE bot_id = $1 AND surface = $2', [botId, service]);
-        return view(tx, userId, botId, service, is);
       });
-      return { now, ...(service === 'slack' ? await toldNow(userId, botId, claim) : {}) };
+      return after(userId, botId, service, looked, claim);
     },
 
     /**
@@ -272,15 +279,14 @@ export function createOwnChannels({ db, vault, allowed, log = () => {}, slack = 
       await theirs(userId, botId);
       if (!SERVICES.includes(service) || typeof mark !== 'string') throw new Refused('bad_request');
       const looked = await look(service, userId, botId);
-      const now = await settled(userId, botId, claim, async (tx) => {
+      await settled(userId, botId, claim, async (tx) => {
         const is = await left(tx, service, userId, botId, looked);
         const gone = unseen(await silentIn(tx, botId, service), is.channels);
         if (is.state === 'failed' || !gone.length || (await view(tx, userId, botId, service, is)).mark !== mark) throw new Refused('channels_changed');
         await tx.query('DELETE FROM quiet_channels WHERE bot_id = $1 AND surface = $2 AND channel_id = ANY ($3)', [botId, service, gone]);
         await notNew(tx, botId, service, gone);
-        return view(tx, userId, botId, service, is);
       });
-      return { now, ...(service === 'slack' ? await toldNow(userId, botId, claim) : {}) };
+      return after(userId, botId, service, looked, claim);
     },
   };
 }
