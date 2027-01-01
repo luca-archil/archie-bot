@@ -178,9 +178,9 @@ export function createRelay({ grants, key, post = defaultPost, approve = refuseC
       if (Object.keys(m.params).some((k) => !['name', 'arguments'].includes(k)) || typeof name !== 'string' || !name || name.length > 128
         || args === null || typeof args !== 'object' || Array.isArray(args)) throw new Refused(-32602, 'bad params', id);
       if (own?.acts) {
-        const live = async () => { const now = gone?.() ? null : await grants.check(token); if (!now) throw Object.assign(new Refused(-32001, 'ended'), { ended: true }); return { alone: names && now.alone === true }; };
-        const said = await platform.call({ service: own.acts, userId: row.userId, botId: row.botId, name, args, alone: row.alone, live, ownWord: () => grants.ownWord(row),
-          last: async (o) => { const at = await grants.goes({ token, userId: row.userId, service: own.acts, ...o }); return !at || gone?.() ? null : at.busy ? { busy: true } : { alone: names && at.alone }; },
+        const live = async () => { const now = gone?.() ? null : await grants.check(token); if (!now) throw Object.assign(new Refused(-32001, 'ended'), { ended: true }); return { alone: names && now.alone === true, to: now.to }; };
+        const said = await platform.call({ service: own.acts, userId: row.userId, botId: row.botId, name, args, alone: row.alone, to: row.to, grantId: row.grantId, live, ownWord: () => grants.ownWord(row),
+          last: async (o) => { const at = await grants.goes({ token, userId: row.userId, service: own.acts, ...o }); return !at || gone?.() ? null : at.busy ? { busy: true } : { alone: names && at.alone, to: at.to }; },
           ask: (call) => approve({ userId: row.userId, botId: row.botId, runId: row.runId, guestId: row.guestId, grantId: row.grantId, connection: row.connection, ...call,
             live: async () => !gone?.() && Boolean(await grants.check(token)) }) });
         if (!said.busy) await live();
