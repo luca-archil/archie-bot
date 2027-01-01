@@ -57,7 +57,12 @@ export function createOwnRules({ db, passes = false }) {
       if (has.some((t) => ruleKey(t.spec) === ruleKey(spec))) throw new Refused('same_rule'); // also when the answer to the first try got lost: everything would come twice
       if (has.length >= RULES_PER_BOT) throw new Refused('too_many_rules');
       if (was?.same) return was.id;
-      if (was) await createTriggerStore(tx).remove(userId, 'rule', was.id);
+      if (was) {
+        // Its runs lose its id as it goes. Those from before 0095 don't say yet whose they are, and the hour's limit counts them.
+        await tx.query(`UPDATE runs SET event = coalesce(event, '{}') || jsonb_build_object('first', $2::text)
+          WHERE user_id = $3 AND trigger_kind = 'rule' AND trigger_id = $1 AND created_at > now() - interval '1 hour' AND NOT coalesce(event ? 'first', false)`, [was.id, was.first, userId]);
+        await createTriggerStore(tx).remove(userId, 'rule', was.id);
+      }
       // All of the above may have waited. A sign-out waits for this, but time doesn't: by the clock, not by when this began.
       const { rows: [made] } = await tx.query(`INSERT INTO triggers (bot_id, kind, spec, enabled, created_at, first_id) SELECT $1, 'rule', $2::jsonb, $4, coalesce($5::timestamptz, now()), $6 WHERE $3::timestamptz IS NULL OR $3::timestamptz > clock_timestamp()
         RETURNING id`, [botId, JSON.stringify(spec), session ? new Date(session.expiresAt) : null, was?.enabled ?? true, was?.since ?? null, was?.first ?? null]);

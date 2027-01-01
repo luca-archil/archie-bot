@@ -192,6 +192,19 @@ test('what the old rule has done counts for the one in its place: no message twi
   assert.equal(await w.fire(await w.make({ words: ['else'] }), 'slack:C1:0'), 'sent');
 });
 
+test('a rule that was at its limit before the upgrade is still at it once changed, and put back', async (t) => {
+  const w = await start(t);
+  let id = await w.make();
+  for (let i = 0; i < 20; i += 1) await w.fire(id, `slack:C1:${i}`);
+  // As the version before made them: some done, some still waiting.
+  await db.query("UPDATE runs SET event = event - 'first' WHERE bot_id = $1", [w.scout]);
+  await db.query("UPDATE runs SET status = 'succeeded', finished_at = now() WHERE id IN (SELECT id FROM runs WHERE bot_id = $1 LIMIT 12)", [w.scout]);
+  for (const words of [['invoice'], ['refund']]) {
+    id = await w.change(id, { words });
+    assert.equal(await w.fire(id, `slack:C1:new ${words}`), 'held');
+  }
+});
+
 test('what still waits by the old rule is called off, as when it is deleted', async (t) => {
   const w = await start(t);
   const id = await w.make();
