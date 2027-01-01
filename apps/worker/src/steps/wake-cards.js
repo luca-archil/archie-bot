@@ -10,7 +10,7 @@ const EVERY_MS = 2000;
 const PAGE_MS = 10 * 60_000;
 /** The recorded direct message d is the one that $n… name. */
 const SAME_DM = 'd.surface = $3 AND d.workspace_id = $4 AND d.external_user_id = $5 AND d.channel_id = $6 AND d.app = $7 AND d.verif = $8';
-const OPEN = "a.card_tries = $2 AND a.card_ref IS NULL AND a.status = 'pending' AND a.expires_at > now()";
+const OPEN = "a.card_tries = $2 AND a.card_ref IS NULL AND a.status = 'pending' AND a.expires_at > clock_timestamp()";
 const OWNER = 'EXISTS (SELECT 1 FROM users u WHERE u.id = a.user_id AND u.deleting_at IS NULL)';
 
 /** @type {import('@archie/core').CreateStep} */
