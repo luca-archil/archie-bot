@@ -144,8 +144,8 @@ const slim = (v) => (Array.isArray(v) ? v.map(slim) : v === null || typeof v !==
 
 /**
  * @param {object} o
- * @param {(service: string, of: { userId: string, botId: string }) => Promise<{ botUserId: string, gen: number, fence: () => Promise<void>, token: () => Promise<string|null>, silent: () => Promise<{ silent: string[], known: string[]|null }> }|null>} o.app
- *   the bot's own app there, or null. fence throws once it was changed or removed. silent: the channels the bot is silent in, in order, and, when it is silent in new ones, those that aren't new (known). Never the shared one
+ * @param {(service: string, of: { userId: string, botId: string }) => Promise<{ botUserId: string, gen: number, fence: () => Promise<void>, token: () => Promise<string|null>, silent: () => Promise<{ silent: string[], known: string[]|null }>, goes: () => Promise<{ silent: string[], known: string[]|null }|null> }|null>} o.app
+ *   the bot's own app there, or null. fence throws once it was changed or removed. silent: the channels the bot is silent in, in order, and, when it is silent in new ones, those that aren't new (known). goes: the same right before a request, null once the app, the bot or its owner isn't as it was. Never the shared one
  * @param {typeof safeFetch} [o.fetch]
  */
 export function createPlatform({ app, fetch = safeFetch, now = Date.now }) {
@@ -185,6 +185,19 @@ export function createPlatform({ app, fetch = safeFetch, now = Date.now }) {
     }
     const slow = res.status === 429 ? Number(res.headers['retry-after']) || 60 : undefined;
     return { ok: fine && data?.ok === true, refused: slow !== undefined || (fine && data?.ok === false && typeof data.error === 'string' && !UNSURE.includes(data.error)), slow, data };
+  }
+
+  /**
+   * Slack has just planned a message, and by itself sends it later. Was the bot made silent there while it was on its way? Then it is taken back, whatever became of the run.
+   * Who makes a bot silent looks for planned ones after that is saved (own-channels.js): either that look finds this one, or this look finds the bot silent.
+   */
+  async function takenBack(own, planned, get) {
+    const silentThere = (now) => !!now && silentPlaces({ service: 'slack', channels: now.silent, known: now.known ?? null, get }).inSlack(planned?.channel);
+    try {
+      if (!silentThere(await own.goes())) return false;
+      const request = { method: 'POST', path: '/chat.deleteScheduledMessage', query: [], body: [['channel', planned.channel], ['scheduled_message_id', planned.scheduled_message_id]] };
+      return (await send('slack', own, request, { live: async () => {}, last: async () => (silentThere(await own.goes()) ? { alone: true } : null) })).ok;
+    } catch { return false; } // the bot's page still shows that it is planned
   }
 
   /** Looks things up for a card, or for what the bot lacks: each once, not too many, and none of it is anybody's answer. */
@@ -369,6 +382,10 @@ export function createPlatform({ app, fetch = safeFetch, now = Date.now }) {
           flying = !a.ok && !a.refused;
           if (naming && ok) { if (named.size >= MOST_NAMED) named.delete(named.keys().next().value); named.set(grantId, yesFor); }
           // Some done and some not: no word for a card says that, so it says to look. The bot hears which.
+          if (a.ok && sent[i].action === 'chat.scheduleMessage' && await takenBack(own, a.data, null)) {
+            how = i ? 'unknown' : 'failed';
+            return ended(`${MOVED} So the message that was planned there was taken back, and won't be sent.`);
+          }
           how = a.ok && i + 1 === made.length ? 'sent' : a.refused && !i ? 'failed' : 'unknown';
           const told = a.ok ? await places.without(a.data) : null;
           if (told) { said.push(told.data); partly ||= told.some; }

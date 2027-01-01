@@ -6,11 +6,8 @@ const ready = (ownChannels) => { if (!ownChannels) throw new Refused('not_config
 export const channels = {
   'POST /api/bots/channels': async (user, { id }, { ownChannels, claim }) => ready(ownChannels).list(user.id, id, { claim }),
   'POST /api/bots/channels/silent': async (user, { id, service, channel, silent }, { ownChannels, claim }) => {
-    await ready(ownChannels).silent(user.id, { id, service, channel, silent }, { claim });
-    return { ok: true };
+    return { ok: true, ...await ready(ownChannels).silent(user.id, { id, service, channel, silent }, { claim }) };
   },
-  'POST /api/bots/channels/forget': async (user, { id, service, mark }, { ownChannels, claim }) => {
-    await ready(ownChannels).forget(user.id, { id, service, mark }, { claim });
-    return { ok: true };
-  },
+  'POST /api/bots/channels/unplan': async (user, { id, mark }, { ownChannels, claim }) => ({ ok: true, ...await ready(ownChannels).unplan(user.id, { id, mark }, { claim }) }),
+  'POST /api/bots/channels/forget': async (user, { id, service, mark }, { ownChannels, claim }) => ({ ok: true, ...await ready(ownChannels).forget(user.id, { id, service, mark }, { claim }) }),
 };

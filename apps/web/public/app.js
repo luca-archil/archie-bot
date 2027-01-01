@@ -73,6 +73,7 @@ const PROBLEMS = {
   rule_turned: 'That rule was turned on or off in the meantime, so nothing was saved. Look at it again.',
   same_rule: 'It has exactly this rule already. It’s on the list, on or off.',
   no_such_channel: 'archie couldn’t find that channel just now, so nothing was changed. Close this and open it again to see the channels as they are.',
+  planned_changed: 'What it planned in Slack has changed, or Slack didn’t answer, so nothing was cancelled. Close this and open it again to see how it is now.',
   channels_changed: 'archie couldn’t check its channels just now, or they have changed, so nothing was changed. Close this and open it again to see them as they are.',
   too_many_silent: 'It’s silent in 500 channels already, which is the most. Let it speak in one of those first.',
   search_too_long: 'That’s too long to search for. A few words work best.',
@@ -1988,20 +1989,40 @@ function channelsBox(card, b) {
       if (!still()) return;
       if (!yes || !pick.isConnected) { back(); return; }
     }
-    await ask('/api/bots/channels/silent', { id: b.id, service: s.service, channel: c.id, silent }, () => {
+    let saved = false;
+    await ask('/api/bots/channels/silent', { id: b.id, service: s.service, channel: c.id, silent }, ({ planned }) => {
+      saved = true;
       c.silent = silent;
+      s.planned = planned;
       savedHere(b.id, 'Saved.');
       return () => draw(keyOf(s, c));
     });
-    if (still()) back(); // it didn't work: nothing was drawn anew
+    if (!still()) return;
+    if (!saved) back(); // it didn't work: nothing was drawn anew
+    else if (silent && s.planned?.count) await unplan(s);
+  }
+  /** Slack sends what was planned there whether or not the bot is silent by then. Said as soon as it is silent, and for as long as there is any. */
+  const waits = ({ count, more }) => `${more ? 'At least ' : ''}${count === 1 ? '1 message' : `${count} messages`}`;
+  async function unplan(s) {
+    const still = samePersonStill();
+    const { planned } = s;
+    const yes = await sure({ title: 'Cancel what it planned in Slack?', texts: [`${waits(planned)} it planned in Slack will still be sent where it’s silent now. Slack sends ${planned.count === 1 && !planned.more ? 'it' : 'them'} by itself, unless you cancel. This can’t be undone.`], yes: planned.count === 1 && !planned.more ? 'Cancel it' : 'Cancel them' });
+    if (!yes || !still() || s.planned !== planned) return;
+    await ask('/api/bots/channels/unplan', { id: b.id, mark: planned.mark }, (now) => {
+      s.planned = now.planned;
+      const sent = (what) => `Slack may have sent ${what} already.`;
+      savedHere(b.id, now.cancelled === now.of ? 'Cancelled.' : now.cancelled ? `${now.cancelled} of ${now.of} cancelled. ${sent('the rest')}` : now.of === 1 ? `It wasn’t cancelled. ${sent('it')}` : `None were cancelled. ${sent('them')}`);
+      return () => draw();
+    });
   }
   /** Those not on the list are only counted: archie doesn’t tell which they are. */
   async function forget(s) {
     const still = samePersonStill();
     const yes = await sure({ title: s.hidden === 1 ? 'Let it speak in that channel again?' : `Let it speak in those ${s.hidden} channels again?`, texts: ['archie can’t show which, as you may not be in there any more. Where the bot still is, it then answers as it does in its other channels, and its rules work there again.'], yes: 'Let it' });
     if (!yes || !still()) return;
-    await ask('/api/bots/channels/forget', { id: b.id, service: s.service, mark: s.mark }, () => {
+    await ask('/api/bots/channels/forget', { id: b.id, service: s.service, mark: s.mark }, ({ planned }) => {
       s.hidden = 0;
+      s.planned = planned;
       savedHere(b.id, 'Saved.');
       return () => draw();
     });
@@ -2010,7 +2031,7 @@ function channelsBox(card, b) {
   function draw(to = '') {
     const here = document.activeElement === document.body || box.contains(document.activeElement); // or they went on to something else meanwhile
     box.replaceChildren();
-    const shown = found.filter((s) => b[`${s.service}App`] || s.hidden);
+    const shown = found.filter((s) => b[`${s.service}App`] || s.hidden || s.planned);
     const picks = new Map();
     const title = add(box, 'p', 'job', '', { tabIndex: -1, role: 'status' });
     const rows = shown.flatMap((s) => s.channels.map((c) => [s, c]));
@@ -2032,7 +2053,7 @@ function channelsBox(card, b) {
         const notes = [s.state === 'ok' ? '' : NO_LIST[s.state](SERVICE[s.service]),
           s.lacks.length ? `Its Slack app may not list ${s.lacks.length > 1 ? 'channels' : s.lacks[0] === 'groups:read' ? 'private channels' : 'public channels'}. Add ${s.lacks.join(' and ')} under OAuth & Permissions in the app’s settings on api.slack.com, then reinstall it.` : '',
           s.more ? 'There are more than archie looks through, so some may be missing.' : ''].filter(Boolean);
-        if (!its.length && (!(notes.length || s.hidden) || typed.trim())) continue;
+        if (!its.length && (!(notes.length || s.hidden || s.planned) || typed.trim())) continue;
         if (shown.length > 1) add(all, 'h3', '', SERVICE[s.service]);
         for (const [, c] of its) {
           const el = add(all, 'div', 'set', '');
@@ -2045,6 +2066,12 @@ function channelsBox(card, b) {
           picks.set(keyOf(s, c), pick);
         }
         for (const text of notes) add(all, 'p', 'job', text);
+        if (s.planned && !typed.trim()) {
+          add(all, 'p', 'job', s.planned.count === null ? 'Slack didn’t say whether it still has messages planned for channels where it’s silent. Close this and open it again to try once more.'
+            : !s.planned.count ? 'It has more messages planned in Slack than archie could look through. Some may still be sent where it’s silent.'
+            : `${waits(s.planned)} it planned in Slack will still be sent where it’s silent.`);
+          if (s.planned.count) add(all, 'button', 'small', 'Cancel what it planned', { onclick: () => unplan(s) });
+        }
         if (s.hidden && !typed.trim()) {
           add(all, 'p', 'job', `It’s ${its.length ? 'also ' : ''}silent in ${s.hidden === 1 ? 'a channel that isn’t' : `${s.hidden} channels that aren’t`} on this list now.`);
           if (s.state !== 'failed') add(all, 'button', 'small', 'Let it speak there again', { onclick: () => forget(s) });

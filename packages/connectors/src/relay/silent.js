@@ -70,6 +70,9 @@ export function silentPlaces({ service, channels, known = null, get }) {
   }
 
   return {
+    /** Is it silent in this channel of Slack's, by its id? */
+    inSlack: (id) => silent.has(id) || isNewId('id', id),
+
     /** Is there such a channel, or may there be? */
     any,
 
