@@ -391,12 +391,16 @@ test('a rule on every message in Discord: the words are asked for only with one 
   fake.mention(`9${n}`, 'still there?');
   await until(() => routed.length === 2, 'heard as before');
 
-  // Without the rule the words aren't looked at, also on a connection that still gets them.
+  // Without the rule the words aren't looked at, and the connection is soon one that isn't sent them.
   fake.flags = 1 << 19;
   await look(11 * 60_000);
   await connected(true);
   await db.query('UPDATE triggers SET enabled = false WHERE id = $1', [id]);
   await look();
+  await connected(false);
+  await look(61_000);
+  assert.deepEqual(open(), [false], 'and it stays so');
+  assert.equal((await db.query('SELECT 1 FROM live_sessions WHERE id LIKE $1', [`discord:${w.appId}#%+words`])).rows.length, 0, 'nor is the other one gone on with');
   fake.chat('77', 'another refund');
   fake.mention(`9${n}`, 'done');
   await until(() => routed.length === 3, 'the last one');

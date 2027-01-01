@@ -196,7 +196,8 @@ export function manageOwnApps({ db, vault, surfaces, route, log, allowed = () =>
       if (!row || row.version !== one.version) await close(botId, { forget: true });
       else {
         Object.assign(one, { joins: joinsOf(row), follows: row.follows });
-        if (!one.words && one.surface && await hasWords(row, one.surface)) await close(botId); // opened again below, with the words
+        if (one.words && !row.follows) await close(botId, { forget: true }); // no rule needs the words any more: opened again below without them
+        else if (!one.words && one.surface && await hasWords(row, one.surface)) await close(botId); // opened again below, with the words
       }
     }
     for (const row of live.values()) {
