@@ -61,6 +61,7 @@ const PROBLEMS = {
   bad_field: 'That can’t be changed.',
   no_such_bot: 'You don’t have that bot any more.',
   no_such_channel: 'archie couldn’t find that channel just now, so nothing was changed. Close this and open it again to see the channels as they are.',
+  channels_changed: 'archie couldn’t check its channels just now, or they have changed, so nothing was changed. Close this and open it again to see them as they are.',
   too_many_silent: 'It’s silent in 500 channels already, which is the most. Let it speak in one of those first.',
   search_too_long: 'That’s too long to search for. A few words work best.',
   bad_folder: 'A folder’s name is lowercase letters, numbers and dashes, at most 30, starting with a letter or number.',
@@ -1975,17 +1976,27 @@ function channelsBox(card, b) {
     }
     await ask('/api/bots/channels/silent', { id: b.id, service: s.service, channel: c.id, silent }, () => {
       c.silent = silent;
-      if (!silent && !c.seen) s.channels = s.channels.filter((one) => one !== c);
       savedHere(b.id, 'Saved.');
       return () => draw(keyOf(s, c));
     });
     if (still()) back(); // it didn't work: nothing was drawn anew
   }
+  /** Those not on the list are only counted: archie doesn’t tell which they are. */
+  async function forget(s) {
+    const still = samePersonStill();
+    const yes = await sure({ title: s.hidden === 1 ? 'Let it speak in that channel again?' : `Let it speak in those ${s.hidden} channels again?`, texts: ['archie can’t show which, as you may not be in there any more. Where the bot still is, it then answers as it does in its other channels, and its rules work there again.'], yes: 'Let it' });
+    if (!yes || !still()) return;
+    await ask('/api/bots/channels/forget', { id: b.id, service: s.service, hidden: s.hidden }, () => {
+      s.hidden = 0;
+      savedHere(b.id, 'Saved.');
+      return () => draw();
+    });
+  }
   /** to: the channel whose choice gets the focus. */
   function draw(to = '') {
     const here = document.activeElement === document.body || box.contains(document.activeElement); // or they went on to something else meanwhile
     box.replaceChildren();
-    const shown = found.filter((s) => b[`${s.service}App`] || s.channels.length);
+    const shown = found.filter((s) => b[`${s.service}App`] || s.hidden);
     const picks = new Map();
     const title = add(box, 'p', 'job', '', { tabIndex: -1, role: 'status' });
     const rows = shown.flatMap((s) => s.channels.map((c) => [s, c]));
@@ -1999,7 +2010,7 @@ function channelsBox(card, b) {
       all.replaceChildren();
       picks.clear();
       const fits = rows.filter(([s, c]) => called(s, c).toLowerCase().includes(typed.trim().toLowerCase()));
-      title.textContent = !rows.length ? (shown.some((s) => s.state === 'ok' && !s.lacks.length) ? 'It isn’t in a channel yet that you are in too. Invite it in Slack or Discord and it shows up here.' : 'No channels to show.')
+      title.textContent = !rows.length ? (shown.some((s) => s.state === 'ok' && !s.lacks.length) && !shown.some((s) => s.hidden) ? 'It isn’t in a channel yet that you are in too. Invite it in Slack or Discord and it shows up here.' : 'No channels to show.')
         : typed.trim() ? `${fits.length} of ${rows.length} channels` : `${rows.length} ${rows.length === 1 ? 'channel' : 'channels'}${rows.some(([, c]) => c.silent) ? `, silent in ${rows.filter(([, c]) => c.silent).length}` : ''}`;
       const first = fits.sort(([, x], [, y]) => y.silent - x.silent || x.name.localeCompare(y.name)).slice(0, LISTED);
       for (const s of shown) {
@@ -2007,19 +2018,23 @@ function channelsBox(card, b) {
         const notes = [s.state === 'ok' ? '' : NO_LIST[s.state](SERVICE[s.service]),
           s.lacks.length ? `Its Slack app may not list ${s.lacks.length > 1 ? 'channels' : s.lacks[0] === 'groups:read' ? 'private channels' : 'public channels'}. Add ${s.lacks.join(' and ')} under OAuth & Permissions in the app’s settings on api.slack.com, then reinstall it.` : '',
           s.more ? 'There are more than archie looks through, so some may be missing.' : ''].filter(Boolean);
-        if (!its.length && (!notes.length || typed.trim())) continue;
+        if (!its.length && (!(notes.length || s.hidden) || typed.trim())) continue;
         if (shown.length > 1) add(all, 'h3', '', SERVICE[s.service]);
         for (const [, c] of its) {
           const el = add(all, 'div', 'set', '');
           const words = add(el, 'div', 'words', '');
           add(words, 'p', 'name', called(s, c));
-          add(words, 'p', 'status', [c.private && 'Private.', c.silent && 'It reads and says nothing there.', !c.seen && 'Not on the list now.'].filter(Boolean).join(' '));
+          add(words, 'p', 'status', [c.private && 'Private.', c.silent && 'It reads and says nothing there.'].filter(Boolean).join(' '));
           const pick = dropdown(`In ${called(s, c)}`, [['usual', 'As everywhere', 'What you chose for all channels'], ['silent', 'Silent', 'It reads and says nothing there']], c.silent ? 'silent' : 'usual');
           pick.onchange = () => change(s, c, pick);
           el.append(pick);
           picks.set(keyOf(s, c), pick);
         }
         for (const text of notes) add(all, 'p', 'job', text);
+        if (s.hidden && !typed.trim()) {
+          add(all, 'p', 'job', `It’s ${its.length ? 'also ' : ''}silent in ${s.hidden === 1 ? 'a channel that isn’t' : `${s.hidden} channels that aren’t`} on this list now.`);
+          if (s.state !== 'failed') add(all, 'button', 'small', 'Let it speak there again', { onclick: () => forget(s) });
+        }
       }
       if (fits.length > first.length) add(all, 'p', 'job', `${fits.length - first.length} more. Type part of a name to find one.`);
     };

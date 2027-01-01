@@ -9,4 +9,8 @@ export const channels = {
     await ready(ownChannels).silent(user.id, { id, service, channel, silent }, { claim });
     return { ok: true };
   },
+  'POST /api/bots/channels/forget': async (user, { id, service, hidden }, { ownChannels, claim }) => {
+    await ready(ownChannels).forget(user.id, { id, service, hidden }, { claim });
+    return { ok: true };
+  },
 };

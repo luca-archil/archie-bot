@@ -1946,8 +1946,8 @@ test('what a bot may do without asking is listed in its settings, and each is st
 
 test('a bot with its own app lists its channels when that is opened; silent is saved at once, speaking there again asks first', async () => {
   const asked = [];
-  const c = (id, name, more = {}) => ({ id, name, private: false, silent: false, seen: true, ...more });
-  let services = [{ service: 'slack', state: 'ok', channels: [c('C2', '<b>launch</b>'), c('G3', 'board', { private: true }), c('C9', 'old', { silent: true, seen: false })], more: false, lacks: ['groups:read'] }, { service: 'discord', state: 'failed', channels: [], more: false, lacks: [] }];
+  const c = (id, name, more = {}) => ({ id, name, private: false, silent: false, ...more });
+  let services = [{ service: 'slack', state: 'ok', channels: [c('C2', '<b>launch</b>'), c('G3', 'board', { private: true }), c('C9', 'old', { silent: true })], hidden: 2, more: false, lacks: ['groups:read'] }, { service: 'discord', state: 'failed', channels: [], hidden: 1, more: false, lacks: [] }];
   let fail = false;
   const app = { id: 'b1', version: 7, name: 'Owl app', status: 'ok', permissions: { channels: true } };
   let bot = { id: 'b1', name: 'owl', job: 'x', ready: true };
@@ -1955,7 +1955,7 @@ test('a bot with its own app lists its channels when that is opened; silent is s
     if (!path.startsWith('/api/bots/channels')) return {};
     asked.push([path.slice('/api/bots/channels'.length), body]);
     if (fail) return { status: 409, body: { error: 'no_such_channel' } };
-    return { body: path.endsWith('/silent') ? { ok: true } : structuredClone({ services }) };
+    return { body: /silent|forget/.test(path) ? { ok: true } : structuredClone({ services }) };
   } });
   await settle();
   openSettings(page);
@@ -1969,7 +1969,9 @@ test('a bot with its own app lists its channels when that is opened; silent is s
   rowOf(page, 'Where it is now').onclick();
   await settle();
   assert.deepEqual(asked, [['', { id: 'b1' }]]);
-  assert.match(shown(), /3 channels, silent in 1[^]*#old[^]*It reads and says nothing there\. Not on the list now\.[^]*#<b>launch<\/b>[^]*may not list private channels\. Add groups:read[^]*Discord didn’t give its channels just now/);
+  assert.match(shown(), /3 channels, silent in 1[^]*#old[^]*It reads and says nothing there\.[^]*#<b>launch<\/b>[^]*may not list private channels\. Add groups:read[^]*also silent in 2 channels that aren’t on this list[^]*Discord didn’t give its channels just now[^]*silent in a channel that isn’t on this list/);
+  const lets = () => within(parts()).filter((el) => el.textContent === 'Let it speak there again');
+  assert.equal(lets().length, 1, 'not for the one that could not be asked');
   const board = drops()[2];
   board.value = 'silent';
   await board.onchange();
@@ -1988,6 +1990,14 @@ test('a bot with its own app lists its channels when that is opened; silent is s
     if (!yes) assert.equal(old.value, 'silent', 'a no leaves it as it was');
   }
   assert.equal(asked.at(-1)[1].silent, false);
+  for (const yes of [false, true]) {
+    const done = lets()[0].onclick();
+    page.$(yes ? 'ask-yes' : 'ask-no').onclick();
+    await done;
+    assert.equal(asked.length, count + 1 + yes);
+  }
+  assert.deepEqual(asked.at(-1), ['/forget', { id: 'b1', service: 'slack', hidden: 2 }]);
+  assert.equal(lets().length, 0);
   fail = true;
   const last = drops().at(-1);
   last.value = 'silent';
