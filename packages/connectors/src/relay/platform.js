@@ -147,7 +147,7 @@ const slim = (v) => (Array.isArray(v) ? v.map(slim) : v === null || typeof v !==
  */
 export function createPlatform({ app, fetch = safeFetch, now = Date.now }) {
   const asked = new Map(); // person -> when
-  const named = new Set(); // the grants whose owner said yes to names and ids, for as long as each lasts: one run and one service
+  const named = new Map(); // a grant (one run and one service) whose owner said yes to names and ids -> the app and the place to answer that was for
   function mayAsk(userId, n) {
     const since = now() - MOST.ms;
     for (const [who, times] of asked) if (times.at(-1) <= since) asked.delete(who);
@@ -241,6 +241,12 @@ export function createPlatform({ app, fetch = safeFetch, now = Date.now }) {
       : `Slack said no: ${data.error}${data.response_metadata?.messages ? ` ${JSON.stringify(data.response_metadata.messages)}` : ''}`, 900);
   }
 
+  /** Where the answer goes, for the card: by name if this app can see it. */
+  async function answersIn(service, to, get) {
+    const name = to.surface === service ? await (service === 'discord' ? discordNames(get, {}) : slackNames(get, {})).of('channel_id', to.channelId) : null;
+    return `The answer goes to ${LABEL[to.surface] ?? to.surface}, ${actions.called('channel_id', to.channelId, () => name ?? undefined)}.`;
+  }
+
   /** Names and ids, for where others read along. Null when there is nothing everybody may see. */
   async function forEverybody(service, { action, fields }, a, get, home) {
     if (home && action === 'list_my_guilds') a = { data: Array.isArray(a.data) ? a.data.filter((g) => g?.id === home) : null };
@@ -262,15 +268,15 @@ export function createPlatform({ app, fetch = safeFetch, now = Date.now }) {
      * @param {object} o
      * @param {'discord'|'slack'} o.service
      * @param {boolean} o.alone   does the owner alone read what this run answers?
-     * @param {string|null} [o.room]   the channel of Discord's it answers in
+     * @param {object|null} [o.to]   where it answers (grants.js), null when that isn't known
      * @param {string} o.grantId   for this run and this service alone
-     * @param {() => Promise<{ alone: boolean, room?: string|null }>} o.live   throws once the run or the tool is over
-     * @param {(of: { gen: number, approval: string|null }) => Promise<{ alone: boolean, room?: string|null }|{ busy: true }|null>} o.last   the same, the app and the yes, all at once; null once any is over
+     * @param {() => Promise<{ alone: boolean, to?: object|null }>} o.live   throws once the run or the tool is over
+     * @param {(of: { gen: number, approval: string|null }) => Promise<{ alone: boolean, to?: object|null }|{ busy: true }|null>} o.last   the same, the app and the yes, all at once; null once any is over
      * @param {() => Promise<boolean>} o.ownWord   did this run begin with the owner's own message or schedule?
      * @param {(call: { tool: string, args: object, does: object }) => Promise<object>} o.ask   relay.js: approve
      * @returns {Promise<{ text: string, wrong?: boolean, busy?: boolean }>}   busy: archie's own words, and asking once more whether the run goes on would only wait
      */
-    async call({ service, userId, botId, name, args, alone, room = null, grantId, live, last, ownWord, ask }) {
+    async call({ service, userId, botId, name, args, alone, to = null, grantId, live, last, ownWord, ask }) {
       const no = (words) => ({ text: words, wrong: true });
       if (!callsOf(service).some((c) => c.name === name)) return no('There is no such call here, only: find, look, act.');
       if (name === 'find') {
@@ -299,32 +305,38 @@ export function createPlatform({ app, fetch = safeFetch, now = Date.now }) {
       const open = naming && args.all !== true; // only names and ids come back
       let home = null; // the server whose members read this, when it is about that one
       let free = false;
+      const place = JSON.stringify(to);
+      const yesFor = to && `${own.gen} ${place}`; // who reads it, and whose names: a yes is for both as they were on its card
+      const room = to?.surface === 'discord' ? to.channelId : null;
       const secret = name === 'look' && alone; // nobody else learns anything from it, and it changes nothing
       let ok = null;
       let left = false; // only from here on can the service have got anything
       let flying = false; // one is on its way, and the service hasn't said what became of it
       let how = 'not_sent';
       const said = []; // by each change that was done
-      const mine = (at) => { if (secret && at && !at.busy && at.alone !== true) throw new Say('Others can read this answer now, so nothing was looked up.'); if (free && at && !at.busy && at.room !== room) throw new Say('This is answered somewhere else now, so nothing was looked up.'); return at; };
+      const mine = (at) => { if (secret && at && !at.busy && at.alone !== true) throw new Say('Others can read this answer now, so nothing was looked up.'); if (name === 'look' && !alone && at && !at.busy && JSON.stringify(at.to ?? null) !== place) throw new Say('This is answered somewhere else now, so what was looked up isn\'t passed on. Look again.'); return at; };
       const still = async () => mine(await live());
       const at = { live: still, last: async (of) => mine(await last(of)) };
       /** What the bot hears when it ends early: also what was done before, and what wasn't tried. */
       const ended = (words) => no(steps.length === 1 ? words : [said.length ? `Done: ${said.length === 1 ? 'change 1' : `changes 1 to ${said.length}`} of ${steps.length}.` : `None of the ${steps.length} changes is known to be done.`,
         `Change ${said.length + 1}: ${words}`, said.length + 1 < steps.length && 'What comes after it was not tried.'].filter(Boolean).join(' '));
       try {
-        if (open && named.has(grantId)) free = true;
+        if (open && yesFor && named.get(grantId) === yesFor) free = true;
         else if (open && service === 'discord' && ROW.test(room)) {
           const { action, fields } = steps[0];
-          const here = (await reader(service, own, at)(`/channels/${room}`))?.guild_id;
-          if (ROW.test(here) && (fields.guild_id === here || ['list_my_guilds', 'get_channel', 'get_my_user'].includes(action))) { home = here; free = true; }
+          const get = reader(service, own, at);
+          const here = (await get(`/channels/${room}`))?.guild_id;
+          // One the app can't see gets nothing but Discord's no, and nobody is asked for that.
+          const of = action === 'get_channel' ? await get(`/channels/${fields.channel_id}`).then((c) => (c ? c.guild_id : here)) : fields.guild_id;
+          if (ROW.test(here) && (of === here || ['list_my_guilds', 'get_my_user'].includes(action))) { home = here; free = true; }
         }
         if (!free && !secret) {
-          const get = reader(service, own, at, MOST_NAMES + MORE_NAMES * (steps.length - 1));
+          const get = reader(service, own, at, MOST_NAMES + MORE_NAMES * (steps.length - 1) + 1); // 1: where it answers
           const each = [];
           for (const s of steps) each.push(await shown(service, s.action, s.fields, get));
           const does = each.length === 1 ? each[0] : { service: LABEL[service], forGood: each.some((d) => d.forGood), steps: each.map(({ says, notes, forGood }) => ({ says, notes, forGood })), notes: [] };
           if (!alone) does.notes.push('Others may be able to read what comes back.');
-          if (naming) does.notes.push(`Until it has finished answering, it may then look up other names and ids in ${LABEL[service]} without asking again: servers, channels that everybody there can see, roles, groups and people.`);
+          if (naming && to) does.notes.push(`${await answersIn(service, to, get)} Until it has finished answering there, it may then look up other names and ids in ${LABEL[service]} without asking again: servers, channels that everybody there can see, roles, groups and people.`);
           ok = await ask({ tool: does.forGood ? FOR_GOOD : name, args: steps.length === 1 ? steps[0] : { steps }, does });
           if (!ok.ok) { await live(); return no(ok.message ?? 'Nothing was sent.'); }
         }
@@ -336,7 +348,7 @@ export function createPlatform({ app, fetch = safeFetch, now = Date.now }) {
           // The yes is used up once, for all of them. That it is still good is looked at before each (last).
           const a = await send(service, own, request, { ...at, go: async () => (!ok ? null : i ? ok.approval : await ok.go() && ok.approval), leaves: () => { left = true; flying = true; } });
           flying = !a.ok && !a.refused;
-          if (naming && ok) { if (named.size >= MOST_NAMED) named.delete(named.values().next().value); named.add(grantId); }
+          if (naming && ok) { if (named.size >= MOST_NAMED) named.delete(named.values().next().value); named.set(grantId, yesFor); }
           // Some done and some not: no word for a card says that, so it says to look. The bot hears which.
           how = a.ok && i + 1 === made.length ? 'sent' : a.refused && !i ? 'failed' : 'unknown';
           if (a.ok) said.push(a.data);

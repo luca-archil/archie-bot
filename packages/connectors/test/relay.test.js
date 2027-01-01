@@ -2252,6 +2252,22 @@ test('Discord, where others read along: names and ids come without a card in tha
   assert.equal((await asks).isError, undefined);
   assert.equal((await of('100000000000000001')).isError, undefined);
   assert.equal((await w.pending()).length, 0, 'once for this answer');
+  // The same run in another Slack channel asks again; in one more while that card waits, the yes is for nothing.
+  const to = (channelId) => answersIn(w, { surface: 'slack', workspaceId: 'T1', channelId });
+  const roles = () => w.sentTo.filter((x) => x.endsWith('/roles')).length;
+  for (const next of [null, 'C4']) {
+    await to('C2');
+    if (next) await to('C3');
+    const again = w.use('look', { action: 'list_guild_roles', fields: { guild_id: '100000000000000001' } });
+    await w.waitFor();
+    if (next) await to(next);
+    const before = roles();
+    const { card } = await w.press(true);
+    assert.match(card.text, new RegExp(`The answer goes to Slack, [^\\n]*${next ? 'C3' : 'C2'}`));
+    const said = (await again).content[0].text;
+    if (next) assert.deepEqual([/answered somewhere else/.test(said), roles()], [true, before]);
+    else assert.doesNotMatch(said, /somewhere else/);
+  }
 });
 
 test('Discord: whatever ends while the last look waits, nothing goes out', async (t) => {

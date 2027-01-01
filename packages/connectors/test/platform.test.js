@@ -16,12 +16,13 @@ const THERE = {
   'POST /users.info': { ok: true, user: { id: 'U0000001', name: 'kim', profile: { display_name: 'Kim' } } },
   'POST /conversations.history': { ok: true, messages: [{ ts: '1700000000.000100', user: 'U0000001', text: 'lunch?' }] },
 };
+const inChannel = (surface, channelId, more) => ({ surface, channelId, ...more });
 /** answer(what): { status, data } for what is asked, over what is THERE. */
-function start({ answer = () => undefined, own = true, yes = true, alone = true, ownWord = true, service = 'discord', room = service === 'discord' ? C : null } = {}) {
-  const w = { room, grantId: 'g1', sent: [], cards: [], done: [], order: [], fence: null, ended: false, alone, token: TOKEN, now: 0, go: true, use: (call) => call };
+function start({ answer = () => undefined, own = true, yes = true, alone = true, ownWord = true, service = 'discord', to = service === 'discord' ? inChannel('discord', C) : inChannel('slack', 'C0HOME1', { workspaceId: 'T1' }) } = {}) {
+  const w = { to, gen: 7, grantId: 'g1', sent: [], cards: [], done: [], order: [], fence: null, ended: false, alone, token: TOKEN, now: 0, go: true, use: (call) => call };
   const platform = createPlatform({
     now: () => w.now,
-    app: async (s, who) => { w.asked = [s, who]; return own ? { botUserId: ME, gen: 7, fence: async () => { w.order.push('fence'); if (w.fence) throw w.fence; }, token: async () => { w.order.push('token'); return w.token; } } : null; },
+    app: async (s, who) => { w.asked = [s, who]; return own ? { botUserId: ME, gen: w.gen, fence: async () => { w.order.push('fence'); if (w.fence) throw w.fence; }, token: async () => { w.order.push('token'); return w.token; } } : null; },
     fetch: async (url, o) => {
       const what = `${o.method} ${new URL(url).pathname.replace(/^\/api(\/v10)?/, '')}`;
       w.order.push('sent');
@@ -31,10 +32,10 @@ function start({ answer = () => undefined, own = true, yes = true, alone = true,
       return { status: a.status ?? 200, headers: a.headers ?? {}, text: a.text ?? (a.data === undefined ? '' : JSON.stringify(a.data)) };
     },
   });
-  w.do = (name, args) => platform.call({ service, userId: 'u', botId: 'b', name, args, alone, room, grantId: w.grantId,
-    live: async () => { w.order.push('live'); if (w.ended) throw Object.assign(new Error('ended'), { ended: true }); return { alone: w.alone, room: w.room }; },
-    last: async (of) => { w.order.push('last'); w.before?.(w); w.last = of; return w.busy ? { busy: true } : w.ended || w.fence || w.over ? null : { alone: w.alone, room: w.room }; }, ownWord: async () => ownWord,
-    ask: async (call) => { w.cards.push(call); const c = w.use(call); return yes ? { ok: true, tool: c.tool, args: c.args, approval: 'the-yes', go: async () => { w.order.push('go'); return w.go; }, done: async (how) => { w.done.push(how); } } : { ok: false, message: 'The person declined. Nothing was sent.' }; } });
+  w.do = (name, args) => platform.call({ service, userId: 'u', botId: 'b', name, args, alone, to: w.to, grantId: w.grantId,
+    live: async () => { w.order.push('live'); if (w.ended) throw Object.assign(new Error('ended'), { ended: true }); return { alone: w.alone, to: w.to }; },
+    last: async (of) => { w.order.push('last'); w.before?.(w); w.last = of; return w.busy ? { busy: true } : w.ended || w.fence || w.over ? null : { alone: w.alone, to: w.to }; }, ownWord: async () => ownWord,
+    ask: async (call) => { w.cards.push(call); w.onCard?.(); const c = w.use(call); return yes ? { ok: true, tool: c.tool, args: c.args, approval: 'the-yes', go: async () => { w.order.push('go'); return w.go; }, done: async (how) => { w.done.push(how); } } : { ok: false, message: 'The person declined. Nothing was sent.' }; } });
   w.act = (action, fields) => w.do('act', { action, fields });
   w.changes = () => w.sent.filter((s) => (service === 'discord' ? s.method !== 'GET' : !/\.info$|history$|replies$|list$/.test(s.what)));
   return w;
@@ -328,12 +329,12 @@ test('names from anywhere but the server it answers in are asked about once for 
   const there = { [`GET /channels/${C}`]: seen, [`GET /guilds/${G}/roles`]: everybody('1024'), [`GET /guilds/${OTHER}/roles`]: [{ id: OTHER, name: '@everyone', permissions: '1024' }, { id: R, name: 'Helper', permissions: '0', icon: 'x' }] };
   const answer = (what) => there[what] && { data: there[what] };
   // Another server, a chat that isn't Discord's, and a channel the app can't see: nobody knows that the readers could see this.
-  for (const [o, g] of [[{}, OTHER], [{ room: null }, G], [{ room: HID }, G]]) {
+  for (const [o, g] of [[{}, OTHER], [{ to: inChannel('slack', 'C0HOME1', { workspaceId: 'T1' }) }, G], [{ to: inChannel('discord', HID) }, G]]) {
     const w = start({ alone: false, answer, ...o });
     const first = await w.do('look', roles(g));
     assert.match(first.text, /Helper/);
     assert.doesNotMatch(first.text, /icon/, 'still names and ids only');
-    assert.match(w.cards[0].does.notes.join(' '), /Others may be able to read[^]*Until it has finished answering/);
+    assert.match(w.cards[0].does.notes.join(' '), /Others may be able to read[^]*The answer goes to (Discord|Slack), [^]*(general|1000|C0HOME1)[^]*Until it has finished answering there/);
     await w.do('look', roles(g));
     await w.do('look', { action: 'list_my_guilds' });
     assert.equal(w.cards.length, 1);
@@ -344,7 +345,7 @@ test('names from anywhere but the server it answers in are asked about once for 
     await w.do('look', roles(g));
     assert.equal(w.cards.length, 4, 'nor for another answer');
   }
-  const no = start({ alone: false, yes: false, room: null });
+  const no = start({ alone: false, yes: false, to: inChannel('slack', 'C0HOME1') });
   await no.do('look', roles(G));
   await no.do('look', roles(G));
   assert.deepEqual([no.cards.length, no.changes().length], [2, 0], 'a no is no yes');
@@ -355,10 +356,59 @@ test('names from anywhere but the server it answers in are asked about once for 
   assert.equal(other.cards.length, 1);
   await other.do('look', roles(OTHER));
   assert.equal(other.cards.length, 2);
-  const elsewhere = start({ alone: false, answer: (what) => (what === `GET /channels/${HID}` ? { data: { ...seen, id: HID, guild_id: OTHER, name: 'far' } } : answer(what)) });
-  assert.doesNotMatch((await elsewhere.do('look', { action: 'get_channel', fields: { channel_id: HID } })).text, /far/);
-  assert.deepEqual(elsewhere.cards, []);
-  const moved = start({ alone: false, answer: (what, w) => { if (what.endsWith('/roles')) w.room = HID; return answer(what); } });
+  // One channel of another server: asked for its name and id, not for everything about it.
+  const far = { ...seen, id: HID, guild_id: OTHER, name: 'far', topic: 'private words' };
+  const elsewhere = start({ alone: false, answer: (what) => (what === `GET /channels/${HID}` ? { data: far } : answer(what)) });
+  const got = (await elsewhere.do('look', { action: 'get_channel', fields: { channel_id: HID } })).text;
+  assert.match(got, /far/);
+  assert.doesNotMatch(got, /private words/);
+  assert.match(elsewhere.cards[0].does.notes.join(' '), /names and ids/);
+  const unseen = start({ alone: false, answer });
+  await unseen.do('look', { action: 'get_channel', fields: { channel_id: HID } });
+  assert.deepEqual(unseen.cards, [], 'nobody is asked about a channel the app can\'t see');
+});
+
+test('a yes to names and ids is for the place and the app on its card', async () => {
+  const roles = (g) => ({ action: 'list_guild_roles', fields: { guild_id: g } });
+  const named = [{ id: R, name: 'Helper', permissions: '0' }];
+  const answer = (what) => (what.endsWith('/roles') ? { data: named } : what === `GET /channels/${C}` ? { data: seen } : undefined);
+  const users = { action: 'users.list', fields: {} };
+  const slack = (more) => ({ service: 'slack', alone: false, answer: () => ({ data: { ok: true, members: [{ id: 'U1', name: 'kim' }] } }), ...more });
+  const places = [inChannel('slack', 'C0HOME2', { workspaceId: 'T1' }), inChannel('slack', 'C0HOME1', { workspaceId: 'T2' }), inChannel('slack', 'C0HOME1', { workspaceId: 'T1', threadId: '1.2' }), inChannel('discord', 'C0HOME1', { workspaceId: 'T1' })];
+  for (const to of places) {
+    const w = start(slack());
+    await w.do('look', users);
+    await w.do('look', users);
+    assert.equal(w.cards.length, 1);
+    w.to = to;
+    await w.do('look', users);
+    assert.equal(w.cards.length, 2, 'moved between two calls');
+
+    const pending = start(slack());
+    pending.onCard = () => { pending.to = to; };
+    assert.match((await pending.do('look', users)).text, /answered somewhere else/);
+    assert.deepEqual(pending.sent.filter((x) => JSON.stringify(x).includes('users.list')), [], 'moved while the card waited: nothing is looked up');
+    pending.onCard = null;
+    await pending.do('look', users);
+    assert.equal(pending.cards.length, 2);
+
+    const flying = start(slack({ answer: (what, w2) => { if (what.includes('users.list')) w2.to = to; return { data: { ok: true, members: [{ id: 'U1', name: 'kim' }] } }; } }));
+    const said = (await flying.do('look', users)).text;
+    assert.match(said, /answered somewhere else/);
+    assert.doesNotMatch(said, /kim/);
+  }
+  const app = start({ alone: false, answer });
+  await app.do('look', roles(OTHER));
+  await app.do('look', roles(OTHER));
+  assert.equal(app.cards.length, 1);
+  app.gen = 8;
+  await app.do('look', roles(OTHER));
+  assert.equal(app.cards.length, 2, 'another app in its place');
+  const unknown = start(slack({ to: null }));
+  await unknown.do('look', users);
+  await unknown.do('look', users);
+  assert.equal(unknown.cards.length, 2, 'where nobody knows the place, each asks');
+  const moved = start({ alone: false, answer: (what, w) => { if (what.endsWith('/roles')) w.to = inChannel('discord', HID); return answer(what); } });
   assert.match((await moved.do('look', roles(G))).text, /answered somewhere else/);
 });
 
