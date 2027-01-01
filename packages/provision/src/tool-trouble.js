@@ -17,17 +17,20 @@ const OPENLY = "\n\n(archie: an outside tool of the user's can't be used in this
 /** Where an image keeps no log from later runs in a channel: this text is in the log, so nothing of how the tools are. */
 const LOGGED = `\n\n(archie: only if the message needs an outside tool you can't use, say so, and that the user can see under ${PLACE} what is wrong.)`;
 
+/** Its own app there could do it, and its owner hasn't turned that on. Nothing private, so also where others read. */
+const COULD = (where) => (where.length ? `\n\n(archie: only if you are asked to do something in ${where.join(' or ')} itself, like a pin, a role or a channel: that isn't turned on for you. Say that the user can turn on ${where.join(' or ')} for you with /archie tools.)` : '');
+
 /** For a run that gets none on purpose (runBot's noTools). */
 export const NO_TOOLS = "\n\n(archie: you have none of the user's outside tools in this run, on purpose. If what you were asked needs one, say what you would do with it, and that the user can ask you for it in a message.)";
 
 /**
  * @param {{ name: string, why: string }[]} down
- * @param {{ othersRead?: boolean, logged?: boolean, idle?: { name: string, why: string|null }[] }} o  idle: the person's tools that aren't on for this bot. logged: a later run in a channel can read this
+ * @param {{ othersRead?: boolean, logged?: boolean, idle?: { name: string, why: string|null }[], could?: string[] }} o  could: services where it has its own app and may not act. idle: the person's tools that aren't on for this bot. logged: a later run in a channel can read this
  * @returns {string}  goes after the event's text
  */
-export function toolsNote(down, { othersRead = true, logged = true, idle = [] } = {}) {
-  if (othersRead) return down.length ? OPENLY : '';
-  if (logged) return LOGGED;
+export function toolsNote(down, { othersRead = true, logged = true, idle = [], could = [] } = {}) {
+  if (othersRead) return (down.length ? OPENLY : '') + COULD(could);
+  if (logged) return LOGGED + COULD(could);
   const lines = [...down, ...idle.map(({ name, why }) => ({ name, why: why ?? 'not_on' }))].map(({ name, why }) => `\n- ${name}: ${WHY[why] ?? WHY.no_answer}.`);
-  return `\n\n(archie: only if the message needs an outside tool you can't use, say which one, why, and where the user can fix it.${lines.join('')}\n- Any other tool you don't have: isn't connected; the user can see under ${PLACE} what can be.)`;
+  return `\n\n(archie: only if the message needs an outside tool you can't use, say which one, why, and where the user can fix it.${lines.join('')}\n- Any other tool you don't have: isn't connected; the user can see under ${PLACE} what can be.)${COULD(could)}`;
 }

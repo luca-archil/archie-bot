@@ -2,7 +2,7 @@
 // takes a key or a sign-in, and those are never given in a chat: one is picked here, and the answer has a button that goes straight on with that
 // one, on the tool's own page or at the key on the private page (apps/web/public/app.js: goOn).
 import { createHash } from 'node:crypto';
-import { MOST_TOOLS } from '@archie/db';
+import { MOST_TOOLS, ownAppsOf } from '@archie/db';
 
 const ID = /^tools:([0-9a-f-]{36}):([\w-]{12})([\w-]{12})$/;
 const MOST = 25; // options in one field, for Discord
@@ -21,14 +21,17 @@ async function choices(db, userId, botId, tools) {
   const usable = (t) => t.status === 'active' && !tools.offHere(t.host) && !(tools.relay && t.extra);
   const connected = found.filter(usable).map((t) => {
     const known = t.ready && tools.ready.find((r) => r.name === t.ready);
-    return { id: t.id, label: known?.label ?? t.name, hint: known?.about ?? t.host, sends: known?.sends, on: t.on && tools.counts(t), gen: t.gen, access: t.access };
+    return { id: t.id, label: known?.label ?? t.name, hint: known?.about ?? t.host, sends: known?.sends, acts: known?.acts, on: t.on && tools.counts(t), gen: t.gen, access: t.access };
   });
   const taken = (r) => found.some((t) => t.host === new URL(r.url).hostname || t.name === r.name);
-  const more = tools.ready.filter((r) => !taken(r)).map((r) => ({ id: `+${r.name}`, label: r.label, hint: r.about ?? new URL(r.url).hostname, sends: r.sends, on: false }));
+  // What goes through a bot's own app is only for a bot that has one. One that is on stays in the list, to be turned off.
+  const its = tools.ready.some((r) => r.acts) ? (await ownAppsOf(db, userId)).get(botId) : null;
+  const can = (o) => !o.acts || o.on || !!its?.has(o.acts);
+  const more = tools.ready.filter((r) => !taken(r) && can(r)).map((r) => ({ id: `+${r.name}`, label: r.label, hint: r.about ?? new URL(r.url).hostname, sends: r.sends, acts: r.acts, on: false }));
   const again = found.filter((t) => t.status === 'error' && !tools.offHere(t.host) && !(tools.relay && t.extra))
     .map((t) => ({ id: t.name, label: tools.connects.find((c) => c.host === t.host)?.label ?? t.name, was: `${t.id}.${t.gen}`, host: t.host, again: true }));
   const connects = [...again, ...tools.connects.filter((c) => !found.some((t) => t.host === c.host || t.name === c.name)).map((c) => ({ id: c.name, label: c.label, was: '', host: c.host, how: c.how }))].slice(0, MOST - 1);
-  return { options: [...connected, ...more].slice(0, MOST), connects: [...connects, { id: TYPED, label: 'Another one, by its address' }],
+  return { options: [...connected.filter(can), ...more].slice(0, MOST), connects: [...connects, { id: TYPED, label: 'Another one, by its address' }],
     others: found.filter((t) => !usable(t) && t.status !== 'revoked' && !again.some((a) => a.id === t.name)).map((t) => t.name) };
 }
 const hash = (what) => createHash('sha256').update(JSON.stringify(what)).digest('base64url').slice(0, 12);
@@ -50,10 +53,12 @@ function next(c, bot) {
 }
 
 function note(options, others, tools) {
-  const lookUps = options.filter((o) => o.sends);
+  const lookUps = options.filter((o) => o.sends && !o.acts);
+  const own = options.filter((o) => o.acts);
   return [
     tools.relay && 'archie contacts a tool that is on by itself, with your key or sign-in if it has one, to see what it offers. Each thing the bot then does with it waits for your Allow. That message shows the tool\'s whole address in your chat, so turn it on only if nothing in the address is secret.',
     lookUps.length && `archie looks these up itself, without asking you each time:\n${lookUps.map((o) => `${o.label}: ${o.sends}`).join('\n')}`,
+    own.length && `The bot does these with its own app. Looking something up there doesn't ask you:\n${own.map((o) => `${o.label}: ${o.sends}`).join('\n')}`,
     others.length && `Not shown, because they need something from you on your private page: ${others.join(', ')}.`,
   ].filter(Boolean).join('\n\n');
 }

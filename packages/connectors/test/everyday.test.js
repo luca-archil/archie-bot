@@ -46,7 +46,7 @@ test('without a contact the services that want one are not offered or asked, and
   assert.deepEqual(offered(null).map((e) => e.name), ['books', 'tv', 'currency', 'pages']);
   assert.deepEqual(offered('not a contact').map((e) => e.name), ['books', 'tv', 'currency', 'pages']);
   assert.deepEqual(offered(CONTACT), EVERYDAY.filter((e) => !e.acts));
-  assert.deepEqual(EVERYDAY.filter((e) => e.acts).map((e) => e.name), ['discord', 'slack'], 'not offered yet');
+  assert.deepEqual(offered(null, { ownApps: true }).filter((e) => e.acts).map((e) => e.name), ['discord', 'slack'], 'only where bots can have an app of their own');
   const rate = { '/v2/rate/USD/EUR': { date: '2026-12-25', rate: 0.9 } };
   const without = start({ contact: null, answers: rate });
   const weather = without.e.of({ url: EVERYDAY[0].url, auth: 'none' });

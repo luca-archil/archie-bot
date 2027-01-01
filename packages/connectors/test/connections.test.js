@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { connect, KEYLESS_TOOLS, migrateUp, MOST_TOOLS } from '@archie/db';
-import { openTestDb } from '../../db/test/helpers.js';
+import { asService, openTestDb } from '../../db/test/helpers.js';
 import { createConnections, EVERYDAY, MAX_TOOLS, offered, PRESETS, toolsHere } from '../src/index.js';
 import { fakeTool } from './fake-tool.js';
 
@@ -838,6 +838,39 @@ test('the database knows the same tools without a key as this package: a new or 
   assert.equal(MOST_TOOLS, MAX_TOOLS);
   const ready = toolsHere({ relay: { url: 'https://archie.test/relay/v1' }, everyday: EVERYDAY }).ready;
   assert.deepEqual(ready.map(({ name, url }) => ({ name, url })).sort(by), ours.map(({ name, url }) => ({ name, url })), 'and the form offers them at that very address');
+});
+
+test('what a bot does in Discord or Slack itself is turned on only for one whose own app there works', async (t) => {
+  const w = await setup(t);
+  const relay = { url: 'https://archie.test/relay/v1' };
+  const at = (everyday, o = {}) => createConnections({ db: w.db, vault: w.vault, open: async () => true, fetch: async () => assert.fail('nothing is asked'), relay, everyday, ...o });
+  const c = at(offered(null, { ownApps: true }));
+  const { id, bots } = w.sam;
+  const [discord, slack] = ['discord', 'slack'].map((n) => { const { name, url } = EVERYDAY.find((e) => e.name === n); return { name, url }; });
+  await assert.rejects(at(offered(null)).add(id, discord, back), refused('not_yet'), 'no own apps here');
+  await assert.rejects(c.add(id, { ...discord, bot: bots.scout }, back), refused('needs_own_app'));
+  assert.deepEqual(await c.list(id), [], 'refused before anything is kept');
+  await c.add(id, discord, back);
+  await assert.rejects(c.allow(id, 'discord', 'scout', true), refused('needs_own_app'));
+  assert.equal((await c.forSandbox(id)).could, undefined);
+  const app = (who, bot, n) => w.db.query("INSERT INTO bot_discord_apps (bot_id, user_id, app_id, bot_user_id, app_name, version) VALUES ($1, $2, $3, $3, 'App', 7)", [bot, who, String(n)]);
+  await app(id, bots.scout, 100);
+  await app(w.kim.id, w.kim.bots.scout, 200);
+  assert.deepEqual((await c.forSandbox(id)).could, { [bots.scout]: ['Discord'] }, 'its own bots only');
+  assert.equal((await at(offered(null)).forSandbox(id)).could, undefined);
+  await assert.rejects(c.allow(id, 'discord', 'writer', true), refused('needs_own_app'), 'another bot of theirs has one');
+  await assert.rejects(c.add(id, { ...slack, bot: bots.scout }, back), refused('needs_own_app'), 'its app is in Discord');
+  await w.db.query("UPDATE bot_discord_apps SET status = 'broken' WHERE bot_id = $1", [bots.scout]);
+  await assert.rejects(c.allow(id, 'discord', 'scout', true), refused('needs_own_app'), 'one that works');
+  await w.db.query("UPDATE bot_discord_apps SET status = 'ok' WHERE bot_id = $1", [bots.scout]);
+  await c.allow(id, 'discord', 'scout', true);
+  const [row] = await c.list(id);
+  assert.deepEqual([row.bots, row.asks, row.everyday], [['scout'], true, undefined], 'not a look-up of archie\'s');
+  const got = await at(offered(null, { ownApps: true }), { db: asService(w.db, 'worker') }).forSandbox(id);
+  assert.deepEqual([got.bots[bots.scout].map((x) => [x.name, x.url]), got.could], [[['discord', relay.url]], undefined], 'with the rights the worker has');
+  await w.db.query("UPDATE bot_discord_apps SET status = 'broken' WHERE bot_id = $1", [bots.scout]);
+  await c.allow(id, 'discord', 'scout', false); // turning it off never needs the app
+  assert.deepEqual((await c.list(id))[0].bots, []);
 });
 
 /** Google's sign-in, played: only its token address answers, and anything else fails the test. */
