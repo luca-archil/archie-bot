@@ -240,18 +240,20 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     if (!there || (!run.wake.say && provisioner.closesNotes !== true)) return run.to;
     return await staysThere(there) ? there : run.to;
   }
-  /** May it still go to that channel: the bot's app is there, answers in channels, and whoever asked is still in it. What can't be asked is a no: it goes to them alone. */
+  /** Is it clear which channel that is? One kept before archie was careful about it can name a Discord thread as its channel, and then what was chosen for the real one isn't found. */
+  const clearWhere = async (surface, to) => !to.channelId || to.private === true || await surface.placed?.(to) !== false;
+  /** May it still go to that channel: the bot's app is there, answers in channels, it is clear which one it is, and whoever asked is still in it. What can't be asked is a no: it goes to them alone. */
   async function staysThere(there) {
     try {
       const surface = await surfaceOf(there);
-      return !!surface && await surface.inChannels?.() !== false && await surface.ownerThere?.(there) !== false;
+      return !!surface && await surface.inChannels?.() !== false && await clearWhere(surface, there) && await surface.ownerThere?.(there) !== false;
     } catch (err) { log('channel not checked', dbError(err)); return false; }
   }
   /** Does the bot still hear channels through the app a message came in by: that installation is there, channels are on, and it is clear which channel that was. What can't be told is a no. */
   async function hearsThere(to) {
     try {
       const surface = await surfaceOf(to);
-      return !!surface && await surface.inChannels?.() !== false && await surface.placed?.(to) !== false;
+      return !!surface && await surface.inChannels?.() !== false && await clearWhere(surface, to);
     } catch (err) { log('channel not checked', dbError(err)); return false; }
   }
   /** May others be written to there, as far as the company goes? Asked now: a channel can have been shared since a message was heard. Not knowing is a no. Discord has no such channels. */
@@ -376,6 +378,16 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     if (!surface || !await hears(run)) {
       await end(run, claim, { status: 'cancelled', reason: surface ? 'not invited' : 'no such surface' });
       return;
+    }
+    if (asked) {
+      // Before anything there is read or written. When Discord can't be asked now, what they wrote waits: that isn't a try.
+      const clear = await clearWhere(surface, run.to).catch((err) => { log('channel not checked', dbError(err)); return null; });
+      if (clear === null) {
+        await rows(`UPDATE runs SET status = 'queued', not_before = now() + $3 * interval '1 millisecond', attempts = attempts - 1, started_at = NULL, claim_id = NULL, lease_until = NULL
+          WHERE id = $1 AND claim_id = $2 AND status = 'running'`, [run.id, claim.id, retryMs]);
+        return;
+      }
+      if (!clear) { await end(run, claim, { status: 'cancelled', reason: 'not clear which channel' }); return; }
     }
     await claim.check();
     const endOff = () => end(run, claim, { status: 'cancelled', reason: 'hand-offs switched off' });
@@ -1141,7 +1153,9 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     run.to = await whereTo(run);
     const reason = await closeCut(run, claim, run.to ? placeOf(run.to) : null, SAY.stopped);
     if (!reason) return;
-    if (await surfaceOf(run.to ?? {})) await withSent(run, SAY[reason]).then((said) => sayTo(run, (o) => post(run.to, said, o))).catch((err) => log('could not tell', { run: run.id, ...dbError(err) }));
+    const surface = await surfaceOf(run.to ?? {});
+    const clear = surface && (!run.reply_to || await clearWhere(surface, run.to).catch((err) => { log('channel not checked', dbError(err)); return false; }));
+    if (clear) await withSent(run, SAY[reason]).then((said) => sayTo(run, (o) => post(run.to, said, o))).catch((err) => log('could not tell', { run: run.id, ...dbError(err) }));
     await each('afterRun', run, { status: reason === 'stopped' ? 'cancelled' : 'failed', reason });
   }
 

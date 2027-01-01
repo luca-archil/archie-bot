@@ -201,6 +201,59 @@ test('a wake asked for in a channel is posted there, for its owner by name, made
   assert.ok(kept[0].place.includes('c9') && !kept[1].place.includes('c9'));
 });
 
+test('a message from its owner, kept under what is a thread: nothing there is read or written and Claude is not started; one kept under its channel, or a direct message, is answered', async (t) => {
+  const w = await start(t);
+  const where = [];
+  w.surface.placed = async (to) => { where.push(to.channelId); return to.channelId !== 'c'; };
+  const old = await w.queue('tea', { asked: true, by: w.who });
+  const [fine, direct] = [await w.queue('milk', { asked: true, by: w.who }), await w.queue('water', { asked: true, by: w.who })];
+  await db.query("UPDATE runs SET reply_to = jsonb_set(reply_to, '{channelId}', '\"c9\"') WHERE id = $1", [fine]);
+  await db.query("UPDATE runs SET reply_to = reply_to || '{\"channelId\": \"d1\", \"threadId\": \"d1\", \"private\": true}' WHERE id = $1", [direct]);
+  await w.worker.start();
+  for (const id of [old, fine, direct]) await w.over(id);
+  const { status, error } = await w.status(old);
+  assert.deepEqual([status, error, (await w.status(fine)).status, (await w.status(direct)).status], ['cancelled', 'not clear which channel', 'succeeded', 'succeeded']);
+  assert.ok(!where.includes('d1'));
+  assert.ok(w.ran.length === 2 && w.posted.length && w.posted.every((p) => p.to !== 'c'), JSON.stringify([w.ran, w.posted]));
+});
+
+test('a message from its owner waits while Discord cannot be asked which channel it is in, without using up a try, and is answered after', async (t) => {
+  const w = await start(t);
+  let away = true;
+  w.surface.placed = async () => { if (away) throw new Error('away'); return true; };
+  const id = await w.queue('tea', { asked: true, by: w.who });
+  await w.worker.start();
+  await until(async () => (await w.status(id)).not_before, 'it waits');
+  const { status, attempts } = await w.status(id);
+  assert.deepEqual([status, attempts, w.posted, w.ran], ['queued', 0, [], []]);
+  away = false;
+  await db.query('UPDATE runs SET not_before = NULL WHERE id = $1', [id]);
+  await w.over(id);
+  assert.equal((await w.status(id)).status, 'succeeded');
+});
+
+for (const clear of [true, false]) test(`a message from its owner whose worker was lost: they are told ${clear ? 'where they asked' : 'nothing there, when that is kept under a thread'}`, async (t) => {
+  const w = await start(t);
+  w.surface.placed = async () => clear;
+  const id = await w.queue('tea', { asked: true, by: w.who });
+  await db.query("UPDATE runs SET status = 'running', claim_id = gen_random_uuid(), attempts = 1, lease_until = now() - interval '1 second' WHERE id = $1", [id]);
+  await w.worker.start();
+  await w.over(id);
+  await pause(60);
+  assert.equal((await w.status(id)).error, 'interrupted');
+  assert.deepEqual(w.posted.map((p) => p.to), clear ? ['c'] : []);
+});
+
+test('a wake asked for in what is a thread, kept as a channel, comes to its owner alone', async (t) => {
+  const w = await start(t);
+  w.surface.placed = async () => false;
+  const id = await woken(w, { to: { surface: 'discord', workspaceId: '', channelId: 'c9', externalUserId: w.who } }, 'tea');
+  await w.worker.start();
+  await w.over(id);
+  assert.ok(w.posted.every((p) => p.how === 'dm' && p.to === w.who));
+  assert.equal(w.posted.map((p) => p.text).join(''), "I can't post this where you asked for it, so here it is:\ndid tea");
+});
+
 for (const [how, stopAt, sent] of [
   ['is not stopped', null, 'That page changed: https://example.com/\nNew there:\n```\ntea\n```'],
   ['is stopped while the last look at the channel waits', 'channel', 'Stopped before I started.'],
