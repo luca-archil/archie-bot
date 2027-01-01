@@ -70,7 +70,7 @@ export default function createToolCardsStep({ db, surfaces, surfaceOf = async ()
         };
         if (surface.cardAlone) { // the others see nothing at all, and Slack lets nobody change it later: its buttons say then what it came to
           const card = await approvals.noteCard(n.id);
-          if (card) await surface.cardAlone(n.place, card.unsure ? `${card.text}\n${UNSURE}` : card.text, card.buttons, { check });
+          if (card) await surface.cardAlone(n.place, card.unsure ? `${card.text}\n${UNSURE}` : card.text, card.buttons, { check, last: check }); // last: also after Slack's own last look at the app, which takes time, and before each try
           continue;
         }
         const ref = await surface.card(n.place, NOTE.waits, n.buttons, { check, single: true });

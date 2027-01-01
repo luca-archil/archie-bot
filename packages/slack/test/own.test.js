@@ -790,3 +790,26 @@ test('own app: a press is not held up by an event that takes long', async (t) =>
   await until(() => pressed.length === 1 && socket.pending.size === 1, 'pressed');
   go();
 });
+
+test('own app: a card for one person is asked about once more after the last look at the app, before every try', async (t) => {
+  const { slack, surface, state } = await start(t, { listen: false });
+  let on = true;
+  let looks = 0;
+  const ask = async () => { if (!on) throw new Error('over'); };
+  const send = (when) => {
+    on = true;
+    looks = 0;
+    Object.defineProperty(state, 'fence', { configurable: true, get() { looks += 1; if (when(looks)) on = false; return null; } });
+    return surface.cardAlone({ workspaceId: 'T1', channelId: 'C1', externalUserId: 'U7' }, 'Keep it?', [{ action: 'yes', label: 'Allow once' }], { check: ask, last: ask });
+  };
+  const posts = () => slack.calls.filter(([m]) => m === 'chat.postEphemeral').length;
+  await send(() => false); // the first ever also asks Slack who it is
+  await send(() => false);
+  const all = looks;
+  assert.equal(posts(), 2);
+  await assert.rejects(send((n) => n === all), /over/); // switched off while that last look is on its way
+  assert.equal(posts(), 2, 'nothing was sent');
+  slack.slowDown(1);
+  await assert.rejects(send((n) => n > all), /over/); // and while Slack has it wait and try again
+  assert.equal(slack.messages.filter((m) => m.only).length, 2);
+});

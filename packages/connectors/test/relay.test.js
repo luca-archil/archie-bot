@@ -666,7 +666,7 @@ for (const own of [false, true]) {
     let onTheWay = async () => {};
     let allowed = true;
     const plain = { card: async () => assert.fail('no card'), edit: async () => {} };
-    const surface = { ...plain, async cardAlone(to, text, buttons, { check }) { await onTheWay(); await check(); shown.push({ to, text, buttons }); } };
+    const surface = { ...plain, async cardAlone(to, text, buttons, { check, last }) { await check(); await onTheWay(); await last(); shown.push({ to, text, buttons }); } };
     const surfaces = { slack: own ? plain : surface, discord: plain, web: plain };
     const look = async () => { const s = createToolCards({ surfaces, surfaceOf: async (to) => (to.via === 'slack:A321' ? surface : surfaces[to.surface]), allowed: async () => allowed, log: (...a) => logged.push(a), db: asService(w.db, 'worker') }); s.tick(); await new Promise((r) => { setTimeout(r, 400); }); };
     const unsure = [];
@@ -698,7 +698,7 @@ for (const own of [false, true]) {
     // Not where the bot may not write any more, nor for somebody who isn't on the list any more.
     shown.length = 0;
     const offs = [async () => { allowed = false; }];
-    if (own) offs.unshift(() => channels(false), async () => { await channels(true); onTheWay = () => channels(false); }, async () => { await channels(true); onTheWay = async () => {}; allowed = false; });
+    if (own) offs.unshift(() => channels(false), async () => { await channels(true); onTheWay = () => channels(false); }, async () => { await channels(true); onTheWay = () => w.db.query('UPDATE bot_slack_apps SET version = 5'); }, async () => { await w.db.query('UPDATE bot_slack_apps SET version = 4'); onTheWay = async () => { allowed = false; }; }, async () => { onTheWay = async () => {}; allowed = false; });
     for (const off of offs) {
       await off();
       const { done, id } = await w.ask();
