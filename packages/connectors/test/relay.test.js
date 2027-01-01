@@ -511,6 +511,7 @@ test('a rule that is stopped while a call is on its way stops that call; one tha
 
 test('a call counted on one day is not sent on the next, so no day has more than its share; of many at once only so many go; old rules are swept', async (t) => {
   const w = await asked(t);
+  await clearOfMidnight(w.db); // before the first use is counted
   await toolAt(w, LINEAR);
   await answersIn(w, DM);
   const call = (title) => callOf(w, { title }, 'save_issue');
@@ -525,7 +526,6 @@ test('a call counted on one day is not sent on the next, so no day has more than
   w.approvals.dispatch = async (id) => { await yesterday(id); return dispatch.call(w.approvals, id); };
   await call('midnight at the last look');
   w.approvals.dispatch = dispatch;
-  await clearOfMidnight(w.db);
   // While the last look itself waits: every condition held when it was read, and one no longer does when it is done.
   const during = async (what, does, undo) => {
     const before = await ruleRows(w);
