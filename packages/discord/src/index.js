@@ -661,7 +661,8 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
       return { ...await put(body(plain(all.at(-1)), { components })), card: true };
     },
     async edit({ channelId, messageId, card }, text, o) {
-      await call('PATCH', `/channels/${id(channelId)}/messages/${id(messageId)}`, body(fit(text), card ? { components: [] } : {}), o);
+      await call('PATCH', `/channels/${id(channelId)}/messages/${id(messageId)}`, body(fit(text), card ? { components: [] } : {}), o)
+        .catch((err) => { throw err.code === 10008 ? Object.assign(err, { gone: true }) : err; }); // somebody deleted it
     },
     /** Discord shows something to one person only as the answer to a command. Anything else goes to their own messages. */
     whispersByDm: true,

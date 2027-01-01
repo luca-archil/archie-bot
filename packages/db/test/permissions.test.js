@@ -18,13 +18,13 @@ const SWITCHES = {
 };
 /** What else is kept there: what it is, how it looks and what archie noted. None of it lets anybody do anything (no_web only takes something away); the levels say how often something may happen that is on. */
 const REST = {
-  bots: 'avatar_background avatar_drawn_id avatar_figure avatar_id avatar_png created_at deleted_at disk_id display_name forgot_at greeting guest_tools_rev had_tools home_channel icon id job name no_web personality ready_at sandbox_id user_id',
+  bots: 'avatar_background avatar_drawn_id avatar_figure avatar_id avatar_png created_at deleted_at disk_id display_name forgot_at greeting guest_tools_rev had_tools home_channel icon id job mail_unknown name no_web personality ready_at sandbox_id user_id',
   bot_discord_apps: 'app_id app_name bot_id bot_user_id guests_level guests_rev is_public joins_level joins_rev status sync_note sync_profile synced_avatar synced_name told updated_at user_id version',
   bot_slack_apps: 'app_id app_name bot_id bot_user_id guests_level guests_rev joins_level joins_rev status team_id updated_at user_id version',
 };
 /** The other tables with something of a bot's. No switches in them: bot_connections has a row only for a tool its owner gave it, bot_check_ins one
  * for a bot whose owner was at that switch, which lets nobody else do anything (check-ins.test.js), and the rest is work, records and grants. */
-const TABLES = `asked_changes background_run_days bot_check_ins bot_connections digest_answers digest_bots discord_unlinks guest_days guest_messages guest_reminders join_looks page_messages profile_facts relay_grants reminder_cards run_launches runs shared_folder_bots slack_managed_approvals slack_managed_children
+const TABLES = `asked_changes background_run_days bot_check_ins bot_connections digest_answers digest_bots discord_unlinks folder_bots_ever guest_days guest_messages guest_reminders join_looks page_messages profile_facts relay_grants reminder_cards run_launches runs shared_folder_bots slack_managed_approvals slack_managed_children
   slack_managed_intents slack_managed_routes slack_unlinks standing_approvals talk threads tool_approvals triggers usage_events`;
 
 async function world() {

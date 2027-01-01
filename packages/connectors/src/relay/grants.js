@@ -10,12 +10,42 @@ const hash = (token) => createHash('sha256').update(token).digest('hex');
 const MAIL_HOST = 'gmailmcp.googleapis.com'; // Gmail, as the Tools page connects it
 export const TOKEN = /^[A-Za-z0-9_-]{43}$/;
 /** Is what this grant (g) was made for still going on, under the claim it was made with: the run, unless its owner asked for it to be stopped, or the message from somebody else (guest_grant_live, migration 0039)? */
-export const GOING = `(CASE WHEN g.run_id IS NULL THEN guest_grant_live(g.id) ELSE EXISTS (SELECT 1 FROM runs r
-            WHERE r.id = g.run_id AND r.user_id = g.user_id AND r.bot_id = g.bot_id AND r.status = 'running' AND r.claim_id = g.claim_id AND r.lease_until > now() AND r.stop_asked_at IS NULL) END)`;
+const going = (now) => `(CASE WHEN g.run_id IS NULL THEN guest_grant_live(g.id) ELSE EXISTS (SELECT 1 FROM runs r
+            WHERE r.id = g.run_id AND r.user_id = g.user_id AND r.bot_id = g.bot_id AND r.status = 'running' AND r.claim_id = g.claim_id AND r.lease_until > ${now} AND r.stop_asked_at IS NULL) END)`;
+export const GOING = going('now()');
+/** The same by the clock, in a transaction that may have waited: now() is when it began. Only for the worker, which may read the guest's lease. */
+export const GOING_BY_CLOCK = `(${going('clock_timestamp()')}
+            AND (g.run_id IS NOT NULL OR EXISTS (SELECT 1 FROM guest_messages gm WHERE gm.id = g.guest_id AND gm.lease_until > clock_timestamp())))`;
 
 /** The card went to, and a press or use comes from, the person's recorded DM still: same owner, identity, app (surface and workspace), recipient and channel. */
 export const RECIPIENT = (a) => `EXISTS (SELECT 1 FROM owner_dms d WHERE d.user_id = ${a}.user_id AND d.surface = ${a}.card_surface AND d.workspace_id = ${a}.card_workspace
     AND d.external_user_id = ${a}.card_actor AND d.channel_id = ${a}.card_ref->>'channelId' AND d.verif = ${a}.card_dm)`;
+/**
+ * Can this bot have words of the person's mail? Gmail is on for it, or this run got at it (had_mail), and may have read some before it was
+ * turned off or disconnected. The same for each run the job was handed on from, and for a bot one of these shares a folder with: its files can say what it read.
+ * Whether Gmail works just now makes no difference. Each is SQL for an id.
+ */
+export const readsMailSql = ({ userId, botId, runId }) => `(WITH RECURSIVE line AS (
+          SELECT id, bot_id, had_mail, handed_from FROM runs WHERE id = ${runId} AND user_id = ${userId}
+          UNION SELECT r.id, r.bot_id, r.had_mail, r.handed_from FROM runs r JOIN line l ON r.id = l.handed_from WHERE r.user_id = ${userId}),
+        part AS (SELECT ${botId} AS bot_id UNION SELECT bot_id FROM line),
+        near AS (SELECT bot_id FROM part UNION SELECT other.bot_id FROM part JOIN shared_folder_bots mine ON mine.bot_id = part.bot_id
+          JOIN shared_folders f ON f.id = mine.folder_id AND f.deleted_at IS NULL JOIN shared_folder_bots other ON other.folder_id = f.id)
+        SELECT EXISTS (SELECT 1 FROM line WHERE had_mail)
+          OR EXISTS (SELECT 1 FROM near JOIN bot_connections bc ON bc.bot_id = near.bot_id AND bc.user_id = ${userId} JOIN connections c ON c.id = bc.connection_id AND c.host = '${MAIL_HOST}'))`;
+/**
+ * Can this bot still know something of the person's mail from before? Its conversations go on and what was said is recalled, also after Gmail was
+ * turned off for it. So: Gmail is on for it or one of its runs ever got at mail (or may have, before that was kept: mail_unknown), or that is so for a bot that ever handed it work or ever had a
+ * folder it had too (folder_bots_ever: also one of them taken out since, or the folder deleted), and so on from bot to bot. For what may go to more places than the one card (approvals.js). Each is SQL for an id.
+ */
+export const knowsMailSql = ({ userId, botId }) => `(WITH RECURSIVE kin AS (
+          SELECT ${botId} AS bot_id
+          UNION SELECT n.bot_id FROM kin CROSS JOIN LATERAL (
+            SELECT f.bot_id FROM runs r JOIN runs f ON f.id = r.handed_from AND f.user_id = r.user_id WHERE r.bot_id = kin.bot_id AND r.user_id = ${userId}
+            UNION ALL SELECT other.bot_id FROM folder_bots_ever mine JOIN folder_bots_ever other ON other.folder_id = mine.folder_id WHERE mine.bot_id = kin.bot_id) n)
+        SELECT EXISTS (SELECT 1 FROM kin JOIN runs r ON r.bot_id = kin.bot_id AND r.user_id = ${userId} AND r.had_mail)
+          OR EXISTS (SELECT 1 FROM kin JOIN bots b ON b.id = kin.bot_id AND b.mail_unknown)
+          OR EXISTS (SELECT 1 FROM kin JOIN bot_connections bc ON bc.bot_id = kin.bot_id AND bc.user_id = ${userId} JOIN connections c ON c.id = bc.connection_id AND c.host = '${MAIL_HOST}'))`;
 /** Where a bot's own app is, by service. */
 const APPS = Object.freeze({ discord: 'bot_discord_apps', slack: 'bot_slack_apps' });
 
@@ -153,21 +183,9 @@ export function createGrants({ db, ttlMs = GRANT_MS, eligible = async () => true
       return r ? { alone: r.alone === true, to: r.reply_to } : null;
     },
 
-    /**
-     * Can this bot have words of the person's mail? Gmail is on for it, or this run got at it (had_mail), and may have read some before it was
-     * turned off or disconnected. The same for each run the job was handed on from, and for a bot one of these shares a folder with: its files can say what it read.
-     * Whether Gmail works just now makes no difference. Then the owner is asked before the bot opens a page (relay.js).
-     */
+    /** Can this bot have words of the person's mail (readsMailSql)? Then the owner is asked before the bot opens a page (relay.js). */
     async readsMail({ userId, botId, runId }) {
-      const { rows: [r] } = await db.query(`WITH RECURSIVE line AS (
-          SELECT id, bot_id, had_mail, handed_from FROM runs WHERE id = $3 AND user_id = $2
-          UNION SELECT r.id, r.bot_id, r.had_mail, r.handed_from FROM runs r JOIN line l ON r.id = l.handed_from WHERE r.user_id = $2),
-        part AS (SELECT $1::uuid AS bot_id UNION SELECT bot_id FROM line),
-        near AS (SELECT bot_id FROM part UNION SELECT other.bot_id FROM part JOIN shared_folder_bots mine ON mine.bot_id = part.bot_id
-          JOIN shared_folders f ON f.id = mine.folder_id AND f.deleted_at IS NULL JOIN shared_folder_bots other ON other.folder_id = f.id)
-        SELECT EXISTS (SELECT 1 FROM line WHERE had_mail)
-          OR EXISTS (SELECT 1 FROM near JOIN bot_connections bc ON bc.bot_id = near.bot_id AND bc.user_id = $2 JOIN connections c ON c.id = bc.connection_id AND c.host = $4) AS yes`,
-      [botId, userId, runId, MAIL_HOST]);
+      const { rows: [r] } = await db.query(`SELECT ${readsMailSql({ botId: '$1::uuid', userId: '$2::uuid', runId: '$3::uuid' })} AS yes`, [botId, userId, runId]);
       return r.yes === true;
     },
 

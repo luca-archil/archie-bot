@@ -45,6 +45,8 @@ for (const during of ['a message is being taken in', 'a reminder is being set'])
   await db.query("INSERT INTO bot_slack_apps (bot_id, user_id, app_id, team_id, bot_user_id, app_name, version, channels) VALUES ($1, $2, 'AUNDO', 'T1', 'U1', 'App', 3, true)", [bot, user]);
   const rule = (await one("INSERT INTO triggers (bot_id, kind, spec) VALUES ($1, 'rule', $2) RETURNING id", [bot, { on: 'mention-about', about: 'x' }])).id;
   const fire = (at, key, id = rule) => at.query("SELECT rule_fire($1, 'slack', 3, $2, $3, 'theirs', false) AS came", [id, key, { surface: 'slack', botId: bot, gen: 3 }]).then((r) => r.rows[0].came);
+  const later = (await listMigrations()).filter((m) => m.version > '0084').length;
+  if (later) await migrateDown(db, { steps: later }); // what came after has its own locks: this is about 0084's
   let down;
   const reminds = during.includes('reminder');
   if (reminds) assert.equal(await fire(db, 'a'), 'sent');
@@ -53,7 +55,7 @@ for (const during of ['a message is being taken in', 'a reminder is being set'])
       await tx.query('SELECT 1 FROM users WHERE id = $1 FOR NO KEY UPDATE', [user]);
       await tx.query('SELECT 1 FROM runs WHERE bot_id = $1 FOR UPDATE', [bot]);
     } else assert.equal(await fire(tx, 'a'), 'sent');
-    down = migrateDown(db, { steps: (await listMigrations()).filter((m) => m.version >= '0084').length });
+    down = migrateDown(db, { steps: 1 });
     down.catch(() => {}); // looked at below
     for (let i = 0; ; i++) {
       if ((await tx.query("SELECT 1 FROM pg_locks WHERE NOT granted AND relation = 'users'::regclass")).rows.length) break; // the other connection may be the one that waits

@@ -86,6 +86,7 @@ const schema = new Map(Object.entries({
   surface_events: 'pkey user_id_fkey',
   threads: 'pkey bot_id_user_id_fkey surface_check',
   tool_approvals: 'pkey bot_id_user_id_fkey for_one guest_id_fkey one_pending_guest_idx one_pending_idx outcome_check run_id_user_id_fkey status_check',
+  tool_cards: 'pkey user_id_fkey', folder_bots_ever: 'pkey bot_id_fkey',
   triggers: 'pkey about_check bot_id_fkey id_bot_id_key kind_check',
   usage_events: 'pkey bot_id_user_id_fkey kind_check quantity_check run_id_user_id_fkey used_for_check user_id_fkey weight_check',
   user_locks: 'pkey user_id_fkey',
