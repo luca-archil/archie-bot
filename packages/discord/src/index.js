@@ -479,10 +479,12 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
   };
   /** What somebody who pressed a button is shown alone, in the channel too. */
   const aside = (text, { buttons } = {}) => ({ type: 4, data: body(fit(text), { flags: NO_EMBEDS | ONLY_THEM, components: buttons?.length ? buttonsOf(buttons) : [] }) });
-  /** What came of a command or press, after its first answer. o.replace: in place of the private card that was pressed, which loses its buttons. */
+  /** What came of a command or press, after its first answer. o.replace: in place of the private card that was pressed, which loses its buttons. o.alone: what was pressed stays
+   * as it is, and they are told beside it. */
   async function finish(incoming, text, failed = false, o) {
     const pressed = incoming.kind === 'press';
-    if (pressed && !failed && !o?.replace) return; // the card itself shows what came of it
+    const fresh = pressed && (failed || o?.alone);
+    if (pressed && !fresh && !o?.replace) return; // the card itself shows what came of it
     const token = tokens.get(incoming);
     if (!/^[\w-]+$/.test(token ?? '')) throw new TypeError('no token to answer with');
     const hook = `/webhooks/${id(appId)}/${token}`;
@@ -490,9 +492,9 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
     for (let tries = 0; ; tries++) {
       await o?.check?.();
       try {
-        return void await (pressed && failed ? call('POST', hook, body(FAILED, { flags: NO_EMBEDS | ONLY_THEM }), o) : call('PATCH', `${hook}/messages/@original`, body(fit(text || FAILED), o?.replace ? { components: [] } : linkButton(o?.link)), o));
+        return void await (fresh ? call('POST', hook, body(o?.alone && text ? text : FAILED, { flags: NO_EMBEDS | ONLY_THEM }), o) : call('PATCH', `${hook}/messages/@original`, body(fit(text || FAILED), o?.replace ? { components: [] } : linkButton(o?.link)), o));
       } catch (err) {
-        if (tries >= 3 || err.slow || (pressed && failed && !err.refused)) throw err;
+        if (tries >= 3 || err.slow || (fresh && !err.refused)) throw err;
         await new Promise((r) => { setTimeout(r, 250 * 4 ** tries); });
       }
     }
@@ -513,7 +515,7 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
     await call('POST', `/interactions/${i.id}/${i.token}/callback`, shown.later ? { type: 6 } : aside(shown.text, shown), { once: true });
     if (!shown.later) return;
     const done = await shown.later().catch((err) => { log('a button failed', { error: err.name }); return null; });
-    await finish(pressed, done?.text ?? null, !done, { replace: true });
+    await finish(pressed, done?.text ?? null, !done, done?.alone ? { alone: true } : { replace: true });
   }
 
   return {

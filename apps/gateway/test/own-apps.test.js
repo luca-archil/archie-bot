@@ -463,11 +463,21 @@ test('approving in a channel with the bot\'s own Discord app: its owner alone se
   const card = await press(actor, `tool:see:${id}`);
   assert.match(card.text, /Fix it/);
   assert.equal(card.ids.length, 2);
-  for (const who of [kim, '123']) assert.deepEqual(await press(who, card.ids[0]), nothing);
+  for (const who of [kim, '123']) {
+    const edits = () => fake.calls.filter(([how]) => how === 'PATCH').length;
+    const before = edits();
+    assert.deepEqual(await press(who, card.ids[0]), nothing);
+    assert.equal(edits(), before, 'what was pressed stays as it is');
+  }
   invited = false;
   assert.deepEqual(await press(actor, `tool:see:${id}`), nothing);
   assert.deepEqual(await press(actor, card.ids[0]), nothing);
   invited = true;
+  // Discord gave up on that press, and told them so: then nothing is decided.
+  const late = fake.pressLive(actor, card.ids[0], { id: '71', channel: '300' });
+  fake.tooLate(late);
+  await until(() => w.logged.some(([what]) => /button|press|live/.test(what)), 'refused');
+  await new Promise((r) => { setTimeout(r, 200); });
   assert.equal(await status(id), 'pending');
   const yes = await press(actor, card.ids[0], '71');
   assert.equal(await status(id), 'approved');
