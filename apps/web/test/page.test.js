@@ -2021,7 +2021,7 @@ test('making a bot silent asks at once about what it planned in Slack for there,
     if (!path.startsWith('/api/bots/channels')) return {};
     asked.push([path.slice('/api/bots/channels'.length), body]);
     if (path.endsWith('/silent')) { silent = body.silent; return { body: { ok: true, ...(silent && planned ? { planned } : {}) } }; }
-    if (path.endsWith('/unplan')) { planned = body.mark === 'p2' ? { count: 1, more: false, mark: 'p1' } : undefined; return { body: { ok: true, ...(planned ? { planned } : {}) } }; }
+    if (path.endsWith('/unplan')) { planned = body.mark === 'p2' ? { count: 1, more: false, mark: 'p1' } : undefined; return { body: { ok: true, ...(planned ? { cancelled: 1, of: 2, planned } : { cancelled: 0, of: 1 }) } }; }
     return { body: { services: [{ service: 'slack', state: 'ok', channels: [{ id: 'C2', name: 'launch', private: false, silent }], hidden: 0, more: false, lacks: [], ...(silent && planned ? { planned } : {}) }] } };
   } });
   await settle();
@@ -2048,7 +2048,13 @@ test('making a bot silent asks at once about what it planned in Slack for there,
     await going;
     assert.deepEqual(asked.at(-1), ['/unplan', { id: 'b1', mark }]);
     if (mark === 'p2') assert.match(shown(), /1 message it planned/);
+    assert.match(textOf(page.$('saved')), mark === 'p2' ? /1 of 2 cancelled\. Slack may have sent the rest already/ : /It wasn’t cancelled\. Slack may have sent it already/, 'an empty list is no yes from Slack');
   }
+  assert.equal(cancel(), undefined);
+  planned = { count: 0, more: true };
+  rowOf(page, 'Where it is now').onclick();
+  await settle();
+  assert.match(shown(), /more messages planned in Slack than archie could look through/);
   assert.equal(cancel(), undefined);
 });
 

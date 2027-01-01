@@ -658,6 +658,9 @@ test('a message planned in Slack while the bot is made silent there is taken bac
   assert.deepEqual(back((await plan({ then: { known: [] } }, 'D0000001'))[0]), [], 'a direct message');
   const [w, said] = await plan({ then: { silent: ['C0000001'] }, stuck: true });
   assert.deepEqual([w.done, /taken back/.test(said.text)], [['sent'], false], 'not said to be gone when Slack keeps it');
+  const quick = start({ service: 'slack', answer: (what, me) => { if (!what.endsWith('/chat.scheduleMessage')) return undefined; let n = 0; Object.defineProperty(me, 'silent', { configurable: true, get: () => ((n += 1) === 1 ? ['C0000001'] : []) }); return { data: { ok: true, channel: 'C0000001', scheduled_message_id: 'Q1', post_at: 1900000000 } }; } });
+  await quick.act('chat.scheduleMessage', { channel: 'C0000001', text: 'hi', post_at: 1900000000 }).catch(() => {});
+  assert.deepEqual(back(quick), [], 'it may speak there again by the time the request would leave');
   const [gone] = await plan({ then: { silent: ['C0000001'], fence: Object.assign(new Error('gone'), { fenced: true }) } });
   assert.deepEqual(back(gone), [], 'nothing more with an app that was unlinked');
 });

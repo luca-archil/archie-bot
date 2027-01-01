@@ -250,16 +250,64 @@ test('what the bot planned in Slack for where it is silent is counted once it is
   await assert.rejects(unplan(mark, { claim: async () => { throw Object.assign(new Error('over'), { code: 'signed_out' }); } }), { code: 'signed_out' });
   assert.deepEqual(left(), ['Q1', 'Q2', 'Q3', 'Q4', 'Q5', 'Q6']);
   w.slack.planned[0].stuck = true;
-  assert.equal((await unplan(mark)).planned.count, 1, 'one that is about to go out');
+  const some = await unplan(mark);
+  assert.deepEqual([some.cancelled, some.of, some.planned.count], [2, 3, 1], 'one that is about to go out');
   assert.deepEqual(left(), ['Q1', 'Q2', 'Q3', 'Q4']);
   delete w.slack.planned[0].stuck;
-  assert.deepEqual(await unplan((await w.list()).slack.planned.mark), {});
+  assert.deepEqual(await unplan((await w.list()).slack.planned.mark), { cancelled: 1, of: 1 });
   assert.deepEqual(left(), ['Q2', 'Q3', 'Q4']);
   await db.query("INSERT INTO quiet_new (bot_id, surface, known) VALUES ($1, 'slack', ARRAY['C2', 'G3'])", [w.bot]);
   const fresh = (await w.list()).slack.planned;
   assert.equal(fresh.count, 1, 'silent in new channels: the one its owner does not see either, by number only');
-  w.slack.planned.push(...Array.from({ length: 600 }, (_, i) => m(`R${i}`, 'C2')));
+  w.slack.planned.push(...Array.from({ length: 600 }, (_, i) => m(`Q9${i}`, 'C2')));
   assert.deepEqual([(await w.list()).slack.planned.count, (await w.list()).slack.planned.more], [498, true]);
+});
+
+test('planned messages: who asked, the app and the silence are looked at again before each one is cancelled, and only what Slack confirms counts', async (t) => {
+  const w = await start(t);
+  const over = () => Object.assign(new Error('over'), { code: 'signed_out' });
+  let signedOut = false;
+  const claim = async () => { if (signedOut) throw over(); };
+  const again = async () => { signedOut = false; w.before = async () => {}; w.slack.planned = ['Q1', 'Q2', 'Q3'].map((id) => ({ id, channel_id: 'C2' })); await w.silent('slack', 'C2'); return (await w.list()).slack.planned.mark; };
+  const unplan = (mark) => w.own.unplan(w.sam, { id: w.bot, mark }, { claim });
+  const during = (run) => { let n = 0; w.before = async (url) => { if (/deleteScheduled/.test(url) && (n += 1) === 1) await run(); }; };
+  const left = () => w.slack.planned.map((m) => m.id);
+  let mark = await again();
+  during(() => db.query('DELETE FROM quiet_channels'));
+  assert.deepEqual(await unplan(mark), { cancelled: 1, of: 3 }, 'it may speak there again');
+  assert.deepEqual(left(), ['Q2', 'Q3']);
+  mark = await again();
+  during(() => { signedOut = true; });
+  await assert.rejects(unplan(mark), { code: 'signed_out' });
+  assert.deepEqual(left(), ['Q2', 'Q3']);
+  mark = await again();
+  during(() => { w.slack.planned = []; });
+  assert.deepEqual(await unplan(mark), { cancelled: 0, of: 3 }, 'all sent meanwhile: nothing is left, and nothing was cancelled');
+  mark = await again();
+  during(() => db.query('UPDATE bot_slack_apps SET version = version + 1 WHERE bot_id = $1', [w.bot]));
+  assert.equal((await unplan(mark)).cancelled, 1);
+  assert.deepEqual(left(), ['Q2', 'Q3'], 'nothing more with an app that was changed');
+});
+
+test('planned messages: signing out while Slack is asked tells nothing', async (t) => {
+  const w = await start(t);
+  w.slack.planned = [{ id: 'Q1', channel_id: 'C2' }];
+  let out = false;
+  w.before = async (url) => { if (/scheduledMessages/.test(url)) out = true; };
+  await assert.rejects(w.own.silent(w.sam, { id: w.bot, service: 'slack', channel: 'C2', silent: true }, { claim: async () => { if (out) throw Object.assign(new Error('over'), { code: 'signed_out' }); } }), { code: 'signed_out' });
+});
+
+test('planned messages: a number for an id as in Slack\'s docs works, and what was not looked through is said', async (t) => {
+  const w = await start(t);
+  w.slack.planned = [{ id: 'Q1298393284', listedAs: 1298393284, channel_id: 'C2' }];
+  const { planned } = await w.silent('slack', 'C2');
+  assert.deepEqual([planned.count, planned.more], [1, false]);
+  assert.deepEqual(await w.own.unplan(w.sam, { id: w.bot, mark: planned.mark }), { cancelled: 1, of: 1 });
+  assert.deepEqual(w.slack.planned, []);
+  w.slack.planned = [{ id: 'Q1', listedAs: { odd: true }, channel_id: 'C2' }];
+  assert.deepEqual((await w.list()).slack.planned, { count: 0, more: true }, 'an id that can not be read');
+  w.slack.planned = [...Array.from({ length: 500 }, (_, i) => ({ id: `Q${i}`, channel_id: 'G3' })), { id: 'Q999', channel_id: 'C2' }];
+  assert.deepEqual((await w.list()).slack.planned, { count: 0, more: true }, 'the one for there is beyond what is looked through');
 });
 
 test('planned messages that can not be looked up are said to be unknown, and an app that is changed meanwhile is asked to cancel nothing', async (t) => {

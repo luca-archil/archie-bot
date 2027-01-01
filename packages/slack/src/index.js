@@ -524,16 +524,25 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
     return said.findLast((text) => text && !known(text))?.slice(0, RECENT_EACH) ?? null;
   }
 
-  /** What this app itself planned in Slack and Slack will still send, in every channel. Needs no scope. more: there are others besides. */
+  /**
+   * What this app itself planned in Slack and Slack will still send, in every channel. Needs no scope. more: there are others besides, or some that can't be told apart.
+   * Slack's own example lists an id as the number 1298393284 that is Q1298393284 where it is planned and taken back. A wrong guess would only be refused: unplan names the channel too.
+   */
   async function planned(o) {
     const found = [];
+    let unread = false;
     let cursor = '';
     for (let page = 0; page === 0 || (cursor && page < LIST_PAGES); page++) {
       const got = await call('chat.scheduledMessages.list', { limit: 100, ...(cursor ? { cursor } : {}) }, o);
-      for (const m of got.scheduled_messages ?? []) if (CONVERSATION.test(m?.channel_id ?? '') && typeof m.id === 'string') found.push({ id: m.id, channelId: m.channel_id });
+      if (!Array.isArray(got.scheduled_messages)) unread = true;
+      else for (const m of got.scheduled_messages) {
+        const id = /^\d{1,40}$/.test(m?.id) && (typeof m.id === 'string' || Number.isSafeInteger(m.id)) ? `Q${m.id}` : m?.id;
+        if (typeof id === 'string' && /^Q[A-Z0-9]{1,40}$/.test(id) && CONVERSATION.test(m.channel_id ?? '')) found.push({ id, channelId: m.channel_id });
+        else unread = true;
+      }
       cursor = got.response_metadata?.next_cursor ?? '';
     }
-    return { found, more: cursor !== '' };
+    return { found, more: unread || cursor !== '' };
   }
   /** Takes one of those back. Slack refuses that for one that is about to go out. */
   const unplan = ({ id, channelId }, o) => call('chat.deleteScheduledMessage', { channel: channelId, scheduled_message_id: id }, o);

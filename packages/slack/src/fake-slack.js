@@ -39,7 +39,7 @@ export function createFakeSlack({ scopes = ['channels:history', 'chat:write', 'c
     rooms: {},
     /** Who is in which channel, for users.conversations: { C1: ['UBOT', 'U7'] }; what else Slack says of it is in rooms. */
     members: {},
-    /** Messages planned in Slack, for chat.scheduledMessages.list: { id, channel_id }. One with stuck: true can't be taken back. */
+    /** Messages planned in Slack, for chat.scheduledMessages.list: { id, channel_id }. One with stuck: true can't be taken back. listedAs: the id as the list has it, when that is another. */
     planned: [],
     /** People's display names, for users.info: { U7: 'Dana' }; anyone else has none. */
     names: {},
@@ -161,7 +161,7 @@ export function createFakeSlack({ scopes = ['channels:history', 'chat:write', 'c
       if (method === 'chat.scheduledMessages.list') {
         const from = Number(body.cursor ?? 0);
         const to = from + Number(body.limit ?? 100);
-        return answer({ ok: true, scheduled_messages: slack.planned.slice(from, to).map(({ id, channel_id }) => ({ id, channel_id, post_at: 1900000000, text: 'hi' })), response_metadata: { next_cursor: to < slack.planned.length ? String(to) : '' } });
+        return answer({ ok: true, scheduled_messages: slack.planned.slice(from, to).map(({ id, channel_id, listedAs = id }) => ({ id: listedAs, channel_id, post_at: 1900000000, text: 'hi' })), response_metadata: { next_cursor: to < slack.planned.length ? String(to) : '' } });
       }
       if (method === 'chat.deleteScheduledMessage') {
         const i = slack.planned.findIndex((m) => m.id === body.scheduled_message_id && m.channel_id === body.channel && !m.stuck);

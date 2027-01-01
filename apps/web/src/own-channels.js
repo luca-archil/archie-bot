@@ -89,19 +89,19 @@ export function createOwnChannels({ db, vault, allowed, log = () => {}, slack = 
   }
   const quietIn = async (tx, botId) => (await tx.query(`SELECT ARRAY(SELECT channel_id FROM quiet_channels WHERE bot_id = $1 AND surface = 'slack') AS silent,
     (SELECT known FROM quiet_new WHERE bot_id = $1 AND surface = 'slack') AS known`, [botId])).rows[0];
-  /** Those of them that are for a channel where it is silent now, as quiet_there has it. None of those channels is told, only how many messages. */
+  /** Those of them that are for a channel where it is silent now, as quiet_there has it. None of those channels is told, only how many messages. undefined: the app is another by now. */
   async function waiting(tx, userId, botId, looked) {
-    if (!looked || (await platformApps({ db: tx, vault })('slack', { userId, botId }))?.gen !== looked.gen) return [];
+    if (!looked || (await platformApps({ db: tx, vault })('slack', { userId, botId }))?.gen !== looked.gen) return undefined;
     if (!looked.all) return null;
     const { silent, known } = await quietIn(tx, botId);
     return looked.all.filter(({ channelId: id }) => !id.startsWith('D') && (silent.includes(id) || (known && !known.includes(id))));
   }
-  /** For the page. count: null when Slack didn't say. Nothing at all when there is nothing to say. */
-  const told = (userId, botId, looked, those) => (those === null ? { planned: { count: null } } : !those.length ? {}
+  /** For the page. count: null when Slack didn't say. 0 with more: none among those looked through, but there are others. Nothing at all when there is nothing to say. */
+  const told = (userId, botId, looked, those) => (those === null ? { planned: { count: null } } : !those ? {} : !those.length ? (looked.more ? { planned: { count: 0, more: true } } : {})
     : { planned: { count: those.length, more: looked.more, mark: markOf(userId, botId, `planned ${looked.gen}`, those.map((m) => `${m.channelId} ${m.id}`)) } });
-  async function toldNow(userId, botId) {
+  async function toldNow(userId, botId, claim) {
     const looked = await planned(userId, botId);
-    return told(userId, botId, looked, await waiting(db, userId, botId, looked));
+    return settled(userId, botId, claim, async (tx) => told(userId, botId, looked, await waiting(tx, userId, botId, looked)));
   }
 
   /** Runs look with what ends it, ahead of its next question, once it takes too long: last is asked before each one, check also after a wait. */
@@ -144,7 +144,7 @@ export function createOwnChannels({ db, vault, allowed, log = () => {}, slack = 
     /**
      * hidden: how many more channels of that service it is silent in, which aren't on the list now. Which ones is not told: its owner may not be let into them any more.
      * mark: stands for those, for forget.
-     * planned: messages that Slack will still send to channels where the bot is silent, and a mark for unplan.
+     * planned: messages that Slack will still send to channels where the bot is silent, and a mark for unplan (see told).
      * @returns {Promise<{ services: { service: string, state: string, channels: { id: string, name: string, place?: string, private: boolean, silent: boolean }[], hidden: number, mark?: string, more: boolean, lacks: string[], planned?: { count: number|null, more?: boolean, mark?: string } }[] }>}
      */
     async list(userId, botId, { claim } = {}) {
@@ -182,12 +182,13 @@ export function createOwnChannels({ db, vault, allowed, log = () => {}, slack = 
         if (!there && n >= MAX_SILENT) throw new Refused('too_many_silent');
         if (!there) await tx.query('INSERT INTO quiet_channels (bot_id, surface, channel_id, name) VALUES ($1, $2, $3, $4)', [botId, service, channel, c.name]);
       });
-      return silent && service === 'slack' ? toldNow(userId, botId) : {};
+      return silent && service === 'slack' ? toldNow(userId, botId, claim) : {};
     },
 
     /**
-     * Takes back what the bot planned in Slack for channels where it is silent, only if those are the very messages the page counted (mark). Gives back what is left, as list does:
-     * Slack keeps one that is about to go out. Throws Refused: no_such_bot, planned_changed.
+     * Takes back what the bot planned in Slack for channels where it is silent, only if those are the very messages the page counted (mark). Who asked, the app and the silence there are looked
+     * at again right before each request. cancelled: how many Slack said are gone, of how many; the others may have been sent, or still will be. And what is left, as list does.
+     * Slack keeps one that goes out within a minute. Throws Refused: no_such_bot, planned_changed, signed_out.
      */
     async unplan(userId, { id: botId, mark }, { claim } = {}) {
       await theirs(userId, botId);
@@ -198,10 +199,20 @@ export function createOwnChannels({ db, vault, allowed, log = () => {}, slack = 
         if (!now?.length || told(userId, botId, looked, now).planned.mark !== mark) throw new Refused('planned_changed');
         return now;
       });
+      let cancelled = 0;
       await inTime(async (o) => {
-        for (const m of those) await looked.surface.unplan(m, o).catch((err) => { if (!err.refused) throw err; });
+        for (const m of those) {
+          const last = async () => {
+            const same = await settled(userId, botId, claim, (tx) => waiting(tx, userId, botId, { ...looked, all: [m] }));
+            if (!same) throw new Error('app changed');
+            if (!same.length) throw Object.assign(new Error('not silent there any more'), { refused: true });
+            await o.last();
+          };
+          await looked.surface.unplan(m, { ...o, last }).then(() => { cancelled += 1; }, (err) => { if (!err.refused) throw err; });
+        }
       }).catch((err) => log('planned messages could not be taken back', { bot: botId, why: String(err.message).slice(0, 200) }));
-      return toldNow(userId, botId);
+      const done = { cancelled, of: those.length }; // one still on its way when the time was up isn't counted
+      return { ...done, ...await toldNow(userId, botId, claim) };
     },
 
     /**

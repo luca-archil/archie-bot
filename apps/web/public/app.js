@@ -2010,7 +2010,8 @@ function channelsBox(card, b) {
     if (!yes || !still() || s.planned !== planned) return;
     await ask('/api/bots/channels/unplan', { id: b.id, mark: planned.mark }, (now) => {
       s.planned = now.planned;
-      savedHere(b.id, !now.planned ? 'Cancelled.' : now.planned.count ? 'Not all of it could be cancelled.' : 'Slack didn’t say whether that worked.');
+      const sent = (what) => `Slack may have sent ${what} already.`;
+      savedHere(b.id, now.cancelled === now.of ? 'Cancelled.' : now.cancelled ? `${now.cancelled} of ${now.of} cancelled. ${sent('the rest')}` : now.of === 1 ? `It wasn’t cancelled. ${sent('it')}` : `None were cancelled. ${sent('them')}`);
       return () => draw();
     });
   }
@@ -2066,6 +2067,7 @@ function channelsBox(card, b) {
         for (const text of notes) add(all, 'p', 'job', text);
         if (s.planned && !typed.trim()) {
           add(all, 'p', 'job', s.planned.count === null ? 'Slack didn’t say whether it still has messages planned for channels where it’s silent. Close this and open it again to try once more.'
+            : !s.planned.count ? 'It has more messages planned in Slack than archie could look through. Some may still be sent where it’s silent.'
             : `${waits(s.planned)} it planned in Slack will still be sent where it’s silent.`);
           if (s.planned.count) add(all, 'button', 'small', 'Cancel what it planned', { onclick: () => unplan(s) });
         }

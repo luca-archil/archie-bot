@@ -192,11 +192,11 @@ export function createPlatform({ app, fetch = safeFetch, now = Date.now }) {
    * Who makes a bot silent looks for planned ones after that is saved (own-channels.js): either that look finds this one, or this look finds the bot silent.
    */
   async function takenBack(own, planned, get) {
+    const silentThere = async () => { const now = await own.silent(); return silentPlaces({ service: 'slack', channels: now.silent, known: now.known ?? null, get }).inSlack(planned?.channel); };
     try {
-      const now = await own.silent();
-      if (!silentPlaces({ service: 'slack', channels: now.silent, known: now.known ?? null, get }).inSlack(planned?.channel)) return false;
+      if (!await silentThere()) return false;
       const request = { method: 'POST', path: '/chat.deleteScheduledMessage', query: [], body: [['channel', planned.channel], ['scheduled_message_id', planned.scheduled_message_id]] };
-      return (await send('slack', own, request, { live: async () => {}, last: async () => { await own.fence(); return { alone: true }; } })).ok;
+      return (await send('slack', own, request, { live: async () => {}, last: async () => { await own.fence(); return await silentThere() ? { alone: true } : null; } })).ok;
     } catch { return false; } // the bot's page still shows that it is planned
   }
 
