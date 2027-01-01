@@ -678,7 +678,7 @@ test('a card nobody can be sure is gone is kept for the undo, also after a week,
   const undo = async () => {
     try { await w.db.transaction(async (tx) => { await tx.exec?.(toolCardsUndoSql()) ?? await tx.query(toolCardsUndoSql()); throw new Error('went through'); }); } catch (err) { return err.message; }
   };
-  const showing = async () => Object.fromEntries((await w.db.query('SELECT surface, showing FROM tool_cards')).rows.map((r) => [r.surface, r.showing]));
+  const showing = async () => Object.fromEntries((await w.db.query('SELECT surface, showing FROM tool_cards')).rows.map((r) => [r.surface, r.showing.length]));
   const on = {}; // what each service does: with a card, and with taking it off
   const off = [];
   const surfaces = Object.fromEntries(Object.entries({ slack: 'A1', discord: 'A2', web: 'page' }).map(([name, appId]) => [name, { appId,
@@ -701,7 +701,7 @@ test('a card nobody can be sure is gone is kept for the undo, also after a week,
     await tick();
     const [first] = (await w.db.query('SELECT card_surface AS s FROM tool_approvals WHERE id = $1', [id])).rows;
     const [a, b] = ['slack', 'discord', 'web'].filter((n) => n !== first.s);
-    await w.db.query('UPDATE tool_cards SET ref = NULL, showing = 0, tries = 1, after = now()'); // as if the other two had been refused
+    await w.db.query("UPDATE tool_cards SET ref = NULL, showing = '[]', tries = 1, after = now()"); // as if the other two had been refused
     await how(a, b, id);
     await w.approvals.cancel(id);
     await done;
@@ -724,7 +724,7 @@ test('a card nobody can be sure is gone is kept for the undo, also after a week,
   await old();
   assert.match(await undo(), /may still be open/, 'a week later too');
   assert.equal((await w.db.query("SELECT args_json || coalesce(shown->>'about', '') AS kept FROM tool_approvals")).rows[0].kept, '', 'without what was asked');
-  await w.db.query('UPDATE tool_cards SET showing = 0');
+  await w.db.query("UPDATE tool_cards SET showing = '[]'");
   assert.equal(await undo(), 'went through', 'somebody looked');
   await old();
 
@@ -740,6 +740,44 @@ test('a card nobody can be sure is gone is kept for the undo, also after a week,
   await tick(all);
   assert.equal((await showing())[away], 0);
   assert.equal(await undo(), 'went through');
+});
+
+test('a card nobody can be sure is gone keeps its own place, also when a later one in another direct message is answered', async (t) => {
+  const w = await everywhere(t);
+  const places = async () => (await w.db.query("SELECT s FROM tool_cards, jsonb_array_elements(showing) s ORDER BY s->>'surface', s->>'try'")).rows.map((r) => r.s);
+  const sentAs = (to) => ({ surface: to.surface, workspaceId: to.workspaceId, actor: to.externalUserId, app: to.app, verif: to.verif });
+  const done = callOf(w);
+  const { id } = await w.waitFor();
+  const main = await w.approvals.takeCard();
+  const first = main.to[0].surface;
+  await w.approvals.cardSent(id, main.try, sentAs(main.to[0]), w.at[first].message);
+  const lost = await w.approvals.takeCopy(); // sent, and no answer
+  const [to] = lost.to;
+  const lostAt = { try: 1, surface: to.surface, workspaceId: to.workspaceId, actor: to.externalUserId, channelId: to.channelId };
+  assert.deepEqual(await places(), [lostAt]);
+  const other = await w.approvals.takeCopy();
+  await w.approvals.copyOff(id, other.try, other.to[0]);
+  // They wrote to archie from another direct message since: the next try goes there, and that one is answered.
+  await w.db.query("UPDATE owner_dms SET channel_id = 'DNEW', verif = gen_random_uuid() WHERE surface = $1", [to.surface]);
+  await w.db.query("UPDATE tool_cards SET after = now() WHERE surface = $1", [to.surface]);
+  const next = await w.approvals.takeCopy();
+  const message = { channelId: 'DNEW', messageId: 'new' };
+  assert.deepEqual([next.try, next.to[0].channelId], [2, 'DNEW']);
+  assert.ok(await w.approvals.copySent(id, 2, sentAs(next.to[0]), message));
+  assert.deepEqual(await places(), [lostAt, { ...lostAt, try: 2, ...message }]);
+  assert.ok(await w.press(to.surface, id, false, { message }));
+  await done;
+  assert.equal((await w.db.query('SELECT card_surface AS s FROM tool_approvals')).rows[0].s, to.surface, 'that card counts now');
+  const was = w.at[first];
+  const wasAt = { surface: first, workspaceId: was.workspaceId, actor: was.actor, channelId: was.message.channelId, messageId: was.message.messageId };
+  const known = (all) => all.map((p) => JSON.stringify(p, Object.keys(p).sort())).sort();
+  assert.deepEqual(known(await places()), known([lostAt, wasAt]), 'the lost one is still said to be where it went, not where the first card is');
+  for (const c of await w.approvals.toClose()) await w.approvals.closed(c);
+  assert.deepEqual(await places(), [lostAt], 'the others are off');
+  await w.approvals.copyOff(id, 2, to);
+  assert.deepEqual(await places(), [lostAt]);
+  await w.approvals.copyOff(id, 1, to);
+  assert.deepEqual(await places(), [], 'the service said no after all, late');
 });
 
 test('another card whose place can not be written down is taken off at once', async (t) => {
@@ -763,7 +801,7 @@ test('another card whose place can not be written down is taken off at once', as
   assert.match(first, / out$/);
   assert.equal(rest.length, 4);
   for (let i = 0; i < 4; i += 2) assert.deepEqual(rest.slice(i, i + 2), [rest[i], rest[i].replace(' out', ' off')]);
-  assert.deepEqual((await w.db.query('SELECT showing FROM tool_cards')).rows.map((r) => r.showing), [0, 0], 'and that is known');
+  assert.deepEqual((await w.db.query('SELECT showing FROM tool_cards')).rows.map((r) => r.showing), [[], []], 'and that is known');
   await w.approvals.cancel(id);
   await done;
 });

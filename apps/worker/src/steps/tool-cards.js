@@ -22,7 +22,7 @@ export default function createToolCardsStep({ db, surfaces, surfaceOf = async ()
     // The first card for each request, and then the same one in the owner's other direct messages.
     for (let f; (f = await approvals.takeCard(linkTo) ?? await approvals.takeCopy(linkTo));) {
       const to = await firstAllowed(f.to, (who) => surfaces[who.surface] && who.app === String(surfaces[who.surface].appId ?? ''), allowed);
-      const none = (ref) => f.copy && approvals.copyOff(f.id, f.to[0], ref).catch((err) => log('tool card not noted', dbError(err)));
+      const none = () => f.copy && approvals.copyOff(f.id, f.try, f.to[0]).catch((err) => log('tool card not noted', dbError(err)));
       if (!to || !f.text) { await none(); continue; }
       let passed = false; // before that nothing was sent
       const [still, sent] = f.copy ? [approvals.copyToSend, approvals.copySent] : [approvals.stillToSend, approvals.cardSent];
@@ -34,7 +34,7 @@ export default function createToolCardsStep({ db, surfaces, surfaceOf = async ()
       try {
         // Only into the direct message the person started (owner_dms), never one we open and never a channel of the run. On the page, in the chat with that bot.
         const ref = await surfaces[to.surface].card({ workspaceId: to.workspaceId, channelId: to.channelId, externalUserId: to.externalUserId, bot: f.botId }, f.text, f.buttons, { check, single: true, look: f.look });
-        const over = () => surfaces[to.surface].edit(ref, ENDED.over).catch((err) => { if (!err.gone) throw err; }).then(() => none(ref), () => {});
+        const over = () => surfaces[to.surface].edit(ref, ENDED.over).catch((err) => { if (!err.gone) throw err; }).then(none, () => {});
         // Where another card is can't be written down: nothing would ever take it off, so it goes now. The same is asked elsewhere still.
         const known = ref?.channelId === to.channelId && await sent(f.id, f.try, { surface: to.surface, workspaceId: to.workspaceId, actor: to.externalUserId, app: to.app, verif: to.verif }, ref)
           .catch(async (err) => { if (f.copy) await over(); throw err; });

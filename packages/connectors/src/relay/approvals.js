@@ -290,14 +290,17 @@ export function createApprovals({ db, eligible = async () => true, lists = [], s
      * bot can have words of their mail: that stays in the one place it was asked in. to has that direct message alone.
      */
     async takeCopy(linkTo = async () => null) {
-      const [r] = await rows(`WITH next AS (SELECT p.id, d.surface, d.workspace_id, d.external_user_id, d.verif FROM tool_approvals p
+      const [r] = await rows(`WITH next AS (SELECT p.id, d.surface, d.workspace_id, d.external_user_id, d.verif,
+            jsonb_build_object('surface', d.surface, 'workspaceId', d.workspace_id, 'actor', d.external_user_id, 'channelId', d.channel_id) AS place FROM tool_approvals p
           JOIN users u ON u.id = p.user_id AND u.deleting_at IS NULL JOIN owner_dms d ON d.user_id = p.user_id
           LEFT JOIN tool_cards c ON c.approval_id = p.id AND c.surface = d.surface AND c.workspace_id = d.workspace_id
           WHERE p.status = 'pending' AND p.card_ref IS NOT NULL AND p.expires_at > now() AND NOT (d.surface = p.card_surface AND d.workspace_id = p.card_workspace)
             AND (c.approval_id IS NULL OR c.ref IS NULL AND c.after <= now() AND c.tries < 5) AND ${LIVE('p')} AND p.shown IS NOT NULL AND NOT ${mail('p')}
           ORDER BY p.created_at, ${DM_ORDER} LIMIT 1),
-        taken AS (INSERT INTO tool_cards AS c (approval_id, surface, workspace_id, actor, dm, after) SELECT id, surface, workspace_id, external_user_id, verif, now() + interval '1 minute' FROM next
-          ON CONFLICT (approval_id, surface, workspace_id) DO UPDATE SET actor = excluded.actor, dm = excluded.dm, tries = c.tries + 1, after = excluded.after, showing = c.showing + 1
+        taken AS (INSERT INTO tool_cards AS c (approval_id, surface, workspace_id, actor, dm, after, showing) SELECT id, surface, workspace_id, external_user_id, verif, now() + interval '1 minute',
+            jsonb_build_array(place || '{"try": 1}') FROM next
+          ON CONFLICT (approval_id, surface, workspace_id) DO UPDATE SET actor = excluded.actor, dm = excluded.dm, tries = c.tries + 1, after = excluded.after, 
+            showing = c.showing || jsonb_build_array((excluded.showing->0) || jsonb_build_object('try', c.tries + 1))
             WHERE c.ref IS NULL AND c.after <= now() RETURNING *)
         SELECT ${CARD_OF}, taken.tries AS try, ${DM} AS "to" FROM taken JOIN tool_approvals a ON a.id = taken.approval_id
           JOIN owner_dms d ON d.user_id = a.user_id AND d.surface = taken.surface AND d.workspace_id = taken.workspace_id AND d.verif = taken.dm`);
@@ -309,12 +312,13 @@ export function createApprovals({ db, eligible = async () => true, lists = [], s
       WHERE a.id = $1 AND a.status = 'pending' AND a.expires_at > clock_timestamp() AND ${LIVE('a', BY_CLOCK)} AND NOT ${mail('a')}
       AND EXISTS (SELECT 1 FROM owner_dms d WHERE d.user_id = a.user_id AND d.surface = $3 AND d.workspace_id = $4 AND d.external_user_id = $5 AND d.channel_id = $6 AND d.app = $7 AND d.verif = $8 AND d.verif = c.dm)`, [id, n, to.surface, String(to.workspaceId ?? ''), to.externalUserId, to.channelId, String(to.app ?? ''), to.verif])).rows.length > 0,
     /** It is out. Also when the request was answered or ended meanwhile: then toClose says on it how. False: nobody will, so whoever sent it has to end it. */
-    copySent: async (id, n, { surface, workspaceId, actor, verif }, ref) => (await rows(`UPDATE tool_cards SET ref = $6
+    copySent: async (id, n, { surface, workspaceId, actor, verif }, ref) => (await rows(`UPDATE tool_cards SET ref = $6,
+        showing = (SELECT coalesce(jsonb_agg(CASE WHEN s->'try' = to_jsonb($2::int) THEN s || jsonb_build_object('messageId', $6::jsonb->>'messageId') ELSE s END), '[]') FROM jsonb_array_elements(showing) s)
       WHERE approval_id = $1 AND surface = $3 AND workspace_id = $4 AND actor = $5 AND dm = $7 AND tries = $2 AND ref IS NULL RETURNING approval_id`,
     [id, n, surface, String(workspaceId ?? ''), String(actor ?? ''), JSON.stringify(ref), verif])).length > 0,
-    /** Nothing shows of that try: it was never posted, or is off again. ref: where it was. Not when it is written down there after all: then toClose has it. */
-    copyOff: (id, { surface, workspaceId }, ref = null) => rows(`UPDATE tool_cards SET showing = showing - 1
-      WHERE approval_id = $1 AND surface = $2 AND workspace_id = $3 AND showing > 0 AND ($4::jsonb IS NULL OR ref IS DISTINCT FROM $4::jsonb)`, [id, surface, String(workspaceId ?? ''), ref && JSON.stringify(ref)]),
+    /** Nothing shows of that try: it was never posted, or is off again. By its place, as the card that counts may have changed places since. Not when it is written down there after all: then toClose has it. */
+    copyOff: (id, n, { surface, workspaceId }) => rows(`UPDATE tool_cards SET showing = (SELECT coalesce(jsonb_agg(s), '[]') FROM jsonb_array_elements(showing) s WHERE NOT (s @> $2::jsonb AND NOT s ? 'messageId'))
+      WHERE approval_id = $1 AND showing @> jsonb_build_array($2::jsonb)`, [id, JSON.stringify({ try: n, surface, workspaceId: String(workspaceId ?? '') })]),
     /** Still pending, and this is the latest try? An older one that hung must not add a second card. tx: where the caller holds the list of people still. */
     stillToSend: async ({ id, try: n }, to, tx = db) => (await tx.query(`SELECT 1 FROM tool_approvals a JOIN users u ON u.id = a.user_id AND u.deleting_at IS NULL WHERE a.id = $1 AND a.card_tries = $2 AND a.card_ref IS NULL AND a.status = 'pending' AND a.expires_at > clock_timestamp() AND ${LIVE('a', BY_CLOCK)}
       AND EXISTS (SELECT 1 FROM owner_dms d WHERE d.user_id = a.user_id AND d.surface = $3 AND d.workspace_id = $4 AND d.external_user_id = $5 AND d.channel_id = $6 AND d.app = $7 AND d.verif = $8)`, [id, n, to.surface, String(to.workspaceId ?? ''), to.externalUserId, to.channelId, String(to.app ?? ''), to.verif])).rows.length > 0,
@@ -332,12 +336,14 @@ export function createApprovals({ db, eligible = async () => true, lists = [], s
     },
     /** It is off, or its message is gone. */
     closed: ({ id, surface, at }) => (at === null ? rows('UPDATE tool_approvals SET card_closed_at = now() WHERE id = $1', [id])
-      : rows('UPDATE tool_cards SET closed_at = now(), showing = greatest(showing - 1, 0) WHERE approval_id = $1 AND surface = $2 AND workspace_id = $3 AND closed_at IS NULL', [id, surface, at])),
+      : rows(`UPDATE tool_cards c SET closed_at = now(), showing = (SELECT coalesce(jsonb_agg(s), '[]') FROM jsonb_array_elements(c.showing) s
+          WHERE NOT (s @> jsonb_build_object('surface', c.surface, 'workspaceId', c.workspace_id, 'messageId', c.ref->>'messageId')))
+        WHERE approval_id = $1 AND surface = $2 AND workspace_id = $3 AND closed_at IS NULL`, [id, surface, at])),
     /** Old rows go. */
     async sweep() {
       // What was asked is not kept once it is over; the rest, who and what happened, goes after a week. Not while another card may still show: only its row says so (the way back from 0085 looks there).
       await rows("UPDATE tool_approvals SET args_json = '', shown = shown - 'about' - 'does' WHERE args_json <> '' AND (status IN ('declined', 'expired', 'cancelled') OR (status = 'consumed' AND outcome IS NOT NULL))");
-      await rows("DELETE FROM tool_approvals WHERE created_at < now() - interval '7 days' AND NOT EXISTS (SELECT 1 FROM tool_cards c WHERE c.approval_id = tool_approvals.id AND c.showing > 0)");
+      await rows("DELETE FROM tool_approvals WHERE created_at < now() - interval '7 days' AND NOT EXISTS (SELECT 1 FROM tool_cards c WHERE c.approval_id = tool_approvals.id AND c.showing <> '[]')");
       await rows('SELECT sweep_standing_approvals()');
     },
   };

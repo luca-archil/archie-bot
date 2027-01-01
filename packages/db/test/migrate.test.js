@@ -246,12 +246,14 @@ test('0085 takes what nobody knows any more as known: a folder somebody had, and
     await again();
     const shared = async (p) => (await one('SELECT count(*)::int AS n FROM folder_bots_ever x JOIN folder_bots_ever y USING (folder_id) WHERE x.bot_id = $1 AND y.bot_id = $2', p.bots)).n > 0;
     assert.deepEqual([await shared(had), await shared(never)], [true, false]);
-    assert.deepEqual(await read(), [false, false, false, true, true, false], 'Gmail and the mark were set up together: only what was there just then');
+    assert.deepEqual(await read(), [false, false, false, false, false, false], 'one start set up Gmail and the mark: the version before had no Gmail, the one after keeps the mark');
 
-    await db.query("UPDATE runs SET had_mail = false");
-    await db.query("UPDATE schema_migrations SET applied_at = applied_at - interval '30 minutes' WHERE version <= '0071'");
-    await again();
-    assert.deepEqual(await read(), [false, true, true, true, true, false], 'half an hour between them: each run that was there then, and none that was over before');
+    for (const [apart, which] of [['2 minutes', [false, false, false, true, true, true]], ['30 minutes', [false, true, true, true, true, true]]]) {
+      await db.query('UPDATE runs SET had_mail = false');
+      await db.query("UPDATE schema_migrations g SET applied_at = m.applied_at - $1::interval FROM schema_migrations m WHERE g.version = '0071' AND m.version = '0076'", [apart]);
+      await again();
+      assert.deepEqual(await read(), which, `${apart} between them: each run since Gmail, with no end, and none that was over before`);
+    }
   } finally {
     await db.close();
   }

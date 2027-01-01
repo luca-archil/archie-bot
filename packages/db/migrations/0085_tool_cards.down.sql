@@ -1,11 +1,12 @@
 -- Only these rows say where the other cards are, and the version before knows nothing of them: their buttons, and what was asked, would stay there for good.
 -- So this refuses while one may still show (showing). The worker takes them off once their request is over: stop new requests (the relay), and try again then.
 -- What stays is what nobody knows: a card whose sending got no answer, or in a service that is switched off or doesn't let it be changed. Those rows are kept, also
--- after the week a request is. Look in those direct messages, delete what is there, and only then: UPDATE tool_cards SET showing = 0 WHERE approval_id = ...
+-- after the week a request is. showing says which direct messages: look in each one of them (also where messageId is missing), delete what is there, and only then:
+-- UPDATE tool_cards SET showing = '[]' WHERE approval_id = ...
 LOCK TABLE tool_cards IN ACCESS EXCLUSIVE MODE;
 DO $$
 BEGIN
-  IF EXISTS (SELECT 1 FROM tool_cards WHERE showing > 0) THEN
+  IF EXISTS (SELECT 1 FROM tool_cards WHERE showing <> '[]') THEN
     RAISE EXCEPTION 'approval cards may still be open; let the worker close them first (see tool_cards.down.sql)';
   END IF;
 END $$;

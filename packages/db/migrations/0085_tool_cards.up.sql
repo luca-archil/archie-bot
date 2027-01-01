@@ -9,7 +9,9 @@ CREATE TABLE tool_cards (
   tries        integer NOT NULL DEFAULT 1,
   after        timestamptz NOT NULL,
   closed_at    timestamptz,
-  showing      integer NOT NULL DEFAULT 1 CHECK (showing >= 0), -- how many tries to send it may still show what was asked: one less only when it is sure that nothing does
+  -- Where what was asked may still show: each try to send a card with the place it went to (try, surface, workspaceId, actor, channelId, and messageId once that is known).
+  -- One goes only when it is sure that nothing shows there. The card that counts can change places with another (tool_card_here): these keep their own place.
+  showing      jsonb NOT NULL DEFAULT '[]' CHECK (jsonb_typeof(showing) = 'array'),
   PRIMARY KEY (approval_id, surface, workspace_id)
 );
 CREATE INDEX tool_cards_open_idx ON tool_cards (approval_id) WHERE ref IS NOT NULL AND closed_at IS NULL;
@@ -40,11 +42,12 @@ CREATE TRIGGER shared_folder_bots_keep AFTER INSERT ON shared_folder_bots FOR EA
 INSERT INTO folder_bots_ever (folder_id, bot_id) SELECT b.user_id, b.id FROM bots b JOIN users u ON u.id = b.user_id WHERE u.shared_disk_id IS NOT NULL
   OR EXISTS (SELECT 1 FROM shared_folders f WHERE f.user_id = b.user_id);
 INSERT INTO folder_bots_ever (folder_id, bot_id) SELECT f.id, b.id FROM shared_folders f JOIN bots b ON b.user_id = f.user_id;
--- And what a run read of somebody's mail is known since 0076 (had_mail); no version that could read Gmail was older than 0071. What ran
--- between the two isn't known, however short that was: each run that was there in that time counts as one that read mail. One that was over before 0071 can't have. The
--- two minutes: the version before goes on for up to half a minute after the new one has started.
+-- And what a run read of somebody's mail is known since 0076 (had_mail); no version that could read Gmail was older than 0071. Where one start set up both, the version
+-- before it had no Gmail and the one after it keeps the mark, so all is known: one start has a minute at most for all its steps (deploy/migrate-on-start.js), and another
+-- release can't come in between, as it first waits for that start and then takes a backup. Anywhere else a version without the mark may have served, and nothing
+-- says until when. So there each run since 0071 counts as one that read mail, up to now. One that was over before 0071 can't have.
 UPDATE runs SET had_mail = true FROM schema_migrations gmail, schema_migrations mark
-  WHERE gmail.version = '0071' AND mark.version = '0076' AND runs.created_at < mark.applied_at + interval '2 minutes'
+  WHERE gmail.version = '0071' AND mark.version = '0076' AND mark.applied_at - gmail.applied_at > interval '1 minute'
     AND (runs.finished_at IS NULL OR runs.finished_at >= gmail.applied_at) AND NOT runs.had_mail;
 
 DO $rights$
@@ -68,7 +71,10 @@ BEGIN
       AND ((p_channel IS NULL AND p_message IS NULL) OR (c.ref->>'channelId' = p_channel AND c.ref->>'messageId' = p_message))
     FOR UPDATE OF c;
   IF NOT FOUND THEN RETURN; END IF;
-  UPDATE tool_cards c SET surface = was.card_surface, workspace_id = was.card_workspace, actor = was.card_actor, dm = was.card_dm, ref = was.card_ref
+  UPDATE tool_cards c SET surface = was.card_surface, workspace_id = was.card_workspace, actor = was.card_actor, dm = was.card_dm, ref = was.card_ref,
+      showing = (SELECT coalesce(jsonb_agg(s), '[]') FROM jsonb_array_elements(c.showing) s
+          WHERE NOT (s @> jsonb_build_object('surface', here.surface, 'workspaceId', here.workspace_id, 'messageId', here.ref->>'messageId')))
+        || jsonb_build_object('surface', was.card_surface, 'workspaceId', was.card_workspace, 'actor', was.card_actor, 'channelId', was.card_ref->>'channelId', 'messageId', was.card_ref->>'messageId')
     WHERE c.approval_id = here.approval_id AND c.surface = here.surface AND c.workspace_id = here.workspace_id;
   UPDATE tool_approvals a SET card_surface = here.surface, card_workspace = here.workspace_id, card_actor = here.actor, card_dm = here.dm, card_ref = here.ref WHERE a.id = was.id;
 END
