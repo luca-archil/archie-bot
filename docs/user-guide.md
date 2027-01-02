@@ -473,7 +473,8 @@ or work on its files. A file it makes in a channel isn't kept. It still has its 
 in that channel, and the tools you connected, so be careful what you ask it to look up in front of others.
 
 **Tell it something to remember in a channel,** like "remember that the demo is on Friday", and archie puts your message into the bot's notes, word for word and with the date. Nobody else's words get in,
-and the bot can't add its own. It says that it noted it, and knows it from then on in your private chat, but not in channels. How it should behave there belongs in its instructions or rules, which ask
+and the bot can't add its own. You needn't say "remember": the bot also notes what it needs for its job. It reads what others write there too, so they could lead it to note a message of yours
+that you didn't mean to keep; **See what it remembers** (section 6) shows it, and you can have it forget. It says that it noted it, and knows it from then on in your private chat, but not in channels. How it should behave there belongs in its instructions or rules, which ask
 for your Allow (section 3). A message over 3,500 characters, or one that looks like it has a password or key in it, isn't noted, and the bot says so.
 
 ### A folder several bots work in
