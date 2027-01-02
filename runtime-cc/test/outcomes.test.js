@@ -6,7 +6,7 @@ import { readdir, writeFile } from 'node:fs/promises';
 import { STEPS } from '@archie/core';
 import { stepOf } from '../src/stream.js';
 import { makeEnv, fakeClaude, keptSession, runFixture, readJson, readLines } from './helpers.js';
-import { classify, createStreamState, REPLIES, runProcess, PROC_LIMITS } from '../src/index.js';
+import { classify, createStreamState, REPLIES, runClaudeCode, runProcess, PROC_LIMITS } from '../src/index.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
@@ -74,18 +74,27 @@ test('a chat that goes on has its job and notes as they are now, and is summed u
     }
   }));
 
-test('a session can go on as a copy, and one that is gone makes way for a new one', () =>
+test('a session can go on as a copy, which never passes for the session itself', () =>
   withEnv(async (env) => {
     const id = '33333333-3333-4333-8333-333333333333';
-    const gone = await runFixture(env, 'success', { resumeSessionId: id, fork: true, runId: 'gone' });
-    const { argv } = await gone.fake.args();
-    for (const x of ['--resume', '--fork-session', id]) assert.ok(!argv.includes(x), x);
-    assert.ok(argv.includes('--session-id'));
-    assert.equal((await readJson(path.join(env.botDir, 'runs', 'gone', 'event.json'))).resumed, false);
     await keptSession(env, id);
-    const copy = (await (await runFixture(env, 'success', { resumeSessionId: id, fork: true })).fake.args()).argv;
-    assert.deepEqual(copy.slice(copy.indexOf('--resume'), copy.indexOf('--resume') + 3), ['--resume', id, '--fork-session']);
-    assert.equal(gone.result.canFork, true);
+    const copy = await runFixture(env, 'success', { resumeSessionId: id, fork: true });
+    const { argv } = await copy.fake.args();
+    assert.deepEqual(argv.slice(argv.indexOf('--resume'), argv.indexOf('--resume') + 3), ['--resume', id, '--fork-session']);
+    assert.deepEqual([copy.result.canFork, copy.result.sessionGone], [true, false]);
+    // It ended before Claude Code said any (binary.test.js: the one it says is a new one).
+    const silent = await runClaudeCode({ botDir: env.botDir, homeDir: env.homeDir, event: { kind: 'message', text: 'hi' }, resumeSessionId: id, fork: true, claudeBin: '/bin/false', allowSharedFilesystem: true });
+    assert.deepEqual([silent.status, silent.sessionId], ['failed', null]);
+  }));
+
+test('with a session that is gone nothing is started, and it says so: what was said in it was left out of the message', () =>
+  withEnv(async (env) => {
+    const id = '33333333-3333-4333-8333-333333333333';
+    for (const fork of [false, true]) {
+      const { result, fake } = await runFixture(env, 'success', { resumeSessionId: id, fork });
+      assert.deepEqual([result.status, result.reason, result.sessionGone, result.reply], ['failed', 'error', true, REPLIES.error]);
+      await assert.rejects(fake.args(), { code: 'ENOENT' });
+    }
   }));
 
 test('max turns: --max-turns is passed and error_max_turns maps to max_turns', () =>

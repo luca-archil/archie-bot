@@ -164,11 +164,12 @@ export async function runClaudeCode({
   const cwd = channel?.work ?? real.botDir;
   // Claude Code goes on with a session from any folder (2.1.346), and one made elsewhere can hold the notes. So in a channel only one made there.
   if (channel && resumeSessionId && !await madeIn(home, cwd, resumeSessionId)) resumeSessionId = null;
-  // Anywhere else one that is there at all: Claude Code removes them after 30 days without use, and fails when it is to go on with one that is gone.
-  if (!channel && resumeSessionId && !await kept(home, resumeSessionId)) resumeSessionId = null;
+  // Anywhere else one that is gone isn't replaced here: Claude Code removes them after 30 days without use, and whoever started this left out what
+  // the session has. They can start again without it, with all of that.
+  const gone = !channel && resumeSessionId !== null && !await kept(home, resumeSessionId);
   const forks = fork && resumeSessionId !== null;
 
-  const sessionId = resumeSessionId ?? randomUUID();
+  const sessionId = forks ? null : resumeSessionId ?? randomUUID(); // a copy's is known once Claude Code says it
   const startedAt = now().toISOString();
   const result = {
     runId,
@@ -180,6 +181,7 @@ export async function runClaudeCode({
     usage: usageOf(null),
     error: null,
     limitHit: null,
+    sessionGone: gone, // nothing was started, because of that
     canFork: true, // this runner knows `fork`: an older one, in an image from before it, doesn't say so
     loginWarning: null,
     loginExpired: false,
@@ -214,6 +216,7 @@ export async function runClaudeCode({
   try {
     // Without the channel's earlier messages: they were read for this run only, and are not kept.
     await writeLog('event.json', { runId, event: channel ? { kind: event.kind } : { ...event, context: undefined }, startedAt, sessionId, resumed: resumeSessionId !== null, runner: 'claude-code' });
+    if (gone) return Object.assign(result, { error: 'the session is gone' });
 
     // The hook fences off the folder that holds the bot disks, except this bot's disk and the profile.
     // In a channel this bot's disk and the profile are fenced off as well, and only the run's own folder isn't.
