@@ -3255,6 +3255,15 @@ test('the page is told what a bot is doing: of a run of this chat that is runnin
   assert.deepEqual(await cards(['declined', null], 'declined'), [['Declined. Nothing was sent.', 0, null], ['Declined. Nothing has changed.', 0, null]]);
   assert.deepEqual((await cards(['approved', null], 'pending'))[0], ["Allowed. It's being sent, once.", 0, null]);
   assert.deepEqual((await cards(['consumed', 'sent'], 'pending'))[0], ['Allowed. It was sent once.', 0, null]);
+  // A suggestion's card says it in its own words, also when they turned suggestions off on it.
+  const { rows: [{ id: idea }] } = await db.query("INSERT INTO asked_changes (user_id, bot_id, suggests, changes, says, expires_at) VALUES ($1, $2, 'tool:weather', '{\"add\": []}', 'Where: here', now() + interval '1 hour') RETURNING id", [owner.id, owner.bot]);
+  const { rows: [{ id: shown }] } = await db.query("INSERT INTO page_messages (user_id, text, buttons) VALUES ($1, 'idea', $2) RETURNING id::text AS id", [owner.id, JSON.stringify([{ action: `wake:ok:${idea}:tool`, label: 'Yes' }])]);
+  const suggestion = async (status, on) => { await db.query('SELECT suggestions_set($1, $2, NULL)', [owner.id, on]); await db.query('UPDATE asked_changes SET status = $2 WHERE id = $1', [idea, status]); const m = (await owner.open()).messages.find((x) => x.id === shown); return [m.text, m.buttons.length]; };
+  assert.deepEqual([await suggestion('pending', true), await suggestion('declined', true), await suggestion('done', true), await suggestion('declined', false)], [['idea', 1], ['Not taken up. Nothing has changed.', 0],
+    ['Nothing is on yet. This is where you turn it on:\nWhere: here', 0], ["Suggestions are off. You can turn them on again in archie's Settings. Nothing else has changed.", 0]]);
+  await db.query('DELETE FROM page_messages WHERE id = $1', [shown]);
+  await db.query('DELETE FROM asked_changes WHERE id = $1', [idea]);
+
   // A page that is open is told too, though nothing has changed the message.
   await cards(['pending', null], 'pending');
   await db.query("UPDATE page_messages SET changed_at = now() - interval '1 minute'");

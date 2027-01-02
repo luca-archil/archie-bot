@@ -1687,6 +1687,49 @@ for (const on of ['slack', 'discord']) {
   });
 }
 
+for (const on of ['slack', 'discord']) {
+  test(`${on}: a suggestion's card: Yes sets what it shows or says where to turn it on, Not now changes nothing, Stop suggesting turns them off`, async (t) => {
+    const w = await start(t, { on });
+    const { who, id } = await w.person('notes');
+    await db.query("UPDATE users SET time_zone = 'Europe/Berlin' WHERE id = $1", [id]);
+    await w.work();
+    await TALK[on](w).dm(who, 'hello');
+    await until(async () => (await db.query('SELECT 1 FROM owner_dms WHERE user_id = $1', [id])).rows.length);
+    await idle();
+    await db.query("SELECT suggestions_set($1, true, 'Europe/Berlin')", [id]);
+    await db.query("UPDATE suggestions SET next_at = now() + interval '1 day' WHERE user_id = $1", [id]);
+    const { rows: [{ id: bot }] } = await db.query('SELECT id FROM bots WHERE user_id = $1', [id]);
+    const schedule = { add: [{ kind: 'schedule', spec: { when: 'daily 09:00', prompt: 'Say what is on today.' }, next: new Date(Date.now() + 20 * 3_600_000), created: new Date() }] };
+    const saved = async () => (await db.query("SELECT spec->>'when' AS at FROM triggers WHERE bot_id = $1", [bot])).rows.map((r) => r.at);
+    const card = async (what, changes, says) => {
+      await db.query("UPDATE suggestions SET last_at = NULL, status = 'running', claim_id = $1, lease_until = now() + interval '1 minute' WHERE user_id = $1", [id]);
+      await db.query('DELETE FROM suggested WHERE user_id = $1', [id]);
+      const { rows: [{ came }] } = await db.query('SELECT suggestion_propose(id, claim_id, $2, $3, $4, $5) AS came FROM suggestions WHERE user_id = $1', [id, bot, what, JSON.stringify(changes), says]);
+      assert.equal(came, 'asked');
+      await db.query("UPDATE suggestions SET status = 'waiting', claim_id = NULL, lease_until = NULL WHERE user_id = $1", [id]);
+      const { rows: [a] } = await db.query("SELECT id FROM asked_changes WHERE user_id = $1 AND status = 'pending'", [id]);
+      const find = () => w.fake.messages.find((m) => m.text.includes(`\n${says}\n`) && m.text.startsWith('A suggestion from notes, going by what you wrote to it lately:'));
+      await until(async () => find() && (await db.query('SELECT 1 FROM asked_changes WHERE id = $1 AND card_ref IS NOT NULL', [a.id])).rows.length);
+      const sent = find();
+      return { sent, press: async (button) => { await w.send(w.fake.press(who, `wake:${button}:${a.id}:${what.split(':')[0]}`, sent)); await until(async () => (await db.query('SELECT 1 FROM asked_changes WHERE id = $1 AND card_closed_at IS NOT NULL', [a.id])).rows.length); return w.fake.messages.find((m) => m === sent || (m.ts ?? m.id) === (sent.ts ?? sent.id)).text; } };
+    };
+
+    const no = await card('schedule', schedule, 'Set: one');
+    assert.match(no.sent.text, /\nNothing is set unless you press Yes\.\nStop suggesting turns all suggestions off\.$/);
+    assert.equal(await no.press('no'), 'Not taken up. Nothing has changed.');
+    assert.deepEqual(await saved(), []);
+    const tool = await card('tool:weather', { add: [] }, 'Where: https://archie.test/#tools');
+    assert.match(tool.sent.text, /\nYes shows you where to turn it on\. Nothing is turned on before you do that there\.\n/);
+    assert.equal(await tool.press('ok'), 'Nothing is on yet. This is where you turn it on:\nWhere: https://archie.test/#tools');
+    const yes = await card('schedule', schedule, 'Set: two');
+    assert.match(await yes.press('ok'), /^Done, notes has saved it:\n```\nSet: two\n```$/);
+    assert.deepEqual(await saved(), ['daily 09:00']);
+    const stop = await card('schedule', schedule, 'Set: three');
+    assert.equal(await stop.press('stop'), 'Suggestions are off. You can turn them on again in archie\'s Settings. Nothing else has changed.');
+    assert.deepEqual([await saved(), (await db.query('SELECT enabled FROM suggestions WHERE user_id = $1', [id])).rows], [['daily 09:00'], [{ enabled: false }]]);
+  });
+}
+
 test('discord: in a channel each answer is a reply to the message it is for, and the conversation goes on however long it gets', async (t) => {
   const w = await start(t, { on: 'discord' });
   const talk = TALK.discord(w);

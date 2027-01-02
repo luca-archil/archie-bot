@@ -97,14 +97,14 @@ export function createSuggestions({ rows, provisioner, invited, tools = null, or
       const names = new Set(have.map((h) => h.provider.slice(4)));
       for (const t of [...tools.everyday(), ...PRESETS]) {
         if (names.has(t.name) || hosts.has(new URL(t.url).hostname)) continue;
-        found.set(idOf('tool', t.name), { about: `${t.label}: ${t.about ?? t.does ?? 'your bots can then use it for you.'}`, where: 'Tools', link: `${page}/#tools` });
+        found.set(idOf('tool', t.name), { about: `${t.label}: ${t.about ?? t.does ?? 'your bots can then use it for you.'}`, where: 'Tools on archie\'s page', link: `${page}/#tools` });
       }
     }
     const [now] = await rows(`SELECT EXISTS (SELECT 1 FROM bot_check_ins WHERE bot_id = $2 AND enabled) AS writes, EXISTS (SELECT 1 FROM digests WHERE user_id = $1 AND enabled) AS digest,
       (SELECT count(*)::int FROM bots WHERE user_id = $1 AND deleted_at IS NULL AND ready_at IS NOT NULL) AS bots`, [c.user_id, bot.id]);
-    const own = `the settings of ${bot.name}`;
+    const own = `By itself on ${bot.name}'s page`;
     if (!now.writes) found.set('setting:check_ins', { about: 'Messages you first: the bot may write to you when it has something for you. Each message is one full answer from your Claude plan.', where: own, link: page });
-    if (!now.digest) found.set('setting:digest', { about: 'Morning digest: what your bots have for you comes in one message in the morning.', where: 'Settings', link: page });
+    if (!now.digest) found.set('setting:digest', { about: 'Morning digest: what your bots have for you comes in one message in the morning.', where: 'Settings on archie\'s page', link: page });
     if (now.bots > 1 && !bot.handsOff) found.set('setting:hand_offs', { about: 'Passes work to your other bots: when another one fits better, this bot gives it the job. Each job uses your Claude plan.', where: own, link: page });
     return found;
   }
@@ -112,7 +112,7 @@ export function createSuggestions({ rows, provisioner, invited, tools = null, or
   /** What a pick becomes: { what, changes, says }, or null for anything that isn't on the list. */
   function made(pick, { c, offered, set, rule }) {
     const offer = offered.get(pick.suggest);
-    if (offer) return { what: pick.suggest, changes: { add: [] }, says: [cardLine('What', offer.about), cardLine('Where', `${offer.where}, on archie's page: ${offer.link}`)].join('\n') };
+    if (offer) return { what: pick.suggest, changes: { add: [] }, says: [cardLine('What', offer.about), cardLine('Where', `${offer.where}: ${offer.link}`)].join('\n') };
     const at = clock();
     if (pick.suggest === 'schedule' && c.ownZone) {
       const prompt = typeof pick.prompt === 'string' ? pick.prompt.replace(/\s+/g, ' ').trim() : '';
