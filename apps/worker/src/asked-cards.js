@@ -6,8 +6,10 @@ const PLACE = "'surface', d.surface, 'workspaceId', d.workspace_id";
 /** A direct message of the owner's (owner_dms d), for the card step. */
 export const DM = `jsonb_build_object(${PLACE}, 'externalUserId', d.external_user_id, 'channelId', d.channel_id, 'app', d.app, 'verif', d.verif)`;
 /** What a card about asked_changes a is made from (askedCard). */
-export const CARD_OF = `a.id, a.bot_id, a.says, ${canPractise('a.changes')} AS practice, jsonb_path_query_array(a.changes, '$.add[*].spec.to') || jsonb_path_query_array(a.changes, '$.cancel[*].spec.to') AS places,
+export const CARD_OF = `a.id, a.bot_id, a.says, a.suggests, ${canPractise('a.changes')} AS practice, jsonb_path_query_array(a.changes, '$.add[*].spec.to') || jsonb_path_query_array(a.changes, '$.cancel[*].spec.to') AS places,
       (SELECT name FROM bots WHERE id = a.bot_id) AS bot`;
+/** A suggestion (a) whose owner has suggestions off by now: its card says so. */
+const OFF = '(a.suggests IS NOT NULL AND NOT EXISTS (SELECT 1 FROM suggestions g WHERE g.user_id = a.user_id AND g.enabled))';
 /** What may say something of their mail (asksOfMail) stays in the direct message where a card of it may be: a and d as above. */
 export const STAYS = `(NOT ${asksOfMail('a.changes')} OR NOT EXISTS (SELECT 1 FROM asked_cards c WHERE c.asked_id = a.id AND c.showing <> '[]' AND NOT (c.surface = d.surface AND c.workspace_id = d.workspace_id AND c.dm = d.verif)))`;
 /** That change can still be answered: last, by the clock. */
@@ -71,12 +73,12 @@ export function createAskedCards(db) {
      * Cards that still show buttons though the change is over: the one that counts (at: null), the others, and each that is known to show
      * though it is neither (the change is gone, or a later try took its place). places: the services there are now. A card in one that isn't there waits for it.
      */
-    toClose: (places) => rows(`(SELECT a.id, a.status, a.says, b.name AS bot, a.card_surface AS surface, NULL AS at, a.card_ref AS ref FROM asked_changes a JOIN bots b ON b.id = a.bot_id
+    toClose: (places) => rows(`(SELECT a.id, a.status, a.says, a.suggests, ${OFF} AS stopped, b.name AS bot, a.card_surface AS surface, NULL AS at, a.card_ref AS ref FROM asked_changes a JOIN bots b ON b.id = a.bot_id
           WHERE a.status <> 'pending' AND a.card_ref IS NOT NULL AND a.card_closed_at IS NULL AND NOT EXISTS (SELECT 1 FROM asked_cards c WHERE c.asked_id = a.id AND (c.close_after > now() OR a.card_surface <> ALL ($1))
             AND c.showing @> jsonb_build_array(jsonb_build_object('surface', a.card_surface, 'workspaceId', a.card_workspace, 'messageId', a.card_ref->>'messageId'))) ORDER BY a.created_at LIMIT 20)
-        UNION ALL (SELECT a.id, a.status, a.says, b.name, c.surface, c.workspace_id, c.ref FROM asked_cards c JOIN asked_changes a ON a.id = c.asked_id JOIN bots b ON b.id = a.bot_id
+        UNION ALL (SELECT a.id, a.status, a.says, a.suggests, ${OFF}, b.name, c.surface, c.workspace_id, c.ref FROM asked_cards c JOIN asked_changes a ON a.id = c.asked_id JOIN bots b ON b.id = a.bot_id
           WHERE a.status <> 'pending' AND c.ref IS NOT NULL AND c.closed_at IS NULL AND c.surface = ANY ($1) AND c.close_after <= now() ORDER BY c.close_after LIMIT 20)
-        UNION ALL (SELECT c.asked_id, coalesce(a.status, 'gone'), coalesce(a.says, ''), b.name, s->>'surface', s->>'workspaceId', s->'ref' FROM asked_cards c CROSS JOIN jsonb_array_elements(c.showing) s
+        UNION ALL (SELECT c.asked_id, coalesce(a.status, 'gone'), coalesce(a.says, ''), a.suggests, ${OFF}, b.name, s->>'surface', s->>'workspaceId', s->'ref' FROM asked_cards c CROSS JOIN jsonb_array_elements(c.showing) s
           LEFT JOIN asked_changes a ON a.id = c.asked_id LEFT JOIN bots b ON b.id = a.bot_id
           WHERE s ? 'ref' AND s->>'surface' = ANY ($1) AND c.close_after <= now() AND (a.id IS NULL OR a.status <> 'pending'
             AND (s->>'surface', s->>'workspaceId', s->>'messageId') IS DISTINCT FROM (a.card_surface, a.card_workspace, a.card_ref->>'messageId')

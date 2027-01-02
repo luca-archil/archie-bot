@@ -32,6 +32,7 @@ export { holdOwnApp, ownAppsOf } from './own-apps-of.js';
 export { BOT_TOOLS_ROUTINES, botToolsSql, KEYLESS_52, KEYLESS_76, KEYLESS_81, KEYLESS_TOOLS, MOST_TOOLS, OWN_APP_ROUTINES, ownAppHoldSql } from './bot-tools.js';
 export { EDITABLE, editableFields, EDIT_APPROVALS_ROUTINES, editApprovalsSql } from './edit-approvals.js';
 export { ALONE, ALONE_ROUTINES, aloneStands, FINAL_SENDS, worksAloneSql, worksAloneUndoSql } from './works-alone.js';
+export { SUGGESTION_ROUTINES, SUGGESTIONS, suggestionsSql, suggestionsUndoSql } from './suggestions.js';
 export { createWhere, WHERE_HOURS, WHERE_STILL, whereIAmSql, whereIAmUndoSql } from './where-i-am.js';
 export { ASKS_EACH_TIME, covered, FOR_GOOD, MAY_STAND_ROUTINES, mayStand, mayStandSql, READING, ruleStands, STANDING, STANDING_ROUTINES, standingSql } from './standing-approvals.js';
 export { talkPageSql, talkSearchSql, talkSql, TALK_LIMITS, TALK_PAGE_ROUTINES, TALK_SEARCH_ROUTINES, TALK_SHOWN } from './talk.js';

@@ -58,7 +58,7 @@ const READS = {
 };
 // The other two read everything but these: tables whose rows they have no business seeing. (Secrets tables only hold vault names, never tokens.)
 const NO_READ = {
-  web: ['tool_notes', 'asked_notes', 'push_notices', 'reminder_cards', 'digest_answers', 'guest_messages', 'join_looks', 'page_files', 'talk', 'people', 'people_changes', 'people_policy', 'people_proposals'],
+  web: ['tool_notes', 'asked_notes', 'push_notices', 'reminder_cards', 'digest_answers', 'suggested', 'guest_messages', 'join_looks', 'page_files', 'talk', 'people', 'people_changes', 'people_policy', 'people_proposals'],
   worker: ['web_sessions', 'push_devices', 'hooks', 'standing_approvals', 'oauth_states', 'page_inbox', 'people', 'people_changes', 'people_policy', 'people_proposals', 'quiet_channels', 'quiet_new', 'channel_limits', 'rule_skips', 'bot_alone', 'where_i_am'],
 };
 // UPDATE on named columns only. The gateway locks the owner row (FOR NO KEY UPDATE, FOR SHARE) to serialise admissions and keep the
@@ -74,7 +74,8 @@ const COLUMN_UPDATES = {
     users: ['home_disk_id', 'profile_disk_id', 'shared_disk_id', 'sandbox_id', 'sandbox_image_id', 'claude_signed_in', 'login_expired_at', 'login_noticed_at', 'login_notice_retry_at',
       'limited_until', 'limit_noticed_at', 'limit_notice_pending', 'limit_reset_known', 'background_resume_after', 'tools_revocation_attempted_at'],
     chores: ['status', 'attempts', 'waits', 'not_before', 'claim_id', 'lease_until'],
-    bot_check_ins: ['status', 'claim_id', 'lease_until', 'next_at', 'looked_on', 'looks', 'wrote_on', 'writes', 'said_at', 'unanswered'], // never what the owner chose
+    bot_check_ins: ['status', 'claim_id', 'lease_until', 'next_at', 'looked_on', 'looks', 'wrote_on', 'writes', 'said_at', 'unanswered'],
+    suggestions: ['status', 'claim_id', 'lease_until', 'next_at', 'looked_at'], // never what the owner chose
     reminder_cards: ['sent_at'], // never the words, whose it is or what was pressed
     digests: ['sent_on', 'claim_id', 'lease_until'], // nor here
     digest_answers: ['sent', 'sent_to', 'trying'],
@@ -141,6 +142,8 @@ export const RUNTIME_ROUTINES = Object.freeze({
   'bot_talk_search(uuid, text[])': ['web'], // migration 0075: only the owner's own exchanges
   'asked_changes_propose(uuid, uuid, jsonb, text, integer)': ['worker'], // what the owner asked a bot in chat to set or cancel
   'asked_changes_press(uuid, uuid, boolean, text, text, text, text, text)': ['gateway'], // and their Allow, which does it
+  'suggestions_set(uuid, boolean, text)': ['gateway', 'web'], 'suggestion_propose(uuid, uuid, uuid, text, jsonb, text, text)': ['worker'], 'suggestion_stop(uuid, uuid, text, text, text, text, text)': ['gateway'], // migration 0102
+  'suggested_came()': [], 'suggested_forget()': [], // and its triggers on asked_changes and bots, which need nobody's right to run
   'asked_changes_practice(uuid, uuid, text, text, text, text, text)': ['gateway'], // migration 0073: or their Try it now, which saves nothing
   'rule_pass(uuid, uuid, text, text)': ['worker'], // migration 0086: a message a rule passes on to another bot, queued as the run of that rule ends
   'rule_remind(uuid, uuid, text)': ['worker'], // migration 0083: a reminder by a rule, set as the run of that rule ends

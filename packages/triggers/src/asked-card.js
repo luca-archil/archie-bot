@@ -5,6 +5,8 @@ export const CARD_MAX = 1800; // the whole card, with the buttons on the same me
 /** In the channel its owner asked in: the note (see), and the private card, whose buttons carry its key (packages/db/src/asked-notes.js). */
 const ASIDE = /^wake:(?:(see):([0-9a-f-]{36})|in-(ok|no):([0-9a-f-]{36}):([0-9a-f-]{36}))$/;
 const ACTION = /^wake:(ok|no|try):([0-9a-f-]{36})$/;
+/** archie's own suggestion: what kind it is stands on the button, as the gateway can't look it up. */
+const SUGGESTED = /^wake:(ok|no|stop):([0-9a-f-]{36}):(schedule|rule|tool|setting)$/;
 /** The @ of a plain mail address, which mentions nobody: that is what the owner has to be able to check. Not where a name that calls everybody comes after it. */
 const IN_ADDRESS = '(?<=[A-Za-z0-9])@(?!(?:everyone|here|channel)(?![A-Za-z0-9-]))(?=[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)*\\.[A-Za-z]{2,}(?![\\w@-]))';
 const UNCLEAR = new RegExp(`(?!${IN_ADDRESS})[\`<>@\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}\\p{Co}\\p{Cn}]`, 'gu');
@@ -23,9 +25,22 @@ const linksTo = (ids) => ids.map((c) => `${c} is <#${c}>\n`).join('');
 const NOTHING = 'Nothing is saved unless you press Allow.';
 const TRY = 'Try it now does it once, right away, without the bot\'s notes and connected tools, and shows you the result here.';
 
-/** @param {{ id: string, bot?: string, says: string, places?: object[], practice?: boolean }} o   places: in the chat app the card goes to. practice: it can be tried (canPractise in
+/** Yes sets these as they stand on the card. For the others it only says where the owner can turn it on. */
+const SETS = ['schedule', 'rule'];
+/** The card of a suggestion that nobody asked for (apps/worker/src/suggestions.js). suggests: asked_changes.suggests, what it is about. */
+function suggestionCard({ id, bot, says, suggests }) {
+  const kind = suggests.split(':')[0];
+  const before = `A suggestion from ${clear(bot ?? 'one of your bots')}, going by what you wrote to it lately:`;
+  const after = [SETS.includes(kind) ? 'Nothing is set unless you press Yes.' : 'Yes shows you where to turn it on. Nothing is turned on before you do that there.', 'Stop suggesting turns all suggestions off.'];
+  const text = `${before}\n${block(says)}\n${after.join('\n')}`;
+  return text.length > CARD_MAX ? null : { text, look: { title: 'A suggestion', before, box: [{ value: says }], after }, channels: [],
+    buttons: [['ok', 'Yes', 'primary'], ['no', 'Not now'], ['stop', 'Stop suggesting']].map(([what, label, style]) => ({ action: `wake:${what}:${id}:${kind}`, label, ...(style && { style }) })) };
+}
+
+/** @param {{ id: string, bot?: string, says: string, places?: object[], practice?: boolean, suggests?: string|null }} o   suggests: it is a suggestion, and nobody asked for it.   places: in the chat app the card goes to. practice: it can be tried (canPractise in
  * packages/db/src/asked-practice.js); not offered where that would make the card too long @returns {{ text: string, look: object, channels: string[], buttons: object[] }|null}   null: too long to show whole */
 export function askedCard({ practice, ...o }) {
+  if (o.suggests) return suggestionCard(o);
   const { id, bot, says, places } = o;
   const channels = idsOf(places);
   const understood = `${clear(bot ?? 'One of your bots')} understood that you want this:`;
@@ -35,10 +50,10 @@ export function askedCard({ practice, ...o }) {
   return text.length > CARD_MAX ? null : { text, look: { title: 'Is this what you want?', before: understood, box: [{ value: says }], after }, channels, buttons: [{ action: `wake:ok:${id}`, label: 'Allow', style: 'primary' }, { action: `wake:no:${id}`, label: 'Decline' }, ...(practice ? [{ action: `wake:try:${id}`, label: 'Try it now' }] : [])] };
 }
 
-/** @returns {{ id: string, yes: boolean, practice: boolean }|null} */
+/** @returns {{ id: string, yes: boolean, practice: boolean, suggests?: string, stop?: boolean }|null} */
 export function askedPress(action) {
-  const [, what, id] = ACTION.exec(action) ?? [];
-  return id ? { id, yes: what === 'ok', practice: what === 'try' } : null;
+  const [, what, id, suggests] = ACTION.exec(action) ?? SUGGESTED.exec(action) ?? [];
+  return id ? { id, yes: what === 'ok', practice: what === 'try', ...(suggests && { suggests, stop: what === 'stop' }) } : null;
 }
 
 /** The card that its owner is shown alone in the channel they asked in. Without Try it now: what that answers belongs in a direct message. */
@@ -54,8 +69,19 @@ export function askedAsidePress(action) {
   return see ? { see: true, id: asked } : id ? { id, yes: answer === 'ok', key } : null;
 }
 
-/** What the card says once it is over. */
-export function askedCardOver({ status, says, bot }) {
+/** What the card of a suggestion says once it is over. */
+function suggestionOver({ status, says, bot, suggests, stopped }) {
+  const off = stopped ? ['Suggestions are off. You can turn them on again in archie\'s Settings.'] : [];
+  const kind = suggests.split(':')[0];
+  if (status === 'done' && SETS.includes(kind)) return [...off, askedCardOver({ status, says, bot })].join('\n');
+  if (status === 'done') return [...off, 'Nothing is on yet. This is where you turn it on:', clear(says)].join('\n'); // not in a block: its link can be opened
+  if (stopped) return `${off[0]} Nothing else has changed.`;
+  return status === 'declined' ? 'Not taken up. Nothing has changed.' : 'This suggestion is over. Nothing has changed.';
+}
+
+/** What the card says once it is over. suggests: as for askedCard, or only its kind. stopped: suggestions were turned off on it. */
+export function askedCardOver({ status, says, bot, suggests, stopped }) {
+  if (suggests) return suggestionOver({ status, says, bot, suggests, stopped });
   if (status === 'done') return `Done, ${clear(bot ?? 'your bot')} has saved it:\n${block(says)}`;
   return { declined: 'Declined. Nothing has changed.', expired: 'It ran out of time. Nothing has changed. Ask again if you still want it.',
     stale: 'What this was about has changed since, so nothing was done. Ask again if you still want it.' }[status] ?? 'That request is over. Nothing has changed.';

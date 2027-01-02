@@ -118,6 +118,26 @@ test('a check-in: the worker looks by itself and writes to its owner; off, it do
   }
 });
 
+test('a suggestion: the worker looks by itself and puts it on a card; off, it does nothing', async (t) => {
+  for (const on of [true, false]) {
+    const used = [];
+    const w = await start(t, { guestReply: async (_u, _b, o) => { used.push(o.usedFor); await o.ready(); return { ok: true, reply: '{"suggest": "schedule", "when": "daily 09:00", "prompt": "the weather"}' }; } });
+    // Not its night, whenever this runs.
+    const zone = new Date().getUTCHours() >= 9 && new Date().getUTCHours() < 20 ? 'UTC' : 'Etc/GMT-12';
+    await db.query('UPDATE users SET time_zone = $2 WHERE id = $1', [w.user, zone]);
+    await db.query("INSERT INTO owner_dms (user_id, surface, workspace_id, external_user_id, channel_id, app) SELECT user_id, surface, workspace_id, external_user_id, 'D1', 'a' FROM identities WHERE user_id = $1 ON CONFLICT DO NOTHING", [w.user]);
+    for (let n = 0; n < 5; n += 1) await db.query("INSERT INTO talk (user_id, bot_id, place, said, answer, tools, created_at) VALUES ($1, $2, 'private', 'weather?', 'rain', false, now() - interval '1 hour')", [w.user, w.bot]);
+    await db.query('SELECT suggestions_set($1, $2, $3)', [w.user, on, zone]);
+    await db.query("UPDATE runs SET created_at = now() - interval '1 hour', status = 'succeeded' WHERE user_id = $1", [w.user]);
+    const cards = async () => (await db.query('SELECT suggests FROM asked_changes WHERE user_id = $1', [w.user])).rows;
+    await w.worker.start();
+    if (on) await until(async () => (await cards()).length, 'the card'); else await pause(150);
+    await w.worker.stop({ graceMs: 500 });
+    assert.deepEqual([used, await cards(), w.ran], [on ? ['suggest'] : [], on ? [{ suggests: 'schedule' }] : [], []]);
+    await db.query('UPDATE suggestions SET enabled = false');
+  }
+});
+
 test('or a channel, long answers in parts; a bot without a home runs nothing, and that doesn\'t hold up its messages', async (t) => {
   const w = await start(t, { home: { surface: 'discord', workspaceId: '', channelId: 'home' } });
   const id = await w.queue('x'.repeat(30));
