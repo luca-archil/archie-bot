@@ -72,6 +72,14 @@ test('a waiting question goes to every phone of its person once, says whose it i
   assert.equal((await look()).sent.length, 0, 'also not after the worker starts again');
 });
 
+test('what goes by itself after a minute is said as that, and for no longer than it can be stopped', async () => {
+  const p = await person();
+  await p.tool();
+  await db.query('UPDATE tool_approvals SET alone_id = gen_random_uuid() WHERE user_id = $1', [p.user]);
+  const { sent } = await look();
+  assert.deepEqual(sent.map((s) => [s.notice.body, s.notice.tag, s.ttl, s.urgent]), [['Is about to send something', `ask:${p.bot}`, 45, true]]);
+});
+
 test('a question from a tool on archie\'s own page opens that bot\'s chat there', async () => {
   const p = await person();
   await p.tool();

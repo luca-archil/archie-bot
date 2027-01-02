@@ -3,7 +3,7 @@
 // looks at the live rows every time, so ending the run, taking the tool away from the bot, disconnecting it, signing in again
 // or deleting the bot or the account ends it at once.
 import { createHash, randomBytes } from 'node:crypto';
-import { GUEST_TOOL_HOSTS } from '@archie/db';
+import { aloneStands, GUEST_TOOL_HOSTS } from '@archie/db';
 
 export const GRANT_MS = 45 * 60_000; // a run ends at 40 minutes at the latest (provision/clock.js), waits for cards included; the grant dies with its run, claim and lease long before that in practice
 const hash = (token) => createHash('sha256').update(token).digest('hex');
@@ -20,6 +20,8 @@ export const GOING_BY_CLOCK = `(${going('clock_timestamp()')}
 /** The card went to, and a press or use comes from, the person's recorded DM still: same owner, identity, app (surface and workspace), recipient and channel. */
 export const RECIPIENT = (a) => `EXISTS (SELECT 1 FROM owner_dms d WHERE d.user_id = ${a}.user_id AND d.surface = ${a}.card_surface AND d.workspace_id = ${a}.card_workspace
     AND d.external_user_id = ${a}.card_actor AND d.channel_id = ${a}.card_ref->>'channelId' AND d.verif = ${a}.card_dm)`;
+/** Nobody pressed anything for it (a: tool_approvals): its bot still works on its own, and the card it may have had is still in a direct message of theirs. otherwise: what else allows it. */
+export const unaskedOr = (a, otherwise) => `CASE WHEN ${a}.unasked THEN ${aloneStands(a)} AND (NOT coalesce(${a}.shown ? 'sends', false) OR ${RECIPIENT(a)}) ELSE ${otherwise} END`;
 /**
  * Can this bot have words of the person's mail? Gmail is on for it, or this run got at it (had_mail), and may have read some before it was
  * turned off or disconnected. The same for each run the job was handed on from, and for a bot one of these shares a folder with: its files can say what it read.
@@ -181,7 +183,7 @@ export function createGrants({ db, ttlMs = GRANT_MS, eligible = async () => true
           JOIN ${APPS[service]} app ON app.bot_id = g.bot_id AND app.user_id = g.user_id AND app.version = $3 AND app.status = 'ok'
         WHERE g.token_hash = $1 AND g.user_id = $2 AND g.revoked_at IS NULL AND g.expires_at > now() AND ${GOING}
           AND ($4::uuid IS NULL OR EXISTS (SELECT 1 FROM tool_approvals a WHERE a.id = $4 AND a.grant_id = g.id AND a.status = 'consumed' AND a.outcome IS NULL
-            AND a.dispatched_at IS NOT NULL AND a.expires_at > now() AND ${RECIPIENT('a')}))
+            AND a.dispatched_at IS NOT NULL AND a.expires_at > now() AND ${unaskedOr('a', RECIPIENT('a'))}))
           AND CASE WHEN k.got THEN true${listedSql('g.user_id', 5, lists)} ELSE true END`, [hash(token), userId, gen, approval, ...listParams(lists)]);
       if (r && r.got !== true) return { busy: true };
       return r ? { alone: r.alone === true, to: r.reply_to, silent: r.silent, known: r.known } : null;

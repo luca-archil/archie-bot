@@ -9,8 +9,10 @@ const AGAIN_MS = 5000;
 const SINCE = "now() - interval '10 minutes'"; // older than that, such as after the worker was off, it is no news
 const ANSWERED = "now() - interval '15 seconds'"; // somebody who sees the question right away gets no notification
 
-const question = (table) => `SELECT 'ask:' || a.id AS about, a.user_id AS "user", 'ask' AS kind, b.id AS bot, b.name, coalesce(nullif(b.display_name, ''), b.name) AS title,
-    jsonb_build_object('surface', a.card_surface, 'workspaceId', a.card_workspace, 'channelId', a.card_ref->>'channelId') AS "to", extract(epoch FROM a.expires_at - now())::int AS ttl
+const SENDS = "to_jsonb(a)->>'alone_id' IS NOT NULL"; // it goes by itself a minute after it was asked (packages/db/src/works-alone.js)
+
+const question = (table) => `SELECT 'ask:' || a.id AS about, a.user_id AS "user", CASE WHEN ${SENDS} THEN 'send' ELSE 'ask' END AS kind, b.id AS bot, b.name, coalesce(nullif(b.display_name, ''), b.name) AS title,
+    jsonb_build_object('surface', a.card_surface, 'workspaceId', a.card_workspace, 'channelId', a.card_ref->>'channelId') AS "to", CASE WHEN ${SENDS} THEN 45 ELSE extract(epoch FROM a.expires_at - now())::int END AS ttl
   FROM ${table} a JOIN bots b ON b.id = a.bot_id AND b.deleted_at IS NULL
   WHERE a.status = 'pending' AND a.card_ref IS NOT NULL AND a.card_surface = 'web' AND a.expires_at > now() AND a.created_at > ${SINCE} AND a.created_at < ${ANSWERED}`;
 // said_at is written before the message goes out and taken back when it surely didn't, all while the check-in is running.
@@ -57,8 +59,8 @@ export default function createPushStep({ db, surfaceOf, origin, log, allowed, pu
     const url = new URL(surface?.chatUrl?.({ ...n.to, bot: n.name }) ?? '/', origin).href; // where it waits for them
     // Written down first: twice is worse than not at all, for something that is also in their chat.
     if (!(await rows('INSERT INTO push_notices (about, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING RETURNING 1', [n.about, n.user])).length) return;
-    const notice = { title: n.title, body: n.kind === 'ask' ? 'Needs your OK' : 'Wrote to you', tag: `${n.kind}:${n.bot}`, url };
-    await Promise.all(devices.map(({ id }) => send(n.user, id, notice, { ttl: n.ttl, urgent: n.kind === 'ask' })));
+    const notice = { title: n.title, body: { ask: 'Needs your OK', send: 'Is about to send something' }[n.kind] ?? 'Wrote to you', tag: `${n.kind === 'in' ? 'in' : 'ask'}:${n.bot}`, url };
+    await Promise.all(devices.map(({ id }) => send(n.user, id, notice, { ttl: n.ttl, urgent: n.kind !== 'in' })));
   }
 
   return {

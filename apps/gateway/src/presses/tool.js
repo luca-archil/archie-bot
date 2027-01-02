@@ -7,6 +7,9 @@ import { alwaysForm } from '../forms/always.js';
 const ASIDE = /^tool:(?:(see):([0-9a-f-]{36})|in-(ok|no):([0-9a-f-]{36}):([0-9a-f-]{36}))$/;
 const ACTION = /^tool:(ok|no|edit|always):([0-9a-f-]{36})$/;
 
+/** What a press gets to hear. A no for what was let through already: by another card, or as its time was up (a bot that works on its own). */
+const said = (result, yes) => ENDED[!yes && ['approved', 'sent', 'failed', 'unknown'].includes(result) ? 'late' : result];
+
 /** @type {import('@archie/core').Press} */
 export const toolPress = {
   name: 'tool',
@@ -20,7 +23,7 @@ export const toolPress = {
       const who = { userId: user.id, surface, workspaceId, actor, via, gen };
       if (see) return createApprovals({ db }).openNote(asked, who);
       const result = await createApprovals({ db }).answerNote(id, answer === 'ok', key, who);
-      return result && { text: ENDED[result] };
+      return result && { text: said(result, answer === 'ok') };
     },
   },
   opensForm: (action) => ['edit', 'always'].includes(ACTION.exec(action)?.[1]),
@@ -33,6 +36,6 @@ export const toolPress = {
     if (what === 'edit' || what === 'always') return null; // where no form can be opened. The page has its own
     const result = await createApprovals({ db }).decide({ userId: user.id, id, yes: what === 'ok', message, surface, workspaceId, actor });
     // Not their card, or not that message: nothing changes and nothing is said.
-    return result && ENDED[result];
+    return result && said(result, what === 'ok');
   },
 };
