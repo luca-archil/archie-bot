@@ -74,13 +74,15 @@ test('"what do you remember about me?": facts and notes as they are, once each, 
   await w.fact('SECRET of somebody else', other.userId);
   await w.said('SECRET', 'SECRET', { bot: other.botId });
   await w.said('CHANNEL', 'talk', { place: 'slack:T1:C1' });
+  await db.query("INSERT INTO talk (user_id, bot_id, place, who, said, answer) SELECT user_id, id, 'slack:T1:C1', 'g1', 'SECRET of a guest', 'ok' FROM bots WHERE id = $1", [w.botId]);
   const { says, forgot } = await w.say('what do you remember about me?', { ...NONE, show: true });
   assert.equal(says, ['All your bots know:', '• Works at night', 'In my own notes:', '• a cat, Miso', '• allergic to dogs', '• Lives in Oslo',
-    'I also still have what we last said to each other here, for up to 7 days. Your settings page shows it.', 'To remove something, tell me what to forget.'].join('\n').replace('7 days', /up to (\d+ days)/.exec(says)[1]));
+    'I also still have what we last said to each other here and in channels, for up to 7 days. Your settings page shows it.', 'To remove something, tell me what to forget.'].join('\n').replace('7 days', /up to (\d+ days)/.exec(says)[1]));
   assert.equal(forgot, false);
-  assert.ok(!JSON.stringify(w.given).match(/SECRET|CHANNEL/));
+  assert.ok(!JSON.stringify(w.given).includes('SECRET'));
+  assert.ok(!says.includes('CHANNEL'));
   assert.deepEqual(w.looked.map((l) => l.forget), [null]);
-  assert.deepEqual([await w.facts(), await w.talks()], [['Works at night'], ['hi', 'CHANNEL']]);
+  assert.deepEqual([await w.facts(), await w.talks()], [['Works at night'], ['hi', 'CHANNEL', 'SECRET of a guest']]);
 });
 
 test('nothing kept, and more than fits in a message, are said', async () => {
@@ -191,6 +193,22 @@ test('what was said longer ago is looked through too, as the bot can still look 
   const had = w.given.length;
   await w.say('what do you remember?', { ...NONE, show: true });
   assert.equal(w.given.length, had + 1, 'only to show it, the rest is not looked through');
+});
+
+test('what its owner and the bot said in a channel is forgotten too, as the private chat is told of it; what others said there is not looked at', async () => {
+  const w = await world({ files: [], lines: [] });
+  const CHANNEL = 'slack:T1:C1';
+  for (let i = 0; i < 15; i++) await w.said(i === 2 ? 'my cat, long ago' : `hm ${i}`, 'ok', { place: CHANNEL }); // the first ones are only looked through after the rest
+  await w.said('my cat Miso', 'ok', { place: CHANNEL });
+  await db.query("INSERT INTO talk (user_id, bot_id, place, who, said, answer) SELECT user_id, id, $2, 'g1', 'a guest has a cat', 'ok' FROM bots WHERE id = $1", [w.botId, CHANNEL]);
+  const { says, forgot } = await w.say('forget my cat', about('my cat'));
+  assert.equal(forgot, true);
+  assert.match(says, /2 exchanges/);
+  assert.deepEqual((await w.talks()).filter((t) => t.includes('cat')), ['a guest has a cat']);
+  const inputs = w.given.map((g) => g[2].plan.input);
+  assert.ok(!JSON.stringify(inputs).includes('guest'));
+  assert.deepEqual(inputs[0].kept.at(-1).said, { in: 'a channel', person: 'my cat Miso', assistant: 'ok' });
+  assert.deepEqual(inputs[1].latest, [], 'what was last said in this chat, and not in a channel');
 });
 
 test('stopped, or something forgotten elsewhere, while it is being looked through: Claude gets no more of it and nothing is removed', async () => {
