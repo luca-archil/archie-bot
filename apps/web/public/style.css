@@ -226,6 +226,7 @@ main #saved button:focus-visible { outline-color: currentColor; }
 #sheet:has(#terminal-box:not([hidden])) { width: min(860px, calc(100% - 28px)); }
 #account-chats > p { margin-bottom: 18px; }
 #account-digest fieldset { margin: 18px 0; }
+#account-where .row { margin: 16px 0; }
 #account-claude .do { max-width: none; padding: 0; }
 #account-claude .row > * { flex: 1 1 auto; }
 #tool-parts .at { font-size: 16px; overflow-wrap: anywhere; }

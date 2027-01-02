@@ -3306,7 +3306,7 @@ function renderWhere() {
   to.dataset.drawn = drawn;
   to.replaceChildren();
   const add = (into, tag, className, textContent = '', o = {}) => into.appendChild(Object.assign(document.createElement(tag), { className, textContent, ...o }));
-  const box = panel(to, 'For Near me', !!since, 'With it a bot can find a pharmacy or a café close by, say how far away something is, and look up the weather in your town.');
+  const box = panel(to, 'For Near me', undefined, 'With it a bot can find a pharmacy or a café close by, say how far away something is, and look up the weather in your town.');
   add(box, 'p', 'hint', `${since ? `Shared ${at}.` : 'Your browser asks you first.'} archie keeps only the latest place, to about 100 m, and forgets it 24 hours after you shared it.`);
   const row = add(box, 'div', 'row');
   const words = since ? 'Share it again' : 'Share where you are';
