@@ -1,13 +1,16 @@
 // What a person's bots used of their Claude plan, for the page to show which bot or plan of a bot uses the most. Numbers only: how much, by which
 // bot, and for what. Claude doesn't say how much of a plan something took, so this is only good for comparing one with another.
 
-/** What an answer that isn't a run of the owner's was for: somebody else, joining in, or a check-in. */
-export const USED_FOR = Object.freeze(['guest', 'join', 'check_in']);
+/** What an answer that isn't a run of the owner's was for: somebody else, joining in, a check-in, or whether there is anything to suggest. */
+export const USED_FOR = Object.freeze(['guest', 'join', 'check_in', 'suggest']);
+export const USED_FOR_63 = Object.freeze(USED_FOR.slice(0, 3)); // as migration 0063 has it
+const among = (list) => `CHECK (used_for IN (${list.map((x) => `'${x}'`).join(', ')}))`;
+export const usedForSql = (list) => `ALTER TABLE usage_events DROP CONSTRAINT usage_events_used_for_check, ADD CONSTRAINT usage_events_used_for_check ${among(list)};`;
 
 /** Migration 0063. */
 export const planUseSql = () => `-- weight: how much of the plan it took, compared with the others (packages/db/src/plan-use.js). Unknown for what was recorded before this.
 -- used_for: what it was for when it wasn't a run, which says that itself.
-ALTER TABLE usage_events ADD COLUMN weight numeric CHECK (weight >= 0), ADD COLUMN used_for text CHECK (used_for IN (${USED_FOR.map((x) => `'${x}'`).join(', ')}));
+ALTER TABLE usage_events ADD COLUMN weight numeric CHECK (weight >= 0), ADD COLUMN used_for text ${among(USED_FOR_63)};
 `;
 
 // By what the pinned Claude Code (2.1.346) counts for each kind of token, against one that is read for the first time. A long conversation is read
