@@ -171,7 +171,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
   const withSent = async (run, text) => [text, await calls.withoutAsking(run.id).catch((err) => { log('not said what was sent without asking', { run: run.id, ...dbError(err) }); return ''; })].filter(Boolean).join('\n\n');
   const [guests, joins] = [createGuests({ ...others, talk, grants }), createJoins({ ...others, talk })];
   const checkIns = createCheckIns({ ...others, talk, reaches });
-  const suggestions = createSuggestions({ ...others, tools: grants ? tools : null, origin });
+  const suggestions = createSuggestions({ ...others, talk, tools: grants ? tools : null, origin });
   const askedWakes = createAskedWakes({ rows, provisioner, log, events, closes });
   const eventAnswers = createEventAnswers({ rows, provisioner, events, log });
   const askedMemory = createAskedMemory({ rows, provisioner, talk, log });

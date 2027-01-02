@@ -1704,7 +1704,7 @@ for (const on of ['slack', 'discord']) {
     const card = async (what, changes, says) => {
       await db.query("UPDATE suggestions SET last_at = NULL, status = 'running', claim_id = $1, lease_until = now() + interval '1 minute' WHERE user_id = $1", [id]);
       await db.query('DELETE FROM suggested WHERE user_id = $1', [id]);
-      const { rows: [{ came }] } = await db.query('SELECT suggestion_propose(id, claim_id, $2, $3, $4, $5) AS came FROM suggestions WHERE user_id = $1', [id, bot, what, JSON.stringify(changes), says]);
+      const { rows: [{ came }] } = await db.query('SELECT suggestion_propose(id, claim_id, $2, $3, $4, $5, NULL) AS came FROM suggestions WHERE user_id = $1', [id, bot, what, JSON.stringify(changes), says]);
       assert.equal(came, 'asked');
       await db.query("UPDATE suggestions SET status = 'waiting', claim_id = NULL, lease_until = NULL WHERE user_id = $1", [id]);
       const { rows: [a] } = await db.query("SELECT id FROM asked_changes WHERE user_id = $1 AND status = 'pending'", [id]);

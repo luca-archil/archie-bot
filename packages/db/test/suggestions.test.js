@@ -21,9 +21,10 @@ async function person({ on = true, dm = true } = {}) {
   if (dm) await db.query("INSERT INTO owner_dms (user_id, surface, workspace_id, external_user_id, channel_id, app) VALUES ($1, 'discord', '', $2, 'D1', 'a')", [user, 'u']);
   await db.query('SELECT suggestions_set($1, $2, $3)', [user, on, 'Europe/Berlin']);
   const claim = async () => (await one("UPDATE suggestions SET status = 'running', claim_id = gen_random_uuid(), lease_until = now() + interval '1 minute' WHERE user_id = $1 RETURNING id, claim_id", [user]));
-  const propose = async (what = 'schedule', changes = daily(), says = 'New schedule: every day at 09:00', who = bot) => {
+  const propose = async (what = 'schedule', changes = daily(), says = 'New schedule: every day at 09:00', who = bot, era = undefined) => {
+    if (era === undefined) era = (await one('SELECT forgot_at::text AS era FROM bots WHERE id = $1', [who]))?.era ?? null;
     const c = await claim();
-    return (await one('SELECT suggestion_propose($1, $2, $3, $4, $5, $6) AS came', [c.id, c.claim_id, who, what, JSON.stringify(changes), says])).came;
+    return (await one('SELECT suggestion_propose($1, $2, $3, $4, $5, $6, $7) AS came', [c.id, c.claim_id, who, what, JSON.stringify(changes), says, era])).came;
   };
   const latest = () => one('SELECT * FROM asked_changes WHERE user_id = $1 ORDER BY created_at DESC LIMIT 1', [user]);
   /** The card went out to their direct message. */
@@ -110,7 +111,7 @@ test('turning it off ends what waits and takes a look its claim', async () => {
   await db.query('SELECT suggestions_set($1, true, NULL)', [sam.user]);
   const c = await sam.claim();
   await db.query('SELECT suggestions_set($1, true, NULL)', [sam.user]);
-  assert.equal((await one('SELECT suggestion_propose($1, $2, $3, $4, $5, $6) AS came', [c.id, c.claim_id, sam.bot, 'tool:weather', '{"add": []}', 'x'])).came, null);
+  assert.equal((await one('SELECT suggestion_propose($1, $2, $3, $4, $5, $6, NULL) AS came', [c.id, c.claim_id, sam.bot, 'tool:weather', '{"add": []}', 'x'])).came, null);
   assert.equal((await sam.mine()).time_zone, 'Europe/Berlin', 'kept when none is given');
   await assert.rejects(db.query("SELECT suggestions_set($1, true, 'Mars/Base')", [sam.user]));
 });
@@ -193,6 +194,29 @@ test('what a bot has to forget is not kept here either; that it was suggested is
   assert.deepEqual([says, what], ['', 'schedule']);
 });
 
+test('a card that waits is over once its bot has to forget, and a Yes on it sets nothing; of another bot nothing changes', async () => {
+  const sam = await fresh();
+  await sam.propose();
+  const id = await sam.sent();
+  const { id: other } = await one("INSERT INTO bots (user_id, name, job, ready_at) VALUES ($1, 'pop', 'help', now()) RETURNING id", [sam.user]);
+  await db.query('SELECT bot_talk_forget($1, $2)', [sam.user, other]);
+  assert.equal((await sam.latest()).status, 'pending');
+  await db.query('SELECT bot_talk_forget($1, $2)', [sam.user, sam.bot]);
+  const a = await sam.latest();
+  assert.deepEqual([a.status, a.says, a.changes, (await one('SELECT came FROM suggested WHERE id = $1', [id])).came], ['expired', '', { add: [] }, 'expired']);
+  assert.equal((await sam.press(id, true)).status, 'expired');
+  assert.deepEqual(await sam.wakes(), []);
+});
+
+test('nothing read before the bot had to forget becomes a suggestion', async () => {
+  const sam = await fresh();
+  const forget = async () => { await db.query('SELECT bot_talk_forget($1, $2)', [sam.user, sam.bot]); return (await one('SELECT forgot_at::text AS era FROM bots WHERE id = $1', [sam.bot])).era; };
+  const [before, now] = [await forget(), await forget()];
+  const came = [];
+  for (const era of [null, before, now]) came.push(await sam.propose('tool:weather', { add: [] }, 'x', sam.bot, era));
+  assert.deepEqual(came, [null, null, 'asked']);
+});
+
 test('each program can do only its part', async () => {
   const sam = await fresh();
   const c = await sam.claim();
@@ -201,7 +225,7 @@ test('each program can do only its part', async () => {
   const not = {
     worker: ['UPDATE suggestions SET enabled = true', 'UPDATE suggestions SET last_at = NULL', 'DELETE FROM suggested', set],
     web: ['SELECT * FROM suggested', 'UPDATE suggestions SET enabled = true'],
-    gateway: ['SELECT * FROM suggested', 'SELECT * FROM suggestions', `SELECT suggestion_propose('${c.id}', '${c.id}', '${sam.bot}', 'rule', '{}', 'x')`],
+    gateway: ['SELECT * FROM suggested', 'SELECT * FROM suggestions', `SELECT suggestion_propose('${c.id}', '${c.id}', '${sam.bot}', 'rule', '{}', 'x', NULL)`],
   };
   for (const service of ['worker', 'web', 'gateway']) {
     const as = asService(db, service);

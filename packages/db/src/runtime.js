@@ -142,7 +142,7 @@ export const RUNTIME_ROUTINES = Object.freeze({
   'bot_talk_search(uuid, text[])': ['web'], // migration 0075: only the owner's own exchanges
   'asked_changes_propose(uuid, uuid, jsonb, text, integer)': ['worker'], // what the owner asked a bot in chat to set or cancel
   'asked_changes_press(uuid, uuid, boolean, text, text, text, text, text)': ['gateway'], // and their Allow, which does it
-  'suggestions_set(uuid, boolean, text)': ['gateway', 'web'], 'suggestion_propose(uuid, uuid, uuid, text, jsonb, text)': ['worker'], 'suggestion_stop(uuid, uuid, text, text, text, text, text)': ['gateway'], // migration 0102
+  'suggestions_set(uuid, boolean, text)': ['gateway', 'web'], 'suggestion_propose(uuid, uuid, uuid, text, jsonb, text, text)': ['worker'], 'suggestion_stop(uuid, uuid, text, text, text, text, text)': ['gateway'], // migration 0102
   'suggested_came()': [], 'suggested_forget()': [], // and its triggers on asked_changes and bots, which need nobody's right to run
   'asked_changes_practice(uuid, uuid, text, text, text, text, text)': ['gateway'], // migration 0073: or their Try it now, which saves nothing
   'rule_pass(uuid, uuid, text, text)': ['worker'], // migration 0086: a message a rule passes on to another bot, queued as the run of that rule ends

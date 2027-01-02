@@ -32,7 +32,7 @@ CREATE TABLE suggestions (
 CREATE INDEX suggestions_due_idx ON suggestions (next_at) WHERE enabled;
 
 -- What was suggested, by the id of its asked_changes, which is gone a day after it was answered. what: schedule, rule, tool:weather, setting:digest. says: what the card
--- said, only so that the same isn't suggested in other words; blank once its bot had to forget something. came: null while it waits, then the status it ended with.
+-- said, only to know the very same again; blank once its bot had to forget something. came: null while it waits, then the status it ended with.
 CREATE TABLE suggested (
   id      uuid PRIMARY KEY,
   user_id uuid NOT NULL REFERENCES users (id) ON DELETE CASCADE,
@@ -66,10 +66,13 @@ BEGIN
 END
 $f$;
 CREATE TRIGGER asked_changes_suggested AFTER UPDATE OF status ON asked_changes FOR EACH ROW WHEN (NEW.suggests IS NOT NULL AND NEW.status IS DISTINCT FROM OLD.status) EXECUTE FUNCTION suggested_came();
--- What a bot has to forget is not kept here either.
+-- What a bot has to forget is not kept here either, and a suggestion made from it that waits for an answer is over: no Yes brings it back. Of one they said Yes to
+-- the change itself is kept, so its card keeps its words until it is gone, within a day. This goes from the bot to the change; a press on a suggestion never waits for the bot.
 CREATE FUNCTION suggested_forget() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER AS $f$
 BEGIN
   UPDATE suggested s SET says = '' WHERE s.user_id = NEW.user_id AND s.bot_id = NEW.id;
+  UPDATE asked_changes a SET says = '', changes = '{"add": []}', status = CASE a.status WHEN 'pending' THEN 'expired' ELSE a.status END
+    WHERE a.user_id = NEW.user_id AND a.bot_id = NEW.id AND a.suggests IS NOT NULL AND a.status <> 'done';
   RETURN NULL;
 END
 $f$;
@@ -90,16 +93,17 @@ END
 $f$;
 
 -- Puts one on record, for a look that is under way. How often that may be is counted here, whatever the worker thinks. p_changes: one schedule, or one rule that only
--- messages its owner, in their direct messages; nothing for a tool or a setting, which they turn on themselves on the page. asked, soon (too early for another),
--- told (that was suggested lately), no_dm, or null: no such look, or not what a suggestion can be.
-CREATE FUNCTION suggestion_propose(p_id uuid, p_claim uuid, p_bot uuid, p_what text, p_changes jsonb, p_says text) RETURNS text LANGUAGE plpgsql SECURITY DEFINER AS $f$
+-- messages its owner, in their direct messages; nothing for a tool or a setting, which they turn on themselves on the page. p_era: the bot's forgot_at from before its
+-- messages were read. asked, soon (too early for another),
+-- told (that was suggested lately: of a schedule or a rule, that they didn't take up another one for this bot), no_dm, or null: no such look, or not what a suggestion can be.
+CREATE FUNCTION suggestion_propose(p_id uuid, p_claim uuid, p_bot uuid, p_what text, p_changes jsonb, p_says text, p_era text) RETURNS text LANGUAGE plpgsql SECURITY DEFINER AS $f$
 DECLARE o record; c jsonb; until timestamptz := now() + interval '24 hours'; v_id uuid;
 BEGIN
   PERFORM 1 FROM users u WHERE u.id = (SELECT s.user_id FROM suggestions s WHERE s.id = p_id) AND u.deleting_at IS NULL AND u.paused_at IS NULL FOR NO KEY UPDATE;
   IF NOT FOUND THEN RETURN NULL; END IF;
   SELECT * INTO o FROM suggestions s WHERE s.id = p_id AND s.claim_id = p_claim AND s.status = 'running' AND s.lease_until > clock_timestamp() AND s.enabled FOR UPDATE;
   IF NOT FOUND THEN RETURN NULL; END IF;
-  PERFORM 1 FROM bots b WHERE b.id = p_bot AND b.user_id = o.user_id AND b.deleted_at IS NULL AND b.ready_at IS NOT NULL;
+  PERFORM 1 FROM bots b WHERE b.id = p_bot AND b.user_id = o.user_id AND b.deleted_at IS NULL AND b.ready_at IS NOT NULL AND b.forgot_at IS NOT DISTINCT FROM p_era::timestamptz FOR SHARE;
   IF NOT FOUND OR coalesce(btrim(p_says), '') = '' OR jsonb_typeof(p_changes) IS DISTINCT FROM 'object' OR p_changes - 'add' <> '{}' OR jsonb_typeof(p_changes->'add') IS DISTINCT FROM 'array' THEN RETURN NULL; END IF;
   IF p_what IN ('schedule', 'rule') THEN
     c := p_changes->'add'->0;
@@ -115,7 +119,7 @@ BEGIN
   IF EXISTS (SELECT 1 FROM asked_changes a WHERE a.user_id = o.user_id AND a.suggests IS NOT NULL AND a.status = 'pending') OR o.last_at > now() - (CASE
       WHEN (SELECT count(*) = 3 AND bool_and(l.came IS DISTINCT FROM 'done') FROM (SELECT s.came FROM suggested s WHERE s.user_id = o.user_id ORDER BY s.at DESC, s.id LIMIT 3) l)
       THEN interval '14 days' ELSE interval '3 days' END) THEN RETURN 'soon'; END IF;
-  IF EXISTS (SELECT 1 FROM suggested s WHERE s.user_id = o.user_id AND s.what = p_what AND s.at > now() - interval '90 days' AND (p_what LIKE '%:%' OR s.says = p_says)) THEN RETURN 'told'; END IF;
+  IF EXISTS (SELECT 1 FROM suggested s WHERE s.user_id = o.user_id AND s.what = p_what AND s.at > now() - interval '90 days' AND (p_what LIKE '%:%' OR s.bot_id = p_bot AND (s.came IS DISTINCT FROM 'done' OR s.says = p_says))) THEN RETURN 'told'; END IF;
   IF NOT EXISTS (SELECT 1 FROM owner_dms d WHERE d.user_id = o.user_id) THEN RETURN 'no_dm'; END IF;
   INSERT INTO asked_changes (user_id, bot_id, suggests, changes, says, expires_at) VALUES (o.user_id, p_bot, p_what, p_changes, p_says, until) RETURNING id INTO v_id;
   INSERT INTO suggested (id, user_id, bot_id, what, says) VALUES (v_id, o.user_id, p_bot, p_what, p_says);
@@ -145,9 +149,9 @@ BEGIN
   EXECUTE format('REVOKE ALL ON FUNCTION %I.suggestions_set(uuid, boolean, text) FROM PUBLIC, %I, %I, %I', s, 'archie_gateway', 'archie_web', 'archie_worker');
   EXECUTE format('GRANT EXECUTE ON FUNCTION %I.suggestions_set(uuid, boolean, text) TO %I', s, 'archie_gateway');
   EXECUTE format('GRANT EXECUTE ON FUNCTION %I.suggestions_set(uuid, boolean, text) TO %I', s, 'archie_web');
-  EXECUTE format('ALTER FUNCTION %I.suggestion_propose(uuid, uuid, uuid, text, jsonb, text) SET search_path = pg_catalog, %I, pg_temp', s, s);
-  EXECUTE format('REVOKE ALL ON FUNCTION %I.suggestion_propose(uuid, uuid, uuid, text, jsonb, text) FROM PUBLIC, %I, %I, %I', s, 'archie_gateway', 'archie_web', 'archie_worker');
-  EXECUTE format('GRANT EXECUTE ON FUNCTION %I.suggestion_propose(uuid, uuid, uuid, text, jsonb, text) TO %I', s, 'archie_worker');
+  EXECUTE format('ALTER FUNCTION %I.suggestion_propose(uuid, uuid, uuid, text, jsonb, text, text) SET search_path = pg_catalog, %I, pg_temp', s, s);
+  EXECUTE format('REVOKE ALL ON FUNCTION %I.suggestion_propose(uuid, uuid, uuid, text, jsonb, text, text) FROM PUBLIC, %I, %I, %I', s, 'archie_gateway', 'archie_web', 'archie_worker');
+  EXECUTE format('GRANT EXECUTE ON FUNCTION %I.suggestion_propose(uuid, uuid, uuid, text, jsonb, text, text) TO %I', s, 'archie_worker');
   EXECUTE format('ALTER FUNCTION %I.suggestion_stop(uuid, uuid, text, text, text, text, text) SET search_path = pg_catalog, %I, pg_temp', s, s);
   EXECUTE format('REVOKE ALL ON FUNCTION %I.suggestion_stop(uuid, uuid, text, text, text, text, text) FROM PUBLIC, %I, %I, %I', s, 'archie_gateway', 'archie_web', 'archie_worker');
   EXECUTE format('GRANT EXECUTE ON FUNCTION %I.suggestion_stop(uuid, uuid, text, text, text, text, text) TO %I', s, 'archie_gateway');

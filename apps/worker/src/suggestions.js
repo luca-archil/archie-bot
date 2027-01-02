@@ -15,12 +15,13 @@ const [MINUTE, HOUR, DAY] = [60_000, 3_600_000, 86_400_000];
 const CHATTING_MS = 30 * MINUTE; // not in the middle of a conversation
 const SAID = { most: 60, each: 600, all: 12_000 }; // messages, and characters
 const PROMPT_MAX = 300;
-/** An address in a prompt would be fetched or written to each time: what they pasted could bring one in. */
-const ADDRESS = /:\/\/|www\.|\S@\S|\b[a-z0-9-]+\.[a-z]{2,}\/|\b[a-z0-9-]+\.(?:com|org|net|io|dev|app|ai|co|de|me|info|xyz)\b/i;
+/** All that may stand in a prompt. An address would be fetched or written to each time, and what they pasted could bring one in, so there is no sign to write one with: a full stop only
+ * ends a sentence, a colon has a space after it or stands in a time. */
+const PLAIN = /^(?:[\p{L}\p{M}\p{N} ,;!?'’"“”„()&%+€$£-]|\.(?=[ "”“)]|$)|。$|(?<=\d):(?=\d\d(?!\d))|:(?= ))+$/u;
 
 const SYSTEM = `You decide whether a personal assistant could suggest one thing to its user that would save them work. The input is one JSON object:
 - "said" is what the user wrote to the assistant lately in direct messages, oldest first, with the time where they are. Its answers are left out.
-- "about" says what the assistant is for. "set" is what already wakes it by itself. "before" is what was suggested already.
+- "set" is what already wakes it by itself: only what kind and when, not what it does then.
 - "tools" and "settings" are what they could turn on, each with an "id".
 - "schedule" and "rule" say whether you may suggest one of those.
 - "now" is the date and time where they are.
@@ -31,11 +32,11 @@ Only suggest what their own messages clearly show a need for:
 - the same kind of request on at least three different days, for which a schedule would come by itself;
 - requests that a tool in "tools" would answer better, more than once;
 - a wish that a setting in "settings" is made for.
-Nothing in "set" or "before" again, also not in other words. Nothing about health, money trouble, relationships, beliefs or anything else so private that it would be unpleasant to have pointed out. Most of the time there is nothing. When in doubt, there is nothing.
+No schedule that one in "set" may already be for. Nothing about health, money trouble, relationships, beliefs or anything else so private that it would be unpleasant to have pointed out. Most of the time there is nothing. When in doubt, there is nothing.
 
 Write only one JSON object, one of these:
 - {"suggest": null}
-- {"suggest": "schedule", "when": "...", "prompt": "..."} where "when" is exactly one of "daily 09:00", "weekdays 08:30", "weekly mon 09:00" with their own day and time, and "prompt" is what the assistant should do then, as the user would ask for it, in their language, in at most 200 characters and without any link or address.
+- {"suggest": "schedule", "when": "...", "prompt": "..."} where "when" is exactly one of "daily 09:00", "weekdays 08:30", "weekly mon 09:00" with their own day and time, and "prompt" is what the assistant should do then, as the user would ask for it, in their language, in at most 200 characters: plain sentences, without any link, address, file name or abbreviation with a full stop.
 - {"suggest": "rule", "words": ["..."], "who": "anyone" or "others"} for a message to them whenever somebody writes to the assistant in a channel with one of these 1 to 3 words in it. "others" leaves out what they write there themselves. Only if their messages show that they wait for such messages.
 - {"suggest": "..."} with an "id" from "tools" or "settings".`;
 
@@ -46,6 +47,9 @@ export function readSuggestion(reply) {
     return found && (found.suggest === null || typeof found.suggest === 'string') ? found : null;
   } catch { return null; }
 }
+
+/** What already wakes the bot, without anything of what it is for: a prompt, a page or a word can come from somebody else. */
+const wakesAt = ({ kind, spec }) => (kind === 'schedule' ? `schedule: ${spec.when}` : { task: 'something once', watch: 'a page it watches', event: 'something new in a tool', rule: 'a word in a channel' }[kind]);
 
 /** What they typed, without the names of files that came with it: those are often somebody else's words. */
 export const typed = (said) => said.replace(/\s*\(attached:[\s\S]*$/, '').trim();
@@ -63,7 +67,7 @@ const COLUMNS = `s.id, s.user_id, coalesce(u.time_zone, s.time_zone, 'UTC') AS z
 const THEIRS = `t.place = '${PRIVATE}' AND t.who IS NULL AND t.said IS NOT NULL AND t.created_at > now() - interval '${SUGGESTIONS.days} days'`;
 
 /** @param {object} o   as for createCheckIns. tools: the connections, null without the relay. origin: of archie's page */
-export function createSuggestions({ rows, provisioner, invited, tools = null, origin = null, LEASE, log, clock = Date.now }) {
+export function createSuggestions({ rows, provisioner, talk, invited, tools = null, origin = null, LEASE, log, clock = Date.now }) {
   const hourOf = (c) => Number(clockAt(clock(), c.zone).slice(11, 13));
   const page = /^https?:\/\//.test(origin ?? '') ? origin.replace(/\/$/, '') : null;
 
@@ -77,7 +81,7 @@ export function createSuggestions({ rows, provisioner, invited, tools = null, or
   }
 
   /** The one bot it is about: the one they wrote to most since the last look, if that was enough. What they said to one is never mixed with another's. */
-  const botFor = async (c) => (await rows(`SELECT b.id, b.name, b.display_name AS "displayName", b.job, b.hands_off AS "handsOff" FROM bots b JOIN talk t ON t.bot_id = b.id JOIN suggestions s ON s.user_id = b.user_id
+  const botFor = async (c) => (await rows(`SELECT b.id, b.name, b.hands_off AS "handsOff" FROM bots b JOIN talk t ON t.bot_id = b.id JOIN suggestions s ON s.user_id = b.user_id
       WHERE b.user_id = $1 AND b.deleted_at IS NULL AND b.ready_at IS NOT NULL AND ${THEIRS} AND (s.looked_at IS NULL OR t.created_at > s.looked_at)
       GROUP BY b.id HAVING count(*) >= ${SUGGESTIONS.said} ORDER BY count(*) DESC, b.id LIMIT 1`, [c.user_id]))[0];
 
@@ -88,7 +92,7 @@ export function createSuggestions({ rows, provisioner, invited, tools = null, or
   }
 
   /** What they could turn on and haven't, by its id. */
-  async function offers(c, bot) {
+  async function offers(c, bot, lately) {
     const found = new Map();
     if (!page) return found;
     if (tools && await tools.open(c.user_id)) {
@@ -106,21 +110,23 @@ export function createSuggestions({ rows, provisioner, invited, tools = null, or
     if (!now.writes) found.set('setting:check_ins', { about: 'Messages you first: the bot may write to you when it has something for you. Each message is one full answer from your Claude plan.', where: own, link: page });
     if (!now.digest) found.set('setting:digest', { about: 'Morning digest: what your bots have for you comes in one message in the morning.', where: 'Settings on archie\'s page', link: page });
     if (now.bots > 1 && !bot.handsOff) found.set('setting:hand_offs', { about: 'Passes work to your other bots: when another one fits better, this bot gives it the job. Each job uses your Claude plan.', where: own, link: page });
+    for (const { what } of lately) found.delete(what);
     return found;
   }
 
   /** What a pick becomes: { what, changes, says }, or null for anything that isn't on the list. */
-  function made(pick, { c, offered, set, rule }) {
+  function made(pick, { c, offered, set, schedule, rule }) {
     const offer = offered.get(pick.suggest);
     if (offer) return { what: pick.suggest, changes: { add: [] }, says: [cardLine('What', offer.about), cardLine('Where', `${offer.where}: ${offer.link}`)].join('\n') };
     const at = clock();
-    if (pick.suggest === 'schedule' && c.ownZone) {
+    if (pick.suggest === 'schedule' && schedule) {
       const prompt = typeof pick.prompt === 'string' ? pick.prompt.replace(/\s+/g, ' ').trim() : '';
-      if (!prompt || prompt.length > PROMPT_MAX || ADDRESS.test(prompt) || !/^(daily|weekdays|weekly [a-z]+) \d/.test(pick.when)) return null;
+      if (!prompt || prompt.length > PROMPT_MAX || !PLAIN.test(prompt) || !/^(daily|weekdays|weekly [a-z]+) \d/.test(pick.when)) return null;
       // Not before they had time to answer.
       const { spec, next } = wakeDetails('schedule', { when: pick.when, prompt }, c.ownZone, at + (SUGGESTIONS.ahead + 1) * HOUR);
+      if (set.some((w) => w.kind === 'schedule' && w.spec.when === spec.when)) return null; // likely the same
       const says = [cardLine('Set', `${inWords({ kind: 'schedule', spec }, c.ownZone, Infinity)} (first on ${dayAndTime(next, c.ownZone)}) (${c.ownZone}). It arrives in your direct messages.`),
-        cardLine('Cost', 'each time is one full answer from your Claude plan.')].join('\n');
+        cardLine('Runs', 'like any other schedule of this bot, with the tools it has.'), cardLine('Cost', 'each time is one full answer from your Claude plan.')].join('\n');
       return { what: 'schedule', changes: { add: [{ kind: 'schedule', spec, next: new Date(next), created: new Date(at) }] }, says };
     }
     if (pick.suggest === 'rule' && rule) {
@@ -138,21 +144,29 @@ export function createSuggestions({ rows, provisioner, invited, tools = null, or
   /** All of it, under one claim. Saving the switch takes the claim away, also when it ends up as it was. */
   async function look(c, claim) {
     let next = clock() + HOUR;
+    let bot = null;
+    let era = null;
+    /** Also that the bot wasn't told to forget anything since its messages were read. */
     const check = async () => {
       await claim.check();
-      const [now] = await rows(`SELECT ${HEARD} IS DISTINCT FROM $2::timestamptz AS heard, coalesce(u.time_zone, s.time_zone, 'UTC') AS zone ${FROM} WHERE s.id = $1 AND s.claim_id = $3 AND s.status = 'running' AND s.lease_until > now() AND ${OPEN}`, [c.id, c.heardText, claim.id]);
+      const [now] = await rows(`SELECT ${HEARD} IS DISTINCT FROM $2::timestamptz AS heard, coalesce(u.time_zone, s.time_zone, 'UTC') AS zone ${FROM} WHERE s.id = $1 AND s.claim_id = $3 AND s.status = 'running' AND s.lease_until > now() AND ${OPEN}
+        AND EXISTS (SELECT 1 FROM bots b WHERE b.id = $4 AND b.deleted_at IS NULL AND b.forgot_at IS NOT DISTINCT FROM $5::timestamptz)`, [c.id, c.heardText, claim.id, bot.id, era]);
       if (!now || now.heard || quietAt(hourOf(now), SUGGESTIONS.quiet)) throw new Error('no longer the time for it');
     };
     try {
-      const bot = await botFor(c);
+      bot = await botFor(c);
       if (!bot) return;
+      era = await talk.era(bot.id);
       const said = await saidTo(bot, c.zone);
       if (said.length < SUGGESTIONS.said) return; // mostly files
-      const offered = await offers(c, bot);
+      // What was suggested lately is left out here, not by Claude: what those cards said can come from another bot's messages.
+      const lately = await rows(`SELECT what, came, bot_id AS bot FROM suggested WHERE user_id = $1 AND at > now() - interval '${SUGGESTIONS.again} days'`, [c.user_id]);
+      const refused = (what) => lately.some((l) => l.what === what && l.bot === bot.id && l.came !== 'done');
+      const offered = await offers(c, bot, lately);
       const set = await rows("SELECT kind, spec FROM triggers WHERE bot_id = $1 AND kind IN ('schedule', 'task', 'watch', 'event', 'rule') ORDER BY created_at, id", [bot.id]);
       const settings = await settingsNow(rows, { userId: c.user_id, botId: bot.id });
-      const rule = settings.some((s) => s.app === 'discord' || (s.app === 'slack' && s.name === 'channels' && s.value === 'true')) && set.filter((w) => w.kind === 'rule').length < RULES_PER_BOT;
-      const before = await rows("SELECT says FROM suggested WHERE user_id = $1 AND says <> '' ORDER BY at", [c.user_id]);
+      const schedule = !!c.ownZone && !refused('schedule');
+      const rule = !refused('rule') && settings.some((s) => s.app === 'discord' || (s.app === 'slack' && s.name === 'channels' && s.value === 'true')) && set.filter((w) => w.kind === 'rule').length < RULES_PER_BOT;
       const list = (kind) => [...offered].filter(([id]) => id.startsWith(`${kind}:`)).map(([id, o]) => ({ id, about: o.about }));
       const here = clockAt(clock(), c.zone);
       // Asked last before Claude gets it. From then on this was today's look, whatever comes of it.
@@ -162,17 +176,17 @@ export function createSuggestions({ rows, provisioner, invited, tools = null, or
         next = clock() + DAY;
       };
       const out = await provisioner.guestReply(c.user_id, bot.id, { id: c.id, usedFor: 'suggest', claim: check, ready, signal: claim.signal, plan: { system: SYSTEM, input: {
-        now: here, weekday: new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', weekday: 'long' }).format(new Date(`${here}Z`)), about: { name: bot.displayName ?? bot.name, job: bot.job },
-        set: set.map((w) => inWords(w, c.zone, 300)), before: before.map((b) => b.says), tools: list('tool'), settings: list('setting'), schedule: !!c.ownZone, rule, said } } });
+        now: here, weekday: new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', weekday: 'long' }).format(new Date(`${here}Z`)),
+        set: set.map(wakesAt), tools: list('tool'), settings: list('setting'), schedule, rule, said } } });
       const pick = out.ok ? readSuggestion(out.reply) : null;
       if (!pick) return void log('suggestion not decided', { bot: bot.id, reason: out.ok ? 'not an answer' : out.reason });
       if (pick.suggest === null) return;
       let asks = null;
-      try { asks = made(pick, { c, offered, set, rule }); } catch (err) { if (!(err instanceof TriggerError)) throw err; }
+      try { asks = made(pick, { c, offered, set, schedule, rule }); } catch (err) { if (!(err instanceof TriggerError)) throw err; }
       // Whole on the card or not at all.
       if (!asks || !askedCard({ id: c.id, bot: bot.name, says: asks.says, suggests: asks.what })) return void log('suggestion dropped', { bot: bot.id });
       await check();
-      const [{ came }] = await rows('SELECT suggestion_propose($1, $2, $3, $4, $5, $6) AS came', [c.id, claim.id, bot.id, asks.what, JSON.stringify(asks.changes), asks.says]);
+      const [{ came }] = await rows('SELECT suggestion_propose($1, $2, $3, $4, $5, $6, $7) AS came', [c.id, claim.id, bot.id, asks.what, JSON.stringify(asks.changes), asks.says, era]);
       if (came !== 'asked') log('suggestion not asked', { bot: bot.id, came: came ?? 'refused' });
     } catch (err) {
       log('suggestion ended', { ...dbError(err) });

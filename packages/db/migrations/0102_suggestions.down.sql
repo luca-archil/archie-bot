@@ -1,7 +1,7 @@
 DROP TRIGGER bots_suggested_forget ON bots;
 DROP TRIGGER asked_changes_suggested ON asked_changes;
 DROP FUNCTION suggestions_set(uuid, boolean, text);
-DROP FUNCTION suggestion_propose(uuid, uuid, uuid, text, jsonb, text);
+DROP FUNCTION suggestion_propose(uuid, uuid, uuid, text, jsonb, text, text);
 DROP FUNCTION suggestion_stop(uuid, uuid, text, text, text, text, text);
 DROP FUNCTION suggested_came();
 DROP FUNCTION suggested_forget();

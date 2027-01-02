@@ -107,7 +107,7 @@ test('the migrations leave exactly the routines and the layout that runtime.js b
     await migrateDown(db, { steps: 1 }); // 0102: suggestions: two tables and three routines
     const at101 = await routines(db);
     const rights101 = await rights(db);
-    const SUGGESTS = ['suggestion_propose(uuid,uuid,uuid,text,jsonb,text)', 'suggestion_stop(uuid,uuid,text,text,text,text,text)', 'suggestions_set(uuid,boolean,text)'];
+    const SUGGESTS = ['suggestion_propose(uuid,uuid,uuid,text,jsonb,text,text)', 'suggestion_stop(uuid,uuid,text,text,text,text,text)', 'suggestions_set(uuid,boolean,text)'];
     assert.deepEqual(Object.keys(at102).filter((name) => !at101[name]).sort(), SUGGESTS);
     assert.deepEqual([{ ...at101, ...Object.fromEntries(SUGGESTS.map((name) => [name, at102[name]])) }, rights101], [at102, rights102.filter((r) => !/^suggest/.test(r.name))], 'undoing 0102 takes only what is its own');
     await migrateDown(db, { steps: 1 }); // 0101: where somebody is: one table for the page, and the form with a bot's tools knows "Near me"
