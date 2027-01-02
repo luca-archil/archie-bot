@@ -45,7 +45,7 @@ test('each look-up is a tool like the others: a name, an address of its own, and
 test('without a contact the services that want one are not offered or asked, and the others are not told whose archie it is', async () => {
   assert.deepEqual(offered(null).map((e) => e.name), ['books', 'tv', 'currency', 'pages']);
   assert.deepEqual(offered('not a contact').map((e) => e.name), ['books', 'tv', 'currency', 'pages']);
-  assert.deepEqual(offered(CONTACT), EVERYDAY.filter((e) => !e.acts));
+  assert.deepEqual(offered(CONTACT), EVERYDAY.filter((e) => !e.acts && !e.waits));
   assert.deepEqual(offered(null, { ownApps: true }).filter((e) => e.acts).map((e) => e.name), ['discord', 'slack'], 'only where bots can have an app of their own');
   const rate = { '/v2/rate/USD/EUR': { date: '2026-12-25', rate: 0.9 } };
   const without = start({ contact: null, answers: rate });

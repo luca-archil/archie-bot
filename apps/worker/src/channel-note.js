@@ -48,14 +48,14 @@ export function createChannelNotes({ rows, provisioner, log }) {
       if ([...text].length > NOTE_MAX) return SAY.long;
       if (holdsSecret(text)) return SAY.secret;
       try {
-        // Not what was said before its owner had it forget.
-        const stands = async () => (await rows('SELECT to_char(r.created_at, \'YYYY-MM-DD\') AS day FROM runs r JOIN bots b ON b.id = r.bot_id WHERE r.id = $1 AND (b.forgot_at IS NULL OR b.forgot_at < r.created_at)', [run.id]))[0];
+        // Not what was said before its owner had it forget, nor once they stopped it.
+        const stands = async () => (await rows('SELECT to_char(r.created_at, \'YYYY-MM-DD\') AS day FROM runs r JOIN bots b ON b.id = r.bot_id WHERE r.id = $1 AND r.stop_asked_at IS NULL AND (b.forgot_at IS NULL OR b.forgot_at < r.created_at)', [run.id]))[0];
         const now = await stands();
         if (!now) return SAY.failed;
         await claim.check();
         await fence();
         const add = noteOf(text, { id: run.id, day: now.day });
-        const there = await provisioner.botMemory(run.user_id, run.bot_id, { add }, { claim: async () => { await claim.check(); if (!await stands()) throw new Error('forgotten meanwhile'); } });
+        const there = await provisioner.botMemory(run.user_id, run.bot_id, { add }, { claim: async () => { await claim.check(); if (!await stands()) throw new Error('forgotten or stopped meanwhile'); } });
         // The index names it, or the bot would never find it.
         if (there.lines.includes(add.line) || there.files.some((f) => f.lines.includes(add.line))) return SAY.kept;
         log('channel note not in the index', { run: run.id });

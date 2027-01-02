@@ -45,6 +45,9 @@ test('kept once its claim stands; a secret, a long text, what was forgotten sinc
   assert.match(await say('my plum', { before: forgets }), /couldn't note/);
   let n = 0;
   assert.match(await say('my plum', { check: async () => { if (++n === 2) await forgets(); } }), /couldn't note/, 'also right before it is written');
+  n = 0;
+  const stops = () => db.query('UPDATE runs SET stop_asked_at = now() WHERE bot_id = $1', [botId]);
+  assert.match(await say('my plum', { check: async () => { if (++n === 2) await stops(); } }), /couldn't note/, 'nor once they stopped it');
   await assert.rejects(say('my plum', { check: async () => { throw new Error('claim lost'); } }), /claim lost/);
   assert.equal(added.length, 1);
   disk = async () => ({ files: [], lines: [], more: true });
