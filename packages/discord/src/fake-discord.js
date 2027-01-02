@@ -178,6 +178,8 @@ export function createFakeDiscord({ appId = '100', self = '200', botToken = rand
         const seenBy = (m) => (reads || m.author.id === self || m.mentions?.some((u) => u.id === self) ? m : { ...m, content: '', attachments: [] });
         return answer((fake.history.get(past[1]) ?? []).filter((m) => !past[2] || BigInt(m.id) < BigInt(past[2])).slice(-Number(past[3])).reverse().map(seenBy));
       }
+      const top = /^\/channels\/(\d+)\/messages\?after=0&limit=1$/.exec(path); // the oldest one
+      if (top && init.method === 'GET') return channels.has(top[1]) ? answer((fake.history.get(top[1]) ?? []).slice(0, 1)) : no(10003, 404);
       const one = /^\/channels\/(\d+)\/messages\/(\d+)$/.exec(path);
       if (one && init.method === 'GET') {
         const m = sent.get(one[2]) ?? (fake.history.get(one[1]) ?? []).find((x) => x.id === one[2]);
