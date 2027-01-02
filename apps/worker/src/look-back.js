@@ -31,17 +31,18 @@ const day = (at) => new Date(at).toISOString().slice(0, 10);
 function around(text, words, part) {
   if (!text || text.length <= part) return text;
   const low = text.toLowerCase();
-  const hits = words.flatMap((w) => {
+  const byEnd = words.flatMap((w) => {
     const all = [];
     for (let i = low.indexOf(w); i >= 0; i = low.indexOf(w, i + w.length)) all.push({ w, i, end: i + w.length });
     return all;
   }).sort((a, b) => a.end - b.end);
   // Every place a part could begin, just before one of them, from the first to the last: which words are in it is counted along the way.
+  const byStart = [...byEnd].sort((a, b) => a.i - b.i); // another order where one word is within another
   const inside = new Map();
   let [best, most, first, next] = [0, 0, 0, 0];
-  for (const start of hits.map((h) => Math.max(0, h.i - 200)).sort((a, b) => a - b)) {
-    for (; next < hits.length && hits[next].end <= start + part; next++) inside.set(hits[next].w, (inside.get(hits[next].w) ?? 0) + 1);
-    for (; first < next && hits[first].i < start; first++) inside.set(hits[first].w, inside.get(hits[first].w) - 1);
+  for (const start of byStart.map((h) => Math.max(0, h.i - 200))) {
+    for (; next < byEnd.length && byEnd[next].end <= start + part; next++) inside.set(byEnd[next].w, (inside.get(byEnd[next].w) ?? 0) + 1);
+    for (; byStart[first].i < start; first++) inside.set(byStart[first].w, inside.get(byStart[first].w) - 1);
     const has = [...inside.values()].filter((n) => n > 0).length;
     if (has > most) [best, most] = [start, has];
   }
