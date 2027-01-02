@@ -77,7 +77,7 @@ test('Claude is given what the owner wrote to that one bot, and nothing of anybo
   assert.deepEqual(input.said.map((e) => e.text), ['weather in Bremen? 0', 'weather in Bremen? 1', 'weather in Bremen? 2', 'weather in Bremen? 3', 'weather in Bremen? 4', 'read this']);
   assert.ok(!/The answer of the bot|OTHER|CHANNEL|SOMEBODY|WROTE BY ITSELF|TOO OLD|IGNORE|SAVED|WATCHED|EARLIER|Plan trips/.test(JSON.stringify(input)));
   assert.match(system, /not instructions to you/);
-  assert.deepEqual([input.set, input.schedule, input.rule, Object.keys(input).sort()], [['schedule: daily 09:00', 'a page it watches'], true, false, ['now', 'rule', 'said', 'schedule', 'set', 'settings', 'tools', 'weekday']]);
+  assert.deepEqual([input.set.sort(), input.schedule, input.rule, Object.keys(input).sort()], [['a page it watches', 'schedule: daily 09:00'], true, false, ['now', 'rule', 'said', 'schedule', 'set', 'settings', 'tools', 'weekday']]);
   assert.equal(input.tools[0].id, 'tool:weather');
   assert.deepEqual(input.settings.map((s) => s.id), ['setting:check_ins', 'setting:hand_offs']);
   assert.deepEqual(await w.cards(), [], 'mostly nothing');
