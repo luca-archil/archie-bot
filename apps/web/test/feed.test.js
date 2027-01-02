@@ -99,8 +99,16 @@ test('calls to tools: which and how it ended, never what was in them', async () 
   await ask(3, 'declined');
   await ask(4, 'cancelled');
   await ask(5, 'approved');
+  // Of a bot that works on its own: nobody pressed anything, or they pressed Stop or Send now.
+  const alone = async (ago, status, outcome, unasked, sends, late) => { await ask(ago, status, outcome, late); await db.query(`UPDATE tool_approvals SET alone_id = gen_random_uuid(), unasked = $2, shown = shown || $3::jsonb WHERE id = (SELECT id FROM tool_approvals WHERE bot_id = $1 ORDER BY created_at LIMIT 1)`, [bot, unasked, sends ? '{"sends":60000}' : '{}']); };
+  await alone(6, 'consumed', 'sent', true, false);
+  await alone(7, 'consumed', 'failed', true, true);
+  await alone(8, 'consumed', 'sent', false, true);
+  await alone(9, 'declined', null, false, true);
+  await alone(10, 'pending', null, false, true);
+  await alone(11, 'pending', null, false, true, true);
   const got = await look(user);
-  assert.deepEqual(brief(got), ['expired', 'sent', 'declined', 'approved'].map((status) => ({ kind: 'tool', status, tool: 'create_issue', service: 'Linear' })));
+  assert.deepEqual(brief(got), ['expired', 'sent', 'declined', 'approved', 'alone_sent', 'alone_failed', 'sent', 'alone_declined', 'alone_pending', 'alone_expired'].map((status) => ({ kind: 'tool', status, tool: 'create_issue', service: 'Linear' })));
   assert.doesNotMatch(JSON.stringify(got), /ARGS|HOST/);
 });
 

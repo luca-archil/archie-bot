@@ -8,7 +8,7 @@ import { PERSONALITIES, SAMPLES } from '../public/personalities.js';
 import { createChat, PAGE_MOST, tidyPage, written } from '../public/chat.js';
 import { around, createSearch, pieces } from '../public/search.js';
 import { unpack } from '../src/api/chat.js';
-import { createFeed } from '../public/feed.js';
+import { createFeed, feedDays } from '../public/feed.js';
 import { createLinks } from '../public/links.js';
 import { createDrop } from '../public/drop.js';
 import { broughtWords, FILE_MAX, leftWords, planWords, readBotFile, visible } from '../public/move.js';
@@ -1548,7 +1548,7 @@ test('the sentence at the top of a bot’s page tells who it answers, its tools 
 });
 
 test('one list says everything a bot may do, for its owner and for others, and calls on only what works', async () => {
-  const YOU = ['Answer you in Discord servers', 'Answer you in Slack channels', 'Read other channels', 'Message you first', 'Hand work to your other bots', 'Use tools you connected'];
+  const YOU = ['Answer you in Discord servers', 'Answer you in Slack channels', 'Read other channels', 'Message you first', 'Hand work to your other bots', 'Work on its own', 'Use tools you connected'];
   const OTHERS = ['Talk to it on Discord', 'Hear from it unasked on Discord', 'Talk to it on Slack', 'Hear from it unasked on Slack', 'Get reminders from it', 'Get answers with web search', 'Get answers with Linear'];
   const app = (permissions) => ({ id: 'b1', version: 1, name: 'Owl', status: 'ok', permissions });
   const everything = { guests: true, joins: true };
@@ -1578,6 +1578,8 @@ test('one list says everything a bot may do, for its owner and for others, and c
     [{}, everything, {}, [own]], // waits for channels
     [{}, {}, { readChannels: true }, [own, 'Read other channels']],
     [{}, {}, { handsOff: true }, [own, 'Hand work to your other bots']],
+    [{}, {}, { worksAlone: 'on' }, [own, 'Work on its own']],
+    [{}, {}, { worksAlone: 'mail' }, [own]], // it asks each time all the same
     [{}, {}, { checkIns: { on: true, perDay: 1, from: 21, to: 9, zone: 'UTC' } }, [own, 'Message you first']],
     [{}, {}, { checkIns: { on: false, perDay: 1, from: 21, to: 9, zone: 'UTC' } }, [own]],
     [{}, {}, { guestTools: ['web_search', 'linear'] }, [own]], // waits for others to talk to it
@@ -1641,7 +1643,7 @@ test('one list says everything a bot may do, for its owner and for others, and c
     assert.equal(inSight(), part, `Change: ${what}`);
   }
   const quiet = await look({ joins: true }, {});
-  for (const [what, key] of [['Talk to it on Slack', 'talk-slack'], ['Hear from it unasked on Slack', 'talk-slack'], ['Hear from it unasked on Discord', 'joins-discord'], ['Read other channels', 'channels'], ['Message you first', 'first'], ['Hand work to your other bots', 'hands'], ['Get answers with web search', 'talk-discord']]) {
+  for (const [what, key] of [['Talk to it on Slack', 'talk-slack'], ['Hear from it unasked on Slack', 'talk-slack'], ['Hear from it unasked on Discord', 'joins-discord'], ['Read other channels', 'channels'], ['Message you first', 'first'], ['Hand work to your other bots', 'hands'], ['Work on its own', 'alone'], ['Get answers with web search', 'talk-discord']]) {
     rowOf(quiet.page, 'Everything in one list').onclick();
     let reached = 0;
     choiceOf(quiet.page, key).focus = () => { reached++; };
@@ -1669,6 +1671,81 @@ test('reading other channels is one choice on the bot\'s page, off at first, and
   await undoOf(page).onclick();
   assert.deepEqual([asked, choiceOf(page, 'channels').value], [[{ id: 'b1', on: true }, { id: 'b1', on: false }], 'no']);
   assert.deepEqual([/Put back/.test(textOf(page.$('saved'))), undoOf(page)], [true, undefined]);
+});
+
+test('working on its own is one choice on the bot\'s page: off at first, with what it does and the risk said before it is on', async () => {
+  const bot = { id: 'b1', name: 'owl', job: 'x', ready: true, guestTools: [] };
+  const asked = [];
+  let is = 'on';
+  const page = await open({
+    state: () => { const s = stateOf('Sam'); Object.assign(s.body, { bots: [structuredClone(bot)] }); return s; },
+    other: (path, body) => { if (path === '/api/bots/works-alone') { asked.push(body); bot.worksAlone = body.on ? is : undefined; } return {}; },
+  });
+  await settle();
+  openSettings(page);
+  assert.equal(choiceOf(page, 'alone').value, 'no');
+  await choose(page, 'alone', 'yes', false);
+  assert.deepEqual([asked, choiceOf(page, 'alone').value], [[], 'no']);
+  await choose(page, 'alone', 'yes', true);
+  const said = textOf(page.$('ask-text'));
+  for (const about of [/without asking you first/, /Stop and Send now/, /goes by itself after about a minute/, /The risk:/, /still waits for your Allow for what can’t be undone/, /Gmail/, new RegExp(`After ${ALONE.day} such things`)]) assert.match(said, about);
+  assert.equal(ALONE.countMs, 60_000, 'about a minute');
+  assert.equal(choiceOf(page, 'alone').value, 'yes');
+  await undoOf(page).onclick();
+  await choose(page, 'alone', 'yes', true);
+  await choose(page, 'alone', 'no');
+  assert.deepEqual(asked.map((a) => a.on), [true, false, true, false]);
+  assert.equal(undoOf(page), undefined, 'going back would open it up again');
+  is = 'mail';
+  assert.doesNotMatch(textOf(page.$('part-list')), /It still asks you each time/);
+  await choose(page, 'alone', 'yes', true);
+  assert.match(textOf(page.$('part-list')), /It still asks you each time: it has Gmail, or may know something from your mail/);
+});
+
+test('a card that goes by itself counts down on the page, and says so when a Stop came too late', async () => {
+  const late = { status: 409, body: { error: 'no_such_button' } };
+  let answer = { body: {} };
+  const chat = chatty({ '/api/chat/press': () => answer });
+  const card = (goes) => message('4', 'notes is about to do this', { bot: null, buttons: [{ action: 'tool:ok:1', label: 'Send now', style: 'primary' }, { action: 'tool:no:1', label: 'Stop' }], ...(goes !== undefined && { goes }) });
+  const say = (m, more) => { chat.said = { messages: [m], whole: true, since: 's1', waiting: true, doing: 'sends', ...more }; };
+  say(card());
+  const page = await open(chat.answers);
+  await settle();
+  await chatWith(page);
+  const log = () => textOf(page.$('chat-log'));
+  const look = async () => { page.clock(); await settle(); };
+  assert.doesNotMatch(log(), /Goes by itself/, 'no card is known to be out');
+  say(card(42_000));
+  await look();
+  const line = () => within(page.$('chat-log')).find((el) => el.className === 'goes');
+  assert.match(line().textContent, /^Goes by itself in 4[12] seconds$/);
+  assert.deepEqual([line().role, line().ariaLive], ['timer', 'off']);
+  const [first, stop] = [line(), within(page.$('chat-log')).find((el) => el.textContent === 'Stop')];
+  say(card(800));
+  await look();
+  assert.equal(line(), first, 'the card itself stays, and with it the button under somebody’s finger');
+  assert.equal(line().textContent, 'Goes by itself in 1 second');
+  say(card(0));
+  await look();
+  assert.equal(line().textContent, 'Going now');
+  const pressing = stop.onclick();
+  assert.equal(line().textContent, 'Pressed. One moment…');
+  await pressing;
+  await settle();
+  answer = late;
+  await stop.onclick();
+  await settle();
+  assert.match(textOf(page.$('chat-waiting')) + log(), /That came too late\. The card says how it ended\./);
+  say(message('4', 'Nobody pressed Stop, so it was sent, once.', { bot: null }), { waiting: false, doing: null });
+  await look();
+  assert.deepEqual([line(), /it was sent, once/.test(log())], [undefined, true]);
+});
+
+test('What they did says of a bot that works on its own what went by itself, and what was stopped', async () => {
+  const now = Date.now();
+  const did = ['sent', 'alone_sent', 'alone_failed', 'alone_declined', 'alone_pending'].map((status, i) => ({ bot: 'b1', at: new Date(now - i * 1000).toISOString(), kind: 'tool', status, tool: 'create_issue', service: 'Linear' }));
+  const lines = feedDays(did, () => 'Owl', now).flatMap((d) => d.lines).map((l) => [l.title.split(' ')[0], l.text.replace(/^Owl, [^,]+, /, '')]);
+  assert.deepEqual(lines, [['Used', 'with your OK'], ['Used', 'by itself'], ['Used', 'by itself, but it didn’t work'], ['Wanted', 'you stopped it, so nothing was sent'], ['Wanted', 'it goes by itself in a moment, unless you stop it']]);
 });
 
 test('handing work over is one choice on the bot\'s page, off at first, with its limits', async () => {
