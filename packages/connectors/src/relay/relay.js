@@ -22,6 +22,7 @@ const TROUBLE = {
   odd: (c) => `${c.name} answered in a way archie does not use.`,
   address: (c) => `${c.name} can't be used: its address has a ? in it, so archie can't ask for approval. The user connects it again without that: ${FIX}`,
 };
+const THEIR_WORD = 'This works only when your user asks for it in a message of their own, or in a schedule of theirs. Nothing was looked up.';
 const OPENLY = "Something needed for this isn't working. Others may be able to read your reply: say only that, and that your owner can ask you in a direct message.";
 const trouble = (row, what) => (row.alone ? new Refused(what === 'key' || what === 'refused' ? -32002 : -32003, TROUBLE[what](row.connection)) : new Refused(-32003, OPENLY));
 const clip = (s, n) => String(s ?? '').slice(0, n);
@@ -168,6 +169,7 @@ export function createRelay({ grants, key, post = defaultPost, approve = refuseC
       if (m.method === 'tools/list') {
         // First page only: a cursor from the bot would be an argument we did not choose, sent under the person's key.
         if (Object.keys(m.params).length) throw new Refused(-32602, 'bad params', id);
+        if (own?.near && !row.alone) return reply({ tools: [] }); // as below
         if (own) return reply({ tools: own.acts ? platform.tools(own.acts) : everyday.tools(own) });
         if (limitOf(row.connection.host)?.alone && !row.alone) return reply({ tools: [] }); // none of them could be used here
         const a = await forward(row, { method: 'tools/list', params: {} });
@@ -190,8 +192,17 @@ export function createRelay({ grants, key, post = defaultPost, approve = refuseC
       }
       if (own) {
         args = everyday.exact({ tool: own, args }); // the card, the request and what is allowed from then on are all this address
+        // Where somebody is: for them alone, and never because of what a mail, a page or another person says.
+        if (own.near && !(row.alone && await grants.ownWord(row))) {
+          log('relay', { grant: row.grantId, call: 'not_allowed' });
+          return reply({ isError: true, content: [{ type: 'text', text: row.alone ? THEIR_WORD : OPENLY }] });
+        }
         // Reading from a public service, without a key: turning it on was the owner's yes. Still this run and tool before each request, and after the last.
-        const live = async () => { if (gone?.() || !await grants.check(token)) throw Object.assign(new Refused(-32001, 'ended'), { ended: true }); };
+        const live = async () => {
+          const now = gone?.() ? null : await grants.check(token);
+          if (!now) throw Object.assign(new Refused(-32001, 'ended'), { ended: true });
+          if (own.near && now.alone !== true) { row.alone = false; throw new Refused(-32001, OPENLY); } // others read the answer by now
+        };
         // An address can carry words out, and mail can carry somebody's orders: a bot that has the person's mail opens only what they allowed, and a redirect is one more address.
         const asks = Boolean(own.asksWithMail) && !everyday.problem({ tool: own, name, args }) && await grants.readsMail(row);
         let ok = null;

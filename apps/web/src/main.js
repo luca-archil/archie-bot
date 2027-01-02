@@ -36,7 +36,7 @@ if (db && scopedLogins) await requireRuntimeLogin(db, 'web', runtimeLogin).catch
   process.exit(1);
 });
 const people = config.peopleInDatabase ? createPeople(db) : null;
-const { vault, discordVault, provisioner, onboarding, connections, discordApps, slackApps, ownChannels, ownRules, relay } = await createMachines({ config, env, db, log, serves: true, people });
+const { vault, discordVault, provisioner, onboarding, connections, discordApps, slackApps, ownChannels, ownRules, relay, where } = await createMachines({ config, env, db, log, serves: true, people });
 
 // The owner is on record only with the list of people in the database.
 const owner = config.ownerSignIn && people ? createOwnerSignIn(db, { slackTeam: config.slack.teamId }) : null;
@@ -71,6 +71,10 @@ const server = createWeb({
 const sweepApps = () => discordApps?.sweep().catch((err) => log('discord token sweep failed', dbError(err)));
 sweepApps();
 setInterval(sweepApps, 10 * 60_000).unref();
+// Where somebody said they were isn't used after a day; this takes it out.
+const sweepWhere = () => where.sweep().catch((err) => log('deleting old places failed', dbError(err)));
+sweepWhere();
+setInterval(sweepWhere, 10 * 60_000).unref();
 // With separate users the gateway does not read the Discord vault: it reads this copy (see projection.js). None is made while own apps are off.
 const publisher = ownAppsOn(env) && env.ARCHIE_GATEWAY_DIR && env.ARCHIE_GATEWAY_KEY && discordVault ? createPublisher({ dir: `${env.ARCHIE_GATEWAY_DIR}/gateway-pub`, key: env.ARCHIE_GATEWAY_KEY, db, vault: discordVault, log }) : null;
 publisher?.start();

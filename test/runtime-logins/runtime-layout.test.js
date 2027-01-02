@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { worksAloneSql, ruleSkipsSql, ruleFirstSql, stillNotesSql, stillNotesUndoSql, askedCardsSql, askedCardsUndoSql, askedNotesSql, askedNotesUndoSql, ruleAboutSql, toolCardsSql, toolCardsUndoSql, slackNotesSql, slackNotesUndoSql, toolNotesSql, toolNotesUndoSql, SLACK_ATTACH_ROUTINES, slackAttachSql, OWN_APP_ROUTINES, ownAppHoldSql, rulesSql, RULE_REMIND_ROUTINES, rulePassSql, ruleRemindSql, talkSearchSql, TALK_SEARCH_ROUTINES, REMINDER_PRESS_ROUTINES, reminderPressSql, askedFewLooksSql, askedOwnerFirstSql, ASKED_PRACTICE_ROUTINES, askedPracticeSql, askedPracticeUndoSql, STANDING, STANDING_ROUTINES, standingSql, EDIT_APPROVALS_ROUTINES, editApprovalsSql, ACCOUNTS_ROUTINES, accountsSql, accountsUndoSql, askStop, pageChatSql, pageFilesSql, pageFilesUndoSql, sentPagesSql, sharedDeletionSql, handOffsSql, pushSql, placesSql, placesUndoSql, BOT_TOOLS_ROUTINES, botToolsSql, KEYLESS_52, KEYLESS_76, MAY_STAND_ROUTINES, mayStandSql, checkInsSql, peopleOwnerSql, BOT_SWITCHES_ROUTINES, botSwitchesSql, askedPersonaSql, askedPersonaUndoSql, askedSettingsSql, RUNTIME_ROLES, RUNTIME_WRITES, RUNTIME_ROUTINES, GATEWAY_READS, runtimeLayoutSql, runtimeRoutinesSql, accountDeletionGuardSql, toolApprovalPressSql, peopleSql, guestsSql, joinsSql, slackJoinsSql, slackAppTablesSql, slackAppRoutinesSql, slackChannelsSql, slackGuestsSql, guestRemindersSql, levelsSql, quietSql, guestLinearSql, talkSql, askedWakesSql, talkPageSql, routineGrantsSql, TALK_PAGE_ROUTINES, listMigrations, migrateUp, migrateDown, applyRuntimeLayout, connectRuntime, requireRuntimeLogin } from '@archie/db';
+import { worksAloneSql, ruleSkipsSql, ruleFirstSql, stillNotesSql, stillNotesUndoSql, askedCardsSql, askedCardsUndoSql, askedNotesSql, askedNotesUndoSql, ruleAboutSql, toolCardsSql, toolCardsUndoSql, slackNotesSql, slackNotesUndoSql, toolNotesSql, toolNotesUndoSql, SLACK_ATTACH_ROUTINES, slackAttachSql, OWN_APP_ROUTINES, ownAppHoldSql, rulesSql, RULE_REMIND_ROUTINES, rulePassSql, ruleRemindSql, talkSearchSql, TALK_SEARCH_ROUTINES, REMINDER_PRESS_ROUTINES, reminderPressSql, askedFewLooksSql, askedOwnerFirstSql, ASKED_PRACTICE_ROUTINES, askedPracticeSql, askedPracticeUndoSql, STANDING, STANDING_ROUTINES, standingSql, EDIT_APPROVALS_ROUTINES, editApprovalsSql, ACCOUNTS_ROUTINES, accountsSql, accountsUndoSql, askStop, pageChatSql, pageFilesSql, pageFilesUndoSql, sentPagesSql, sharedDeletionSql, handOffsSql, pushSql, placesSql, placesUndoSql, BOT_TOOLS_ROUTINES, botToolsSql, KEYLESS_52, KEYLESS_76, KEYLESS_81, MAY_STAND_ROUTINES, mayStandSql, checkInsSql, peopleOwnerSql, BOT_SWITCHES_ROUTINES, botSwitchesSql, askedPersonaSql, askedPersonaUndoSql, askedSettingsSql, RUNTIME_ROLES, RUNTIME_WRITES, RUNTIME_ROUTINES, GATEWAY_READS, runtimeLayoutSql, runtimeRoutinesSql, accountDeletionGuardSql, toolApprovalPressSql, peopleSql, guestsSql, joinsSql, slackJoinsSql, slackAppTablesSql, slackAppRoutinesSql, slackChannelsSql, slackGuestsSql, guestRemindersSql, levelsSql, quietSql, guestLinearSql, talkSql, askedWakesSql, talkPageSql, routineGrantsSql, TALK_PAGE_ROUTINES, listMigrations, migrateUp, migrateDown, applyRuntimeLayout, connectRuntime, requireRuntimeLogin } from '@archie/db';
 import { tokenName } from '@archie/discord';
 import { createConnectLink } from '../../apps/web/src/access.js';
 import { changeCall, createApprovals, openCall, openStanding, standFor } from '@archie/connectors';
@@ -48,9 +48,9 @@ test('the migrations leave exactly the routines and the layout that runtime.js b
   assert.equal(readFileSync('packages/db/migrations/0053_check_ins.up.sql', 'utf8'), checkInsSql(), '0053 is what packages/db builds');
   assert.equal(readFileSync('packages/db/migrations/0052_bot_tools.up.sql', 'utf8'), `${botToolsSql({ tools: KEYLESS_52, itsApp: false })}\n${routineGrantsSql(BOT_TOOLS_ROUTINES)}`, '0052 is what packages/db builds');
   for (const [way, tools] of [['up', KEYLESS_76], ['down', KEYLESS_52]]) assert.equal(readFileSync(`packages/db/migrations/0076_web_pages.${way}.sql`, 'utf8'), `${readFileSync(`packages/db/migrations/0076_web_pages.${way}.sql`, 'utf8').match(/^(?:--.*\n)?ALTER TABLE runs .*\n/)[0]}${botToolsSql({ tools, replace: true, itsApp: false })}\n${routineGrantsSql(BOT_TOOLS_ROUTINES)}`, `0076 ${way} is what packages/db builds`);
-  for (const [way, tools, forGood] of [['up', undefined, true], ['down', KEYLESS_76, false]]) assert.equal(readFileSync(`packages/db/migrations/0081_platform_actions.${way}.sql`, 'utf8').replace(/^--.*\n/, ''), `${botToolsSql({ tools, replace: true, itsApp: false })}\n${mayStandSql({ forGood, replace: true })}\n${routineGrantsSql([...BOT_TOOLS_ROUTINES, ...MAY_STAND_ROUTINES])}`, `0081 ${way} is what packages/db builds`);
-  for (const [way, sql] of [['up', `${ownAppHoldSql()}${botToolsSql({ replace: true })}${slackAttachSql()}\n${routineGrantsSql([...OWN_APP_ROUTINES, ...BOT_TOOLS_ROUTINES, ...SLACK_ATTACH_ROUTINES])}`],
-    ['down', `${botToolsSql({ replace: true, itsApp: false })}${slackAttachSql({ before: true, replace: true })}\n${routineGrantsSql([...BOT_TOOLS_ROUTINES, ...SLACK_ATTACH_ROUTINES])}\nDROP FUNCTION bot_own_app_hold(uuid, uuid, text);\n`]]) assert.equal(readFileSync(`packages/db/migrations/0082_own_app_hold.${way}.sql`, 'utf8'), sql, `0082 ${way} is what packages/db builds`);
+  for (const [way, tools, forGood] of [['up', KEYLESS_81, true], ['down', KEYLESS_76, false]]) assert.equal(readFileSync(`packages/db/migrations/0081_platform_actions.${way}.sql`, 'utf8').replace(/^--.*\n/, ''), `${botToolsSql({ tools, replace: true, itsApp: false })}\n${mayStandSql({ forGood, replace: true })}\n${routineGrantsSql([...BOT_TOOLS_ROUTINES, ...MAY_STAND_ROUTINES])}`, `0081 ${way} is what packages/db builds`);
+  for (const [way, sql] of [['up', `${ownAppHoldSql()}${botToolsSql({ tools: KEYLESS_81, replace: true })}${slackAttachSql()}\n${routineGrantsSql([...OWN_APP_ROUTINES, ...BOT_TOOLS_ROUTINES, ...SLACK_ATTACH_ROUTINES])}`],
+    ['down', `${botToolsSql({ tools: KEYLESS_81, replace: true, itsApp: false })}${slackAttachSql({ before: true, replace: true })}\n${routineGrantsSql([...BOT_TOOLS_ROUTINES, ...SLACK_ATTACH_ROUTINES])}\nDROP FUNCTION bot_own_app_hold(uuid, uuid, text);\n`]]) assert.equal(readFileSync(`packages/db/migrations/0082_own_app_hold.${way}.sql`, 'utf8'), sql, `0082 ${way} is what packages/db builds`);
   assert.equal(readFileSync('packages/db/migrations/0075_talk_search.up.sql', 'utf8'), `${talkSearchSql()}\n${routineGrantsSql(TALK_SEARCH_ROUTINES)}`, '0075 is what packages/db builds');
   assert.equal(readFileSync('packages/db/migrations/0046_talk_page.up.sql', 'utf8'), `${talkPageSql()}\n${routineGrantsSql(TALK_PAGE_ROUTINES)}`, 'the routines and the rights of 0046 are the ones packages/db builds');
   assert.equal(readFileSync('packages/db/migrations/0045_guest_reminders.up.sql', 'utf8'), guestRemindersSql(), '0045 is what packages/db builds');
@@ -94,15 +94,23 @@ test('the migrations leave exactly the routines and the layout that runtime.js b
     assert.deepEqual(guarded.map((g) => g.tgname), ['chores_guard_insert', 'chores_guard_update', 'connection_secrets_guard', 'users_deletion_names']);
     for (const g of guarded) assert.match(g.path, /search_path=pg_catalog, .*pg_temp/, g.proname);
     const later = (await listMigrations()).filter((m) => m.version >= '0027').length;
-    const at99 = await routines(db);
-    const rights99 = await rights(db);
+    const at101 = await routines(db);
+    const rights101 = await rights(db);
     await db.exec(runtimeLayoutSql());
-    assert.deepEqual([await routines(db), await rights(db)], [at99, rights99], 'the rights the migrations give are those of the whole layout');
-    assert.equal(Object.keys(at99).length, Object.keys(RUNTIME_ROUTINES).filter((name) => !['users_deletion_names()', 'quiet_forget()', 'rule_skip_add()', 'rule_skips_over()'].includes(name)).length, 'the trigger routines are with the guards');
+    assert.deepEqual([await routines(db), await rights(db)], [at101, rights101], 'the rights the migrations give are those of the whole layout');
+    assert.equal(Object.keys(at101).length, Object.keys(RUNTIME_ROUTINES).filter((name) => !['users_deletion_names()', 'quiet_forget()', 'rule_skip_add()', 'rule_skips_over()'].includes(name)).length, 'the trigger routines are with the guards');
     const MAY = 'people_may(text,boolean)';
     // 0077 is one more kind of trigger, with no right of its own; and Allow counts those again
     const PRESS = 'asked_changes_press(uuid,uuid,boolean,text,text,text,text,text)';
     const FIRE = 'rule_fire(uuid,text,integer,text,jsonb,text,boolean)';
+    const SETS = ['bot_tools(uuid,uuid)', 'bot_tools_set(uuid,uuid,boolean,jsonb)'];
+    await migrateDown(db, { steps: 1 }); // 0101: where somebody is: one table for the page, and the form with a bot's tools knows "Near me"
+    const at100 = await routines(db);
+    const rights100 = await rights(db);
+    for (const name of SETS) assert.ok(/nearby/.test(at101[name][0]) && !/nearby/.test(at100[name][0]), name);
+    assert.deepEqual([{ ...at100, ...Object.fromEntries(SETS.map((name) => [name, [at101[name][0], ...at100[name].slice(1)]])) }, rights100], [at101, rights101.filter((r) => r.name !== 'where_i_am')], 'undoing 0101 takes its table and changes only those two');
+    assert.deepEqual(rights101.filter((r) => r.name === 'where_i_am').map((r) => `${r.rolname} ${r.may}`), ['DELETE', 'INSERT', 'SELECT', 'UPDATE'].map((may) => `archie_web ${may}`));
+    const [at99, rights99] = [at100, rights100];
     await migrateDown(db, { steps: 1 }); // 0099: a bot that works on its own: one table the page reads, and three new routines
     const at98 = await routines(db);
     const rights98 = await rights(db);

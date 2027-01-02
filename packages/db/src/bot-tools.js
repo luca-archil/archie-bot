@@ -1,6 +1,6 @@
 // The form with a bot's tools in Slack and Discord (apps/gateway/src/forms/tools.js). The gateway takes requests from outside, so it can neither read nor write
 // the tables of tools: it has these two routines, for one person's own bot. Neither gives or takes an address, nor says where a key is kept.
-// Migrations 0052, 0076, 0081 and 0082 are built from this text, and a test keeps them equal.
+// Migrations 0052, 0076, 0081, 0082 and a part of 0101 are built from this text, and a test keeps them equal.
 export const BOT_TOOLS_ROUTINES = Object.freeze(['bot_tools(uuid, uuid)', 'bot_tools_set(uuid, uuid, boolean, jsonb)']);
 
 /**
@@ -8,13 +8,15 @@ export const BOT_TOOLS_ROUTINES = Object.freeze(['bot_tools(uuid, uuid)', 'bot_t
  * don't count towards the most somebody can have. The same as in packages/connectors (everyday.js and presets.js); a test there says when a new one needs a migration.
  */
 export const KEYLESS_TOOLS = Object.freeze([
-  ...['weather', 'wikipedia', 'books', 'films', 'tv', 'currency', 'pages', 'discord', 'slack'].map((name) => ({ name, url: `https://${name}.archie-look-up/`, lookUp: true })),
+  ...['weather', 'wikipedia', 'books', 'films', 'tv', 'currency', 'pages', 'nearby', 'discord', 'slack'].map((name) => ({ name, url: `https://${name}.archie-look-up/`, lookUp: true })),
   { name: 'kiwi', url: 'https://mcp.kiwi.com/', lookUp: false },
   { name: 'trivago', url: 'https://mcp.trivago.com/mcp', lookUp: false },
 ]);
 export const MOST_TOOLS = 8;
+/** Those of 0081 and 0082: what is near its owner came with 0101. */
+export const KEYLESS_81 = Object.freeze(KEYLESS_TOOLS.filter((k) => k.name !== 'nearby'));
 /** Those of 0076: Discord and Slack, which a bot uses with its own app, came with 0081. */
-export const KEYLESS_76 = Object.freeze(KEYLESS_TOOLS.filter((k) => !['discord', 'slack'].includes(k.name)));
+export const KEYLESS_76 = Object.freeze(KEYLESS_81.filter((k) => !['discord', 'slack'].includes(k.name)));
 /** Those of 0052: web pages came with 0076. */
 export const KEYLESS_52 = Object.freeze(KEYLESS_76.filter((k) => k.name !== 'pages'));
 const keylessOf = (tools) => `(VALUES ${tools.map((k) => `('${k.name}', '${k.url}', ${k.lookUp})`).join(', ')}) k (name, url, look_up)`;

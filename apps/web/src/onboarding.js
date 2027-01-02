@@ -1,4 +1,4 @@
-import { botNamesLock, CHECK_INS, dbError, defaultPictureId, GUEST_TOOL_HOSTS, GUEST_TOOLS, REMINDER_STANDS, STANDING, STOP_HANDED, TALK_SHOWN, USE_LIMITS } from '@archie/db';
+import { botNamesLock, CHECK_INS, createWhere, dbError, defaultPictureId, GUEST_TOOL_HOSTS, GUEST_TOOLS, REMINDER_STANDS, STANDING, STOP_HANDED, TALK_SHOWN, USE_LIMITS } from '@archie/db';
 import { knowsMailSql, standingLook } from '@archie/connectors';
 // What a signed-in person can do here: get their machine, sign it in to Claude (or add an API key), check that it
 // works, and make a first bot. One step at a time per user.
@@ -185,10 +185,13 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, relay
 
   const shared = sharedFolders({ db, provisioner, only, needMachine });
   const morning = digestSettings(db);
+  const where = createWhere(db);
 
   return {
     ...shared,
     ...morning,
+    shareWhere: where.share,
+    forgetWhere: where.forget,
     async state(userId) {
       const doing = busy.get(userId) ?? null; // before the rows: work that ends while they are read still counts, so the page looks again
       const u = await userRow(userId);
@@ -209,6 +212,7 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, relay
         bots: rows,
         folders: await shared.folders(userId),
         digest: await morning.digest(userId),
+        whereSince: await where.since(userId), // since when archie knows where they are: never where
         paused: u.paused_at, // since when all of them are
         chats,
         maxBots: (await db.query('SELECT bots_unlimited($1) AS yes', [userId])).rows[0].yes ? null : MAX_BOTS, // null: as many as they like
