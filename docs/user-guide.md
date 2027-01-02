@@ -229,6 +229,12 @@ server or Slack workspace you are in has added itself, if the bot may use it. In
 decides when a reaction fits. For a workspace's own emoji the Slack app needs the bot token scope `emoji:read`: add it under **OAuth & Permissions** and
 reinstall the app.
 
+**What it sees of yours.** In a direct message, a bot with its own Slack or Discord app sees which of its recent messages, or yours, got a reaction, so a 👍 on
+one of its ideas is something you can refer to: "do the one I liked". It also sees the message you reply to in Discord, and the one a Slack thread began with.
+The shared archie sees only that last part, as all your bots share its chat. In channels, reactions and replies come with the earlier messages a bot reads there
+(section 9 for Slack). A reaction alone never makes a bot answer, and never counts as a yes: you still press the buttons. After you tell a bot to forget, it no longer
+looks at older messages, unless you reply to one in Discord.
+
 ## 5. Schedules, tasks and watches
 
 Just ask the bot, in your own words: "remind me every weekday at 9 to stretch", "tell me when this page changes: https://…",
@@ -848,7 +854,7 @@ private things out of its personality, greeting and instructions. **Never** turn
 **Reading the channel (off).** Unless you let it join in, the bot sees only the messages you write to it. If it should also know what was said before you mention it,
 add the bot token scopes `channels:history` (public channels) and `groups:history` (private ones) on **OAuth & Permissions** and
 reinstall the app; paste both tokens again if Slack gives you a new bot token. Then, each time you mention it, it reads some of that thread or
-the channel's last messages, whoever wrote them, and hands them to Claude with your message. They become part of that conversation
+the channel's last messages, whoever wrote them, with the reactions on them, and hands them to Claude with your message. They become part of that conversation
 with the bot. This counts for every channel the bot is in, so then
 invite it only where you trust the people: what they write can influence the bot. Remove the scopes to
 turn it off; it also stops at once when you turn channels off in the bot's **About**.

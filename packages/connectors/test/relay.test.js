@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
-import { ASKS_EACH_TIME, covered, createPeople, FINAL_SENDS, mayStand, migrateUp, NOTE_MAIL, READING, STANDING, startPeople } from '@archie/db';
-import { asService, clearOfMidnight, openTestDb } from '../../db/test/helpers.js';
+import { after, test } from 'node:test';
+import { ASKS_EACH_TIME, covered, createPeople, FINAL_SENDS, mayStand, NOTE_MAIL, READING, STANDING, startPeople } from '@archie/db';
+import { asService, clearOfMidnight, migratedDbs } from '../../db/test/helpers.js';
 import { toolCardsUndoSql } from '@archie/db';
 import { allowList } from '@archie/core';
 import { isInvited } from '../../../apps/web/src/access.js';
@@ -46,10 +46,12 @@ function fakeServer() {
   return s;
 }
 
+const dbs = migratedDbs();
+after(() => dbs.close());
+
 async function setup(t, { approve } = {}) {
-  const db = await openTestDb();
+  const db = await dbs.open();
   t.after(() => db.close());
-  await migrateUp(db);
   const w = { db, sealed: new Map(), tool: fakeTool(), server: fakeServer() };
   w.vault = { get: async (k) => w.sealed.get(k) ?? null, set: async (k, v, { allowed }) => { if (!await allowed()) return false; w.sealed.set(k, v); return true; }, delete: async (k) => { w.sealed.delete(k); } };
   w.c = createConnections({ db, vault: w.vault, open: async () => true, fetch: w.tool.fetch, apply: async () => {} });
