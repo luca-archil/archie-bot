@@ -468,22 +468,26 @@ do the work: turn on the ones you want under **Plans**. Only use a file you trus
 - **Your private chat** with a bot is one conversation that goes on: your direct messages in Slack and Discord and the chat on archie's page together.
   Say something in one and go on in another. When it gets long, Claude sums up the older part by itself. If the bot then needs something the summary left out, it can look it up in what you two said,
   up to 30 days back. Other people never get any of it, and it isn't added to what the bot reads in a channel.
+  It also knows what you wrote to the bot in channels, and can look that up too. What the bot answered there isn't passed on, as that can quote other people: ask about it, and a bot that may read
+  that channel for you (section 10) can look there.
 - **A channel** has a memory of its own, shared by everybody in it: what you and others said to the bot there, and what it said.
   Whoever talks to the bot in that channel, also somebody who joined later, can hear about it. It doesn't go to other channels.
 
-archie also keeps its own list of what was said: the last 300 exchanges of your private chat and the last 50 of each channel, for at most 30 days. Each bot has its own. That list is what the bot looks things up in, and
+archie also keeps its own list of what was said: the last 300 exchanges of your private chat and the last 50 of each channel, for at most 30 days. Each bot has its own.
+Of your messages and the bot's answers to you, up to 16,000 characters each are kept: the bot starts from the beginning of a long one, and can look up the rest.
+Of what others wrote in a channel, and what it told them, only the first 2,000 are kept. That list is what the bot looks things up in, and
 what a chat that starts anew begins with. It isn't how long the private chat itself goes back: that conversation goes on, and the summary Claude makes of it can hold older things.
 
 The private chat starts anew, with your latest exchanges, when you have the bot forget something, when you take Gmail away from it after the chat could read your mail,
 when an answer broke off for a reason archie doesn't know, and when Claude Code no longer has the conversation.
 
 On the web page, the bot's **About**, under **Advanced**, **What it remembers**, **See your latest conversations** shows yours, and lets you forget one exchange, a whole
-channel or all your direct messages. Of what other people said in a channel you see only how many messages there are, though an answer the bot gave you there
+channel or all your direct messages. Telling the bot in a direct message to forget something also covers what you wrote to it in channels, with its answers to that. Of what other people said in a channel you see only how many messages there are, though an answer the bot gave you there
 can quote them; forgetting the channel deletes those too. **Forget everything** under its own notes deletes all of these as well. An answer the bot is working on right then can still contain them,
 and the messages in Slack and Discord stay where they are.
 
 **Finding something again.** **Search**, in the menu of the web page, looks through what you and all your bots said, and shows what has every word you typed, newest first.
-It looks only in what is kept anyway: the exchanges above, up to 30 days back (the first 2,000 characters of each message), and your chats with your bots
+It looks only in what is kept anyway: the exchanges above, up to 30 days back (long ones up to 16,000 characters, and those from before archie kept that much as far as they were kept), and your chats with your bots
 on that page if you have those, except cards that still wait for your answer. What other people wrote in a channel isn't in it, though an answer a bot gave you there can quote them. Older messages are
 still in Slack or Discord, where you can search for them. While the chat on the page is switched off, what you said there isn't found. What you had a bot forget isn't found, except in a chat on the page: **Forget everything** clears that too. Searching wakes no bot, and archie doesn't keep what you searched for.
 
