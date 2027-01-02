@@ -3,6 +3,7 @@ import { after, before, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createWhere, migrateUp, startPeople } from '@archie/db';
 import { openTestDb } from '../../db/test/helpers.js';
+import { toolsFrom } from '../../../apps/web/src/tools-here.js';
 import { createEveryday, EVERYDAY, offered } from '../src/everyday.js';
 import { createGrants, createRelay, IN_DATABASE } from '../src/index.js';
 
@@ -182,4 +183,6 @@ test('others can read the answer by the time it is there, or the run is over: it
 
 test('it isn\'t offered yet: the page can\'t share a place so far', () => {
   assert.ok(!offered('https://archie.example/about', { ownApps: true }).includes(NEAR));
+  for (const word of ['everyday', 'on']) assert.ok(!JSON.stringify(toolsFrom(word, 'https://archie.example', { ownApps: true })).includes('nearby'), `nor in the form in Slack and Discord: ${word}`);
+  assert.ok(JSON.stringify(toolsFrom('everyday', 'https://archie.example')).includes('weather'));
 });

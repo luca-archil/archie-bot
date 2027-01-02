@@ -130,6 +130,17 @@ test('matching vault and SQL capture restores atomically and rejects vault chang
   const archivedVault = join(workspace, 'tools-vault.json');
   await writeFile(archivedVault, toolsVault, { mode: 0o600 });
   assert.deepEqual(JSON.parse(await openVault({ file: archivedVault, key }).get(toolRef)), { access: toolKey });
+  const toolsDestination = await emptyDatabase();
+  const toolsRestored = join(workspace, 'tools-restored.json');
+  await restorePair({
+    databaseUrl: toolsDestination, backup: 'tools-archive', dump: await readFile(toolsArchive), vault: toolsVault,
+    readVault: () => readFile(toolsRestored).catch((error) => { if (error.code === 'ENOENT') return null; throw error; }),
+    writeVault: (value) => writeFile(toolsRestored, value, { mode: 0o600 }),
+  });
+  const withTools = await connect(toolsDestination);
+  try {
+    for (const table of ['page_files', 'where_i_am']) assert.equal((await withTools.query(`SELECT count(*)::int AS count FROM ${table}`)).rows[0].count, 0, `${table} is there and empty`);
+  } finally { await withTools.close(); }
 });
 
 
