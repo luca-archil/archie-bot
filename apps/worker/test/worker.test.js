@@ -1297,7 +1297,8 @@ for (const on of ['slack', 'discord']) {
     await db.query('UPDATE bots SET had_tools = true WHERE user_id = $1', [id]);
     await ask('write to @notes/x.md');
     assert.deepEqual(await kept(), [{ said: 'write to @notes/x.md', tools: true }]);
-    await db.query("UPDATE talk SET chat_seen = NULL WHERE user_id = $1", [id]);
+    await db.query("UPDATE talk SET in_chat = false WHERE user_id = $1", [id]);
+    await db.query('UPDATE threads SET told = 0 WHERE user_id = $1', [id]);
     await ask('next');
     assert.ok(w.runs.at(-1).context.includes('write to \\u0040notes/x.md') && !w.runs.at(-1).context.includes('@'), w.runs.at(-1).context);
   });
@@ -3158,10 +3159,11 @@ async function slowStart(t) {
   const w = await start(t);
   const { who, id } = await w.person('notes');
   const at = { meanwhile: null, marking: null };
-  // `marking` happens right before the statement that marks mail: nothing the worker asked before that may be relied on.
+  // `marking` happens while the statement that marks mail has to wait: nothing the worker read before, or with that, may be relied on.
   const slow = Object.create(db, { query: { value: async (sql, params) => {
-    if (at.marking && String(sql).includes('UPDATE threads SET mail = threads.mail OR now.mail')) { const now = at.marking; at.marking = null; await now(); }
-    return db.query(sql, params);
+    const got = await db.query(sql, params);
+    if (at.marking && String(sql).includes('UPDATE threads SET mail = true')) { const now = at.marking; at.marking = null; await now(); }
+    return got;
   } } });
   const ready = (real) => async () => { const last = await real(); const now = at.meanwhile; at.meanwhile = null; await now?.(); return last; };
   await w.work({ db: slow, provisioner: Object.assign(Object.create(w.provisioner), { takesContext: true, runBot: (user, bot, o) => w.provisioner.runBot(user, bot, { ...o, ready: ready(o.ready) }) }) });
@@ -3176,7 +3178,7 @@ async function slowStart(t) {
   return { w, id, at, dm, gmail, noGmail, row };
 }
 
-for (const last of [false, true]) test(`the private chat had to be forgotten while the machine starts${last ? ', right before the last statement' : ''}: Claude gets neither its session nor what was said`, async (t) => {
+for (const last of [false, true]) test(`the private chat had to be forgotten while the machine starts${last ? ', while the mark for mail has to wait' : ''}: Claude gets neither its session nor what was said`, async (t) => {
   const { id, at, dm, row } = await slowStart(t);
   await dm('my secret is plum');
   const forget = async () => {
@@ -3194,12 +3196,14 @@ for (const last of [false, true]) test(`the private chat had to be forgotten whi
   assert.ok((await dm('ok')).resume);
 });
 
-test('Gmail is turned off while the machine starts: the session that may have mail isn\'t gone on with', async (t) => {
-  const { dm, gmail, noGmail, row } = await slowStart(t);
+for (const last of [false, true]) test(`Gmail is turned off while the machine starts${last ? ', while the mark for mail has to wait' : ''}: the session that may have mail isn't gone on with`, async (t) => {
+  const { at, dm, gmail, noGmail, row } = await slowStart(t);
   await gmail();
   await dm('any mail?');
   assert.equal((await row()).mail, true);
-  assert.equal((await dm('what did it say?', noGmail)).resume, null);
+  if (last) at.marking = noGmail;
+  assert.equal((await dm('what did it say?', last ? null : noGmail)).resume, null);
+  assert.equal(at.marking, null);
   assert.ok((await dm('ok')).resume, 'the new one is');
 });
 
@@ -3217,4 +3221,56 @@ test('a chat that gets Gmail while the machine starts is marked before Claude st
   await noGmail();
   assert.equal((await dm('what did it say?')).resume, null);
   assert.ok(id);
+});
+
+test('Gmail is turned off by somebody the last check has to wait for: the session that may have mail isn\'t gone on with', { skip: !process.env.TEST_DATABASE_URL && 'needs several connections (TEST_DATABASE_URL)' }, async (t) => {
+  const { id, dm, gmail } = await slowStart(t);
+  await gmail();
+  await dm('hi');
+  let waited = false;
+  let off;
+  const run = await dm('what did it say?', async () => {
+    await db.query('UPDATE threads SET mail = false WHERE user_id = $1', [id]); // so that the worker has to write it
+    await new Promise((held, failed) => {
+      off = db.transaction(async (tx) => {
+        await tx.query('UPDATE threads SET mail = true WHERE user_id = $1', [id]);
+        await tx.query('DELETE FROM bot_connections WHERE user_id = $1', [id]);
+        held();
+        for (let i = 0; i < 300 && !waited; i++) {
+          waited = (await tx.query('SELECT 1 FROM pg_locks l WHERE NOT l.granted AND pg_backend_pid() = ANY (pg_blocking_pids(l.pid))')).rows.length > 0;
+          if (!waited) await new Promise((r) => { setTimeout(r, 10); });
+        }
+      });
+      off.catch(failed);
+    });
+  });
+  await off;
+  assert.ok(waited, 'the worker waited');
+  assert.equal(run.resume, null);
+});
+
+test('its owner stops it while the mark for mail has to wait: Claude is not started', async (t) => {
+  const { w, id, at, dm } = await slowStart(t);
+  await dm('hi');
+  const had = w.runs.length;
+  at.marking = () => db.query("UPDATE runs SET stop_asked_at = now() WHERE user_id = $1 AND status = 'running'", [id]);
+  await db.query("INSERT INTO runs (user_id, bot_id, trigger_kind, event, reply_to) SELECT user_id, bot_id, trigger_kind, event, reply_to FROM runs WHERE user_id = $1", [id]);
+  const last = async () => (await db.query('SELECT status FROM runs WHERE user_id = $1 ORDER BY created_at DESC LIMIT 1', [id])).rows[0].status;
+  await until(async () => await last() === 'cancelled');
+  await idle();
+  assert.equal(w.runs.length, had);
+});
+
+test('a reminder is told once, also when the bot then looks in channels again and again', async (t) => {
+  const { w, id, ask } = await readingFromPage(t, byTurn('Hello.', '[read: C2]', 'It is on friday.', '[read: C2]', 'Still friday.', 'Bye.'));
+  await ask('hi');
+  await db.query("INSERT INTO talk (user_id, bot_id, place, answer) SELECT user_id, id, (SELECT place FROM talk WHERE user_id = $1 LIMIT 1), 'Water the fern.' FROM bots WHERE user_id = $1", [id]);
+  await ask('when do we ship?');
+  await ask('sure?');
+  await ask('thanks');
+  const told = w.runs.map((r) => (r.context ?? '').includes('Water the fern.'));
+  assert.deepEqual(told, [false, true, false, false, false, false]);
+  assert.match(w.runs[3].context, /when do we ship\?/, 'that it answered from channels is told, as its session has nothing of it');
+  assert.match(w.runs[5].context, /"text":"sure\?"/);
+  assert.ok(!w.runs[5].context.includes('when do we ship?'));
 });

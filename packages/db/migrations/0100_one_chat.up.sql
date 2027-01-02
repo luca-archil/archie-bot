@@ -6,9 +6,10 @@ ALTER TABLE threads ADD COLUMN mail boolean NOT NULL DEFAULT false;
 UPDATE threads t SET mail = true WHERE t.session_id IS NOT NULL AND (EXISTS (SELECT 1 FROM bots b WHERE b.id = t.bot_id AND b.mail_unknown)
   OR EXISTS (SELECT 1 FROM runs r WHERE r.bot_id = t.bot_id AND r.had_mail));
 
--- chat_seen: the session of the private chat has this exchange just as it was said, and was given what was kept up to this id before it. Whatever else
--- came after that is given along with the next message: also what was said unasked while this was being answered.
-ALTER TABLE talk ADD COLUMN chat_seen bigint;
+-- told: the session was given what was kept up to this id (talk). in_chat: it has this exchange just as it was said. Whatever else came after "told" is given
+-- along with the next message: also what was said unasked while the last one was being answered.
+ALTER TABLE threads ADD COLUMN told bigint NOT NULL DEFAULT 0;
+ALTER TABLE talk ADD COLUMN in_chat boolean NOT NULL DEFAULT false;
 
 DO $grants$
 BEGIN

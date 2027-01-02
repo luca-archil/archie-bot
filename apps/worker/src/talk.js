@@ -58,15 +58,15 @@ export function createTalk({ rows }) {
 
     /**
      * The latest of a place, oldest first. since: a thread whose session goes on. Then only what was said elsewhere in that place since the last time there.
-     * inChat: the session of the one private chat goes on. Then only what it wasn't given: a reminder since then, say, or an answer that broke off.
+     * told: the session of the one private chat goes on, and was given what was kept up to this id. Then only what it doesn't have: a reminder since then, say, or an answer that broke off.
      * @returns {Promise<{ id: string|number, who: string|null, said: string|null, answer: string, tools: boolean, at: Date }[]>}
      */
-    async recall({ botId, place, since = null, inChat = false }, { exchanges, chars }) {
+    async recall({ botId, place, since = null, told = null }, { exchanges, chars }) {
       if (!place) return [];
       const found = await rows(`SELECT id, who, said, answer, tools, created_at AS at FROM talk WHERE bot_id = $1 AND place = $2 AND created_at > now() - interval '${TALK_LIMITS.days} days'
           AND ($3::text IS NULL OR (thread IS DISTINCT FROM $3 AND id > coalesce((SELECT max(id) FROM talk WHERE bot_id = $1 AND place = $2 AND thread = $3), 0)))
-          AND (NOT $5::boolean OR (chat_seen IS NULL AND id > coalesce((SELECT max(chat_seen) FROM talk WHERE bot_id = $1 AND place = $2), 0)))
-        ORDER BY id DESC LIMIT $4`, [botId, place, since, exchanges, inChat]);
+          AND ($5::bigint IS NULL OR (NOT in_chat AND id > $5))
+        ORDER BY id DESC LIMIT $4`, [botId, place, since, exchanges, told]);
       let left = chars;
       const fits = found.findIndex((e) => { left -= (e.said?.length ?? 0) + e.answer.length; return left < 0; });
       return (fits < 0 ? found : found.slice(0, fits)).reverse();

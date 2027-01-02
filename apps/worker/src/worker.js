@@ -432,7 +432,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
         SELECT $1, $2, $3, $4, u.id, $6::uuid, now.mail FROM users u, now WHERE u.id = $5::uuid AND u.deleting_at IS NULL
       ON CONFLICT (surface, workspace_id, channel_id, thread_id, user_id) DO UPDATE SET mail = excluded.mail, updated_at = now(), bot_id = excluded.bot_id,
         session_id = CASE WHEN threads.bot_id = excluded.bot_id AND (excluded.mail OR NOT threads.mail) THEN threads.session_id END
-      RETURNING session_id`, [...key, run.bot_id]) : await rows(`SELECT session_id FROM threads WHERE ${THREAD} AND bot_id = $6`, [...key, run.bot_id]);
+      RETURNING session_id, told`, [...key, run.bot_id]) : await rows(`SELECT session_id FROM threads WHERE ${THREAD} AND bot_id = $6`, [...key, run.bot_id]);
 
     // One message that shows what the bot is saying, at most one edit at a time, and the reply in the end.
     let shown = null;
@@ -864,11 +864,17 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
         if ((fromChat || session || lately) && await talk.era(run.bot_id) !== asOf) { forgotten = true; throw refuse(); }
         return;
       }
-      // One statement, with the bot locked as botSince does: forgetting comes before all of this or after it. Mail is marked before Claude can read any, so that it holds however this run ends.
-      const [now] = await rows(`WITH since AS (${botSince('$6', '$8')}), now AS (SELECT ${READS_MAIL} AS mail),
-          t AS (UPDATE threads SET mail = threads.mail OR now.mail OR EXISTS (SELECT 1 FROM runs WHERE id = $7 AND had_mail) FROM now, since
-            WHERE ${THREAD} AND threads.bot_id = since.id RETURNING threads.mail AND NOT now.mail AS over)
-        SELECT EXISTS (SELECT 1 FROM since) AS stands, (SELECT over FROM t) AS over`, [...key, run.bot_id, run.id, asOf]);
+      // Marked before Claude can read any mail, so that it holds however this run ends. This may have to wait for somebody who holds the row, so nothing is decided by it.
+      await rows(`WITH now AS (SELECT ${READS_MAIL} AS mail)
+        UPDATE threads SET mail = true FROM now WHERE ${THREAD} AND threads.bot_id = $6 AND NOT threads.mail AND (now.mail OR EXISTS (SELECT 1 FROM runs WHERE id = $7 AND had_mail))`, [...key, run.bot_id, run.id]);
+      // Everything that counts as of one moment, after that: this waits for nobody. The start is sent next.
+      const [now] = await rows(`SELECT (SELECT forgot_at FROM bots WHERE id = $6) IS NOT DISTINCT FROM $8::timestamptz AS stands,
+          EXISTS (SELECT 1 FROM threads WHERE ${THREAD} AND bot_id = $6 AND mail) AND NOT ${READS_MAIL} AS over,
+          EXISTS (SELECT 1 FROM runs WHERE id = $7 AND claim_id = $9 AND status = 'running' AND lease_until > now()) AS ours,
+          EXISTS (SELECT 1 FROM runs WHERE id = $7 AND claim_id = $9 AND stop_asked_at IS NOT NULL) AS stopping`, [...key, run.bot_id, run.id, asOf, claim.id]);
+      if (now.stopping) await marked();
+      stop.throwIfAborted();
+      if (!now.ours) throw new ClaimLost();
       if (now.stands && !(now.over && session)) return;
       if (now.stands) await rows(`UPDATE threads SET session_id = NULL, mail = false WHERE ${THREAD} AND bot_id = $6`, [...key, run.bot_id]);
       forgotten = true;
@@ -935,7 +941,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     let said = notes || reader ? { ...bare, text: `${bare.text}${notes}${reader?.note ?? ''}` } : bare; // without what was read
     // And what was said with the bot there lately: every message starts from that, a new conversation too. In one that goes on, only what its session doesn't have.
     const remembers = asked && provisioner.takesContext && run.event?.kind === 'message' && place;
-    const recall = async (goesOn) => (remembers ? talkContext(place, await talk.recall({ botId: run.bot_id, place, ...(goesOn && (chat ? { inChat: true } : { since: threadOf(to) })) }, RECALL.owner), to.surface) : '');
+    const recall = async (goesOn) => (remembers ? talkContext(place, await talk.recall({ botId: run.bot_id, place, ...(goesOn && (chat ? { told: thread?.told ?? 0 } : { since: threadOf(to) })) }, RECALL.owner), to.surface) : '');
     const seen = chat ? await talk.last({ botId: run.bot_id, place }) : null; // before the recall: what comes in between is told twice sooner than never
     let lately = await recall(!!thread?.session_id);
     const withContext = (...parts) => { const all = parts.filter((p) => typeof p === 'string' && p).join('\n\n'); return all ? { ...said, context: all } : said; };
@@ -1096,7 +1102,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       const text = !link ? SAY[why] : `I can't work right now. ${sent ? "I've sent you a direct message about it." : 'Open archie\'s page to see what your machine needs.'}`; // said only when it was sent
       const undelivered = await tell(await withSent(run, text));
       const at = keptAt(undelivered);
-      await end(run, claim, { status: 'failed', reason: why, kept: { place: at, text: forTalk(text), era, ...asking, over: chat && link ? null : key } }); // nothing was started then, and the private chat is told of it all the same (chat_seen)
+      await end(run, claim, { status: 'failed', reason: why, kept: { place: at, text: forTalk(text), era, ...asking, over: chat && link ? null : key } }); // nothing was started then, and the private chat is told of it all the same (in_chat)
       return;
     }
     let result = out.result && before.suggestions.length ? { ...out.result, suggestions: [...before.suggestions, ...(Array.isArray(out.result.suggestions) ? out.result.suggestions : [])] } : out.result;
@@ -1173,7 +1179,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     const apart = chat && reader?.looked;
     const keep = recalled?.forgot ? null : apart ? chatSession
       : result && !gone && !reader?.apart && result.reason !== 'error' ? result.sessionId ?? null : null;
-    const chatSeen = chat && remembers && ok && keep && !apart ? seen : null;
+    const given = chat && remembers && keep ? seen : null; // its first start was given that, also when it then looked in channels
     const tokens = before.tokens + tokensOf(result?.usage);
     // What the next message is told was said: also when it didn't work out, with what they were told then. Not what came from elsewhere, only that it did.
     const wasSaid = () => {
@@ -1192,14 +1198,14 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
         WHERE id = $9 AND claim_id = $10 AND status = 'running' AND lease_until > now()
           AND EXISTS (SELECT 1 FROM owner) RETURNING id, user_id, bot_id, started_at, had_mail),
       since AS (${botSince('(SELECT bot_id FROM mine)', '$21')}),
-      t AS (UPDATE threads SET session_id = ${sessionSince('$6')}, mail = threads.mail OR mine.had_mail, updated_at = now() FROM mine WHERE ${THREAD} AND threads.bot_id = mine.bot_id),
-      k AS (INSERT INTO talk (user_id, bot_id, place, thread, said, answer, tools, chat_seen) SELECT user_id, bot_id, $17, $18, $19, $20, since.tooled, $23::bigint
+      t AS (UPDATE threads SET session_id = ${sessionSince('$6')}, mail = threads.mail OR mine.had_mail, told = coalesce($23::bigint, threads.told), updated_at = now() FROM mine WHERE ${THREAD} AND threads.bot_id = mine.bot_id),
+      k AS (INSERT INTO talk (user_id, bot_id, place, thread, said, answer, tools, in_chat) SELECT user_id, bot_id, $17, $18, $19, $20, since.tooled, $24::boolean
           FROM mine JOIN since ON since.id = mine.bot_id WHERE $17::text IS NOT NULL AND $20::text <> ''),
       n AS (INSERT INTO usage_events (user_id, bot_id, run_id, kind, quantity, weight) SELECT user_id, bot_id, id, 'model_tokens', $12::bigint, $22::bigint FROM mine WHERE $12::bigint > 0)
       SELECT save_claude_outcome(user_id, started_at, $13, $11, $14, $15, $16) FROM mine`,
     [...key, keep, ok ? 'succeeded' : 'failed', ok ? undelivered : result?.reason ?? 'no result', run.id, claim.id,
       signedOut, tokens, now, quota?.until ?? null, quota?.known ?? false, ok,
-      recalled?.forgot ? null : keptAt(undelivered), asking.thread, asking.said, forTalk(wasSaid()), era, before.weight + weightOf(result?.usage), chatSeen]);
+      recalled?.forgot ? null : keptAt(undelivered), asking.thread, asking.said, forTalk(wasSaid()), era, before.weight + weightOf(result?.usage), given, !!(given !== null && ok && !apart)]);
     if (!saved.length) throw new ClaimLost();
     await each('afterRun', run, result ?? { status: 'failed', reason: 'no result' });
   }
