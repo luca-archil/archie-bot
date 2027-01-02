@@ -209,10 +209,32 @@ test('a card that waits is over once its bot has to forget, and a Yes on it sets
   assert.deepEqual(await sam.wakes(), []);
 });
 
+test('Not now and forgetting at the same time: one waits for the other, and both are done', { skip: !process.env.TEST_DATABASE_URL && 'needs two connections' }, async () => {
+  const sam = await fresh();
+  await sam.propose();
+  const id = await sam.sent();
+  let forgets;
+  await db.transaction(async (press) => {
+    await press.query('SELECT 1 FROM asked_changes WHERE id = $1 FOR UPDATE', [id]); // as a press has it, before its trigger writes how it ended
+    let pid;
+    forgets = db.transaction(async (q) => {
+      ({ rows: [{ pid }] } = await q.query('SELECT pg_backend_pid() AS pid'));
+      await q.query('SELECT bot_talk_forget($1, $2)', [sam.user, sam.bot]);
+    }).then(() => 'done', (err) => err.code);
+    while (!pid || !(await one("SELECT 1 AS waits FROM pg_stat_activity WHERE pid = $1 AND wait_event_type = 'Lock'", [pid]))) await new Promise((r) => { setTimeout(r, 10); });
+    await press.query("UPDATE asked_changes SET status = 'declined' WHERE id = $1", [id]);
+  });
+  assert.equal(await forgets, 'done');
+  const a = await sam.latest();
+  assert.deepEqual([a.status, a.says, (await one('SELECT came FROM suggested WHERE id = $1', [id])).came], ['declined', '', 'declined']);
+});
+
 test('nothing read before the bot had to forget becomes a suggestion', async () => {
   const sam = await fresh();
   const forget = async () => { await db.query('SELECT bot_talk_forget($1, $2)', [sam.user, sam.bot]); return (await one('SELECT forgot_at::text AS era FROM bots WHERE id = $1', [sam.bot])).era; };
-  const [before, now] = [await forget(), await forget()];
+  await forget();
+  const { era: before } = await one("UPDATE bots SET forgot_at = forgot_at - interval '1 hour' WHERE id = $1 RETURNING forgot_at::text AS era", [sam.bot]);
+  const now = await forget();
   const came = [];
   for (const era of [null, before, now]) came.push(await sam.propose('tool:weather', { add: [] }, 'x', sam.bot, era));
   assert.deepEqual(came, [null, null, 'asked']);
