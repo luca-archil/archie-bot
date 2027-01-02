@@ -3205,7 +3205,7 @@ test('the page is told what a bot is doing: of a run of this chat that is runnin
   assert.equal(await asked('1 hour', '{}', 'pending'), 'asks');
   assert.equal(await asked('-1 minute', '{}', 'pending'), 'reads', 'too late to answer');
   assert.equal(await asked('1 hour', '{}', 'approved'), 'reads', 'answered');
-  await db.query(`UPDATE tool_approvals SET alone_id = gen_random_uuid(), shown = '{"sends":60000}'`);
+  await db.query(`UPDATE tool_approvals SET alone_id = gen_random_uuid(), card_after = now() + interval '1 minute', shown = '{"sends":60000}'`);
   assert.equal(await asked('1 hour', '{}', 'pending'), 'sends', 'it goes by itself');
 
   // Of one that goes by itself the page hears how long that is, from when its card was out: not before, and not of any other.
@@ -3216,6 +3216,9 @@ test('the page is told what a bot is doing: of a run of this chat that is runnin
   assert.deepEqual(await left(null, 0), [1, undefined], 'no card is known to be out');
   for (const since of [undefined, (await owner.open()).since]) { const [, ms] = await left(out, 20, since); assert.ok(ms > 35_000 && ms <= 40_000, `${ms}`); }
   assert.deepEqual(await left(out, 90), [1, 0]);
+  await db.query("UPDATE tool_approvals SET expires_at = now() + interval '30 seconds'");
+  assert.deepEqual([await left(out, 20), (await owner.open()).doing], [[1, false], 'asks'], 'its card came too late: it runs out before it would go');
+  await db.query("UPDATE tool_approvals SET expires_at = now() + interval '1 hour'");
   await db.query('UPDATE tool_approvals SET alone_id = NULL');
   assert.deepEqual(await left(out, 20), [1, undefined]);
   await db.query('DELETE FROM page_messages WHERE id = $1', [going.id]);

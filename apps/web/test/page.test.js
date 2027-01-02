@@ -1702,7 +1702,7 @@ test('working on its own is one choice on the bot\'s page: off at first, with wh
   assert.match(textOf(page.$('part-list')), /It still asks you each time: it has Gmail, or may know something from your mail/);
 });
 
-test('a card that goes by itself counts down on the page, and says so when a Stop came too late', async () => {
+test('a card that goes by itself counts down on the page, and says so when a Stop came too late', async (t) => {
   const late = { status: 409, body: { error: 'no_such_button' } };
   let answer = { body: {} };
   const chat = chatty({ '/api/chat/press': () => answer });
@@ -1725,6 +1725,18 @@ test('a card that goes by itself counts down on the page, and says so when a Sto
   await look();
   assert.equal(line(), first, 'the card itself stays, and with it the button under somebody’s finger');
   assert.equal(line().textContent, 'Goes by itself in 1 second');
+  // The clock of the device is set back while the page waits for an answer.
+  const clock = Date.now;
+  const theirs = chat.answers.other;
+  chat.answers.other = (path, sent) => { if (path === '/api/chat') t.mock.method(Date, 'now', () => clock() - 60_000); return theirs(path, sent); };
+  say(card(30_000));
+  await look();
+  assert.match(line().textContent, /^Goes by itself in (29|30) seconds$/);
+  chat.answers.other = theirs;
+  t.mock.restoreAll();
+  say(card(false));
+  await look();
+  assert.match(line().textContent, /^It won’t go by itself any more\. Press Send now/);
   say(card(0));
   await look();
   assert.equal(line().textContent, 'Going now');
@@ -1736,9 +1748,19 @@ test('a card that goes by itself counts down on the page, and says so when a Sto
   await stop.onclick();
   await settle();
   assert.match(page.$('chat-problem').textContent, /That came too late\. The card says how it ended\./);
+  // The card is over before the press is answered.
+  let reply;
+  answer = new Promise((r) => { reply = r; });
+  say(card(0));
+  await look();
+  const last = within(page.$('chat-log')).find((el) => el.textContent === 'Stop').onclick();
+  assert.equal(page.$('chat-problem').textContent, '');
   say(message('4', 'Nobody pressed Stop, so it was sent, once.', { bot: null }), { waiting: false, doing: null });
   await look();
   assert.deepEqual([line(), /it was sent, once/.test(log())], [undefined, true]);
+  reply(late);
+  await last;
+  assert.match(page.$('chat-problem').textContent, /That came too late\./);
 });
 
 test('What they did says of a bot that works on its own what went by itself, and what was stopped', async () => {

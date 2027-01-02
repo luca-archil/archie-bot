@@ -5,7 +5,7 @@ const ON = 'It works on its own: what it sends is shown to you with Stop and Sen
 
 /** Said before it is turned on: what it then does, the risk, and what still asks. The page says the same (KNOW.alone in apps/web/public/app.js). */
 const warning = (name) => `Let ${name} work on its own?
-What you ask it, and what your schedules start, it then does with your tools without asking you first. Before it sends something, or changes what others can see, you get a card with Stop and Send now. If you don't answer, it goes by itself after about a minute, also while you're away.
+It then does most of what you ask it, and what your schedules start, with your tools without asking you first. Before it sends something, or changes what others can see, you get a card with Stop and Send now. If you don't answer, it goes by itself after about a minute, also while you're away.
 The risk: something it reads, like a message or a web page, can lead it to do what you didn't want. If you miss the card, it goes out, and a message somebody has read can't be taken back.
 It still waits for your Allow for what can't be undone (bans, kicks, deletes), for looking things up where others could read the answer, for what somebody else or another bot asks of it, for what a rule, watch or task starts, for tools archie doesn't know, and for everything while it has Gmail or may know something from your mail. After ${ALONE.day} such things in a day it asks again too.
 Two sends that can't be undone don't wait for it, and go after the minute like the rest: publishing an announcement to the servers that follow it, and a Slack message that only one person sees.

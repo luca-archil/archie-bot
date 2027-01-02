@@ -108,8 +108,14 @@ test('calls to tools: which and how it ended, never what was in them', async () 
   await alone(9, 'declined', null, false, true);
   await alone(10, 'pending', null, false, true);
   await alone(11, 'pending', null, false, true, true);
+  const card = (sent, ago) => db.query("UPDATE tool_approvals SET card_ref = '{}', card_after = now() + interval '1 minute' - $2 * interval '1 second' WHERE bot_id = $1 AND created_at BETWEEN now() - make_interval(mins => $3, secs => 30) AND now() - make_interval(mins => $3, secs => -30)", [bot, sent, ago]);
+  await card(5, 10);
+  await alone(12, 'pending', null, false, true);
+  await alone(13, 'pending', null, false, true);
+  await db.query("UPDATE tool_approvals SET expires_at = now() + interval '20 seconds' WHERE run_id = $1", [run]);
+  await card(5, 13);
   const got = await look(user);
-  assert.deepEqual(brief(got), ['expired', 'sent', 'declined', 'approved', 'alone_sent', 'alone_failed', 'sent', 'alone_declined', 'alone_pending', 'alone_expired'].map((status) => ({ kind: 'tool', status, tool: 'create_issue', service: 'Linear' })));
+  assert.deepEqual(brief(got), ['expired', 'sent', 'declined', 'approved', 'alone_sent', 'alone_failed', 'sent', 'alone_declined', 'alone_pending', 'alone_expired', 'alone_waiting', 'pending'].map((status) => ({ kind: 'tool', status, tool: 'create_issue', service: 'Linear' })));
   assert.doesNotMatch(JSON.stringify(got), /ARGS|HOST/);
 });
 

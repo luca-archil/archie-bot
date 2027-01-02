@@ -51,6 +51,8 @@ function asideCard({ id, key, tool, args_json: args, bot, connection, left_ms: l
  * on, so that Stop still counts, until the one statement that lets it go (dispatch; for a bot's own app, the last look: goes in grants.js). Only one of that and a press finds it waiting.
  */
 const TIME_UP = (ms) => `(status = 'pending' AND alone_id IS NOT NULL AND card_ref IS NOT NULL AND shown ? 'sends' AND card_after - interval '1 minute' + ${Number(ms)} * interval '1 millisecond' <= now() AND expires_at > now())`;
+/** When a request that is out on a card (a: its row) goes by itself, as in TIME_UP. Not at all if that is when it expires, or later: its card came too late. */
+export const goesAt = (a) => `(${a}.card_after - interval '1 minute' + (${a}.shown->>'sends')::numeric * interval '1 millisecond')`;
 export const WAIT_MS = 10 * 60_000;
 export const GUEST_WAIT_MS = 4 * 60_000; // somebody waits in a channel, and the owner's other bots answer nobody else meanwhile
 export const MAX_PENDING = 5;          // per person

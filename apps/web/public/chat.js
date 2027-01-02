@@ -336,7 +336,7 @@ export function createChat({ $, call, dropdown, wait, over, touch, storage, docu
   async function look() {
     clearTimeout(timer);
     const mine = ++turn;
-    const asked = Date.now();
+    const asked = performance.now(); // not the clock, which can be set back
     let next = LATER;
     try {
       const found = await call('/api/chat', { bot: bot.id, ...(since !== undefined && { since }) }, AbortSignal.timeout(ANSWER_MS));
@@ -361,8 +361,8 @@ export function createChat({ $, call, dropdown, wait, over, touch, storage, docu
   function count() {
     clearTimeout(ticker);
     for (const [id, { el, until }] of going) {
-      const left = Math.ceil((until - Date.now()) / 1000);
-      const says = pressed.has(id) ? 'Pressed. One moment…' : left > 0 ? `Goes by itself in ${left} ${left === 1 ? 'second' : 'seconds'}` : 'Going now';
+      const left = Math.ceil((until - performance.now()) / 1000);
+      const says = pressed.has(id) ? 'Pressed. One moment…' : until === null ? 'It won’t go by itself any more. Press Send now if you still want it.' : left > 0 ? `Goes by itself in ${left} ${left === 1 ? 'second' : 'seconds'}` : 'Going now';
       if (el.textContent !== says) el.textContent = says;
     }
     if (going.size) ticker = setTimeout(count, TICK);
@@ -380,10 +380,10 @@ export function createChat({ $, call, dropdown, wait, over, touch, storage, docu
     const last = since === undefined ? seen()[bot.id] : null;
     let changed = false;
     for (const m of messages) {
-      const counts = typeof m.goes === 'number';
+      const counts = m.goes !== undefined;
       const key = JSON.stringify([m.text, m.buttons, counts]); // its files never change
       const had = shown.get(m.id);
-      const until = asked + m.goes;
+      const until = m.goes === false ? null : asked + m.goes;
       if (had?.key === key) { if (counts) going.get(m.id).until = until; continue; }
       if (counts) going.set(m.id, { el: Object.assign(make('p', 'goes', ''), { role: 'timer', ariaLive: 'off' }), until }); else going.delete(m.id); // not read out each second: the card says it too
       changed = true;
@@ -470,6 +470,7 @@ export function createChat({ $, call, dropdown, wait, over, touch, storage, docu
   async function press(message, action, buttons) {
     const who = person;
     const from = bot;
+    const counted = going.has(message); // the card can be over before the answer is here
     pressed.set(message, { buttons, at: Date.now(), focus: buttons.includes(document.activeElement) }); // a button that waits loses it
     wait(buttons, true);
     if (going.size) count();
@@ -481,7 +482,7 @@ export function createChat({ $, call, dropdown, wait, over, touch, storage, docu
     if (code) {
       wait(buttons, false);
       pressed.delete(message);
-      trouble = code === 'no_such_button' && going.has(message) ? 'That came too late. The card says how it ended.' : WORDS[code] ?? 'We couldn’t tell if that arrived. If nothing changes in a moment, press it again.';
+      trouble = code === 'no_such_button' && counted ? 'That came too late. The card says how it ended.' : WORDS[code] ?? 'We couldn’t tell if that arrived. If nothing changes in a moment, press it again.';
       status();
     } else if (action.startsWith('wake:try:') && pressed.get(message)?.buttons === buttons) { // Try it now answers under the card, which can still be allowed or declined
       const { focus } = pressed.get(message);
