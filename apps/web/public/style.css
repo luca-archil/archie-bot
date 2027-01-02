@@ -221,7 +221,7 @@ main #saved button:focus-visible { outline-color: currentColor; }
 #sheet-room > #notice { flex: none; max-height: 45%; overflow-y: auto; margin: 0 20px 12px; padding: 12px 18px; border: 2.5px solid var(--ink); border-radius: 14px; background: var(--coral); }
 #sheet-room > #notice.good { background: var(--mint); }
 #sheet-room > #doing { flex: none; margin: 0; padding: 12px 26px 16px; border-top: 2.5px solid var(--ink); }
-#bot-parts, #tool-parts, #tool-new, #account-claude, #account-chats, #account-folder, #account-digest { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 6px 26px 34px; }
+#bot-parts, #tool-parts, #tool-new, #account-claude, #account-chats, #account-folder, #account-digest, #account-where { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 6px 26px 34px; }
 #sheet-note { flex: none; margin: 0; padding: 0 26px 12px; font-weight: 700; }
 #sheet:has(#terminal-box:not([hidden])) { width: min(860px, calc(100% - 28px)); }
 #account-chats > p { margin-bottom: 18px; }
@@ -366,7 +366,7 @@ main #saved button:focus-visible { outline-color: currentColor; }
   #settings-body { padding: 0 22px 44px; }
   #sheet { inset: calc(44px + env(safe-area-inset-top)) env(safe-area-inset-right) 0 env(safe-area-inset-left); width: auto; border-width: 2.5px 0 0; border-radius: 28px 28px 0 0; animation-name: up; }
   #sheet-top { padding-left: 20px; }
-  #bot-parts, #tool-parts, #tool-new, #account-claude, #account-chats, #account-folder, #account-digest { padding-inline: 20px; padding-bottom: calc(34px + env(safe-area-inset-bottom)); }
+  #bot-parts, #tool-parts, #tool-new, #account-claude, #account-chats, #account-folder, #account-digest, #account-where { padding-inline: 20px; padding-bottom: calc(34px + env(safe-area-inset-bottom)); }
   .panel { padding: 18px 18px 20px; }
   .set { grid-template-columns: 1fr; padding: 13px 22px 15px; }
   .set > .small { justify-self: start; }

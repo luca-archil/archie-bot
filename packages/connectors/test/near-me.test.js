@@ -181,8 +181,8 @@ test('others can read the answer by the time it is there, or the run is over: it
   assert.equal((await over.call('places', { kind: 'cafe' })).status, 401);
 });
 
-test('it isn\'t offered yet: the page can\'t share a place so far', () => {
-  assert.ok(!offered('https://archie.example/about', { ownApps: true }).includes(NEAR));
-  for (const word of ['everyday', 'on']) assert.ok(!JSON.stringify(toolsFrom(word, 'https://archie.example', { ownApps: true })).includes('nearby'), `nor in the form in Slack and Discord: ${word}`);
-  assert.ok(JSON.stringify(toolsFrom('everyday', 'https://archie.example')).includes('weather'));
+test('it is offered with the other look-ups, also where no contact is given, in both places that list them', () => {
+  assert.ok(offered(null).includes(NEAR));
+  assert.ok(JSON.stringify(toolsFrom('everyday', 'https://archie.example')).includes('nearby'));
+  assert.ok(!JSON.stringify(toolsFrom('on', null)).includes('nearby'), 'not without an address to reach it at');
 });
