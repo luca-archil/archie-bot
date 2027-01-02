@@ -427,8 +427,8 @@ test('slack: the reactions on earlier messages are shown with them, with whoever
   assert.deepEqual(fake.calls.filter(([m]) => m === 'users.info').map(([, b]) => b.user), ['U8'], 'nobody is looked up for a reaction');
 });
 
-test('slack: a mention in a thread reads that thread; direct messages are never read', async () => {
-  const fake = createFakeSlack({ scopes: ['chat:write', 'channels:history', 'groups:history'] });
+test('slack: a mention in a thread reads that thread; a new direct message to archie\'s own app reads nothing, one in a thread only what that began with', async () => {
+  const fake = createFakeSlack({ scopes: ['chat:write', 'channels:history', 'groups:history', 'im:history'] });
   fake.names.U8 = 'Sam';
   const slack = createSlack({ ...fake, fetch: fake.fetch });
   const root = fake.ts();
@@ -446,6 +446,10 @@ test('slack: a mention in a thread reads that thread; direct messages are never 
   assert.equal(await slack.recent(await slack.receive({ headers: dm.headers, raw: Buffer.from(dm.body) })), null);
   assert.equal(await slack.recent({ channelId: 'C1', threadId: '1.1' }), null, 'not a mention');
   assert.equal(fake.calls.filter(([m]) => m.startsWith('conversations.')).length, 1, 'nothing more was read');
+  // All their bots are in one chat there: only what the thread began with, not what was said in it.
+  fake.said.push({ channel: 'D7', ts: '1.1', user: 'U7', text: 'the plan' }, { channel: 'D7', ts: '1.2', thread_ts: '1.1', bot_id: 'B', username: 'archie · other', text: 'of another bot', reactions: [{ name: 'heart', count: 1, users: ['U7'] }] });
+  const thread = await slack.recent({ channelId: 'D7', threadId: '1.1', externalUserId: 'U7', react: { channelId: 'D7', messageId: '1.3' } });
+  assert.match(thread, /^This Slack thread began with this message.*\n<<<\n.*\] the plan\n>>>$/);
 });
 
 test('slack: without the history scope Slack refuses, it says so once, and nothing is read', async () => {
