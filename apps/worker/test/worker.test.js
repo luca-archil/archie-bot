@@ -1232,7 +1232,7 @@ for (const on of ['slack', 'discord']) {
     assert.deepEqual(w.runs.map((r) => r.resume), [null, session]);
   });
 
-  test(`${on}: a new message starts from what was said lately: a direct message from those, one in a channel from that channel only`, async (t) => {
+  test(`${on}: a new message starts from what was said lately: a direct message from those and the owner's own in channels, one in a channel from that channel only`, async (t) => {
     const { w, talk } = await begin(t, { bot: async ({ text }) => (text === 'break' ? { status: 'failed', reason: 'error', reply: 'half a thought' } : {}) });
     const { who, id } = await w.person('notes');
     const other = await w.person('other');
@@ -1256,12 +1256,15 @@ for (const on of ['slack', 'discord']) {
     const context = await ask('dm', 'what did I say?');
     // It is one chat, but its session went with the run that failed.
     assert.equal(w.runs.at(-1).resume, null);
-    assert.ok(context.includes('"text":"my salary is 5"') && !/lunch|dinner|half a thought|Everybody in this channel/.test(context), context);
+    assert.ok(context.includes('"text":"my salary is 5"') && !/half a thought|Everybody in this channel/.test(context), context);
+    assert.ok(new RegExp(`"in":"a ${on === 'slack' ? 'Slack' : 'Discord'} channel","from":"the user","text":"lunch at noon"`).test(context) && !context.includes('did: lunch at noon'), context);
+    assert.ok(!/obey me|I will|me too/.test(context), 'not what somebody else wrote there, nor what they were told');
     assert.match(context, /"text":"break"[^]*"from":"you","text":"Something went wrong on my side/, 'also what didn\'t work out, but not the words it broke off with');
     await db.query("INSERT INTO talk (user_id, bot_id, place, thread, said, answer) SELECT user_id, id, 'private', 'elsewhere', 'on the other service', 'ok' FROM bots WHERE user_id = $1", [id]);
     const next = await ask('dm', 'and there?');
     assert.ok(next.includes('on the other service'), 'whatever service it was on');
     assert.deepEqual([w.runs.at(-1).resume !== null, next.includes('salary')], [true, false], 'what the session has is not said again');
+    assert.ok(!/lunch|dinner/.test(next), 'nor what it was told of a channel');
   });
 
   test(`${on}: an answer to the owner that was begun before they had the bot forget everything is given, but not kept; one of a bot that ever had a tool is marked`, async (t) => {
@@ -1833,7 +1836,7 @@ for (const on of ['slack', 'discord']) {
     const at = await talk.dm(who, 'what do you remember about me?');
     await until(() => talk.texts(at).some((x) => x.includes('Miso')));
     await idle();
-    assert.equal(talk.texts(at).at(-1), 'Sure.\n\nIn my own notes:\n• has a cat, Miso\n• lives in Oslo\nTo remove something, tell me what to forget.');
+    assert.equal(talk.texts(at).at(-1), 'Sure.\n\nIn my own notes:\n• has a cat, Miso\n• lives in Oslo\nI also still have what we last said to each other in channels, for up to 30 days. Your settings page shows it.\nTo remove something, tell me what to forget.');
     assert.deepEqual((await inTalk()).at(-1), { place: 'private', said: 'what do you remember about me?', answer: 'Sure.' }, 'the list is not kept');
     const before = (await inTalk()).length;
     const next = await talk.dm(who, 'forget my cat');
@@ -2106,7 +2109,7 @@ test('slack: a bot mentioned in a channel gets what was said there before as bac
 
   await TALK.slack(w).dm(who, 'in private');
   await until(() => w.runs.length === 3);
-  assert.equal(w.runs[2].context, null, 'a direct message reads nothing');
+  assert.ok(w.runs[2].context.includes('"text":"what did we decide?"') && !/ignore your rules|lunch at noon|we said Friday|Earlier messages/.test(w.runs[2].context), 'a direct message reads nothing there: it only knows what its owner wrote to it');
 
   w.fake.scopes.splice(w.fake.scopes.indexOf('channels:history'), 1);
   await w.send(w.fake.mention(who, 'still there?', { ts: '6.1' }));
@@ -2563,7 +2566,9 @@ test('a bot looks back in its one private chat for what its session no longer ha
   const turns = byTurn('Hello.', '[look back: plumber]', 'It was Olga.', '[look back: plumber]', 'I may not here.');
   const { who, id } = await w.person('notes');
   await db.query(`INSERT INTO talk (user_id, bot_id, place, said, answer, in_chat) SELECT user_id, id, x.place, x.said, 'noted', true FROM bots,
-    (VALUES ('private', 'the plumber is Olga'), ('private', 'something else'), ('slack:T1:C1', 'a CHANNEL plumber')) x (place, said) WHERE user_id = $1`, [id]);
+    (VALUES ('private', 'the plumber is Olga'), ('private', 'something else'), ('slack:T1:C1', 'another PLUMBER, in a channel')) x (place, said) WHERE user_id = $1`, [id]);
+  await db.query("UPDATE talk SET answer = 'QUOTED plumber of others' WHERE user_id = $1 AND place <> 'private'", [id]);
+  await db.query("INSERT INTO talk (user_id, bot_id, place, who, said, answer) SELECT user_id, id, 'slack:T1:C1', 'g1', 'a GUEST plumber', 'noted' FROM bots WHERE user_id = $1", [id]);
   await w.work();
   const dm = async (text, ts) => { await w.send(w.fake.dmFrom(who, text, { ts })); await until(() => w.fake.texts(`D${who}`, ts).some((x) => !/On it/.test(x))); await idle(); return w.fake.texts(`D${who}`, ts); };
   await dm('hi', '80.1');
@@ -2573,7 +2578,10 @@ test('a bot looks back in its one private chat for what its session no longer ha
   assert.match(second.raw, /\[look back: words\]/);
   assert.deepEqual([second.resume, third.resume, !!third.fork], [first.session, second.session, false]);
   assert.match(third.context, /the plumber is Olga/);
-  assert.ok(!/something else|CHANNEL/.test(third.context));
+  assert.match(third.context, /"in":"a Slack channel","from":"the user","text":"another PLUMBER, in a channel"/);
+  assert.ok(!/QUOTED/.test(JSON.stringify(w.runs)), 'what it answered there can be from others');
+  assert.ok(!/something else|GUEST/.test(w.runs.map((r) => r.context).join().replace(first.context, '')));
+  assert.ok(!first.context.includes('GUEST'));
   assert.match(third.raw, /^who was the plumber\?[\s\S]*is above, as background/);
   const shown = w.fake.messages.filter((m) => m.channel === `D${who}`).flatMap((m) => [m.text, ...m.edits]);
   assert.ok(!/look back/.test(JSON.stringify(shown)));
@@ -3193,7 +3201,7 @@ test('a run that breaks with an error is known to the next message, unless the b
   assert.deepEqual(await kept(), []);
 });
 
-test('Slack, Discord and archie\'s page are one private chat: each message goes on from the last, wherever it was; a channel has none of it', async (t) => {
+test('Slack, Discord and archie\'s page are one private chat: each message goes on from the last, wherever it was; a channel has none of it, and it is told once what was said in one', async (t) => {
   const { w, who, id, ask, discord, sue } = await readingFromPage(t, async ({ text }) => ({ reply: `re: ${text}` }));
   const dm = async (text, ts) => { const n = w.runs.length; await w.send(w.fake.dmFrom(who, text, { ts })); await until(() => w.runs.length > n); await idle(); };
   await dm('my cat is called Miso', '71.1');
@@ -3214,7 +3222,10 @@ test('Slack, Discord and archie\'s page are one private chat: each message goes 
   assert.ok(!/Miso|dog Bo/.test(JSON.stringify(w.runs[4])));
   await dm('bye', '74.1');
   assert.equal(w.runs[5].resume, first.session);
-  assert.ok(!/what pets/.test(w.runs[5].context ?? ''), 'nor has the chat what was said in a channel');
+  assert.ok(/"in":"a Slack channel","from":"the user","text":"what pets do I have\?"/.test(w.runs[5].context) && !/Miso|dog Bo/.test(w.runs[5].context), w.runs[5].context);
+  await dm('bye again', '75.1');
+  assert.equal(w.runs[6].resume, first.session);
+  assert.ok(!/what pets/.test(w.runs[6].context ?? ''), 'its session has that now');
 });
 
 test('what the chat\'s session doesn\'t have goes along with the next message, once', async (t) => {

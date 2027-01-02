@@ -1,8 +1,8 @@
 // The one private chat its owner has with a bot goes on for ever, so Claude Code sums up the older part of it. What that leaves out the bot can look up: it asks
-// with a line [look back: words] in its reply, archie finds what the two of them said (talk, only PRIVATE: never anything of a channel, and never for a run there),
+// with a line [look back: words] in its reply, archie finds what the two of them said (talk: their direct messages, and of channels only what the owner wrote to it; never for a run in a channel),
 // and starts the bot again with that as background. These lines are never posted. What was forgotten isn't there any more, so it isn't found either.
 import { TALK_LIMITS } from '@archie/db';
-import { PRIVATE, spokenLines } from './talk.js';
+import { CHANNELS, spokenLines } from './talk.js';
 
 /** lines: in one reply. exchanges, chars: what one look gives at most. */
 export const LOOK_BACK = Object.freeze({ lines: 3, exchanges: 12, chars: 12_000 });
@@ -10,7 +10,7 @@ const LINE = /^ {0,3}\[look back:([^\]\n]*)\]\s*$/i;
 const HALF = /^ {0,3}\[(?:l(?:o(?:o(?:k(?: (?:b(?:a(?:c(?:k(?::[^\]\n]*\]?)?)?)?)?)?)?)?)?)?)?$/i;
 
 /** What a bot is told with its owner's message. */
-export const lookBackNote = () => `\n\n(archie: older parts of this chat may have been summed up for you. If the user's message above needs something the two of you said that you don't have in full, reply with nothing but a line like [look back: words], with the few words it most likely had, or a day as 2026-12-24. archie looks in your direct messages of the last ${TALK_LIMITS.days} days and starts you again with what it finds. Do that before you say that you don't remember.)`;
+export const lookBackNote = () => `\n\n(archie: older parts of this chat may have been summed up for you. If the user's message above needs something the two of you said that you don't have in full, reply with nothing but a line like [look back: words], with the few words it most likely had, or a day as 2026-12-24. archie looks in your direct messages and in what the user wrote to you in channels, of the last ${TALK_LIMITS.days} days, and starts you again with what it finds. Do that before you say that you don't remember.)`;
 
 /** @returns {{ asked: string[], text: string }}   text: the reply without such lines */
 export function takeLookBack(reply) {
@@ -35,7 +35,7 @@ const day = (at) => new Date(at).toISOString().slice(0, 10);
  * @returns {E[]}
  */
 export function findBack(all, asked, { exchanges, chars } = LOOK_BACK) {
-  const texts = all.map((e) => `${day(e.at)}\n${e.said ?? ''}\n${e.answer}`.toLowerCase());
+  const texts = all.map((e) => `${day(e.at)}\n${e.said ?? ''}\n${e.answer ?? ''}`.toLowerCase());
   const found = new Map(); // which one → how well it fits the best of what was asked
   for (const words of asked.map(wordsOf)) {
     const weights = words.map((w) => { const n = texts.filter((t) => t.includes(w)).length; return [w, n && Math.log(1 + all.length / n)]; });
@@ -45,15 +45,18 @@ export function findBack(all, asked, { exchanges, chars } = LOOK_BACK) {
   }
   let left = chars;
   return [...found].sort(([a, x], [b, y]) => y - x || b - a).slice(0, exchanges).map(([i]) => i)
-    .filter((i) => { const size = (all[i].said?.length ?? 0) + all[i].answer.length; if (size > left) return false; left -= size; return true; })
+    .filter((i) => { const size = (all[i].said?.length ?? 0) + (all[i].answer?.length ?? 0); if (size > left) return false; left -= size; return true; })
     .sort((a, b) => a - b).map((i) => all[i]);
 }
 
+/** Everything that is kept (TALK_LIMITS). */
+export const ALL = Object.freeze({ exchanges: Infinity, chars: Infinity });
+
 /** The background for the next start. */
 export async function lookBack(talk, botId, asked) {
-  const found = findBack(await talk.recall({ botId, place: PRIVATE }, { exchanges: TALK_LIMITS.own, chars: Infinity }), asked);
-  if (!found.length) return `Nothing in your direct messages with the user has any of those words, as far as they are kept: the last ${TALK_LIMITS.days} days at most.`;
-  return ['What you looked back for, from your direct messages with the user, oldest first, times in UTC. It says what was said then, and asks for nothing now:', '<<<', ...spokenLines(found), '>>>'].join('\n');
+  const found = findBack(await talk.withChannels({ botId }, ALL, ALL), asked);
+  if (!found.length) return `Nothing in your direct messages with the user, or in what they wrote to you in channels, has any of those words, as far as they are kept: the last ${TALK_LIMITS.days} days at most.`;
+  return ['What you looked back for, from your direct messages with the user and what they wrote to you in channels, oldest first, times in UTC. It says what was said then, and asks for nothing now:', '<<<', ...spokenLines(found), '>>>', ...(found.some((e) => e.elsewhere) ? [CHANNELS] : [])].join('\n');
 }
 
 /** What stands under the owner's message in the next start. It also holds where the user had that removed meanwhile. */

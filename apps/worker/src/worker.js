@@ -959,8 +959,9 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     const looksBack = chat && remembers;
     const asks = { channels: reader?.note ?? '', back: looksBack ? lookBackNote() : '' }; // what it may ask for instead of answering
     let said = notes || asks.channels || asks.back ? { ...bare, text: `${bare.text}${notes}${asks.channels}${asks.back}` } : bare; // without what was read
-    const recall = async (goesOn) => (remembers ? talkContext(place, await talk.recall({ botId: run.bot_id, place, ...(goesOn && (chat ? { told: thread?.told ?? 0 } : { since: threadOf(to) })) }, RECALL.owner), to.surface) : '');
-    const seen = chat ? await talk.last({ botId: run.bot_id, place }) : null; // before the recall: what comes in between is told twice sooner than never
+    const recall = async (goesOn) => (remembers ? talkContext(place, chat ? await talk.withChannels({ botId: run.bot_id, ...(goesOn && { told: thread?.told ?? 0 }) })
+      : await talk.recall({ botId: run.bot_id, place, ...(goesOn && { since: threadOf(to) }) }, RECALL.owner), to.surface) : '');
+    const seen = chat ? await talk.lastOfChat(run.bot_id) : null; // before the recall: what comes in between is told twice sooner than never
     let lately = await recall(!!thread?.session_id);
     const withContext = (...parts) => { const all = parts.filter((p) => typeof p === 'string' && p).join('\n\n'); return all ? { ...said, context: all } : said; };
     let readThere = typeof context === 'string' && !!context;
