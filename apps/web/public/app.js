@@ -272,6 +272,7 @@ function openSent() {
   render();
   notice(`Pick the bot to send “${page.title}” to.`, true);
 }
+let toWhere = location.hash === '#where'; // a bot's link to share where they are
 let unasked = location.hash === '#add'; // the server may have an offer this page has yet to fetch, or to check again
 let failure = null; // why the last sign-in or key didn't work
 let made = null; // the bot just made: { name, template }
@@ -394,9 +395,15 @@ async function refresh(quiet = false) {
   if (state.machine === 'starting' && !state.waiting) timer = setTimeout(refresh, 2000);
   else if (!document.hidden) timer = setTimeout(refresh, ASK_MS, true);
   if (state.bots.length) lookAtWakes(mine);
+  if (toWhere && known && !working && !offer && state.bots.length) {
+    toWhere = false;
+    want = 'account';
+    openWindow('where');
+  }
   lookAtTools();
   lookAtPhone(mine);
   openSent();
+  if (known) whereAgain();
 }
 
 /** Whether this browser gets notifications. Nothing else on the page depends on it. */
@@ -547,6 +554,7 @@ function forget() {
   railOpen(false);
   for (const id of ['bot-templates', 'bot-voice', 'bots', 'rail-bots', 'coming-list', 'part-list', 'bot-parts', 'account-bots', 'claude-use', 'chat-figure', 'plans-figure', 'settings-figure', 'terminal', 'delete-chats', 'delete-again', 'chat-accounts', 'people-list']) $(id).replaceChildren();
   finding = null;
+  lookedWhere = 0;
   for (const id of ['account-digest', 'digest-status', 'account-where', 'where-status', 'account-suggest', 'suggest-status']) $(id).replaceChildren();
   for (const id of ['chat-accounts', 'delete-again']) delete $(id).dataset.drawn;
   for (const id of ['doing', 'sheet-title', 'settings-title', 'settings-wakes', 'plans-name', 'plans-title', 'plans-wakes', 'chat-title', 'chat-name', 'chat-empty', 'adding-text', 'claude-text', 'bot-title', 'bot-unfinished', 'bot-tag', 'bot-sample', 'ready-title', 'ready-text', 'ready-say', 'delete-bots', 'delete-posts', 'delete-claude', 'delete-tools']) $(id).textContent = '';
@@ -3288,29 +3296,46 @@ function renderDigest() {
     'To answer something in it, write to that bot itself. A new bot isn’t in the digest until you tick it here.']) add(more, 'p', 'job', text);
 }
 let finding = null; // the question to the browser where they are, while it is open
+const WHERE_MS = 10 * 60_000;
+let lookedWhere = 0; // when the page last looked by itself where they are
+/** They shared it once: from then on the page brings it up to date while it is in sight. Only in a browser that allows it already, so nobody is asked again, and only to where it is sure to about a kilometre. */
+async function whereAgain() {
+  if (!state?.whereStays || document.hidden || finding || Date.now() - lookedWhere < WHERE_MS) return;
+  lookedWhere = Date.now();
+  const still = samePersonStill();
+  const allowed = await navigator.permissions?.query({ name: 'geolocation' }).catch(() => null);
+  if (allowed?.state !== 'granted' || !still()) return;
+  const found = await whereNow();
+  if (found.problem || found.about > 1000 || !still() || !state?.whereStays || finding) return;
+  const { since } = await call('/api/where/again', { lat: found.lat, lon: found.lon }).catch(() => ({}));
+  if (!since || !still() || !state?.whereStays) return;
+  state.whereSince = since;
+  renderWhere();
+}
 /** Where the person is, asked of their browser: { lat, lon, about }, about in metres. The browser asks them first, for as long as they take. */
 const whereNow = () => new Promise((done) => {
   if (!navigator.geolocation) return done({ problem: 'where_unknown' });
   navigator.geolocation.getCurrentPosition(({ coords: c }) => done({ lat: c.latitude, lon: c.longitude, about: c.accuracy }),
     (e) => done({ problem: e.code === 1 ? 'where_refused' : 'where_unknown' }), { timeout: 20_000, maximumAge: 60_000 });
 });
-/** Where they are, for the look-up "Near me": its row in Settings, and its window. Only a press on its button shares it, and only while the window stays open. */
+/** Where they are, for the look-up "Near me": its row in Settings, and its window. A press on its button shares it, only while the window stays open; after that whereAgain keeps it up to date. */
 function renderWhere() {
   const since = state.whereSince;
   const here = !!since || !!(tools?.open && tools.everyday.some((e) => e.name === 'nearby'));
   const at = since && new Date(since).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
   show('where-row', here);
-  $('where-status').textContent = since ? `Shared ${at}` : 'Not shared. For places near you, and the weather there';
+  $('where-status').textContent = since ? `Shared, last updated ${at}` : 'Not shared. For places near you, and the weather there';
   const to = $('account-where');
   if (opened !== 'where') { to.replaceChildren(); delete to.dataset.drawn; return; }
   if (!here) { if (tools && !working) { opened = placed = finding = null; } return; }
-  const drawn = JSON.stringify([since]);
+  const drawn = JSON.stringify([since, state.whereStays]);
   if (to.dataset.drawn === drawn) return;
   to.dataset.drawn = drawn;
   to.replaceChildren();
   const add = (into, tag, className, textContent = '', o = {}) => into.appendChild(Object.assign(document.createElement(tag), { className, textContent, ...o }));
   const box = panel(to, 'For Near me', undefined, 'With it a bot can find a pharmacy or a café close by, say how far away something is, and look up the weather in your town.');
-  add(box, 'p', 'hint', `${since ? `Shared ${at}.` : 'Your browser asks you first.'} archie keeps only the latest place, to about 100 m, and forgets it 24 hours after you shared it.`);
+  add(box, 'p', 'hint', since && !state.whereStays ? `Shared ${at}. archie forgets this one 24 hours after you shared it. Share it again and it stays up to date by itself.`
+    : `${since ? `Last updated ${at}.` : 'You share it once, and your browser asks you first.'} After that archie looks again by itself whenever this page is open in a browser that allows it. It keeps only the latest place, to about 100 m, until you delete it.`);
   const row = add(box, 'div', 'row');
   const words = since ? 'Share it again' : 'Share where you are';
   const share = add(row, 'button', '', words, { type: 'button' });
@@ -3330,10 +3355,12 @@ function renderWhere() {
       await call('/api/where', { lat: found.lat, lon: found.lon });
       opened = placed = null;
     }, `Shared.${rough}`);
+    lookedWhere = Date.now();
   };
   if (since) add(row, 'button', 'quiet', 'Delete it', { type: 'button', onclick: () => savedBy(async () => { await call('/api/where/forget', {}); opened = placed = null; }, 'Deleted. archie doesn’t know where you are any more.') });
   const more = fold(box, 'where', 'What to know');
-  for (const text of ['Only a press here shares it. archie doesn’t follow you: when you are somewhere else, share it again.',
+  for (const text of ['The page looks about every 10 minutes while it is in sight. When it is closed, archie doesn’t know where you go: the bot then says how old the place is.',
+    'If your browser asks every time, or you use another one, archie can’t look by itself there. Allow location for this page in that browser’s settings, or press Share it again.',
     'A bot uses it only after you add Near me to it, under Tools in its settings. Then only when you ask it yourself or in a schedule of yours, and only where you alone read the answer.',
     'For a look-up the place goes, to about 100 m, to Photon, a map search by komoot, or to Wikipedia for sights. The bot gets names and distances, not the spot itself.',
     'A bot that can know your mail can’t look up the way to a place by its name. The rest works.',

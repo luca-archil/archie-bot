@@ -3,7 +3,7 @@
 // looks at the live rows every time, so ending the run, taking the tool away from the bot, disconnecting it, signing in again
 // or deleting the bot or the account ends it at once.
 import { createHash, randomBytes } from 'node:crypto';
-import { ALONE as WORKS_ALONE, aloneStands, GUEST_TOOL_HOSTS, WHERE_STILL } from '@archie/db';
+import { ALONE as WORKS_ALONE, aloneStands, GUEST_TOOL_HOSTS, whereStill } from '@archie/db';
 
 export const GRANT_MS = 45 * 60_000; // a run ends at 40 minutes at the latest (provision/clock.js), waits for cards included; the grant dies with its run, claim and lease long before that in practice
 const hash = (token) => createHash('sha256').update(token).digest('hex');
@@ -211,12 +211,12 @@ export function createGrants({ db, ttlMs = GRANT_MS, eligible = async () => true
     /**
      * The very last look before "Near me" asks a service: where the owner is, and whether that may go out, in one statement that waits for nothing (as goes). So a stop, a tool
      * taken away, an answer others would read or a place that was deleted can't come between the two. Begun by its owner's own word, as ownWord.
-     * @returns {Promise<{ alone: boolean, mail: boolean, spot: { lat: number, lon: number }|null }|{ busy: true }|null>} mail: it can know something of their mail; busy: the lists of people are being changed
+     * @returns {Promise<{ alone: boolean, mail: boolean, spot: { lat: number, lon: number }|null, age: number|null }|{ busy: true }|null>} mail: it can know something of their mail; age: of the place, in minutes; busy: the lists of people are being changed
      */
     async near(token) {
       if (typeof token !== 'string' || !TOKEN.test(token)) return null;
       const { rows: [r] } = await db.query(`WITH k AS MATERIALIZED (SELECT ${lists === IN_DATABASE ? "pg_try_advisory_xact_lock_shared('people_policy'::regclass::oid::bigint)" : 'true'} AS got)
-        SELECT k.got, ${ALONE} AS alone, w.lat, w.lon, ${readsMailSql({ userId: 'g.user_id', botId: 'g.bot_id', runId: 'g.run_id' })} OR ${knowsMailSql({ userId: 'g.user_id', botId: 'g.bot_id' })} AS mail
+        SELECT k.got, ${ALONE} AS alone, w.lat, w.lon, floor(extract(epoch FROM now() - w.shared_at) / 60)::int AS age, ${readsMailSql({ userId: 'g.user_id', botId: 'g.bot_id', runId: 'g.run_id' })} OR ${knowsMailSql({ userId: 'g.user_id', botId: 'g.bot_id' })} AS mail
         FROM k CROSS JOIN relay_grants g
           JOIN runs own ON own.id = g.run_id AND own.trigger_kind IN ('message', 'schedule') AND own.handed_from IS NULL
           JOIN bots b ON b.id = g.bot_id AND b.user_id = g.user_id AND b.deleted_at IS NULL
@@ -224,11 +224,11 @@ export function createGrants({ db, ttlMs = GRANT_MS, eligible = async () => true
           JOIN bot_connections bc ON bc.bot_id = g.bot_id AND bc.connection_id = g.connection_id AND bc.user_id = g.user_id AND bc.access_gen = g.access_gen
           JOIN connections c ON c.id = g.connection_id AND c.user_id = g.user_id AND c.status = 'active' AND c.taken_off_at IS NULL
             AND c.secret_ref IS NOT DISTINCT FROM g.secret_ref AND c.url = g.url AND c.conn_gen = g.conn_gen
-          LEFT JOIN where_i_am w ON w.user_id = g.user_id AND w.${WHERE_STILL}
+          LEFT JOIN where_i_am w ON w.user_id = g.user_id AND ${whereStill('w')}
         WHERE g.token_hash = $1 AND g.revoked_at IS NULL AND g.expires_at > now() AND ${GOING}
           AND CASE WHEN k.got THEN true${listedSql('g.user_id', 2, lists)} ELSE true END`, [hash(token), ...listParams(lists)]);
       if (!r) return null;
-      return r.got === true ? { alone: r.alone === true, mail: r.mail !== false, spot: r.lat === null ? null : { lat: r.lat, lon: r.lon } } : { busy: true };
+      return r.got === true ? { alone: r.alone === true, mail: r.mail !== false, spot: r.lat === null ? null : { lat: r.lat, lon: r.lon }, age: r.age } : { busy: true };
     },
 
     /** Can this bot have words of the person's mail (readsMailSql)? Then the owner is asked before the bot opens a page (relay.js). */

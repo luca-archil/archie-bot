@@ -70,7 +70,7 @@ async function open(answers, browser = new Set()) {
   answers.opened?.({ show, $, been, walk, at: () => at }); // for a test that acts before the page has finished opening
   await new AsyncFunction('createDrop', 'createLinks', 'tidyPage', 'readShared', 'shareLink', 'tidy', 'broughtWords', 'FILE_MAX', 'leftWords', 'planWords', 'readBotFile', 'visible', 'createPhone', 'PERSONALITIES', 'SAMPLES', 'createChat', 'createFeed', 'createSearch', 'window', 'figures', 'requestAnimationFrame', 'document', 'BroadcastChannel', 'location', 'history', 'fetch', 'setTimeout', 'clearTimeout', 'AbortSignal', 'navigator', 'sessionStorage', 'performance', script)(
     createDrop, createLinks, tidyPage, readShared, shareLink, tidy, broughtWords, FILE_MAX, leftWords, planWords, readBotFile, visible, () => ({ look: async () => 'none', on: async () => {}, off: async () => {}, leave() {}, onOpen() {}, ...answers.phone }), PERSONALITIES, SAMPLES, createChat, createFeed, createSearch, window, figures, () => {}, document, BroadcastChannel,
-    { hash: answers.hash ?? '', search: answers.search ?? '', origin: 'https://archie.test', assign: (to) => { went.push(to); } }, history, fetch, (fn, ms, ...args) => { waits.set(++n, { ms, fn: () => fn(...args) }); return n; }, (id) => { waits.delete(id); }, AbortSignal, { locks: { request: async (...args) => args.at(-1)() }, geolocation: answers.geolocation }, sessionStorage, { getEntriesByType: () => [{ type: answers.arrived ?? 'navigate' }] });
+    { hash: answers.hash ?? '', search: answers.search ?? '', origin: 'https://archie.test', assign: (to) => { went.push(to); } }, history, fetch, (fn, ms, ...args) => { waits.set(++n, { ms, fn: () => fn(...args) }); return n; }, (id) => { waits.delete(id); }, AbortSignal, { locks: { request: async (...args) => args.at(-1)() }, geolocation: answers.geolocation, permissions: answers.permissions }, sessionStorage, { getEntriesByType: () => [{ type: answers.arrived ?? 'navigate' }] });
   const due = () => [...waits.values()].map((w) => w.ms);
   const clock = () => { const now = [...waits.values()]; waits.clear(); for (const w of now) w.fn(); };
   return Object.assign(page, { $, window, hear: (data, more = {}) => heard.message({ source: window, origin: 'https://archie.test', data, ...more }), document, went, kept, been, walk, at: () => at, show, due, clock, giveUp: () => giveUp(), shown: () => ['memory', 'memory-facts', 'memory-suggestions'].map((id) => textOf($(id))).join(' ') });
@@ -1971,7 +1971,7 @@ test('where they are: the browser is asked only on a press, and nothing is share
   looks[3].yes({ coords: { ...spot.coords, accuracy: 4200 } });
   await settle();
   assert.deepEqual(sent, [['/api/where', { lat: 52.5163, lon: 13.3777 }]]);
-  assert.match(page.$('where-status').textContent, /^Shared /);
+  assert.match(page.$('where-status').textContent, /^Shared, last updated /);
   assert.match(textOf(page.$('saved')), /only to about 4 km/);
   page.$('to-where').onclick();
   await settle();
@@ -2010,6 +2010,49 @@ test('where they are: an answer of the browser that comes after the window was l
     await settle();
     assert.deepEqual(sent, [], way);
   }
+});
+
+test('where they are: shared once, the page looks again by itself, only in sight and in a browser that allows it', async () => {
+  const at = '2027-01-02T10:00:00.000Z';
+  const spot = (accuracy) => ({ coords: { latitude: 1, longitude: 2, accuracy } });
+  for (const [what, o, goes] of [
+    ['allowed', {}, 1], ['the browser would ask', { allowed: 'prompt' }, 0], ['refused', { allowed: 'denied' }, 0], ['a browser that doesn\'t say', { allowed: null }, 0],
+    ['not shared', { since: null, stays: false }, 0], ['shared before it could stay', { stays: false }, 0], ['only a rough idea', { accuracy: 4000 }, 0],
+  ]) {
+    const { allowed = 'granted', since = at, stays = true, accuracy = 30 } = o;
+    const sent = [];
+    let looks = 0;
+    const page = await open({
+      geolocation: { getCurrentPosition: (yes) => { looks += 1; yes(spot(accuracy)); } },
+      permissions: allowed && { query: async () => ({ state: allowed }) },
+      state: () => { const s = stateOf('Sam'); Object.assign(s.body, { whereSince: since, whereStays: stays }); return s; },
+      other: (path, body) => { if (path.startsWith('/api/where')) sent.push([path, body]); return path === '/api/where/again' ? { body: { since: at } } : {}; },
+    });
+    await settle();
+    assert.deepEqual(sent, goes ? [['/api/where/again', { lat: 1, lon: 2 }]] : [], what);
+    assert.equal(looks, goes || o.accuracy ? 1 : 0, `${what}: the browser is not asked`);
+    page.clock();
+    await settle();
+    assert.equal(sent.length, goes, `${what}: not at every look at the state`);
+  }
+});
+
+test('where they are: a bot\'s link opens the window, and asks nothing by itself', async () => {
+  let looks = 0;
+  const page = await open({
+    hash: '#where',
+    tools: () => ({ body: { open: true, tools: [], everyday: [{ name: 'nearby', label: 'Near me', url: 'https://nearby.archie-look-up/', about: 'x', sends: 'y' }] } }),
+    geolocation: { getCurrentPosition: () => { looks += 1; } },
+    state: () => stateOf('Sam'),
+  });
+  await settle();
+  assert.deepEqual([page.$('sheet').open, page.$('sheet-title').textContent, looks], [true, 'Where you are', 0]);
+  assert.ok(within(page.$('account-where')).some((el) => el.textContent === 'Share where you are'));
+  page.$('sheet-close').onclick();
+  await settle();
+  page.clock();
+  await settle();
+  assert.equal(page.$('sheet').open, false, 'once');
 });
 
 test('where they are: no row where the look-up isn\'t offered, and a browser that can\'t tell says so', async () => {

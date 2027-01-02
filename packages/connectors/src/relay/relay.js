@@ -209,7 +209,7 @@ export function createRelay({ grants, key, post = defaultPost, approve = refuseC
           if (!now || gone?.()) throw Object.assign(new Refused(-32001, 'ended'), { ended: true });
           if (now.busy) throw new Error('busy');
           if (!now.alone) { row.alone = false; throw new Refused(-32001, OPENLY); }
-          return { at: now.spot, mail: now.mail };
+          return { at: now.spot, mail: now.mail, age: now.age };
         };
         // An address can carry words out, and mail can carry somebody's orders: a bot that has the person's mail opens only what they allowed, and a redirect is one more address.
         const asks = Boolean(own.asksWithMail) && !everyday.problem({ tool: own, name, args }) && await grants.readsMail(row);

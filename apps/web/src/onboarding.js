@@ -191,6 +191,7 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, relay
     ...shared,
     ...morning,
     shareWhere: where.share,
+    whereAgain: where.again,
     forgetWhere: where.forget,
     /** Turns suggestions on or off. zone: the browser's, for somebody who hasn't told archie theirs. Off also ends the one that waits for them. Throws Refused: bad_field. */
     setSuggestions: (userId, { on, zone: name }, { claim } = {}) => {
@@ -207,6 +208,7 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, relay
       const { rows: botRows } = await db.query(`SELECT id, name, job, job AS instructions, display_name AS "displayName", icon, personality, greeting, avatar_id IS NOT NULL AS avatar, avatar_id AS "avatarId", CASE WHEN avatar_background IS NOT NULL AND avatar_drawn_id = avatar_id THEN json_strip_nulls(json_build_object('figure', avatar_figure, 'background', avatar_background)) END AS drawing, (SELECT json_build_object('id', a.bot_id, 'version', a.version, 'name', a.app_name, 'status', a.status, 'public', a.is_public, 'note', a.sync_note, 'sync', a.sync_profile, 'permissions', json_build_object('guests', a.guests, 'joins', a.joins), 'levels', json_build_object('guests', a.guests_level, 'joins', a.joins_level)) FROM bot_discord_apps a WHERE a.bot_id = bots.id AND a.status <> 'disabled') AS "discordApp", (SELECT json_build_object('id', s.bot_id, 'version', s.version, 'name', s.app_name, 'status', s.status, 'permissions', json_build_object('channels', s.channels, 'guests', s.guests, 'joins', s.joins), 'levels', json_build_object('guests', s.guests_level, 'joins', s.joins_level)) FROM bot_slack_apps s WHERE s.bot_id = bots.id AND s.status <> 'disabled') AS "slackApp", guest_tools AS "guestTools", read_channels AS "readChannels", no_web AS "noWeb", hands_off AS "handsOff", (SELECT CASE WHEN ${knowsMailSql({ userId: '$1', botId: 'bots.id' })} THEN 'mail' ELSE 'on' END FROM bot_alone s WHERE s.bot_id = bots.id) AS "worksAlone", guest_reminders AS "guestReminders", (SELECT json_build_object('on', c.enabled, 'perDay', c.per_day, 'from', c.quiet_from, 'to', c.quiet_to, 'zone', coalesce((SELECT time_zone FROM users WHERE id = $1), c.time_zone)) FROM bot_check_ins c WHERE c.bot_id = bots.id) AS "checkIns", ${CONNECTED('$2')} AS "guestTools_can", ready_at IS NOT NULL AS ready FROM bots WHERE user_id = $1 AND deleted_at IS NULL ORDER BY created_at, id`, [userId, relay ? JSON.stringify(GUEST_TOOL_HOSTS) : '{}']);
       const rows = botRows.map(({ discordApp, slackApp, guestTools_can: can, avatarId, drawing, checkIns, worksAlone, ...b }) => ({ ...b, ...(worksAlone && { worksAlone }) /* 'on', or 'mail': it may know something from their mail, so it asks each time all the same */, ...(drawing && { drawing }), ...(checkIns && { checkIns }), ...(avatarId && { avatarId }), ...(can.length && { guestToolsConnected: can }), ...(discordApp && { discordApp }), ...(slackApp && { slackApp }) })); // only a bot with its own app has the key
       const { rows: chats } = await db.query(`SELECT surface, workspace_id AS "workspaceId", external_user_id AS "id", name FROM identities WHERE user_id = $1 AND surface <> 'web' ORDER BY created_at, identities.id`, [userId]);
+      const here = await where.since(userId);
       return {
         name: u.display_name,
         busy: doing,
@@ -222,7 +224,8 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, relay
         folders: await shared.folders(userId),
         digest: await morning.digest(userId),
         suggests: (await db.query('SELECT enabled FROM suggestions WHERE user_id = $1', [userId])).rows[0]?.enabled ?? false,
-        whereSince: await where.since(userId), // since when archie knows where they are: never where
+        whereSince: here.at, // since when archie knows where they are: never where
+        whereStays: here.stays, // the page brings it up to date by itself
         paused: u.paused_at, // since when all of them are
         chats,
         maxBots: (await db.query('SELECT bots_unlimited($1) AS yes', [userId])).rows[0].yes ? null : MAX_BOTS, // null: as many as they like

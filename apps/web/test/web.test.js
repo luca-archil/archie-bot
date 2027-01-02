@@ -1453,8 +1453,12 @@ test('where somebody is: only they share it and delete it, and the page is told 
   assert.equal(await since(other), null);
   assert.equal((await w.post('/api/where/forget', {}, other)).status, 200);
   assert.ok(await since(me), 'somebody else deleted only their own');
+  const again = async (spot, who) => { const r = await w.post('/api/where/again', spot, who); return r.status === 200 && (await r.json()).since; };
+  assert.equal((await w.state(me)).whereStays, true);
+  assert.ok(Date.parse(await again({ lat: 1, lon: 1 }, me)) >= Date.parse(await since(me)) - 1);
+  assert.equal(await again({ lat: 1, lon: 1 }, other), null, 'nothing of theirs is shared');
   assert.equal((await w.post('/api/where/forget', {}, me)).status, 200);
-  assert.equal(await since(me), null);
+  assert.deepEqual([await since(me), (await w.state(me)).whereStays, await again({ lat: 1, lon: 1 }, me), await since(me)], [null, false, null, null]);
 });
 
 test('suggestions are off until their person turns them on, for that person only', async (t) => {
