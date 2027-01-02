@@ -50,46 +50,55 @@ export async function openTestDb() {
  * For a file whose tests each start with every migration applied. On a real Postgres they are applied once, in a database of its own, and
  * each open() is a copy of that: applying them takes longer each time in one where many schemas have come and gone, which made one
  * file take 16 minutes. A copy isn't the database in TEST_DATABASE_URL, so a second connection is made with its `transaction`.
- * On PGlite each is a new one, migrated. close(): once the file is done.
+ * On PGlite, and for a login that may not create databases, each is an openTestDb(), migrated. close(): once the file is done; it also
+ * drops what a test left.
  */
 export function migratedDbs() {
   const url = process.env.TEST_DATABASE_URL;
-  const migrated = async (db) => { try { await migrateUp(db); return db; } catch (err) { await db.close(); throw err; } };
-  if (!url) return { open: async () => migrated(await openTestDb()), close: async () => {} };
+  const migrated = async () => {
+    const db = await openTestDb();
+    try { await migrateUp(db); return db; } catch (err) { await db.close(); throw err; }
+  };
+  if (!url) return { open: migrated, close: async () => {} };
   const name = `archie_test_${randomBytes(6).toString('hex')}`; // the first database, and the schema in all of them
   const at = (database) => { const u = new URL(url); u.pathname = `/${database}`; return u.href; };
-  const admin = async (sql) => { const db = await connect(url); try { await db.exec(sql); } finally { await db.close(); } };
+  const admin = async (sql) => { const db = await connect(url); try { return await db.query(sql); } finally { await db.close(); } };
+  const made = new Set(); // from before it is asked for, so one whose answer was lost is dropped too
+  const create = async (database, from = '') => { made.add(database); await admin(`CREATE DATABASE ${database}${from}`); };
+  const drop = async (database) => { await admin(`DROP DATABASE IF EXISTS ${database} WITH (FORCE)`); made.delete(database); };
   const enter = async (database) => {
     const db = await connect(at(database));
     try { await db.exec(`SET search_path TO ${name}`); return db; } catch (err) { await db.close(); throw err; }
   };
   let first;
   let n = 0;
-  const make = async () => {
-    await admin(`CREATE DATABASE ${name}`);
+  const make = async () => { // false: this login may not
+    const { rows } = await admin('SELECT rolcreatedb OR rolsuper AS may FROM pg_roles WHERE rolname = current_user');
+    if (!rows[0].may) return false;
+    await create(name);
     const db = await connect(at(name));
     try { await db.exec(`CREATE SCHEMA ${name}; SET search_path TO ${name};`); await migrateUp(db); } finally { await db.close(); } // nobody may be in it while it is copied
+    return true;
   };
   return {
     async open() {
-      await (first ??= make());
+      if (!await (first ??= make())) return migrated();
       const database = `${name}_${n += 1}`;
-      await admin(`CREATE DATABASE ${database} TEMPLATE ${name}`);
-      const drop = () => admin(`DROP DATABASE IF EXISTS ${database} WITH (FORCE)`);
-      let db;
-      try { db = await enter(database); } catch (err) { await drop(); throw err; }
+      await create(database, ` TEMPLATE ${name}`);
+      const db = await enter(database);
       return {
         schema: name,
         query: db.query,
         exec: db.exec,
         transaction: async (fn) => { const session = await enter(database); try { return await session.transaction(fn); } finally { await session.close(); } },
-        close: async () => { try { await db.close(); } finally { await drop(); } },
+        close: async () => { try { await db.close(); } finally { await drop(database); } },
       };
     },
     async close() {
-      if (!first) return;
-      await first.catch(() => {});
-      await admin(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`);
+      await first?.catch(() => {});
+      const failed = [];
+      for (const database of made) await drop(database).catch((err) => failed.push(err)); // one that fails keeps none of the others
+      if (failed.length) throw failed[0];
     },
   };
 }
