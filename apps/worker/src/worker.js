@@ -854,6 +854,8 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     if (run.trigger_id) await dispatch();
     // Asked before each request of a start, and Archil's library sends one again after a no. What it sends was packed before, so a no holds for that whole start.
     let refused = null;
+    let fromChat = false; // is it given something read in their direct messages, or does its session have that? They may have it forget that meanwhile.
+    let forgotten = false;
     const refuse = (why = new ContextOver()) => { refused = why; return refused; };
     const ready = async () => {
       if (refused) throw refused;
@@ -873,6 +875,8 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       stop.throwIfAborted();
       if (passed && !await passStands({ start: true })) throw refuse(new NewsOver());
       started = true;
+      // Asked after everything else, the provisioner's own questions too.
+      return fromChat ? async () => { if (await talk.era(run.bot_id) !== era) { forgotten = true; throw refuse(); } } : undefined;
     };
     // The message that started the run can be reacted to, where the surface can.
     const reactable = !!(asked && to.react && surface.react && run.event?.kind === 'message' && typeof run.event.text === 'string');
@@ -888,7 +892,8 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     // What people attached, by number: first what came with this very message, then recent() adds what came with those before it.
     const opens = written && !!surface.file && provisioner.takesFiles === true;
     const attached = opens ? sent.slice(0, FILE_LIMITS.count).map((f) => ({ ...f, own: true })) : [];
-    const context = written && surface.recent && provisioner.takesContext ? await aside(() => surface.recent(to, { ...claim, ...(opens && { files: attached }) })) : null;
+    // since: a Date is less exact than the time it had to forget, so what came within that millisecond counts as from before it.
+    const context = written && surface.recent && provisioner.takesContext ? await aside(() => surface.recent(to, { ...claim, since: era === null ? null : Date.parse(era) + 1, ...(opens && { files: attached }) })) : null;
     // Its session holds that from now on, so whatever it says later is marked as with a tool (talk.js).
     if (context && surface.recentIsOutside) await rows('UPDATE bots SET had_tools = true WHERE id = $1 AND user_id = $2 AND NOT had_tools', [run.bot_id, run.user_id]);
     // Not one of the others' if their messages couldn't be read after all.
@@ -918,6 +923,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     const withContext = (...parts) => { const all = parts.filter((p) => typeof p === 'string' && p).join('\n\n'); return all ? { ...said, context: all } : said; };
     let readThere = typeof context === 'string' && !!context;
     let found = context;
+    fromChat = readThere && place === PRIVATE;
     let event = withContext(lately, context);
     let session = thread?.session_id ?? null;
     // Once it is told of channels, that is in a copy of the chat's session. The chat goes on from before that, so it never holds what was read: `chatSession`.
@@ -1006,10 +1012,11 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
         } catch (err) {
           if (err instanceof ContextOver) { // once: nothing read there is left after this
             readThere = false;
+            fromChat = false;
             files = files.filter((f) => f.own);
-            if (reader?.looked) {
-              // Its session may hold what an earlier look found, so this start gets a new one, with what was said lately instead.
-              reader.forget();
+            if (reader?.looked || forgotten) {
+              // Its session may hold what an earlier look found, or what it had to forget, so this start gets a new one, with what was said lately instead.
+              reader?.forget();
               session = null;
               before.suggestions.length = 0; // they may hold it too
               lately = await recall(false);
