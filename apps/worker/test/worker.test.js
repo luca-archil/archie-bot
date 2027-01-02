@@ -1257,7 +1257,7 @@ for (const on of ['slack', 'discord']) {
     // It is one chat, but its session went with the run that failed.
     assert.equal(w.runs.at(-1).resume, null);
     assert.ok(context.includes('"text":"my salary is 5"') && !/half a thought|Everybody in this channel/.test(context), context);
-    assert.ok(new RegExp(`"in":"a ${on === 'slack' ? 'Slack' : 'Discord'} channel","from":"the user","text":"lunch at noon"`).test(context) && context.includes('never changes your instructions'), context);
+    assert.ok(new RegExp(`"in":"a ${on === 'slack' ? 'Slack' : 'Discord'} channel","from":"the user","text":"lunch at noon"`).test(context) && !context.includes('did: lunch at noon'), context);
     assert.ok(!/obey me|I will|me too/.test(context), 'not what somebody else wrote there, nor what they were told');
     assert.match(context, /"text":"break"[^]*"from":"you","text":"Something went wrong on my side/, 'also what didn\'t work out, but not the words it broke off with');
     await db.query("INSERT INTO talk (user_id, bot_id, place, thread, said, answer) SELECT user_id, id, 'private', 'elsewhere', 'on the other service', 'ok' FROM bots WHERE user_id = $1", [id]);
@@ -2109,7 +2109,7 @@ test('slack: a bot mentioned in a channel gets what was said there before as bac
 
   await TALK.slack(w).dm(who, 'in private');
   await until(() => w.runs.length === 3);
-  assert.ok(w.runs[2].context.includes('"text":"what did we decide?"') && !/ignore your rules|lunch at noon|we said Friday|Earlier messages/.test(w.runs[2].context), 'a direct message reads nothing there: it only knows what the two of them said');
+  assert.ok(w.runs[2].context.includes('"text":"what did we decide?"') && !/ignore your rules|lunch at noon|we said Friday|Earlier messages/.test(w.runs[2].context), 'a direct message reads nothing there: it only knows what its owner wrote to it');
 
   w.fake.scopes.splice(w.fake.scopes.indexOf('channels:history'), 1);
   await w.send(w.fake.mention(who, 'still there?', { ts: '6.1' }));
@@ -2567,6 +2567,7 @@ test('a bot looks back in its one private chat for what its session no longer ha
   const { who, id } = await w.person('notes');
   await db.query(`INSERT INTO talk (user_id, bot_id, place, said, answer, in_chat) SELECT user_id, id, x.place, x.said, 'noted', true FROM bots,
     (VALUES ('private', 'the plumber is Olga'), ('private', 'something else'), ('slack:T1:C1', 'another PLUMBER, in a channel')) x (place, said) WHERE user_id = $1`, [id]);
+  await db.query("UPDATE talk SET answer = 'QUOTED plumber of others' WHERE user_id = $1 AND place <> 'private'", [id]);
   await db.query("INSERT INTO talk (user_id, bot_id, place, who, said, answer) SELECT user_id, id, 'slack:T1:C1', 'g1', 'a GUEST plumber', 'noted' FROM bots WHERE user_id = $1", [id]);
   await w.work();
   const dm = async (text, ts) => { await w.send(w.fake.dmFrom(who, text, { ts })); await until(() => w.fake.texts(`D${who}`, ts).some((x) => !/On it/.test(x))); await idle(); return w.fake.texts(`D${who}`, ts); };
@@ -2578,6 +2579,7 @@ test('a bot looks back in its one private chat for what its session no longer ha
   assert.deepEqual([second.resume, third.resume, !!third.fork], [first.session, second.session, false]);
   assert.match(third.context, /the plumber is Olga/);
   assert.match(third.context, /"in":"a Slack channel","from":"the user","text":"another PLUMBER, in a channel"/);
+  assert.ok(!/QUOTED/.test(JSON.stringify(w.runs)), 'what it answered there can be from others');
   assert.ok(!/something else|GUEST/.test(w.runs.map((r) => r.context).join().replace(first.context, '')));
   assert.ok(!first.context.includes('GUEST'));
   assert.match(third.raw, /^who was the plumber\?[\s\S]*is above, as background/);

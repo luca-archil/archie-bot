@@ -195,19 +195,19 @@ test('what was said longer ago is looked through too, as the bot can still look 
   assert.equal(w.given.length, had + 1, 'only to show it, the rest is not looked through');
 });
 
-test('what its owner and the bot said in a channel is forgotten too, as the private chat is told of it; what others said there is not looked at', async () => {
+test('what its owner wrote to the bot in a channel is forgotten too, as the private chat is told of it; what others said there, or the bot, is not looked at', async () => {
   const w = await world({ files: [], lines: [] });
   const CHANNEL = 'slack:T1:C1';
   for (let i = 0; i < 15; i++) await w.said(i === 2 ? 'my cat, long ago' : `hm ${i}`, 'ok', { place: CHANNEL }); // the first ones are only looked through after the rest
-  await w.said('my cat Miso', 'ok', { place: CHANNEL });
+  await w.said('my cat Miso', 'QUOTED from others', { place: CHANNEL });
   await db.query("INSERT INTO talk (user_id, bot_id, place, who, said, answer) SELECT user_id, id, $2, 'g1', 'a guest has a cat', 'ok' FROM bots WHERE id = $1", [w.botId, CHANNEL]);
   const { says, forgot } = await w.say('forget my cat', about('my cat'));
   assert.equal(forgot, true);
   assert.match(says, /2 exchanges/);
   assert.deepEqual((await w.talks()).filter((t) => t.includes('cat')), ['a guest has a cat']);
   const inputs = w.given.map((g) => g[2].plan.input);
-  assert.ok(!JSON.stringify(inputs).includes('guest'));
-  assert.deepEqual(inputs[0].kept.at(-1).said, { in: 'a channel', person: 'my cat Miso', assistant: 'ok' });
+  assert.ok(!/guest|QUOTED/.test(JSON.stringify(inputs)));
+  assert.deepEqual(inputs[0].kept.at(-1).said, { in: 'a channel', person: 'my cat Miso' });
   assert.deepEqual(inputs[1].latest, [], 'what was last said in this chat, and not in a channel');
 });
 

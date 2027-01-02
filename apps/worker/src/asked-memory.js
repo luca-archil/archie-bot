@@ -32,7 +32,7 @@ const SYSTEM = `One person wrote a message to their assistant about what it reme
 
 The input is JSON:
 - "message" is what they just wrote. Only this asks for anything.
-- "kept" is what is kept, with numbers. "fact" is known to all their assistants, "note" is a line of this assistant's own notes ("file" is where), and "said" is something they and the assistant said to each other lately, the latest last; with "in" it was in a channel, not in this chat. The person has never seen the numbers.
+- "kept" is what is kept, with numbers. "fact" is known to all their assistants, "note" is a line of this assistant's own notes ("file" is where), and "said" is something they and the assistant said to each other lately, the latest last; with "in" the person wrote it in a channel, not in this chat. The person has never seen the numbers.
 - "older", if it is there, says that more of what they said to each other is looked through after this. Then don't ask only because you can't find here what they mean.
 - "latest", if it is there, is what they said to each other last, only to tell what the message is about. "kept" is then only some older part of it: most often nothing in that is meant, and you never ask.
 
@@ -73,7 +73,7 @@ export function readPick(reply, count) {
 }
 
 const asSaid = ({ id, said: theirs, answer, elsewhere }) => ({ kind: 'said', id, theirs, answer, ...(elsewhere && { channel: true }) });
-const spoken = (k) => ({ ...(k.channel && { in: 'a channel' }), person: k.theirs, assistant: k.answer });
+const spoken = (k) => ({ ...(k.channel && { in: 'a channel' }), person: k.theirs, ...(!k.channel && { assistant: k.answer }) });
 /** In parts that Claude is given one at a time, the newest first. */
 function partsOf(said) {
   const parts = [];
@@ -136,7 +136,7 @@ export function createAskedMemory({ rows, provisioner, talk, log }) {
     };
     const held = async () => { await claim.check(); await fence(); await stands(); };
     const [{ facts }, notes, said] = [await store.list(run.user_id), await provisioner.botMemory(run.user_id, run.bot_id, null, { claim: claim.check }), await talk.withChannels({ botId: run.bot_id })];
-    // All the rest the bot can look back for (look-back.js), what the two of them said in channels too: "forget that" is about that as well.
+    // All the rest the bot can look back for (look-back.js), what they wrote to it in channels too: "forget that" is about that as well.
     const inFirst = new Set(said.map((e) => String(e.id)));
     const older = (await talk.withChannels({ botId: run.bot_id }, ALL, ALL)).filter((e) => !inFirst.has(String(e.id))).map(asSaid);
     const all = [
