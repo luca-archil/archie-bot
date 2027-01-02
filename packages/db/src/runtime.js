@@ -23,7 +23,7 @@ const GRANTS = {
     page_messages: 'ID', page_inbox: 'I', page_files: 'I', push_devices: 'ID', hooks: 'IU', standing_approvals: 'D', digests: 'IU', digest_bots: 'ID', shared_folders: 'IUD', shared_folder_bots: 'ID', folder_bots_ever: 'I', quiet_channels: 'ID', quiet_new: 'IUD', channel_limits: 'IUD', rule_skips: 'ID', where_i_am: 'IUD',
   },
   worker: {
-    usage_events: 'I', bots: 'IU', runs: 'IU', threads: 'U', surface_events: 'D', connect_links: 'ID',
+    usage_events: 'I', bots: 'IU', runs: 'IU', threads: 'IU', surface_events: 'D', connect_links: 'ID',
     relay_grants: 'IUD', connection_secrets: 'UD', machine_slots: 'IUD', run_launches: 'ID',
     user_locks: 'IU', triggers: 'U', background_run_days: 'IU', profile_facts: 'IUD', profiles: 'IU', tool_approvals: 'IUD',
     owner_dms: 'ID', connections: 'UD', guest_messages: 'UD', join_looks: 'UD', talk: 'ID', asked_changes: 'UD', guest_reminders: 'UD', guest_days: 'IUD', page_messages: 'ID', push_notices: 'ID', reminder_cards: 'I', digest_answers: 'ID', tool_cards: 'IUD', tool_notes: 'IUD', asked_cards: 'IUD', asked_notes: 'IUD',

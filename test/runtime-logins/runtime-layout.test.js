@@ -110,7 +110,12 @@ test('the migrations leave exactly the routines and the layout that runtime.js b
     for (const name of SETS) assert.ok(/nearby/.test(at101[name][0]) && !/nearby/.test(at100[name][0]), name);
     assert.deepEqual([{ ...at100, ...Object.fromEntries(SETS.map((name) => [name, [at101[name][0], ...at100[name].slice(1)]])) }, rights100], [at101, rights101.filter((r) => r.name !== 'where_i_am')], 'undoing 0101 takes its table and changes only those two');
     assert.deepEqual(rights101.filter((r) => r.name === 'where_i_am').map((r) => `${r.rolname} ${r.may}`), ['DELETE', 'INSERT', 'SELECT', 'UPDATE'].map((may) => `archie_web ${may}`));
-    const [at99, rights99] = [at100, rights100];
+    const at99 = at100; // 0100 has no routine of its own
+    await migrateDown(db, { steps: 1 }); // 0100: the private chat as one session: a column, and the worker may add that chat's row
+    const rights99 = await rights(db);
+    const isNew = (r) => r.name === 'threads' && r.rolname === 'archie_worker' && r.may === 'INSERT';
+    assert.deepEqual([await routines(db), rights99], [at99, rights100.filter((r) => !isNew(r))], 'undoing 0100 takes only that right');
+    assert.equal(rights100.filter(isNew).length, 1);
     await migrateDown(db, { steps: 1 }); // 0099: a bot that works on its own: one table the page reads, and three new routines
     const at98 = await routines(db);
     const rights98 = await rights(db);
@@ -359,7 +364,7 @@ test('the migrations leave exactly the routines and the layout that runtime.js b
     const onlyThere = limits97.slice(limits97.indexOf('CREATE FUNCTION only_there'), limits97.indexOf('-- As in 0039,'));
     const grantLive = limits97.slice(limits97.indexOf('CREATE OR REPLACE FUNCTION guest_grant_live'), limits97.indexOf('-- As in 0090.'));
     assert.deepEqual(await rebuild(`${runtimeRoutinesSql()}\n${quietThere}\n${onlyThere}\n${toolNotesSql().slice(toolNotesSql().indexOf('-- What the private card says'))}\n${slackNotesSql().slice(slackNotesSql().indexOf('-- The answer on that'))}\n${askedNotesSql().slice(askedNotesSql().indexOf('-- What the private card says'))}\n${stillNotesSql()}\n${toolApprovalPressSql()}\n${peopleSql().slice(peopleSql().indexOf('CREATE FUNCTION'))}\n${guestsSql().slice(guestsSql().indexOf('-- p_gen: the installation'))}\n${joinsSql().slice(joinsSql().indexOf('-- p_on: joining in'))}\n${slackAppRoutinesSql()}\n${slackChannelsSql().slice(slackChannelsSql().indexOf('-- p_on: answering'))}\n${slackGuestsSql().slice(slackGuestsSql().indexOf('-- p_gen: the installation'))}\n${slackJoinsSql().slice(slackJoinsSql().indexOf('-- p_on: joining in'))}\n${levelsSql().slice(levelsSql().indexOf('-- p_permission'))}\n${quietSql().slice(quietSql().indexOf('CREATE FUNCTION'))}\n${guestLinearSql().slice(guestLinearSql().indexOf('CREATE FUNCTION guest_grant_live'))}\n${talkSql().slice(talkSql().indexOf('CREATE FUNCTION'))}\n${talkPageSql()}\n${talkSearchSql()}\n${askedWakesSql().slice(askedWakesSql().indexOf('-- Put changes on record'))}\n${askedSettingsSql()}\n${askedPersonaSql()}\n${guestRemindersSql().slice(guestRemindersSql().indexOf('CREATE FUNCTION guest_reminder_set'), guestRemindersSql().indexOf('-- The rights'))}\n${peopleOwnerSql()}\n${botSwitchesSql()}\n${ownAppHoldSql()}\n${botToolsSql()}\n${placesSql().slice(placesSql().indexOf('-- May this person'))}\n${pageChatSql().slice(pageChatSql().indexOf('CREATE FUNCTION'), pageChatSql().indexOf('DO $grants$'))}\n${pageFilesSql().slice(pageFilesSql().indexOf('DROP FUNCTION'), pageFilesSql().indexOf('DO $grants$'))}\n${sentPagesSql().slice(sentPagesSql().indexOf('CREATE FUNCTION'), sentPagesSql().indexOf('DO $grants$'))}\n${accountsSql().slice(accountsSql().indexOf('-- Is this session'))}\n${editApprovalsSql().slice(editApprovalsSql().indexOf('-- What a request that still waits'))}\n${pushSql().slice(pushSql().indexOf('-- Where to send'), pushSql().indexOf('DO $grants$'))}\n${handOffsSql().slice(handOffsSql().indexOf('-- Queues a job'), handOffsSql().indexOf('DO $grants$'))}\n${reminderPressSql().slice(reminderPressSql().indexOf('-- A press'))}\n${standingSql().slice(standingSql().indexOf('-- What a call says'))}\n${mayStandSql({ replace: true })}\n${toolCardsSql().slice(toolCardsSql().indexOf('-- Makes the card'))}\n${askedPracticeSql().slice(askedPracticeSql().indexOf('-- That press'))}\n${rulesSql().slice(rulesSql().indexOf('-- A message fits a rule'))}\n${ruleAboutSql().slice(ruleAboutSql().indexOf('CREATE OR REPLACE'))}\n${ruleRemindSql().slice(ruleRemindSql().indexOf('-- The run p_run'))}\n${rulePassSql().slice(rulePassSql().indexOf('CREATE OR REPLACE FUNCTION rule_fire'))}\n${ruleFirstSql().slice(ruleFirstSql().indexOf('CREATE OR REPLACE'))}\n${ruleSkipsSql().slice(ruleSkipsSql().indexOf('CREATE OR REPLACE FUNCTION rule_fire'), ruleSkipsSql().lastIndexOf('DO $grants$'))}\n${worksAloneSql().slice(worksAloneSql().indexOf('CREATE FUNCTION'), worksAloneSql().lastIndexOf('DO $grants$'))}\n${unlimitedSql}\n${slackAttachSql()}\n${askedCardsSql().slice(askedCardsSql().indexOf('-- Makes the card'))}\n${grantLive}\n${runtimeLayoutSql()}\n${sharedDeletionSql()}`), at101);
-    await migrateDown(db, { steps: 44 });
+    await migrateDown(db, { steps: 45 });
     assert.deepEqual(await routines(db), all);
     const latestRights = await rights(db);
     await migrateDown(db, { steps: 1 });
@@ -468,7 +473,7 @@ test('the migrations leave exactly the routines and the layout that runtime.js b
     assert.ok(!Object.keys(at29).some((name) => name.includes('guest')) && !rights29.some((r) => r.name.includes('guest')), 'nothing of 0030 is left');
     await db.exec(file29.slice(file29.indexOf('DO $layout$')));
     assert.deepEqual([await routines(db), await rights(db)], [at29, rights29], 'undoing 0030 leaves the rights of 0029');
-    await migrateDown(db, { steps: later - 72 });
+    await migrateDown(db, { steps: later - 73 });
     const [at27, rights27] = [await routines(db), await rights(db)];
     assert.ok(rights27.some((r) => r.rolname === RUNTIME_ROLES.gateway && r.name === 'relay_grants' && r.may === 'SELECT'), 'the image before gets back the reads it had');
     await db.exec(file27.slice(file27.indexOf('DO $layout$')));
