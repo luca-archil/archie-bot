@@ -837,6 +837,8 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     if (run.trigger_id) await dispatch();
     // Asked before each request of a start, and Archil's library sends one again after a no. What it sends was packed before, so a no holds for that whole start.
     let refused = null;
+    let fromChat = false; // is it given something read in their direct messages, which they may have it forget meanwhile?
+    let forgotten = false;
     const refuse = (why = new ContextOver()) => { refused = why; return refused; };
     const ready = async () => {
       if (refused) throw refused;
@@ -849,6 +851,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       if (files.some((f) => f.bytes) && await dropGone({ surface, to, files: attached, got: files, claim, over: (err) => err instanceof ClaimLost })) throw refuse();
       // One that may not read there any more: Claude gets nothing of what it read.
       if (readThere && still) await still().catch((err) => { throw err instanceof ClaimLost ? err : refuse(); });
+      if (fromChat && await talk.era(run.bot_id) !== era) { forgotten = true; throw refuse(); }
       if (isNew && !await eventAnswers.stands(run)) throw refuse(new NewsOver());
       // Last of all: whatever is asked above can take a while, and its owner can switch it off meanwhile. (Such a run has nothing it read there.)
       if (run.handed_path && !passed && (await rows('SELECT 1 FROM runs WHERE id = $1 AND handed_stopped', [run.id])).length) throw new SwitchedOff();
@@ -871,7 +874,8 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     // What people attached, by number: first what came with this very message, then recent() adds what came with those before it.
     const opens = written && !!surface.file && provisioner.takesFiles === true;
     const attached = opens ? sent.slice(0, FILE_LIMITS.count).map((f) => ({ ...f, own: true })) : [];
-    const context = written && surface.recent && provisioner.takesContext ? await aside(() => surface.recent(to, { ...claim, since: era === null ? null : Date.parse(era), ...(opens && { files: attached }) })) : null;
+    // since: a Date is less exact than the time it had to forget, so what came within that millisecond counts as from before it.
+    const context = written && surface.recent && provisioner.takesContext ? await aside(() => surface.recent(to, { ...claim, since: era === null ? null : Date.parse(era) + 1, ...(opens && { files: attached }) })) : null;
     // Its session holds that from now on, so whatever it says later is marked as with a tool (talk.js).
     if (context && surface.recentIsOutside) await rows('UPDATE bots SET had_tools = true WHERE id = $1 AND user_id = $2 AND NOT had_tools', [run.bot_id, run.user_id]);
     // Not one of the others' if their messages couldn't be read after all.
@@ -898,6 +902,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     let lately = remembers ? talkContext(place, await talk.recall({ botId: run.bot_id, place, since: thread?.session_id ? threadOf(to) : null }, RECALL.owner), to.surface) : '';
     const withContext = (...parts) => { const all = parts.filter((p) => typeof p === 'string' && p).join('\n\n'); return all ? { ...said, context: all } : said; };
     let readThere = typeof context === 'string' && !!context;
+    fromChat = readThere && place === PRIVATE;
     let event = withContext(lately, context);
     let session = thread?.session_id ?? null;
     const before = { tokens: 0, weight: 0, suggestions: [] }; // of the starts that only asked for channels
@@ -957,6 +962,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
           event = { ...bare, text: `${text}${reader.next({ last: round === ROUNDS })}`, context };
           still = () => reader.still();
           readThere = true;
+          fromChat = false; // that start had it
           lately = ''; // the session has it already
           session = result.sessionId ?? session;
           before.tokens += tokensOf(result.usage);
@@ -969,10 +975,11 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
         } catch (err) {
           if (err instanceof ContextOver) { // once: nothing read there is left after this
             readThere = false;
+            fromChat = false;
             files = files.filter((f) => f.own);
-            if (reader?.looked) {
-              // Its session may hold what an earlier look found, so this start gets a new one, with what was said lately instead.
-              reader.forget();
+            if (reader?.looked || forgotten) {
+              // Its session may hold what an earlier look found, or what it had to forget, so this start gets a new one, with what was said lately instead.
+              reader?.forget();
               session = null;
               before.suggestions.length = 0; // they may hold it too
               if (remembers) lately = talkContext(place, await talk.recall({ botId: run.bot_id, place, since: null }, RECALL.owner), to.surface);

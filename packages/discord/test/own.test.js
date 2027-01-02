@@ -227,6 +227,7 @@ test('in a direct message: what the owner reacted to lately, its own messages to
   assert.equal(await shared.recent(dm), null);
   assert.equal(await shared.recent({ ...dm, private: false, answers: at(T + 1000) }), null, 'others are there');
   assert.equal(fake.calls.length, 0, 'nothing is read for these');
+  assert.ok(!(await shared.recent({ ...dm, answers: at(T + 3000) })).includes('forgotten'), 'nor what that one replies to: they didn\'t choose it, and another bot may have said it');
   const told = await shared.recent({ ...dm, answers: at(T + 1000) });
   assert.match(told, /^The user's message is a reply to this one/);
   assert.equal(lines(told).length, 1);

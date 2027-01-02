@@ -1916,7 +1916,32 @@ test('a surface is told since when the bot may be given earlier messages: when i
   await db.query("UPDATE bots SET forgot_at = '2026-05-04T10:00:00.5Z' WHERE user_id = $1", [id]);
   await w.send(w.fake.mention(who, 'two', { ts: '7.2' }));
   await until(() => w.fake.texts('C1', '7.2').includes('did: two'));
-  assert.deepEqual(asked, [null, Date.parse('2026-05-04T10:00:00.5Z')]);
+  assert.deepEqual(asked, [null, Date.parse('2026-05-04T10:00:00.5Z') + 1], 'the whole of that millisecond is before it');
+});
+
+test('what was read in a direct message is not given to Claude once the bot had to forget while its machine starts, nor what was said lately', async (t) => {
+  const w = await start(t);
+  const { who, id } = await w.person('notes');
+  w.surfaces.slack.recent = async () => 'read there';
+  await w.work();
+  await w.send(w.fake.dmFrom(who, 'one', { ts: '7.1' }));
+  await until(() => w.runs.length === 1);
+  await idle();
+  assert.match(w.runs[0].context, /read there/);
+  const { run } = w.archil;
+  let starts = 0;
+  w.archil.run = async (...a) => {
+    if (a[1].includes('archie-cc-run')) {
+      if ((starts += 1) === 1) { await db.query('DELETE FROM talk WHERE user_id = $1', [id]); await db.query('UPDATE bots SET forgot_at = now() WHERE user_id = $1', [id]); }
+      await sending.getStore().check();
+    }
+    return run(...a);
+  };
+  await w.send(w.fake.dmFrom(who, 'two', { ts: '7.2' }));
+  await until(() => w.runs.length === 2);
+  await idle();
+  assert.equal(w.runs[1].context, null);
+  assert.ok(starts > 1, 'started again without it');
 });
 
 for (const at of [1, 2]) test(`what was read is not given to Claude once the bot's place there is taken away while its machine starts (check ${at})`, async (t) => {
