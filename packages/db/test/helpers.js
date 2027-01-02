@@ -3,7 +3,7 @@
 // Every test gets its own schema (archie_test_<random>) on the search path and drops only that
 // schema when it closes, so the public schema and its migration ledger are never touched.
 import { randomBytes } from 'node:crypto';
-import { connect, RUNTIME_ROLES } from '@archie/db';
+import { connect, migrateUp, RUNTIME_ROLES } from '@archie/db';
 
 export async function openTestDb() {
   const url = process.env.TEST_DATABASE_URL;
@@ -42,6 +42,54 @@ export async function openTestDb() {
       } finally {
         await db.close();
       }
+    },
+  };
+}
+
+/**
+ * For a file whose tests each start with every migration applied. On a real Postgres they are applied once, in a database of its own, and
+ * each open() is a copy of that: applying them takes longer each time in one where many schemas have come and gone, which made one
+ * file take 16 minutes. A copy isn't the database in TEST_DATABASE_URL, so a second connection is made with its `transaction`.
+ * On PGlite each is a new one, migrated. close(): once the file is done.
+ */
+export function migratedDbs() {
+  const url = process.env.TEST_DATABASE_URL;
+  const migrated = async (db) => { try { await migrateUp(db); return db; } catch (err) { await db.close(); throw err; } };
+  if (!url) return { open: async () => migrated(await openTestDb()), close: async () => {} };
+  const name = `archie_test_${randomBytes(6).toString('hex')}`; // the first database, and the schema in all of them
+  const at = (database) => { const u = new URL(url); u.pathname = `/${database}`; return u.href; };
+  const admin = async (sql) => { const db = await connect(url); try { await db.exec(sql); } finally { await db.close(); } };
+  const enter = async (database) => {
+    const db = await connect(at(database));
+    try { await db.exec(`SET search_path TO ${name}`); return db; } catch (err) { await db.close(); throw err; }
+  };
+  let first;
+  let n = 0;
+  const make = async () => {
+    await admin(`CREATE DATABASE ${name}`);
+    const db = await connect(at(name));
+    try { await db.exec(`CREATE SCHEMA ${name}; SET search_path TO ${name};`); await migrateUp(db); } finally { await db.close(); } // nobody may be in it while it is copied
+  };
+  return {
+    async open() {
+      await (first ??= make());
+      const database = `${name}_${n += 1}`;
+      await admin(`CREATE DATABASE ${database} TEMPLATE ${name}`);
+      const drop = () => admin(`DROP DATABASE IF EXISTS ${database} WITH (FORCE)`);
+      let db;
+      try { db = await enter(database); } catch (err) { await drop(); throw err; }
+      return {
+        schema: name,
+        query: db.query,
+        exec: db.exec,
+        transaction: async (fn) => { const session = await enter(database); try { return await session.transaction(fn); } finally { await session.close(); } },
+        close: async () => { try { await db.close(); } finally { await drop(); } },
+      };
+    },
+    async close() {
+      if (!first) return;
+      await first.catch(() => {});
+      await admin(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`);
     },
   };
 }
