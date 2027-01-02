@@ -2513,6 +2513,20 @@ test('a bot looks back in its one private chat for what its session no longer ha
   assert.deepEqual((await db.query("SELECT answer, in_chat FROM talk WHERE user_id = $1 AND said LIKE 'who was%'", [id])).rows, [{ answer: 'It was Olga.', in_chat: true }]);
 });
 
+test('its session is gone when it goes on with what it looked back for: the new one gets that too', async (t) => {
+  const w = await start(t, { bot: async ({ resume, context }) => (resume ? { status: 'failed', reason: 'error', reply: '', sessionId: null, sessionGone: true }
+    : w.runs.length === 1 ? { reply: '[look back: plumber]' } : { reply: context?.includes('the plumber is Olga') ? 'It was Olga.' : 'I do not know.' }) });
+  const { who, id } = await w.person('notes');
+  // So long ago that it isn't among what goes along with a new session.
+  await db.query(`INSERT INTO talk (user_id, bot_id, place, said, answer) SELECT user_id, id, 'private', CASE n WHEN 1 THEN 'the plumber is Olga' ELSE 'hm' END, 'ok' FROM bots, generate_series(1, 30) n WHERE user_id = $1 ORDER BY n`, [id]);
+  await w.work();
+  await w.send(w.fake.dmFrom(who, 'who was it?', { ts: '81.1' }));
+  await until(() => w.fake.texts(`D${who}`, '81.1').includes('It was Olga.'));
+  await idle();
+  assert.deepEqual(w.runs.map((r) => !!r.resume), [false, true, false]);
+  assert.ok(!w.runs[0].context.includes('Olga') && w.runs[2].context.includes('hm'), 'next to what was said lately');
+});
+
 test('what it looked back for had to be forgotten before it was started again: it gets neither that nor the session', async (t) => {
   const { w, id, at, dm } = await slowStart(t, byTurn('[look back: secret]', 'I do not know.'));
   await db.query("INSERT INTO talk (user_id, bot_id, place, said, answer) SELECT user_id, id, 'private', 'my secret is plum', 'ok' FROM bots WHERE user_id = $1", [id]);

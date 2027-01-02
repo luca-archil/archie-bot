@@ -965,6 +965,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     // Once it is told of channels, that is in a copy of the chat's session. The chat goes on from before that, so it never holds what was read: `chatSession`.
     let copied = false;
     let chatSession = null;
+    let lookedUp = ''; // what looking back found, for a start without the session that was told of it
     let lookedFor = false; // did it last look back in this chat, and nowhere else?
     const before = { tokens: 0, weight: 0, suggestions: [] }; // of the starts that only asked for channels
     let again = {}; // for a start after the first
@@ -1009,7 +1010,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
             out = null;
             if (session === chatSession) chatSession = null;
             session = null;
-            lately = await recall(false);
+            lately = [await recall(false), lookedUp].filter(Boolean).join('\n\n');
             event = { ...event, context: [lately, readThere ? found : ''].filter(Boolean).join('\n\n') || undefined };
             again = { ...again, logId: `${run.id}-${round}-new` };
             i -= 1;
@@ -1044,6 +1045,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
           // Only what its owner and it said, so its session may have it. That it was forgotten meanwhile is asked right before the start, as of everything in this chat.
           lookedFor = back.length > 0 && !reader?.looked;
           lately = back.length ? await lookBack(talk, run.bot_id, back) : ''; // what was said lately the session has already
+          if (back.length) lookedUp = lately;
           const under = back.length ? lookedBack(last) : last ? '' : asks.back;
           said = { ...bare, text: `${text}${channels ? reader.next({ over: true }) : ''}${under}` };
           event = { ...bare, text: `${text}${channels ? reader.next({ last }) : last ? '' : asks.channels}${under}`, context: [lately, channels ? found : ''].filter(Boolean).join('\n\n') };
@@ -1064,10 +1066,10 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
               // Its session may hold what an earlier look found, or what it had to forget, so this start gets a new one, with what was said lately instead.
               reader?.forget();
               session = null;
-              if (forgotten) { chatSession = null; copied = false; asOf = await talk.era(run.bot_id); } // that before the recall
+              if (forgotten) { lookedUp = ''; chatSession = null; copied = false; asOf = await talk.era(run.bot_id); } // that before the recall
               forgotten = false;
               before.suggestions.length = 0; // they may hold it too
-              lately = await recall(false);
+              lately = [await recall(false), lookedUp].filter(Boolean).join('\n\n');
             }
             event = withContext(lately);
             i -= 1;
@@ -1156,7 +1158,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     // What was set or cancelled is archie's to say, under the bot's words.
     const changed = mayAsk && wakes.asked && result?.status === 'succeeded' ? await askedWakes.handle(run, claim, async () => surface.fence?.(), { learn: wakes.learn, stays: staysThere }) : '';
     // What is remembered and what was forgotten too. That is only ever in this answer: neither is kept as something that was said.
-    const recalled = mayAsk && memory.asked && result?.status === 'succeeded' ? await askedMemory.handle(run, claim, async () => surface.fence?.()) : null;
+    const recalled = mayAsk && memory.asked && result?.status === 'succeeded' ? await askedMemory.handle(run, claim, async () => surface.fence?.(), { stop, marked }) : null;
     // Like the answer, asked before each one: not if it was made from channels that may not be read any more.
     let handed = '';
     if (jobs.jobs.length && ok) {
