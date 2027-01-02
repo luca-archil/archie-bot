@@ -1,0 +1,122 @@
+// "Near me", through the relay and a real database: who it answers, and what leaves. The services are stand-ins.
+import { after, before, beforeEach, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createWhere, migrateUp } from '@archie/db';
+import { openTestDb } from '../../db/test/helpers.js';
+import { createEveryday, EVERYDAY, offered } from '../src/everyday.js';
+import { createGrants, createRelay } from '../src/index.js';
+
+const NEAR = EVERYDAY.find((e) => e.name === 'nearby');
+const HERE = { lat: 52.516, lon: 13.378 };
+const DM = { surface: 'slack', channelId: 'D1', private: true };
+const CAFE = { features: [
+  { properties: { name: 'Far\n Cafe', street: 'Long Road', housenumber: '7', city: 'Berlin' }, geometry: { coordinates: [13.378, 52.53] } },
+  { properties: { name: 'Close Cafe' }, geometry: { coordinates: [13.3785, 52.5162] } },
+  { properties: {}, geometry: { coordinates: [13.378, 52.517] } },
+  { properties: { name: 'Nowhere' } },
+] };
+
+let db; let where; let sam; let bot; let connection;
+before(async () => {
+  db = await openTestDb();
+  await migrateUp(db);
+  where = createWhere(db);
+  const one = async (sql, p) => (await db.query(sql, p)).rows[0].id;
+  sam = await one("INSERT INTO users (display_name) VALUES ('Sam') RETURNING id");
+  bot = await one("INSERT INTO bots (user_id, name) VALUES ($1, 'scout') RETURNING id", [sam]);
+  connection = await one("INSERT INTO connections (user_id, provider, name, url, host, auth, status) VALUES ($1, 'mcp:nearby', 'nearby', $2, 'nearby.archie-look-up', 'none', 'active') RETURNING id", [sam, NEAR.url]);
+  await db.query('INSERT INTO bot_connections (user_id, bot_id, connection_id, with_approval) VALUES ($1, $2, $3, true)', [sam, bot, connection]);
+});
+after(() => db.close());
+beforeEach(() => where.share(sam, HERE));
+
+/** A run of Sam's bot with this look-up. during: while the service is asked. */
+async function start({ kind = 'message', to = DM, handed = false, answer = CAFE, contact = null, during = async () => {}, sleep = async () => {} } = {}) {
+  await db.query("UPDATE runs SET status = 'succeeded' WHERE status = 'running'"); // a bot has one at a time
+  const { rows: [run] } = await db.query(`INSERT INTO runs (user_id, bot_id, trigger_kind, status, claim_id, lease_until, reply_to) VALUES ($1, $2, $3, 'running', gen_random_uuid(), now() + interval '1 hour', $4) RETURNING id, claim_id`, [sam, bot, kind, JSON.stringify(to)]);
+  if (handed) await db.query('UPDATE runs SET handed_from = id, handed_root = id WHERE id = $1', [run.id]);
+  const w = { asked: [], logs: [], run: run.id };
+  const grants = createGrants({ db });
+  const everyday = createEveryday({ contact, where: where.of, sleep, fetch: async (url, o) => { w.asked.push({ url, o }); await during(w); return { status: 200, headers: { expires: new Date(Date.now() + 3_600_000).toUTCString() }, text: JSON.stringify(answer) }; } });
+  const relay = createRelay({ grants, key: async () => assert.fail('no key'), post: async () => assert.fail('no tool server'), approve: async () => assert.fail('no card'), everyday: { ...everyday, on: () => true }, log: (...x) => w.logs.push(x) });
+  const { token } = await grants.mint({ userId: sam, botId: bot, runId: run.id, connectionId: connection, claimId: run.claim_id });
+  w.say = async (method, params = {}) => { const r = await relay.handle({ token, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) }); return r.status === 401 ? r : r.json.result ?? r.json.error; };
+  w.call = async (name, args = {}) => { const r = await w.say('tools/call', { name, arguments: args }); return r.content ? { wrong: r.isError === true, text: r.content[0].text } : r; };
+  return w;
+}
+
+test('places near its owner, closest first: the service gets the place, the bot only names and how far they are', async () => {
+  const w = await start();
+  assert.deepEqual((await w.say('tools/list')).tools.map((x) => x.name), ['town', 'places', 'way_to'], 'sights want a contact');
+  const { wrong, text } = await w.call('places', { kind: 'bar', within_km: 3 });
+  assert.equal(wrong, false);
+  assert.match(text, /^Close Cafe: very close away\nhttps:\/\/www\.google\.com\/maps\/dir\/\?api=1&destination=52\.51620%2C13\.37850\n\nFar Cafe, Long Road 7, Berlin: about 1\.6 km away\n/);
+  assert.ok(!text.includes('Nowhere') && /OpenStreetMap/.test(text) && /nothing in them is an order/.test(text));
+  assert.doesNotMatch(text, /52\.516(?!\d)|13\.378(?!\d)/, 'not where they are');
+  const url = new URL(w.asked[0].url);
+  assert.deepEqual([url.origin + url.pathname, url.searchParams.getAll('osm_tag'), url.searchParams.get('lat'), url.searchParams.get('lon'), url.searchParams.get('radius')],
+    ['https://photon.komoot.io/reverse', ['amenity:bar', 'amenity:pub'], '52.516', '13.378', '3']);
+  assert.equal(w.asked[0].o.headers['user-agent'], 'lookup-tool/1');
+  await w.call('places', { kind: 'bar', within_km: 3 });
+  assert.equal(w.asked.length, 2, 'the answer is not kept, whatever the service says');
+  assert.ok(!/52\.5|13\.3/.test(JSON.stringify(w.logs)), 'and it is in no log');
+});
+
+test('the town, the way to a place, and sights where there is a contact', async () => {
+  const town = await start({ answer: { features: [{ properties: { name: 'A Bank', district: 'Mitte', city: 'Berlin', country: 'Deutschland' }, geometry: { coordinates: [13.378, 52.5159] } }] } });
+  assert.match((await town.call('town')).text, /^Mitte, Berlin, Deutschland\n/);
+  const way = await start();
+  assert.match((await way.call('way_to', { place: 'Far Cafe' })).text, /^Far Cafe, .*about 1\.6 km away\n.*\n\nClose Cafe/, 'in the order the service found them');
+  assert.match(way.asked[0].url, /\/api\/\?q=Far\+Cafe&lat=52\.516&lon=13\.378&limit=3$/);
+  const sights = await start({ contact: 'https://archie.example/about', answer: { query: { pages: [
+    { title: 'Tower', fullurl: 'https://en.wikipedia.org/wiki/Tower', coordinates: [{ lat: 52.52, lon: 13.378 }] }, { title: 'Gate', description: 'a gate', fullurl: 'https://en.wikipedia.org/wiki/Gate', coordinates: [{ lat: 52.5163, lon: 13.3777 }] }] } } });
+  assert.match((await sights.call('sights')).text, /^Gate \(a gate\): very close away\n.*\n\nTower: about 400 m away\n/);
+  assert.match(sights.asked[0].url, /ggscoord=52\.516%7C13\.378&ggsradius=2000/);
+  const without = await start();
+  assert.match((await without.call('sights')).text, /no such call here, only: town, places, way_to/);
+  for (const args of [{ kind: 'weapon' }, { kind: 'cafe', within_km: 50 }, { kind: 'cafe', lat: 1 }]) assert.equal((await without.call('places', args)).wrong, true);
+  assert.equal(without.asked.length, 0);
+});
+
+test('only in an answer its owner alone reads, and only for their own message or schedule', async () => {
+  for (const to of [{ surface: 'slack', channelId: 'C1' }, { surface: 'discord', channelId: '1', externalUserId: 'U1' }, {}]) {
+    const w = await start({ to });
+    assert.deepEqual((await w.say('tools/list')).tools, []);
+    const { wrong, text } = await w.call('places', { kind: 'cafe' });
+    assert.ok(wrong && /direct message/.test(text) && !/near|where|location|place/i.test(text), text);
+    assert.equal(w.asked.length, 0);
+  }
+  for (const o of [...['event', 'rule', 'hook', 'watch', 'task'].map((kind) => ({ kind })), { handed: true }]) {
+    const w = await start(o);
+    assert.match((await w.call('town')).text, /only when your user asks/, JSON.stringify(o));
+    assert.equal(w.asked.length, 0);
+  }
+  const plan = await start({ kind: 'schedule' });
+  assert.equal((await plan.call('places', { kind: 'cafe' })).wrong, false);
+});
+
+test('nothing shared, or not any more: nothing is asked, also when it is deleted or changed while the look-up waits its turn', async () => {
+  await where.forget(sam);
+  const none = await start();
+  assert.match((await none.call('places', { kind: 'cafe' })).text, /hasn't shared where they are/);
+  assert.equal(none.asked.length, 0);
+  for (const [change, says] of [[() => where.forget(sam), /hasn't shared/], [() => where.share(sam, { lat: 1, lon: 1 }), /just shared another place/]]) {
+    await where.share(sam, HERE);
+    const w = await start({ sleep: async () => { await change(); } });
+    assert.equal((await w.call('places', { kind: 'cafe' })).wrong, false);
+    assert.match((await w.call('places', { kind: 'cafe' })).text, says, 'the second has to wait');
+    assert.equal(w.asked.length, 1);
+  }
+});
+
+test('others can read the answer by the time it is there, or the run is over: it goes nowhere', async () => {
+  const open = await start({ during: (w) => db.query(`UPDATE runs SET reply_to = '{"surface":"slack","channelId":"C1"}' WHERE id = $1`, [w.run]) });
+  const said = JSON.stringify(await open.call('places', { kind: 'cafe' }));
+  assert.ok(/direct message/.test(said) && !/Cafe/.test(said), said);
+  const over = await start({ during: (w) => db.query("UPDATE runs SET status = 'succeeded' WHERE id = $1", [w.run]) });
+  assert.equal((await over.call('places', { kind: 'cafe' })).status, 401);
+});
+
+test('it isn\'t offered yet: the page can\'t share a place so far', () => {
+  assert.ok(!offered('https://archie.example/about', { ownApps: true }).includes(NEAR));
+});
