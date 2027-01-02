@@ -3249,6 +3249,8 @@ async function withDiscord(t, { lists, there, countMs } = {}) {
     fetch: async (url, { method }) => { sentTo.push(`${method} ${new URL(url).pathname.slice('/api/v10'.length)}`); const own = method === 'GET' && there?.(new URL(url).pathname.slice('/api/v10'.length)); if (own) return { status: own.status ?? 200, headers: {}, text: JSON.stringify(own.data ?? {}) }; return method === 'GET' ? { status: 200, headers: {}, text: '{"name":"general","guild_id":"100000000000000001"}' } : { status: 204, headers: {}, text: '' }; },
   });
   const approvals = createApprovals({ db: web, pollMs: 5, countMs });
+  const { dispatch } = approvals;
+  approvals.dispatch = async (id) => { await w.before?.(id); return dispatch(id); }; // what happens right before it is let go
   // Who is asked about, as apps/web/src/machines.js has it.
   const people = createPeople(web);
   const [may, tools] = lists === IN_DATABASE ? [people.allowed, people.toolsAllowed] : (lists ?? []).map((l) => allowList(l));
@@ -3530,11 +3532,11 @@ async function alone(t, { countMs = 150, ...o } = {}) {
   return w;
 }
 const SEND = { action: 'create_message', fields: { channel_id: CHANNEL, content: 'Hello all' } };
-const TOPIC = { action: 'delete_pin', fields: { channel_id: CHANNEL, message_id: MESSAGE } };
+const TOPIC = { action: 'create_dm', fields: { recipient_id: '100000000000000005' } };
 const BAN = { action: 'ban_user_from_guild', fields: { guild_id: '100000000000000001', user_id: '100000000000000005' } };
 const pause = (ms) => new Promise((x) => { setTimeout(x, ms); });
 
-test('a bot that works on its own: what tells nobody anything goes at once, and its owner hears it', async (t) => {
+test('a bot that works on its own: what nobody else sees goes at once, and its owner hears it', async (t) => {
   const w = await alone(t);
   assert.equal((await w.use('act', TOPIC)).isError, undefined);
   assert.equal(w.changed().length, 1);
@@ -3611,6 +3613,7 @@ test('the database itself asks for anything that can\'t be undone, and for a too
   await answersIn(w, { surface: 'discord', channelId: CHANNEL, externalUserId: '5' });
   assert.equal(await use('look', {}, false), null);
   assert.ok(await use('act', {}, false));
+  assert.equal(await use('look', {}, true), null, 'nor with a countdown');
 });
 
 test('it asks as before when it is off, somebody else began it, another bot handed it over, a rule began it, the bot may know mail, or the day is full', async (t) => {
@@ -3670,6 +3673,33 @@ test('turning it off stops what waits and what is about to go, also when it is o
   assert.deepEqual(w.changed(), []);
 });
 
+test('looking something up where others read the answer waits for an Allow, and never goes by itself', async (t) => {
+  const w = await alone(t, { countMs: 1 });
+  await answersIn(w, { surface: 'discord', channelId: CHANNEL });
+  for (const args of [{ action: 'get_guild', fields: { guild_id: '100000000000000009' } }, { action: 'list_messages', fields: { channel_id: CHANNEL } }]) {
+    const said = w.use('look', args);
+    const row = await w.waitFor();
+    assert.match((await w.deliver()).text, /unless you press Allow/);
+    await pause(100);
+    assert.deepEqual([row.alone_id, (await w.pending()).length], [null, 1]);
+    await w.approvals.cancel(row.id);
+    assert.equal((await said).isError, true);
+  }
+});
+
+test('a bot that gets at their mail after the call was let go, or between two of its changes: nothing more goes without an Allow', async (t) => {
+  const mail = { 'this run': ['UPDATE runs SET had_mail = true WHERE id = $1', (w) => w.runId], 'the bot, from before': ['UPDATE bots SET mail_unknown = true WHERE id = $1', (w) => w.sam.bots.scout] };
+  await Promise.all(Object.entries(mail).flatMap(([what, [sql, id]]) => [[TOPIC, 1, 0], [SEND, 1, 0], [{ steps: [SEND, SEND] }, 2, 1]].map(([args, at, goes]) => t.test(`${what}, ${at}`, async (tt) => {
+    const w = await alone(tt);
+    let n = 0;
+    w.pause = async ({ approval }) => { if (approval && (n += 1) === at) await w.db.query(sql, [id(w)]); };
+    const said = w.use('act', args);
+    if (args !== TOPIC) { await w.waitFor(); await w.deliver(); }
+    assert.equal((await said).isError, true);
+    assert.deepEqual([n, w.changed().length], [at, goes]);
+  }))));
+});
+
 test('the card has to be still theirs when its time is up', async (t) => {
   const w = await alone(t, { countMs: 200 });
   const said = w.use('act', SEND);
@@ -3694,11 +3724,71 @@ test('Stop and the end of the time at the same moment: one of them counts, and w
   }
 });
 
+/** Linear for a bot that works on its own, through the relay. at: what happens when it is about to ask for the key of a call, or for its session. */
+async function linearAlone(t, { countMs = 60 } = {}) {
+  const w = await asked(t);
+  await w.db.query("UPDATE connections SET url = 'https://mcp.linear.app/mcp', host = 'mcp.linear.app' WHERE id = $1", [w.conn]);
+  await answersIn(w, DM);
+  const approvals = createApprovals({ db: asService(w.db, 'web'), pollMs: 5, countMs });
+  const on = (is) => asService(w.db, 'web').query('SELECT bot_alone_set($1, $2, $3)', [w.sam.id, w.sam.bots.scout, is]);
+  await on(true);
+  w.at = {};
+  w.calls = [];
+  const fire = async (what) => { const f = w.at[what]; delete w.at[what]; await f?.(); };
+  const relay = createRelay({ grants: createGrants({ db: asService(w.db, 'web') }), key: async () => { await fire('key'); return 'key-of-sam'; }, approve: approveHook({ approvals }),
+    post: async (url, { body }) => {
+      const m = JSON.parse(body);
+      w.calls.push(m.method);
+      if (m.method === 'initialize') await fire('session');
+      return { status: 200, headers: {}, messages: [JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { content: [{ type: 'text', text: 'done' }] } })] };
+    } });
+  const token = await w.mint();
+  w.use = async () => (await relay.handle({ token, body: JSON.stringify(rpc('tools/call', { name: 'save_issue', arguments: { title: 'Fix it' } })) })).json.result;
+  w.turn = on;
+  w.stop = async (yes = false) => { const { rows: [r] } = await w.db.query('SELECT id FROM tool_approvals ORDER BY created_at DESC LIMIT 1'); return w.approvals.decide({ userId: w.sam.id, id: r.id, yes, message: msg, surface: 'slack', workspaceId: 'T1', actor: 'USAM' }); };
+  w.last = async () => { const { rows: [r] } = await w.db.query('SELECT status, outcome, unasked, dispatched_at IS NOT NULL AS went FROM tool_approvals ORDER BY created_at DESC LIMIT 1'); return [r.status, r.outcome, r.unasked, r.went]; };
+  return w;
+}
+
+test('a connected tool: until the call is let go, while its session or its key is waited for, Stop, switching off and the end of its time each keep it here', async (t) => {
+  const ways = {
+    'nothing happens': [async () => {}, ['consumed', 'sent', true, true], 1],
+    'Stop': [async (w) => { assert.equal(await w.stop(), 'declined'); }, ['declined', null, false, false], 0],
+    'Send now': [async (w) => { assert.equal(await w.stop(true), 'approved'); }, ['consumed', 'sent', false, true], 1],
+    'it is turned off': [(w) => w.turn(false), ['cancelled', null, false, false], 0],
+    'off and on again': [async (w) => { await w.turn(false); await w.turn(true); }, ['cancelled', null, false, false], 0],
+    'its time is over': [(w) => w.db.query("UPDATE tool_approvals SET expires_at = now() - interval '1 second'"), ['consumed', 'not_sent', true, false], 0],
+    'the chat with them is gone': [(w) => w.db.query('DELETE FROM owner_dms'), ['consumed', 'not_sent', true, false], 0],
+  };
+  await Promise.all(['session', 'key'].flatMap((when) => Object.entries(ways).map(([what, [act, end, goes]]) => t.test(`${when}: ${what}`, async (tt) => {
+    const w = await linearAlone(tt);
+    let hit = false;
+    const said = w.use();
+    await w.waitFor();
+    w.at[when] = async () => { assert.equal((await w.pending()).length, 1, 'it still waits'); hit = true; await act(w); };
+    await w.deliver();
+    assert.equal((await said).isError, goes ? undefined : true);
+    assert.ok(hit);
+    assert.deepEqual([w.calls.filter((m) => m === 'tools/call').length, await w.last()], [goes, end]);
+    if (goes) assert.equal(await w.stop(), 'sent', 'a Stop after that is too late');
+  }))));
+});
+
+test('in Discord too: Stop after the minute, before the call is let go, keeps it here', async (t) => {
+  const w = await alone(t, { countMs: 60 });
+  w.before = async (id) => { assert.equal(await w.approvals.decide({ userId: w.sam.id, id, yes: false, message: msg, surface: 'slack', workspaceId: 'T1', actor: 'USAM' }), 'declined'); };
+  const said = w.use('act', SEND);
+  await w.waitFor();
+  await w.deliver();
+  assert.equal((await said).isError, true);
+  assert.deepEqual([w.changed(), await w.over()], [[], ['Stopped. Nothing was sent.']]);
+});
+
 test('a connected tool: archie lets go only what it knows; what it doesn\'t know asks', () => {
   const linear = { host: 'mcp.linear.app', url: 'https://mcp.linear.app/mcp' };
   const is = (of, tool, args = {}, owner = true) => toolByItself(of, tool, args, owner);
-  assert.deepEqual([is(linear, 'list_issues'), is(linear, 'list_issues', {}, false), is(linear, 'save_issue', { title: 'x' }), is(linear, 'save_comment', { body: 'x' })], ['goes', 'counts', 'counts', 'counts']);
-  assert.deepEqual([is(linear, 'save_comment', { id: '1', body: 'x' }), is(linear, 'delete_comment'), is(linear, 'get_rid_of\u0000'), is({ host: 'mcp.exa.ai', url: 'https://mcp.exa.ai/mcp' }, 'list_issues'), is({ ...linear, url: 'https://mcp.linear.app/other' }, 'save_issue')], Array(5).fill(null));
+  assert.deepEqual([is(linear, 'list_issues'), is(linear, 'list_issues', {}, false), is(linear, 'save_issue', { title: 'x' }), is(linear, 'save_comment', { body: 'x' }), is(linear, 'save_issue', { title: 'x' }, false), is(linear, 'save_issue', { id: '1', title: 'x' }), is(linear, 'save_issue', { id: '1', title: 'x' }, false)], ['goes', null, 'counts', 'counts', 'counts', 'counts', null]);
+  assert.deepEqual([is(linear, 'save_comment', { id: '1', body: 'x' }), is(linear, 'delete_comment'), is(linear, 'get_rid_of'), is({ host: 'mcp.exa.ai', url: 'https://mcp.exa.ai/mcp' }, 'list_issues'), is({ ...linear, url: 'https://mcp.linear.app/other' }, 'save_issue')], Array(5).fill(null));
   assert.equal(is({ host: 'gmailmcp.googleapis.com', url: 'https://gmailmcp.googleapis.com/mcp' }, 'search_threads'), null);
 });
 
@@ -3712,6 +3802,9 @@ test('every change in Discord and Slack has one of the three ways, and what can\
     }
   }
   assert.equal(actsByItself('discord', [TOPIC, SEND]), 'counts');
+  for (const fields of [{ name: 'x' }, { roles: ['1'] }]) assert.equal(actsByItself('discord', [{ action: 'update_guild_emoji', fields }]), 'counts');
   assert.equal(actsByItself('discord', [TOPIC, TOPIC]), 'goes');
+  for (const [service, id, field] of [['discord', 'create_dm', 'nicks'], ['discord', 'create_dm', 'new'], ['slack', 'conversations.mark', 'text']]) assert.equal(actsByItself(service, [{ action: id, fields: { [field]: 'x' } }]), 'counts', field);
+  for (const [service, id] of [['discord', 'trigger_typing_indicator'], ['discord', 'add_my_message_reaction'], ['discord', 'delete_pin'], ['slack', 'reactions.add'], ['slack', 'slackLists.update'], ['slack', 'canvases.create']]) assert.equal(actsByItself(service, [{ action: id, fields: {} }]), 'counts', id);
   assert.equal(actsByItself('discord', [{ action: 'crosspost_message', fields: {} }, TOPIC]), null);
 });

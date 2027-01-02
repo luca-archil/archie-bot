@@ -40,7 +40,7 @@ async function person({ home = { surface: 'slack', workspaceId: 'T1', externalUs
 }
 
 /** One look of a fresh step, and what it sent. */
-async function look({ answer = () => 'sent', allowed = () => true, ...more } = {}) {
+async function look({ answer = () => 'sent', allowed = () => true, settle = 100, ...more } = {}) {
   const [sent, logged] = [[], []];
   const chats = { slack: { chatUrl: ({ workspaceId }) => `https://slack.example/${workspaceId}` }, web: { chatUrl: ({ bot }) => `/#chat=${bot}` }, discord: {} };
   // A step says when it began, not when it is through: it is once nothing it asked for is open and nothing new came for a moment.
@@ -53,7 +53,7 @@ async function look({ answer = () => 'sent', allowed = () => true, ...more } = {
     push: push && seen(push), ...rest,
   });
   await step.tick();
-  for (const end = Date.now() + 20_000; open.now || Date.now() - open.last < 100;) { assert.ok(Date.now() < end, 'the step came to no end'); await sleep(10); }
+  for (const end = Date.now() + 20_000; open.now || Date.now() - open.last < settle;) { assert.ok(Date.now() < end, 'the step came to no end'); await sleep(10); }
   return { sent, logged };
 }
 
@@ -75,9 +75,15 @@ test('a waiting question goes to every phone of its person once, says whose it i
 test('what goes by itself after a minute is said as that, and for no longer than it can be stopped', async () => {
   const p = await person();
   await p.tool();
-  await db.query('UPDATE tool_approvals SET alone_id = gen_random_uuid() WHERE user_id = $1', [p.user]);
+  /** Its card went out so many seconds ago. */
+  const out = async (ago) => { await db.query('DELETE FROM push_notices'); await db.query("UPDATE tool_approvals SET alone_id = gen_random_uuid(), shown = '{\"sends\":60000}', card_after = now() + interval '1 minute' - $2 * interval '1 second' WHERE user_id = $1", [p.user, ago]); };
+  await out(20);
   const { sent } = await look();
-  assert.deepEqual(sent.map((s) => [s.notice.body, s.notice.tag, s.ttl, s.urgent]), [['Is about to send something', `ask:${p.bot}`, 45, true]]);
+  assert.deepEqual(sent.map((s) => [s.notice.body, s.notice.tag, s.urgent, s.ttl > 30 && s.ttl <= 40]), [['Is about to send something', `ask:${p.bot}`, true, true]]);
+  for (const ago of [59, 70]) { await out(ago); assert.deepEqual((await look()).sent, [], `${ago} s: nothing to stop any more`); }
+  await out(55); // about 5 s left, and the service is busy until less than 3 are
+  const again = await look({ answer: () => { throw Object.assign(new Error('busy'), { name: 'PushBusy' }); }, againMs: 2500, settle: 3000 });
+  assert.equal(again.sent.length, 1, 'tried once, and not again when it is over');
 });
 
 test('a question from a tool on archie\'s own page opens that bot\'s chat there', async () => {

@@ -20,8 +20,8 @@ export const GOING_BY_CLOCK = `(${going('clock_timestamp()')}
 /** The card went to, and a press or use comes from, the person's recorded DM still: same owner, identity, app (surface and workspace), recipient and channel. */
 export const RECIPIENT = (a) => `EXISTS (SELECT 1 FROM owner_dms d WHERE d.user_id = ${a}.user_id AND d.surface = ${a}.card_surface AND d.workspace_id = ${a}.card_workspace
     AND d.external_user_id = ${a}.card_actor AND d.channel_id = ${a}.card_ref->>'channelId' AND d.verif = ${a}.card_dm)`;
-/** Nobody pressed anything for it (a: tool_approvals): its bot still works on its own, and the card it may have had is still in a direct message of theirs. otherwise: what else allows it. */
-export const unaskedOr = (a, otherwise) => `CASE WHEN ${a}.unasked THEN ${aloneStands(a)} AND (NOT coalesce(${a}.shown ? 'sends', false) OR ${RECIPIENT(a)}) ELSE ${otherwise} END`;
+/** Nobody pressed anything for it (a: tool_approvals): its bot still works on its own and can't know their mail, also as of now, and the card it may have had is still in a direct message of theirs. otherwise: what else allows it. */
+export const unaskedOr = (a, otherwise) => `CASE WHEN ${a}.unasked THEN ${aloneStands(a)} AND NOT ${readsMailSql({ userId: `${a}.user_id`, botId: `${a}.bot_id`, runId: `${a}.run_id` })} AND NOT ${knowsMailSql({ userId: `${a}.user_id`, botId: `${a}.bot_id` })} AND (NOT coalesce(${a}.shown ? 'sends', false) OR ${RECIPIENT(a)}) ELSE ${otherwise} END`;
 /**
  * Can this bot have words of the person's mail? Gmail is on for it, or this run got at it (had_mail), and may have read some before it was
  * turned off or disconnected. The same for each run the job was handed on from, and for a bot one of these shares a folder with: its files can say what it read.

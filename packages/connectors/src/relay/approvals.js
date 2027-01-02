@@ -46,9 +46,11 @@ function asideCard({ id, key, tool, args_json: args, bot, connection, left_ms: l
   const [yes, no] = connection.sends ? ['Send now', 'Stop'] : ['Allow once', 'Decline'];
   return text === null ? null : { text, buttons: [{ action: `tool:in-ok:${id}:${key}`, label: yes, style: 'primary' }, { action: `tool:in-no:${id}:${key}`, label: no }] };
 }
-/** The card has been out long enough ($2, ms) and nobody pressed anything: it goes. By when the card was known to be out, and never without one. Counted once, as only one of a press and this finds it waiting. */
-const TIME_UP = `UPDATE tool_approvals SET status = 'approved', decided_at = now(), unasked = true WHERE id = $1 AND status = 'pending' AND alone_id IS NOT NULL AND card_ref IS NOT NULL
-  AND shown ? 'sends' AND card_after - interval '1 minute' + $2 * interval '1 millisecond' <= now() AND expires_at > now() RETURNING id`;
+/**
+ * The card has been out long enough (ms) and nobody pressed anything: it may go. By when the card was known to be out, and never without one. Nothing is written down for it: the request waits
+ * on, so that Stop still counts, until the one statement that lets it go (dispatch). Only one of that and a press finds it waiting.
+ */
+const TIME_UP = (ms) => `(status = 'pending' AND alone_id IS NOT NULL AND card_ref IS NOT NULL AND shown ? 'sends' AND card_after - interval '1 minute' + ${Number(ms)} * interval '1 millisecond' <= now() AND expires_at > now())`;
 export const WAIT_MS = 10 * 60_000;
 export const GUEST_WAIT_MS = 4 * 60_000; // somebody waits in a channel, and the owner's other bots answer nobody else meanwhile
 export const MAX_PENDING = 5;          // per person
@@ -215,24 +217,25 @@ export function createApprovals({ db, eligible = async () => true, lists = [], s
 
     /**
      * Until the owner answers, it expires, or `live()` says the run or tool is gone. When they change it, it goes on with the request that took its place: moved gets the id of that one.
-     * @returns {Promise<'approved'|'declined'|'expired'|'cancelled'>}
+     * @returns {Promise<'approved'|'due'|'declined'|'expired'|'cancelled'>} due: nobody pressed anything and its time is up. It can still be stopped
      */
     async wait(id, live = async () => true, moved = () => {}) {
       for (;;) {
-        const [r] = await rows('SELECT status, changed_to, expires_at < now() AS late, alone_id IS NOT NULL AS alone FROM tool_approvals WHERE id = $1', [id]);
+        const [r] = await rows(`SELECT status, changed_to, expires_at < now() AS late, ${TIME_UP(countMs)} AS due FROM tool_approvals WHERE id = $1`, [id]);
         if (!r) return 'cancelled';
         if (r.changed_to) { id = r.changed_to; moved(id); continue; }
         if (r.status !== 'pending') return r.status;
         if (r.late) { await rows("UPDATE tool_approvals SET status = 'expired' WHERE id = $1 AND status = 'pending'", [id]); continue; }
         if (!await live()) { await rows("UPDATE tool_approvals SET status = 'cancelled' WHERE id = $1 AND status = 'pending'", [id]); continue; }
-        if (r.alone && (await rows(TIME_UP, [id, countMs])).length) continue;
+        if (r.due) return 'due';
         await sleep(pollMs);
       }
     },
 
-    /** Use an approval, once. @returns {Promise<{ tool: string, args: object }|null>} the stored text, parsed; null if it can't be used (again, or now) */
+    /** Use an approval, once. One that is due is only read: it is used when it goes (dispatch). @returns {Promise<{ tool: string, args: object }|null>} the stored text, parsed; null if it can't be used (again, or now) */
     async consume(id) {
-      const [r] = await rows(`UPDATE tool_approvals SET status = 'consumed', consumed_at = now() WHERE id = $1 AND status = 'approved' AND expires_at > now() AND ${ALLOWED('tool_approvals')} RETURNING tool, args_json, digest`, [id]);
+      const [r] = [...await rows(`UPDATE tool_approvals SET status = 'consumed', consumed_at = now() WHERE id = $1 AND status = 'approved' AND expires_at > now() AND ${ALLOWED('tool_approvals')} RETURNING tool, args_json, digest`, [id]),
+        ...await rows(`SELECT tool, args_json, digest FROM tool_approvals WHERE id = $1 AND ${TIME_UP(countMs)} AND ${RECIPIENT('tool_approvals')}`, [id])];
       // The stored text must still be what was approved.
       return r && hashOf(r.tool, r.args_json) === r.digest ? { tool: r.tool, args: JSON.parse(r.args_json) } : null;
     },
@@ -251,14 +254,18 @@ export function createApprovals({ db, eligible = async () => true, lists = [], s
 
     /** The call was sent (or not). Until this is written an approval that was used counts as unknown. */
     // The text of the call is dropped with it: what stays is only what is needed to say what happened.
-    finish: (id, outcome) => rows("UPDATE tool_approvals SET outcome = $2, args_json = '', shown = shown - 'about' - 'does' WHERE id = $1 AND status = 'consumed' AND outcome IS NULL", [id, outcome]),
-    /** The last gate before the call is sent: the owner is not being deleted and is still on the lists, as of now. Still consumed, still in time, and only once. False: do not send. */
+    // One that was due and never let go is used up by this too: nobody can send it any more.
+    finish: (id, outcome) => rows(`UPDATE tool_approvals SET status = 'consumed', unasked = unasked OR status = 'pending', outcome = $2, args_json = '', shown = shown - 'about' - 'does'
+      WHERE id = $1 AND (status = 'consumed' OR (status IN ('pending', 'approved') AND alone_id IS NOT NULL)) AND outcome IS NULL`, [id, outcome]),
+    /** The last gate before the call is sent: the owner is not being deleted and is still on the lists, as of now. Still consumed, still in time, and only once. False: do not send.
+     * What nobody pressed anything for is used here, if it still waits: stopped or ended before this, and it isn't sent; after this, and Stop is too late. */
     async dispatch(id) {
       const [owner] = await rows('SELECT a.user_id FROM tool_approvals a JOIN users u ON u.id = a.user_id AND u.deleting_at IS NULL WHERE a.id = $1', [id]);
       if (!owner || (!lists.length && !await eligible(owner.user_id))) return false;
       // This may wait, for somebody changing the lists for one. What it returns is worked out after that: still in time by the clock, and by a rule, with that rule and all the call needs still there (standing_goes).
       // False there leaves it marked, and the caller writes down that it was not sent.
-      const [r] = await rows(`UPDATE tool_approvals SET dispatched_at = now() WHERE id = $1 AND status = 'consumed' AND outcome IS NULL AND dispatched_at IS NULL AND expires_at > now()
+      const [r] = await rows(`UPDATE tool_approvals SET dispatched_at = now(), status = 'consumed', unasked = unasked OR status = 'pending', decided_at = coalesce(decided_at, now()), consumed_at = coalesce(consumed_at, now())
+      WHERE id = $1 AND (status = 'consumed' OR (status = 'approved' AND alone_id IS NOT NULL AND shown ? 'sends') OR ${TIME_UP(countMs)}) AND outcome IS NULL AND dispatched_at IS NULL AND expires_at > now()
       AND EXISTS (SELECT 1 FROM users u WHERE u.id = tool_approvals.user_id AND u.deleting_at IS NULL) AND ${LIVE('tool_approvals')} AND ${ALLOWED('tool_approvals')}${listedSql('tool_approvals.user_id', 2, lists)} RETURNING CASE WHEN unasked THEN alone_goes(alone_id, grant_id, run_id, user_id, bot_id, connection_id, expires_at) WHEN rule_id IS NULL THEN expires_at > clock_timestamp()
         ELSE standing_goes(rule_id, grant_id, run_id, user_id, bot_id, connection_id, tool, created_at, expires_at) END AS goes`, [id, ...listParams(lists)]); // the identities are looked at in this same statement
       return r?.goes === true;
@@ -477,10 +484,11 @@ export function approveHook({ approvals, log = () => {} }) {
     let { id } = asked;
     const status = await approvals.wait(id, live, (next) => { id = next; });
     log('relay approval', { approval: id, status });
-    if (status !== 'approved') return { ok: false, message: SAID[status] ?? SAID.cancelled };
+    if (status !== 'approved' && status !== 'due') return { ok: false, message: SAID[status] ?? SAID.cancelled };
     // Still the same run and tool? Checked before the approval is used up, so a call that does not go leaves no used approval.
     if (!await live()) { await (guestId ? approvals.cancel(id) : approvals.cancelRun(runId)); return { ok: false, message: SAID.cancelled }; }
     const used = await approvals.consume(id);
+    if (!used && status === 'due') await approvals.cancel(id); // its card must not offer Stop for what isn't sent any more
     return used ? { ok: true, tool: used.tool, args: used.args, changed: id !== asked.id, approval: id, go: () => approvals.dispatch(id), done: (outcome) => approvals.finish(id, outcome) } : { ok: false, message: SAID.cancelled };
   };
 }

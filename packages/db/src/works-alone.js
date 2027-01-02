@@ -81,8 +81,8 @@ BEGIN
     ${MAY}
     WHERE s.bot_id = p_bot
       AND (p_tool <> '${FOR_GOOD}' OR (p_counts AND c.host IN (${quoted(APPS)}) AND coalesce(p_args::jsonb->>'action' IN (${quoted(FINAL_SENDS)}), false)))
-      -- Without a card only a change in its own app, or where nobody else reads what comes back.
-      AND (p_counts OR (p_tool = 'act' AND c.host IN (${quoted(APPS)})) OR r.reply_to->'private' = 'true'::jsonb OR (coalesce(r.reply_to->>'externalUserId', '') <> '' AND coalesce(r.reply_to->>'channelId', '') = ''))
+      -- Where others read what comes back: only a change in its own app, or with the countdown what a connected tool adds. Never a look.
+      AND ((p_counts AND (p_tool = '${FOR_GOOD}' OR c.host NOT IN (${quoted(APPS)}))) OR (p_tool = 'act' AND c.host IN (${quoted(APPS)})) OR r.reply_to->'private' = 'true'::jsonb OR (coalesce(r.reply_to->>'externalUserId', '') <> '' AND coalesce(r.reply_to->>'channelId', '') = ''))
     FOR SHARE OF s;
   IF v_alone IS NULL OR ${MAIL} THEN RETURN NULL; END IF;
   v_at := clock_timestamp();

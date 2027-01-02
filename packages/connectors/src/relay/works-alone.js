@@ -3,24 +3,19 @@
 import { editableFields, FINAL_SENDS, READING } from '@archie/db';
 import { forGood } from '../actions/index.js';
 
-/** Changes that say nothing to anybody and give nobody access, so there is nothing to stop in time. A function: only with these fields. */
+/** The only changes that go without a card: nobody else sees them, they carry no words and give nobody access. By service and call, each with the only fields it may have; anything else, also a field that is new to archie, counts down. */
 export const AT_ONCE = Object.freeze({
-  discord: Object.freeze({
-    delete_pin: true, add_my_message_reaction: true, delete_my_message_reaction: true, trigger_typing_indicator: true, create_dm: true, join_thread: true, leave_thread: true,
-    create_guild_channel: (f) => f.permission_overwrites === undefined, create_guild_role: true, delete_guild_member_role: true,
-    remove_invite_target_user: true, bulk_remove_invite_target_users: true, update_guild_emoji: true, update_guild_sticker: true, update_guild_soundboard_sound: true,
-  }),
+  discord: Object.freeze({ create_dm: ['recipient_id'] }),
   slack: Object.freeze({
-    'pins.remove': true, 'reactions.add': true, 'reactions.remove': true, 'conversations.create': true, 'conversations.join': true, 'conversations.open': true,
-    'conversations.close': true, 'conversations.mark': true, 'canvases.create': (f) => f.channel_id === undefined, 'canvases.access.delete': true, 'slackLists.create': true, 'slackLists.update': true,
-    'slackLists.access.delete': true, 'slackLists.download.start': true, 'users.setPresence': true, 'workflows.triggers.permissions.remove': true,
+    'conversations.open': ['channel', 'users', 'return_im', 'prevent_creation'], 'conversations.close': ['channel'], 'conversations.mark': ['channel', 'ts'],
+    'slackLists.download.start': ['list_id', 'include_archived', 'format', 'include_threads', 'include_attachments'],
   }),
 });
 
 /** In Discord or Slack, one or more changes on one card. @returns {'goes'|'counts'|null} null: it asks */
 export function actsByItself(service, steps) {
   if (steps.some((s) => forGood(service, s.action, s.fields))) return steps.length === 1 && FINAL_SENDS.includes(steps[0].action) ? 'counts' : null;
-  const quiet = (s) => { const is = Object.hasOwn(AT_ONCE[service], s.action) && AT_ONCE[service][s.action]; return typeof is === 'function' ? is(s.fields ?? {}) : is; };
+  const quiet = (s) => Object.hasOwn(AT_ONCE[service], s.action) && Object.keys(s.fields ?? {}).every((k) => AT_ONCE[service][s.action].includes(k));
   return steps.every(quiet) ? 'goes' : 'counts';
 }
 
@@ -32,12 +27,14 @@ const ADDS = Object.freeze({
   'https://mcp.sentry.dev/mcp': { add_issue_note: [] },
   'https://mcp.mem.ai/mcp': { create_note: [] },
 });
-/** Linear names what only reads like this. Nothing is taken from what a tool says about itself. */
-const LINEAR_READS = /^(?:get|list|search)_[a-z_]+$/;
+/** The calls of Linear's that only read, each by its name: one that isn't here asks. Nothing is taken from what a tool says about itself. */
+const LINEAR_READS = Object.freeze(['get_issue', 'list_issues', 'list_comments', 'get_issue_status', 'list_issue_statuses', 'list_issue_labels', 'get_project', 'list_projects', 'list_project_labels',
+  'get_milestone', 'list_milestones', 'get_initiative', 'list_initiatives', 'get_document', 'list_documents', 'list_cycles', 'get_team', 'list_teams', 'get_user', 'list_users']);
 
-/** A connected tool's call. alone: does its owner alone read the answer? @returns {'goes'|'counts'|null} null: it asks, as archie doesn't know what it does */
+/** A connected tool's call. alone: does its owner alone read the answer? Where others do, what only reads is asked about as ever. @returns {'goes'|'counts'|null} null: it asks, as archie doesn't know what it does */
 export function toolByItself({ host, url }, tool, args, alone) {
-  if ((Object.hasOwn(READING, host) && READING[host].includes(tool)) || (url === 'https://mcp.linear.app/mcp' && LINEAR_READS.test(tool))) return alone ? 'goes' : 'counts';
+  if ((Object.hasOwn(READING, host) && READING[host].includes(tool)) || (url === 'https://mcp.linear.app/mcp' && LINEAR_READS.includes(tool))) return alone ? 'goes' : null;
   const not = Object.hasOwn(ADDS, url) && Object.hasOwn(ADDS[url], tool) ? ADDS[url][tool] : null;
+  if (!alone && Object.hasOwn(args, 'id')) return null; // what comes back can be what was there before, and others would read it
   return not && editableFields(url, tool).length && !not.some((k) => Object.hasOwn(args, k)) ? 'counts' : null;
 }

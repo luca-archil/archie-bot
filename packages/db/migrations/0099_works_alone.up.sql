@@ -65,8 +65,8 @@ BEGIN
       AND r.trigger_kind IN ('message', 'schedule') AND r.handed_from IS NULL
     WHERE s.bot_id = p_bot
       AND (p_tool <> 'act_for_good' OR (p_counts AND c.host IN ('discord.archie-look-up', 'slack.archie-look-up') AND coalesce(p_args::jsonb->>'action' IN ('crosspost_message', 'chat.postEphemeral'), false)))
-      -- Without a card only a change in its own app, or where nobody else reads what comes back.
-      AND (p_counts OR (p_tool = 'act' AND c.host IN ('discord.archie-look-up', 'slack.archie-look-up')) OR r.reply_to->'private' = 'true'::jsonb OR (coalesce(r.reply_to->>'externalUserId', '') <> '' AND coalesce(r.reply_to->>'channelId', '') = ''))
+      -- Where others read what comes back: only a change in its own app, or with the countdown what a connected tool adds. Never a look.
+      AND ((p_counts AND (p_tool = 'act_for_good' OR c.host NOT IN ('discord.archie-look-up', 'slack.archie-look-up'))) OR (p_tool = 'act' AND c.host IN ('discord.archie-look-up', 'slack.archie-look-up')) OR r.reply_to->'private' = 'true'::jsonb OR (coalesce(r.reply_to->>'externalUserId', '') <> '' AND coalesce(r.reply_to->>'channelId', '') = ''))
     FOR SHARE OF s;
   IF v_alone IS NULL OR (SELECT ((WITH RECURSIVE line AS (
           SELECT id, bot_id, had_mail, handed_from FROM runs WHERE id = a.run_id AND user_id = a.user_id

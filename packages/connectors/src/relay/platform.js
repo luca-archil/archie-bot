@@ -369,7 +369,7 @@ export function createPlatform({ app, fetch = safeFetch, now = Date.now }) {
           const does = each.length === 1 ? each[0] : { service: LABEL[service], forGood: each.some((d) => d.forGood), steps: each.map(({ says, notes, forGood }) => ({ says, notes, forGood })), notes: [] };
           if (!alone) does.notes.push('Others may be able to read what comes back.');
           if (naming && to) does.notes.push(`${await answersIn(service, to, get)} Until it has finished answering there, it may then look up other names and ids in ${LABEL[service]} without asking again: servers, channels that everybody there can see, roles, groups and people.`);
-          ok = await ask({ tool: does.forGood ? FOR_GOOD : name, args: steps.length === 1 ? steps[0] : { steps }, does, way: actsByItself(service, steps) });
+          ok = await ask({ tool: does.forGood ? FOR_GOOD : name, args: steps.length === 1 ? steps[0] : { steps }, does, way: name === 'look' ? null : actsByItself(service, steps) }); // a look only comes here when others could read what it finds: that is for its owner to say
           if (!ok.ok) { await live(); return no(ok.message ?? 'Nothing was sent.'); }
         }
         // What is sent is the stored copy that was allowed, and it is held to the same rules once more.
