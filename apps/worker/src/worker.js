@@ -71,6 +71,7 @@ const SAY = {
   not_begun: 'Stopped before I started.',
   stuck: "I couldn't start: something from before may still be running on your machine. Try again in a few minutes.",
   failed: 'Something went wrong on my side and I could not finish this. Try again in a few minutes.',
+  broke_off: { max_turns: 'I hit my step limit before finishing this.', timeout: 'I ran out of time before finishing this.' }, // by the runner's reason
   heard: 'Got it.',
   old_machine: 'Your machine needs an update before I can work. Open this and press the button:',
   // Kept instead of an answer that isn't: the next message must not find that nothing was said, and their page shows it too.
@@ -302,7 +303,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
   }
 
   /** Close a run without a result, and only then tell the steps: if it is someone else's by now, they do both.
-   * kept: { place, text, era }, what it said, kept by the statement that ends the run, so with the same time: that is how the page knows they belong together.
+   * kept: { place, text, era, said, thread }, what it said and, if it was asked something, what and where, kept by the statement that ends the run, so with the same time: that is how the page knows they belong together.
    * orStopped: when its owner stopped it up to this very moment, it ends as stopped instead. Says what it ended as. */
   async function end(run, claim, { status, reason, kept = null, orStopped = false }) {
     const as = (n, stopped) => (orStopped ? `CASE WHEN stop_asked_at IS NULL THEN $${n} ELSE '${stopped}' END` : `$${n}`);
@@ -312,9 +313,9 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       if (kept) {
         try {
           return await rows(`WITH done AS (${END} RETURNING user_id, bot_id, status, error), since AS (${botSince('(SELECT bot_id FROM done)', '$7')}),
-            k AS (INSERT INTO talk (user_id, bot_id, place, answer, tools) SELECT done.user_id, done.bot_id, $5, $6, since.tooled FROM done JOIN since ON since.id = done.bot_id)
-            SELECT status, error FROM done`, [...ended, kept.place, kept.text, kept.era]);
-        } catch (err) { log('reminder not kept', { run: run.id, ...dbError(err) }); }
+            k AS (INSERT INTO talk (user_id, bot_id, place, thread, said, answer, tools) SELECT done.user_id, done.bot_id, $5, $8, $9, $6, since.tooled FROM done JOIN since ON since.id = done.bot_id)
+            SELECT status, error FROM done`, [...ended, kept.place, kept.text, kept.era, kept.thread ?? null, kept.said ?? null]);
+        } catch (err) { log('what was said not kept', { run: run.id, ...dbError(err) }); }
       }
       return rows(`${END} RETURNING status, error`, ended);
     })();
@@ -810,6 +811,9 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     if (isNew && place !== PRIVATE) { await onlySay(SAY.no_events); return; }
     // Nor for a message that a rule of another bot passed on to it (rule_pass): somebody else may have written that too.
     const cameIn = isNew || run.trigger_kind === 'hook';
+    // What is kept of the conversation, whether or not it works out: where (null: nothing is), and what was asked.
+    const keptAt = (undelivered) => (practice || undelivered || (cameIn && place !== PRIVATE) ? null : saidAt());
+    const asking = { thread: asked ? threadOf(to) : null, said: asked && run.event?.kind === 'message' ? forTalk(saidWith(run.event)) : null };
     const passed = run.trigger_kind === 'hook' && run.event?.passed === true ? run.event.news ?? {} : null;
     // It can have waited for a day. Its owner is told something of it only while they can read it where it was written, and while that is still heard.
     // The chat app is asked first, as that can take a while. All that is archie's own to know comes last, in one look, and nothing is waited for after that.
@@ -1032,8 +1036,10 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       const link = ['old_machine', 'key_pending'].includes(why);
       if (link) await claim.check();
       const sent = link && await sendLink(run, SAY[why], claim).catch((e) => { if (e instanceof ClaimLost) throw e; log('link not sent', dbError(e)); return false; });
-      await tell(await withSent(run, !link ? SAY[why] : `I can't work right now. ${sent ? "I've sent you a direct message about it." : 'Open archie\'s page to see what your machine needs.'}`)); // said only when it was sent
-      await end(run, claim, { status: 'failed', reason: why });
+      const text = !link ? SAY[why] : `I can't work right now. ${sent ? "I've sent you a direct message about it." : 'Open archie\'s page to see what your machine needs.'}`; // said only when it was sent
+      const undelivered = await tell(await withSent(run, text));
+      const at = keptAt(undelivered);
+      await end(run, claim, { status: 'failed', reason: why, kept: at && { place: at, text: forTalk(text), era, ...asking } });
       return;
     }
     let result = out.result && before.suggestions.length ? { ...out.result, suggestions: [...before.suggestions, ...(Array.isArray(out.result.suggestions) ? out.result.suggestions : [])] } : out.result;
@@ -1111,7 +1117,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     // What the next message is told was said: also when it didn't work out, with what they were told then. Not what came from elsewhere, only that it did.
     const wasSaid = () => {
       if (quiet) return '';
-      if (!ok) return short ? (asked ? short : '') : reader?.looked || cameIn ? SAY.failed : words || SAY.failed;
+      if (!ok) return short ? (asked ? short : '') : SAY.broke_off[result?.reason] ?? SAY.failed; // never its own words: they can hold what a tool gave it
       if (reader?.looked) return SAY.from_channels;
       if (cameIn) return SAY.from_outside;
       return recalled ? spoken : words || SAY.no_answer;
@@ -1132,7 +1138,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       SELECT save_claude_outcome(user_id, started_at, $13, $11, $14, $15, $16) FROM mine`,
     [...key, keep, ok ? 'succeeded' : 'failed', ok ? undelivered : result?.reason ?? 'no result', run.id, claim.id,
       signedOut, tokens, now, quota?.until ?? null, quota?.known ?? false, ok,
-      !practice && !undelivered && !recalled?.forgot && !(cameIn && place !== PRIVATE) ? saidAt() : null, asked ? threadOf(to) : null, asked && run.event?.kind === 'message' ? forTalk(saidWith(run.event)) : null, forTalk(wasSaid()), era, before.weight + weightOf(result?.usage)]);
+      recalled?.forgot ? null : keptAt(undelivered), asking.thread, asking.said, forTalk(wasSaid()), era, before.weight + weightOf(result?.usage)]);
     if (!saved.length) throw new ClaimLost();
     await each('afterRun', run, result ?? { status: 'failed', reason: 'no result' });
   }

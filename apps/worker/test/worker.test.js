@@ -1252,8 +1252,8 @@ for (const on of ['slack', 'discord']) {
     const context = await ask('dm', 'what did I say?');
     // In Slack each message begins a new conversation; in Discord it is one, but its session went with the run that failed.
     assert.equal(w.runs.at(-1).resume, null);
-    assert.ok(context.includes('"text":"my salary is 5"') && !/lunch|dinner|Everybody in this channel/.test(context), context);
-    assert.match(context, /"text":"break"[^]*"from":"you","text":"half a thought"/, 'also what didn\'t work out, as they were told');
+    assert.ok(context.includes('"text":"my salary is 5"') && !/lunch|dinner|half a thought|Everybody in this channel/.test(context), context);
+    assert.match(context, /"text":"break"[^]*"from":"you","text":"Something went wrong on my side/, 'also what didn\'t work out, but not the words it broke off with');
     await db.query("INSERT INTO talk (user_id, bot_id, place, thread, said, answer) SELECT user_id, id, 'private', 'elsewhere', 'on the other service', 'ok' FROM bots WHERE user_id = $1", [id]);
     const next = await ask('dm', 'and there?');
     assert.ok(next.includes('on the other service'), 'whatever service it was on');
@@ -2930,13 +2930,14 @@ for (const on of ['slack', 'discord']) test(`${on}: what a schedule finds before
 });
 
 test('what didn\'t work out is known to the next message: out of steps, over the plan\'s limit, interrupted', async (t) => {
-  const w = await start(t, { bot: async ({ text }) => ({ steps: { status: 'failed', reason: 'max_turns', reply: 'I ran out of steps.' }, limit: { status: 'failed', reason: 'limit', reply: '', limitHit: {} }, lost: null })[text] ?? {} });
+  const w = await start(t, { bot: async ({ text }) => ({ steps: { status: 'failed', reason: 'max_turns', reply: 'TOOL-RESULT, and then I ran out of steps.' }, limit: { status: 'failed', reason: 'limit', reply: '', limitHit: {} }, lost: null })[text] ?? {} });
   const { who, id } = await w.person('notes');
   await w.work();
   const ask = async (text, ts) => { await w.send(w.fake.dmFrom(who, text, { ts })); await until(async () => (await db.query("SELECT 1 FROM runs WHERE user_id = $1 AND event->>'text' = $2 AND finished_at IS NOT NULL", [id, text])).rows.length, text); await idle(); };
   await ask('steps', '61.1');
   await ask('and now?', '61.2');
-  assert.match(w.runs.at(-1).context, /"text":"steps"[^]*"from":"you","text":"I ran out of steps\."/);
+  assert.match(w.runs.at(-1).context, /"text":"steps"[^]*"from":"you","text":"I hit my step limit before finishing this\."/);
+  assert.ok(!w.runs.at(-1).context.includes('TOOL-RESULT') && !JSON.stringify((await db.query('SELECT * FROM talk WHERE user_id = $1', [id])).rows).includes('TOOL-RESULT'), 'never what it may have from a tool');
   // Cut off: closed by the worker that finds it, with nothing of Claude's.
   const bot = (await db.query('SELECT bot_id FROM runs WHERE user_id = $1 LIMIT 1', [id])).rows[0].bot_id;
   await db.query(`INSERT INTO runs (user_id, bot_id, trigger_kind, event, reply_to, status, started_at, claim_id, lease_until, attempts) SELECT user_id, $2, trigger_kind, '{"kind":"message","text":"cut off"}', reply_to, 'running', now(), gen_random_uuid(), now() - interval '1 minute', 1
@@ -2945,4 +2946,26 @@ test('what didn\'t work out is known to the next message: out of steps, over the
   await idle();
   await ask('limit', '61.3');
   assert.deepEqual((await db.query("SELECT answer FROM talk WHERE user_id = $1 AND said = 'limit'", [id])).rows, [{ answer: 'Your Claude plan reached its usage limit.' }]);
+});
+
+test('a run that breaks with an error is known to the next message, unless the bot had to forget everything meanwhile', async (t) => {
+  const w = await start(t);
+  const { who, id } = await w.person('notes');
+  let broken = null;
+  await w.work({ provisioner: Object.assign(Object.create(w.provisioner), { runBot: async (user, bot, o) => { if (!broken) return w.provisioner.runBot(user, bot, o); await broken(); throw new Error('secret detail'); } }) });
+  const ask = async (text, ts) => { await w.send(w.fake.dmFrom(who, text, { ts })); await until(async () => (await db.query("SELECT 1 FROM runs WHERE user_id = $1 AND event->>'text' = $2 AND finished_at IS NOT NULL", [id, text])).rows.length, text); await idle(); };
+  const kept = async () => (await db.query('SELECT place, thread, said, answer FROM talk WHERE user_id = $1 ORDER BY said', [id])).rows;
+  broken = async () => {};
+  await ask('breaks', '63.1');
+  const [row, ...more] = await kept();
+  assert.deepEqual([row.place, row.said, more], ['private', 'breaks', []]);
+  assert.ok(row.thread);
+  assert.match(row.answer, /^Something went wrong on my side/);
+  assert.ok(w.fake.texts(`D${who}`, '63.1').some((x) => x.startsWith(row.answer)), 'as they were told');
+  broken = null;
+  await ask('and now?', '63.2');
+  assert.match(w.runs.at(-1).context, /"text":"breaks"[^]*"from":"you","text":"Something went wrong on my side/);
+  broken = async () => { await db.query('DELETE FROM talk WHERE user_id = $1', [id]); await db.query('UPDATE bots SET forgot_at = now() WHERE user_id = $1', [id]); };
+  await ask('breaks again', '63.3');
+  assert.deepEqual(await kept(), []);
 });
