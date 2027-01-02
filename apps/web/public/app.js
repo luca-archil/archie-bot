@@ -287,7 +287,7 @@ let unsure = false; // an account deletion was asked for and no answer came back
 let offline = false; // the last look at the server failed
 let known = null; // whose session this is. null: being asked. false: no answer came
 /** The bots are drawn afresh the next time, on their cards and on the settings page. */
-const stale = () => { for (const id of ['bots', 'rail-bots', 'coming-list', 'bot-parts', 'account-bots', 'account-folder', 'account-digest', 'account-where']) delete $(id).dataset.drawn; };
+const stale = () => { for (const id of ['bots', 'rail-bots', 'coming-list', 'bot-parts', 'account-bots', 'account-folder', 'account-digest', 'account-where', 'account-suggest']) delete $(id).dataset.drawn; };
 /** Buttons that wait for an answer. A look at the server in between leaves them waiting (render). */
 const wait = (buttons, on) => { for (const b of buttons) { b.disabled = on; if (on) b.dataset.waits = 'yes'; else delete b.dataset.waits; } };
 const closeNotes = new Set(); // takes away the notes of a bot that are on the page, or on their way to it
@@ -547,7 +547,7 @@ function forget() {
   railOpen(false);
   for (const id of ['bot-templates', 'bot-voice', 'bots', 'rail-bots', 'coming-list', 'part-list', 'bot-parts', 'account-bots', 'claude-use', 'chat-figure', 'plans-figure', 'settings-figure', 'terminal', 'delete-chats', 'delete-again', 'chat-accounts', 'people-list']) $(id).replaceChildren();
   finding = null;
-  for (const id of ['account-digest', 'digest-status', 'account-where', 'where-status']) $(id).replaceChildren();
+  for (const id of ['account-digest', 'digest-status', 'account-where', 'where-status', 'account-suggest', 'suggest-status']) $(id).replaceChildren();
   for (const id of ['chat-accounts', 'delete-again']) delete $(id).dataset.drawn;
   for (const id of ['doing', 'sheet-title', 'settings-title', 'settings-wakes', 'plans-name', 'plans-title', 'plans-wakes', 'chat-title', 'chat-name', 'chat-empty', 'adding-text', 'claude-text', 'bot-title', 'bot-unfinished', 'bot-tag', 'bot-sample', 'ready-title', 'ready-text', 'ready-say', 'delete-bots', 'delete-posts', 'delete-claude', 'delete-tools']) $(id).textContent = '';
   $('ready-open').removeAttribute('href');
@@ -657,13 +657,14 @@ function seat(id) {
   if (key && $('saved').parentElement !== sheet) sheet.append($('saved')); // Undo too
   if (!key && $('saved').parentElement === sheet) sheet.before($('saved'));
   if (!key) return;
-  const inside = id === 'settings' ? 'bot-parts' : { accounts: 'account-chats', claude: 'account-claude', digest: 'account-digest', where: 'account-where', new: 'tool-new' }[key] ?? (key.startsWith('folder:') ? 'account-folder' : 'tool-parts');
-  for (const one of ['bot-parts', 'tool-parts', 'tool-new', 'account-claude', 'account-chats', 'account-folder', 'account-digest', 'account-where']) show(one, one === inside);
+  const inside = id === 'settings' ? 'bot-parts' : { accounts: 'account-chats', claude: 'account-claude', digest: 'account-digest', where: 'account-where', suggest: 'account-suggest', new: 'tool-new' }[key] ?? (key.startsWith('folder:') ? 'account-folder' : 'tool-parts');
+  for (const one of ['bot-parts', 'tool-parts', 'tool-new', 'account-claude', 'account-chats', 'account-folder', 'account-digest', 'account-where', 'account-suggest']) show(one, one === inside);
   $('sheet-note').textContent = id === 'tools' ? $('tools-text').textContent : '';
   show('sheet-note', !!$('sheet-note').textContent);
   if (key === 'accounts') $('sheet-title').textContent = 'Your chat accounts';
   if (key === 'digest') $('sheet-title').textContent = 'Morning digest';
   if (key === 'where') $('sheet-title').textContent = 'Where you are';
+  if (key === 'suggest') $('sheet-title').textContent = 'Suggestions';
   if (id === 'settings') choosePart(); // its title: another page may have had the window since
   const moved = seated !== `${id} ${key}`;
   seated = `${id} ${key}`;
@@ -701,7 +702,7 @@ function shut() {
 }
 /** The keyboard goes back to the row whose window was open, or to the heading if that is gone or out of sight. */
 function toRow() {
-  const row = pressed === 'claude' ? $('to-claude') : pressed === 'digest' ? $('to-digest') : pressed === 'where' ? $('to-where') : pressed === 'accounts' ? $(state.bots.length ? 'to-accounts' : 'to-chats') : pressed?.startsWith('new') ? $('connect-new').querySelector('button')
+  const row = pressed === 'claude' ? $('to-claude') : pressed === 'digest' ? $('to-digest') : pressed === 'where' ? $('to-where') : pressed === 'suggest' ? $('to-suggest') : pressed === 'accounts' ? $(state.bots.length ? 'to-accounts' : 'to-chats') : pressed?.startsWith('new') ? $('connect-new').querySelector('button')
     : pressed?.startsWith('folder:') ? [...$('folder-list').children].find((li) => li.dataset.key === pressed)?.querySelector('button')
     : [...$('tool-list').children].find((li) => li.dataset.key === pressed && !li.hidden)?.querySelector('button');
   (row ?? $(shown).querySelector('h1')).focus({ preventScroll: !row });
@@ -1881,7 +1882,7 @@ function useBox(card, b) {
     return title;
   });
 }
-const USED_FOR = { message: 'Your messages', schedule: 'A schedule', task: 'A task', watch: 'A watch', event: 'New mail, reviews or meetings', hook: 'A private link', passed: 'A message another bot passed on', guest: 'Other people', join: 'Joining in on its own', check_in: 'Check-ins' };
+const USED_FOR = { message: 'Your messages', schedule: 'A schedule', task: 'A task', watch: 'A watch', event: 'New mail, reviews or meetings', hook: 'A private link', passed: 'A message another bot passed on', guest: 'Other people', join: 'Joining in on its own', check_in: 'Check-ins', suggest: 'Suggestions' };
 let forgetUse = () => {}; // empties that box, and drops an answer on its way to it
 /** Which bot, and which plan of a bot, uses the person's Claude account the most, looked up when they ask. */
 function planUseBox(to) {
@@ -3338,6 +3339,30 @@ function renderWhere() {
     'A bot that can know your mail can’t look up the way to a place by its name. The rest works.',
     'Deleting it doesn’t take back what a bot already said or noted, such as the name of your town.']) add(more, 'p', 'job', text);
 }
+/** Suggestions: their row in Settings, and their window. Off until they are turned on here or with /archie suggestions. */
+function renderSuggest() {
+  const on = state.suggests === true;
+  const here = on || state.bots.some((b) => b.ready);
+  show('suggest-row', here);
+  $('suggest-status').textContent = on ? 'On. Now and then a bot suggests one thing' : 'Off. Ideas for a schedule, a tool or a setting, now and then';
+  const to = $('account-suggest');
+  if (opened !== 'suggest') { to.replaceChildren(); delete to.dataset.drawn; return; }
+  if (!here) { if (!working) opened = placed = null; return; }
+  if (to.dataset.drawn === String(on)) return;
+  to.dataset.drawn = String(on);
+  to.replaceChildren();
+  const box = panel(to, 'One idea now and then', on, 'A bot looks at what you wrote to it lately and may suggest one thing: a schedule, a rule for a word in a channel, a tool to connect or a setting.');
+  into(box, 'p', 'hint', 'It comes as a private card, in your direct messages in Slack or Discord or on this page, with Yes, Not now and Stop suggesting. Nothing is added without your Yes.');
+  into(box, 'p', 'hint', 'Looking takes one short request from your Claude plan, at most once a day, and only after you wrote to one bot at least 5 times since the last look.');
+  const set = (now) => savedBy(async () => { await call('/api/suggestions', { on: now, zone: zoneHere() }); opened = placed = null; }, now ? 'Suggestions are on.' : 'Suggestions are off.');
+  into(into(box, 'div', 'row', ''), 'button', on ? 'quiet' : '', on ? 'Turn them off' : 'Turn them on', { type: 'button', onclick: () => set(!on) });
+  const more = fold(box, 'suggest', 'What to know');
+  for (const text of ['There are at least 3 days between two suggestions, and 14 after three in a row you didn’t take up. archie looks only between 9:00 and 21:00, and a card waits for you for up to a day.',
+    'A bot looks only at what you wrote to it yourself in the last 14 days, in direct messages and on this page. archie doesn’t open channels, mail or files for this. Text you pasted into a message yourself is part of it, also when somebody else wrote it.',
+    'What you told one bot isn’t shown to another. Write to a bot in a direct message or on this page first: until then archie has nowhere to send a suggestion.',
+    'Yes to a schedule or a rule sets it for that bot, and the card says what it costs. For a tool or a setting, Yes only shows you where to turn it on.',
+    'It can suggest a schedule only once archie knows your time zone. Tell a bot once, like “my time zone is Europe/Lisbon”.']) into(more, 'p', 'job', text);
+}
 function renderAccount() {
   renderPhone();
   const { claude, bots } = state;
@@ -3349,6 +3374,7 @@ function renderAccount() {
   $('accounts-status').textContent = all(state.chats.map((c) => CHATS[c.surface]?.title ?? c.surface));
   renderDigest();
   renderWhere();
+  renderSuggest();
   const ready = bots.filter((b) => b.ready);
   if (!$('claude-use').children.length) planUseBox($('claude-use'));
   show('account-apps', ready.length > 0);
@@ -4225,6 +4251,7 @@ $('to-account').onclick = () => fromRail(toPage('account'));
 $('to-claude').onclick = toClaude;
 $('to-digest').onclick = () => openWindow('digest');
 $('to-where').onclick = () => openWindow('where');
+$('to-suggest').onclick = () => openWindow('suggest');
 $('to-accounts').onclick = $('to-chats').onclick = () => {
   if (want === 'delete') want = null; // over the step they are at, not over that page
   notice();

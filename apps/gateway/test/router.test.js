@@ -80,7 +80,7 @@ test('every command there is runs with the rights the gateway has', async () => 
     await all(`${kind} list notes`, `${kind} pause ${trigger}`, `${kind} resume ${trigger}`, `${kind} delete ${trigger}`);
     for (const [did, said] of [['pause', 'paused'], ['resume', 'resumed'], ['delete', 'deleted']]) assert.match(answers[`${kind} ${did} ${trigger}`], new RegExp(`${said}\\.$`));
   }
-  await all('alone notes', 'stop notes', 'delete notes', 'delete notes yes', 'delete-account');
+  await all('alone notes', 'suggestions', 'suggestions on', 'suggestions off', 'stop notes', 'delete notes', 'delete notes yes', 'delete-account');
   assert.equal(answers['stop notes'], "notes isn't working on anything.");
   const { COMMANDS } = await import('../src/commands/index.js');
   assert.deepEqual([...used].sort(), COMMANDS.map((c) => c.name).sort(), 'a new command is added here');
@@ -111,6 +111,23 @@ test('/archie alone: says what it does and the risk first, and only its owner\'s
   assert.equal(await on(), before);
   assert.match(await say('alone notes on yes', who, 'yes'), /^notes works on its own now/, 'the same delivery, come again');
   assert.equal(await on(), before, 'doesn\'t turn it back on');
+});
+
+test('/archie suggestions: says what it does and costs, and turns it on and off for who typed it', async () => {
+  const [who, other] = [id(), id()];
+  const mine = await person('discord', who);
+  await person('discord', other);
+  const route = createRouter({ db: asService(db, 'gateway'), surfaces: { discord: fakeDiscord() }, origin: 'https://archie.example.com', botsOn: true, allowed: () => true });
+  let n = 0;
+  const say = async (text) => (await route({ kind: 'command', dedupeKey: `d:${who}:suggestions:${n += 1}`, surface: 'discord', workspaceId: '', externalUserId: who, text })).answer;
+  const on = async () => (await db.query('SELECT user_id FROM suggestions WHERE enabled AND user_id = ANY(SELECT user_id FROM identities WHERE external_user_id = ANY($1))', [[who, other]])).rows.map((r) => r.user_id);
+  for (const text of [/nothing is added without your Yes/, /direct messages in Slack or Discord or on your page/, /Text you pasted/, /one short request from your Claude plan, at most once a day/, /at least 3 days/, /suggestions off/]) assert.match(await say('suggestions'), text);
+  for (const odd of ['suggestions yes', 'suggestions on notes', 'suggestions o']) assert.match(await say(odd), /^Use: \/archie suggestions/, odd);
+  assert.deepEqual(await on(), [], 'asking turns nothing on');
+  assert.match(await say('suggestions ON'), /^Suggestions are on\.[^]*Claude plan[^]*suggestions off$/);
+  assert.deepEqual(await on(), [mine], 'theirs only');
+  assert.match(await say('suggestions off'), /^Suggestions are off/);
+  assert.deepEqual(await on(), []);
 });
 
 test('a second chat service works with no change to the gateway or the router', async (t) => {
