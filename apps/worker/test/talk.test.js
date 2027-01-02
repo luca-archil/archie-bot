@@ -60,6 +60,12 @@ test('kept for so long and so many of each place; nobody else can be in the owne
   await w.talk.tidy();
   const kept = await w.kept();
   assert.deepEqual([kept.length, kept[0].said, kept.at(-1).said], [TALK_LIMITS.perPlace + 1, 'm2', 'mine']);
+  // The owner's own go back further: the bot can look back for them.
+  await db.query("INSERT INTO talk (user_id, bot_id, place, said, answer) SELECT user_id, id, 'private', 'p' || n, 'ok' FROM bots, generate_series(1, $2::int) n WHERE id = $1 ORDER BY n", [w.botId, TALK_LIMITS.own + 1]);
+  const later = createTalk({ rows: async (sql, params) => (await asService(db, 'worker').query(sql, params)).rows });
+  await later.tidy();
+  const own = (await w.kept()).filter((e) => e.place === PRIVATE).map((e) => e.said);
+  assert.deepEqual([own.length, own[0], own.at(-1)], [TALK_LIMITS.own, 'p2', `p${TALK_LIMITS.own + 1}`]);
   await assert.rejects(w.add(PRIVATE, 'let me in', { who: 'g1' }), /talk_private_is_the_owners/);
 });
 

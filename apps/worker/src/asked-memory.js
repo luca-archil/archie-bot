@@ -9,6 +9,8 @@ import { PRIVATE, RECALL } from './talk.js';
 
 const FORGET_MAX = 20; // notes and facts, for one message
 const INPUT_MAX = 60_000; // characters of all that Claude is given to pick from
+const PART_MAX = 40_000; // the same of what was said longer ago, which goes in parts
+const LATEST = 3; // exchanges that go along with each part
 const SHOW_MAX = 3000;
 const LINE = /^ {0,3}\[memory\]\s*$/i;
 const HALF = /^ {0,3}\[(?:m(?:e(?:m(?:o(?:r(?:y\]?)?)?)?)?)?)?$/i;
@@ -30,7 +32,9 @@ const SYSTEM = `One person wrote a message to their assistant about what it reme
 
 The input is JSON:
 - "message" is what they just wrote. Only this asks for anything.
-- "kept" is all that is kept, with numbers. "fact" is known to all their assistants, "note" is a line of this assistant's own notes ("file" is where), and "said" is something they and the assistant said to each other lately, the latest last. The person has never seen the numbers.
+- "kept" is what is kept, with numbers. "fact" is known to all their assistants, "note" is a line of this assistant's own notes ("file" is where), and "said" is something they and the assistant said to each other lately, the latest last. The person has never seen the numbers.
+- "older", if it is there, says that more of what they said to each other is looked through after this. Then don't ask only because you can't find here what they mean.
+- "latest", if it is there, is what they said to each other last, only to tell what the message is about. "kept" is then only some older part of it: most often nothing in that is meant, and you never ask.
 
 Write {"show": true or false, "forget": [numbers], "everything": true or false, "ask": "..." or null}.
 
@@ -59,6 +63,21 @@ export function readPick(reply, count) {
   try { p = JSON.parse(/\{[\s\S]*\}/.exec(reply)?.[0]); } catch { return null; }
   if (!p || !Array.isArray(p.forget) || !p.forget.every((x) => Number.isInteger(x) && x >= 1 && x <= count)) return null;
   return { show: p.show === true, forget: [...new Set(p.forget)], everything: p.everything === true, ask: typeof p.ask === 'string' && p.ask.trim() ? short(p.ask.replace(/\s+/g, ' ').trim(), 400) : null };
+}
+
+const asSaid = ({ id, said: theirs, answer }) => ({ kind: 'said', id, theirs, answer });
+const spoken = (k) => ({ person: k.theirs, assistant: k.answer });
+/** In parts that Claude is given one at a time, the newest first. */
+function partsOf(said) {
+  const parts = [];
+  let room = 0;
+  for (const k of [...said].reverse()) {
+    const size = JSON.stringify(k).length;
+    if (!parts.length || size > room) { parts.unshift([]); room = PART_MAX; }
+    parts[0].unshift(k);
+    room -= size;
+  }
+  return parts.reverse();
 }
 
 /** Every line of the notes that says something. shown: also in the list for the owner; a line of the index about a file only repeats it. */
@@ -101,23 +120,39 @@ export function createAskedMemory({ rows, provisioner, talk, log }) {
     if (run.reply_to?.private !== true) return SAY.not_here;
     const held = async () => { await claim.check(); await fence(); };
     const [{ facts }, notes, said] = [await store.list(run.user_id), await provisioner.botMemory(run.user_id, run.bot_id, null, { claim: claim.check }), await talk.recall({ botId: run.bot_id, place: PRIVATE }, RECALL.owner)];
+    // All the rest the bot can look back for (look-back.js): "forget that" is about that too.
+    const older = said.length ? (await talk.recall({ botId: run.bot_id, place: PRIVATE }, { exchanges: TALK_LIMITS.own, chars: Infinity })).filter((e) => BigInt(e.id) < BigInt(said[0].id)).map(asSaid) : [];
     const all = [
       ...facts.map(({ id, text }) => ({ kind: 'fact', id, text })),
       ...noteLines(notes),
-      ...said.map(({ id, said: theirs, answer }) => ({ kind: 'said', id, theirs, answer })),
+      ...said.map(asSaid),
     ];
     let room = INPUT_MAX;
     // The latest that was said is what "that" is about, so it is the first to have its place.
     const fits = new Set([...all].reverse().sort((a, b) => (b.kind === 'said') - (a.kind === 'said')).filter((k) => { room -= JSON.stringify(k).length; return room >= 0; }));
     const kept = all.filter((k) => fits.has(k));
     const more = notes.more || kept.length < all.length || notes.files.some((f) => f.cut || f.text === null);
-    const out = await provisioner.guestReply(run.user_id, run.bot_id, { id: run.id, claim: claim.check, signal: claim.signal, plan: { system: SYSTEM, input: { message: run.event.text,
-      kept: kept.map((k, i) => ({ number: i + 1, ...(k.kind === 'fact' ? { fact: k.text } : k.kind === 'note' ? { note: k.line, file: k.file } : { said: { person: k.theirs, assistant: k.answer } }) })) } } });
-    const pick = out.ok ? readPick(out.reply, kept.length) : null;
-    if (!pick) { log('memory request not understood', { run: run.id, reason: out.ok ? 'not a pick' : out.reason }); return SAY.failed; }
+    const pickFrom = async (some, more) => {
+      const out = await provisioner.guestReply(run.user_id, run.bot_id, { id: run.id, claim: claim.check, signal: claim.signal, plan: { system: SYSTEM, input: { message: run.event.text, ...more,
+        kept: some.map((k, i) => ({ number: i + 1, ...(k.kind === 'fact' ? { fact: k.text } : k.kind === 'note' ? { note: k.line, file: k.file } : { said: spoken(k) }) })) } } });
+      const pick = out.ok ? readPick(out.reply, some.length) : null;
+      if (!pick) log('memory request not understood', { run: run.id, reason: out.ok ? 'not a pick' : out.reason });
+      return pick;
+    };
+    const pick = await pickFrom(kept, older.length ? { older: true } : {});
+    if (!pick) return SAY.failed;
     if (pick.everything) return SAY.everything;
     if (pick.ask) return pick.ask;
     const gone = pick.forget.map((i) => kept[i - 1]);
+    // Before anything is removed: it is all looked through, or nothing changes.
+    if (gone.length || !pick.show) {
+      const latest = said.slice(-LATEST).map(asSaid).map(spoken);
+      for (const part of partsOf(older)) {
+        const of = await pickFrom(part, { latest });
+        if (!of) return SAY.failed;
+        gone.push(...of.forget.map((i) => part[i - 1]));
+      }
+    }
     const [oldFacts, oldNotes, oldSaid] = ['fact', 'note', 'said'].map((kind) => gone.filter((k) => k.kind === kind));
     if (oldFacts.length + oldNotes.length > FORGET_MAX) return SAY.many;
     if (!gone.length) return pick.show ? listed(all, more) : SAY.nothing;

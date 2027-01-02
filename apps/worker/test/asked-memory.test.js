@@ -168,3 +168,24 @@ test('that Claude gets the message and what is kept, numbered; an answer is chec
   assert.deepEqual(readPick('ok {"forget":[2,2],"show":1}', 2), { show: false, forget: [2], everything: false, ask: null });
   for (const bad of ['', 'null', '{}', '{"forget":[0]}', '{"forget":[3]}', '{"forget":[1.5]}']) assert.equal(readPick(bad, 2), null, bad);
 });
+
+test('what was said longer ago is looked through too, as the bot can still look back for it: in parts, and all or nothing', async () => {
+  const w = await world({ files: [], lines: [] });
+  for (let i = 0; i < 90; i++) await w.said(`${i === 3 || i === 60 || i === 88 ? 'my cat' : 'hm'} ${i}`, 'x'.repeat(1500));
+  const { says, forgot } = await w.say('forget my cat', about('my cat'));
+  assert.equal(forgot, true);
+  assert.match(says, /3 exchanges of our last conversations/);
+  assert.ok(!(await w.talks()).some((t) => t.includes('cat')) && (await w.talks()).length === 87);
+  const inputs = w.given.map((g) => g[2].plan.input);
+  assert.ok(inputs.length > 2 && inputs[0].older === true && inputs[0].latest === undefined);
+  assert.deepEqual(inputs[0].kept.at(-1).said.person, 'hm 89');
+  for (const i of inputs.slice(1)) assert.ok(i.latest.at(-1).person === 'hm 89' && i.older === undefined && JSON.stringify(i.kept).length < 45_000);
+  assert.deepEqual(inputs.slice(1).reverse().concat(inputs[0]).flatMap((i) => i.kept.map((k) => +k.said.person.split(' ').at(-1))), Array.from({ length: 90 }, (_, i) => i), 'each once');
+
+  let n = 0;
+  const fails = await w.say('forget hm', (input) => (++n === 3 ? { ok: false, reason: 'timeout' } : about('hm')(input)));
+  assert.deepEqual([fails.forgot, (await w.talks()).length], [false, 87], 'one part that could not be looked through: nothing is removed');
+  const had = w.given.length;
+  await w.say('what do you remember?', { ...NONE, show: true });
+  assert.equal(w.given.length, had + 1, 'only to show it, the rest is not looked through');
+});

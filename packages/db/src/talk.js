@@ -3,8 +3,8 @@
 // and only the worker reads and writes it. The gateway and the page have no right on it: other people's messages are in it. The page reaches the
 // owner's own exchanges through the routines at the end.
 
-/** days: how long an exchange is kept. perPlace: the newest ones kept of each place. text: of each side, in characters. */
-export const TALK_LIMITS = Object.freeze({ days: 30, perPlace: 50, text: 2000 });
+/** days: how long an exchange is kept. perPlace: the newest ones kept of each channel; own: of the owner's direct messages, where the bot can look back for them. text: of each side, in characters. */
+export const TALK_LIMITS = Object.freeze({ days: 30, perPlace: 50, own: 300, text: 2000 });
 
 /** Migration 0040. */
 export function talkSql() {

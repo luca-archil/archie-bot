@@ -29,6 +29,7 @@ import { createGuests } from './guests.js';
 import { createJoins } from './joins.js';
 import { ownSurfaces, sourceLook } from './own-surfaces.js';
 import { createDeleteAccount } from './steps/delete-account.js';
+import { lookBack, lookBackNote, lookedBack, previewWithoutLookBack, takeLookBack } from './look-back.js';
 import { botSince, chatKey, createTalk, keep as forTalk, placeOf, sessionSince, PRIVATE, RECALL, talkContext, threadOf } from './talk.js';
 import { STEPS } from './steps/index.js';
 import { quotaReset } from './steps/limits.js';
@@ -77,6 +78,7 @@ const SAY = {
   // Kept instead of an answer that isn't: the next message must not find that nothing was said, and their page shows it too.
   from_channels: '(My answer here came from what I read in chat channels, so it isn\'t kept. I can look there again.)',
   from_outside: '(I sent a message here about something that came in from outside. What was in it isn\'t kept.)',
+  no_look_back: "I looked through what we said before, but couldn't finish an answer. Ask me again, maybe with a detail of it.",
   no_answer: "I couldn't finish looking through the channels for this. Ask me again, maybe about one channel.",
   channels_over: "I can't read one of the channels I looked at any more, so I left out my answer. Ask me again.",
   no_links: 'Something arrived at a private link of mine, but I can’t work on those right now, so I left it.',
@@ -443,8 +445,9 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     let reader = null; // for a bot that may read other channels for its owner (channels.js)
     let maybe = null; // the last edit Slack gave no clear answer to: { text, err }
     const show = (text) => {
+      const back = chat ? previewWithoutLookBack : String;
       if (reader?.looked) return; // made from other channels: only the answer is shown, and asked about right before
-      const preview = previewText((hands ? previewWithoutHandOffs : String)(previewWithoutMemory(previewWithoutWakes(reader ? previewWithoutRequests(text) : text)))); // a reaction line, [wakes] or [memory] isn't shown, nor half of one, nor what it asks archie
+      const preview = previewText((hands ? previewWithoutHandOffs : String)(previewWithoutMemory(previewWithoutWakes(reader ? previewWithoutRequests(back(text)) : back(text))))); // a reaction line, [wakes] or [memory] isn't shown, nor half of one, nor what it asks archie
       if (!preview) return;
       wanted = surface.parts(preview)[0];
       editing ??= (async () => {
@@ -945,9 +948,11 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     if (!inChannel && typeof run.event?.text === 'string') hands = await openHandOffs(run);
     const notes = `${reactable ? reactionNote({ list: custom, tell: emojis?.tell }, run.event.text) : ''}${mayAsk ? `${wakesNote(!!events)}${memoryNote()}` : ''}${hands?.note ?? ''}`; // with every start: only the last reply counts for them
     const bare = { ...run.event, ...(written && { text: wrote }), ...(practice && { kind: 'schedule', text: `${run.event.prompt}${PRACTICE_NOTE}`, prompt: undefined }), ...(passed && { text: passedOn(run.event.text, passed), passed: undefined, news: undefined }), files: undefined };
-    let said = notes || reader ? { ...bare, text: `${bare.text}${notes}${reader?.note ?? ''}` } : bare; // without what was read
     // And what was said with the bot there lately: every message starts from that, a new conversation too. In one that goes on, only what its session doesn't have.
     const remembers = asked && provisioner.takesContext && run.event?.kind === 'message' && place;
+    const looksBack = chat && remembers;
+    const asks = { channels: reader?.note ?? '', back: looksBack ? lookBackNote() : '' }; // what it may ask for instead of answering
+    let said = notes || asks.channels || asks.back ? { ...bare, text: `${bare.text}${notes}${asks.channels}${asks.back}` } : bare; // without what was read
     const recall = async (goesOn) => (remembers ? talkContext(place, await talk.recall({ botId: run.bot_id, place, ...(goesOn && (chat ? { told: thread?.told ?? 0 } : { since: threadOf(to) })) }, RECALL.owner), to.surface) : '');
     const seen = chat ? await talk.last({ botId: run.bot_id, place }) : null; // before the recall: what comes in between is told twice sooner than never
     let lately = await recall(!!thread?.session_id);
@@ -960,6 +965,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     // Once it is told of channels, that is in a copy of the chat's session. The chat goes on from before that, so it never holds what was read: `chatSession`.
     let copied = false;
     let chatSession = null;
+    let lookedFor = false; // did it last look back in this chat, and nowhere else?
     const before = { tokens: 0, weight: 0, suggestions: [] }; // of the starts that only asked for channels
     let again = {}; // for a start after the first
     // What it is doing, for a surface that shows it: the newest step, one write at a time. Nothing waits for it, and nothing fails with it.
@@ -1009,29 +1015,38 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
             i -= 1;
             continue;
           }
-          const wants = reader && round < ROUNDS && out.result?.status === 'succeeded' ? reader.take(out.result.reply) : null;
-          if (!wants?.list && !wants?.read.length) break;
-          // It asked for channels instead of answering: look, and start it again in the same session.
+          const may = round < ROUNDS && out.result?.status === 'succeeded';
+          const wants = reader && may ? reader.take(out.result.reply) : null;
+          const back = looksBack && may ? takeLookBack(out.result.reply).asked : [];
+          const channels = !!(wants?.list || wants?.read.length);
+          if (!channels && !back.length) break;
+          // It asked for channels, or for what was said before, instead of answering: look, and start it again in the same session.
           const { result } = out;
           out = null;
-          // Its session holds what it is told from now on, so whatever it says later is marked as with a tool (talk.js).
-          await rows('UPDATE bots SET had_tools = true WHERE id = $1 AND user_id = $2 AND NOT had_tools', [run.bot_id, run.user_id]);
-          // Once it is told of another service's channels, that session isn't for a later message either (see keep), also when this worker stops before it says so: let go of before anything is read.
-          // The private chat's own session isn't told at all where the runner can go on with a copy.
-          if (chat && !reader.looked && result.canFork === true) { copied = true; chatSession = result.sessionId ?? null; }
-          if (chat ? !copied : reader.elsewhere && asked) {
-            await rows(`UPDATE threads SET session_id = NULL WHERE ${THREAD} AND bot_id = $6
-              AND EXISTS (SELECT 1 FROM runs WHERE id = $7 AND claim_id = $8 AND status = 'running' AND lease_until > now())`, [...key, run.bot_id, run.id, claim.id]);
-            await claim.check();
+          if (channels) {
+            // Its session holds what it is told from now on, so whatever it says later is marked as with a tool (talk.js).
+            await rows('UPDATE bots SET had_tools = true WHERE id = $1 AND user_id = $2 AND NOT had_tools', [run.bot_id, run.user_id]);
+            // Once it is told of another service's channels, that session isn't for a later message either (see keep), also when this worker stops before it says so: let go of before anything is read.
+            // The private chat's own session isn't told at all where the runner can go on with a copy.
+            if (chat && !reader.looked && result.canFork === true) { copied = true; chatSession = result.sessionId ?? null; }
+            if (chat ? !copied : reader.elsewhere && asked) {
+              await rows(`UPDATE threads SET session_id = NULL WHERE ${THREAD} AND bot_id = $6
+                AND EXISTS (SELECT 1 FROM runs WHERE id = $7 AND claim_id = $8 AND status = 'running' AND lease_until > now())`, [...key, run.bot_id, run.id, claim.id]);
+              await claim.check();
+            }
+            found = await reader.look(wants);
+            still = () => reader.still();
+            readThere = true;
           }
-          const context = found = await reader.look(wants);
           const text = `${bare.text}${notes}`;
           round += 1;
-          said = { ...bare, text: `${text}${reader.next({ over: true })}` };
-          event = { ...bare, text: `${text}${reader.next({ last: round === ROUNDS })}`, context };
-          still = () => reader.still();
-          readThere = true;
-          lately = ''; // the session has it already
+          const last = round === ROUNDS;
+          // Only what its owner and it said, so its session may have it. That it was forgotten meanwhile is asked right before the start, as of everything in this chat.
+          lookedFor = back.length > 0 && !reader?.looked;
+          lately = back.length ? await lookBack(talk, run.bot_id, back) : ''; // what was said lately the session has already
+          const under = back.length ? lookedBack(last) : last ? '' : asks.back;
+          said = { ...bare, text: `${text}${channels ? reader.next({ over: true }) : ''}${under}` };
+          event = { ...bare, text: `${text}${channels ? reader.next({ last }) : last ? '' : asks.channels}${under}`, context: [lately, channels ? found : ''].filter(Boolean).join('\n\n') };
           session = result.sessionId ?? session;
           before.tokens += tokensOf(result.usage);
           before.weight += weightOf(result.usage);
@@ -1121,7 +1136,8 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     const short = signedOut ? 'Your Claude login expired.' : limited ? 'Your Claude plan reached its usage limit.' : null;
     const ok = result?.status === 'succeeded';
     // [react: name] lines at the start of the reply: reacted to if the run worked, and never part of what is posted.
-    const wakes = takeWakes(reader && result?.reply ? reader.take(result.reply).text : result?.reply);
+    const replied = looksBack ? takeLookBack(result?.reply).text : result?.reply;
+    const wakes = takeWakes(reader && replied ? reader.take(replied).text : replied);
     const memory = takeMemory(wakes.text);
     const jobs = hands ? takeHandOffs(memory.text) : { jobs: [], text: memory.text };
     const taken = short ? { names: [], text: '' } : takeReactions(jobs.text, custom);
@@ -1153,7 +1169,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     const spoken = [empty ? '' : taken.text, handed, changed].filter(Boolean).join('\n\n') || (mayAsk && wakes.learn && ok ? SAY.heard : '');
     const words = [spoken, recalled?.says].filter(Boolean).join('\n\n') || (reactable && result?.status === 'succeeded' && taken.names.length ? taken.names.map((name) => ownEmoji(name)?.shown ?? emojiOf(name)).join(' ') : '');
     // For the morning digest: kept here instead of sent, and sent by steps/digest.js. What came from other channels goes by itself: whether they may still be read is asked as it is sent.
-    const nothing = reader && ok && result.reply ? SAY.no_answer : SAY.failed;
+    const nothing = ok && result.reply && lookedFor ? SAY.no_look_back : reader && ok && result.reply ? SAY.no_answer : SAY.failed;
     const source = passed && ok && words ? await linkOf(passed.to) : null;
     const told = await withSent(run, quiet ? '' : short ? (asked ? short : '') : `${words || nothing}${source ? `\n\n${source}` : ''}`);
     const later = told && !short && !passed /* asked about right before it goes out */ && !reader?.looked && !begun && await keepForDigest(rows, run, claim, told);
@@ -1194,7 +1210,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       if (!ok) return short ? (asked ? short : '') : SAY.broke_off[result?.reason] ?? SAY.failed; // never its own words: they can hold what a tool gave it
       if (reader?.looked) return SAY.from_channels;
       if (cameIn) return SAY.from_outside;
-      return recalled ? spoken : words || SAY.no_answer;
+      return recalled ? spoken : words || (lookedFor ? SAY.no_look_back : SAY.no_answer);
     };
     // All of it or nothing: once the run is someone else's, its thread and its owner's sign-in may have moved on.
     // Deletion locks the owner before cancelling runs. Save in the same order.
