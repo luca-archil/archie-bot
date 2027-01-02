@@ -319,6 +319,9 @@ test('own app: Message Content is the switch for each bot: off, no message is as
 
 test('own app: in a thread the thread is read and the message it was made from, nothing else of the channel', async () => {
   const { fake, d, at } = reader();
+  const sees = (1n << 10n) | (1n << 16n);
+  fake.guilds.set('400', { id: '400', name: 'Home', owner_id: '99', roles: [{ id: '400', permissions: String(sees) }], members: { [fake.self]: [] } });
+  fake.channels.set('300', { id: '300', type: 0, guild_id: '400', permission_overwrites: [] });
   fake.channels.set('301', { id: '301', type: 11, parent_id: '300' });
   fake.history.set('301', [{ ...said(20, '2', ''), type: 21, referenced_message: said(9, '2', 'the plan') }, said(21, '1', 'looks good'), { ...said(22, '2', 'x'), type: 7 }]);
   const text = await d.recent(at('50', { threadId: '301', react: { channelId: '301', messageId: '50' } }));
@@ -331,6 +334,17 @@ test('own app: in a thread the thread is read and the message it was made from, 
   const begun = (more) => fake.history.set('301', [{ ...said(20, '2', ''), type: 21, ...more }]);
   begun({ referenced_message: said(9, '2', 'the plan') });
   assert.match(await d.recent(there), /^This Discord thread began .*\n<<<\n\[user2 <@2>\] the plan\n>>>$/);
+  // The app can read the channel, but not everybody who reads the answer may: then it is left out, and so is it when that can't be told.
+  for (const overwrites of [[{ id: '400', allow: '0', deny: String(1n << 16n) }, { id: fake.self, allow: String(sees), deny: '0' }], [{ id: '400', allow: '0', deny: String(1n << 10n) }], [{ id: '2', allow: '0', deny: String(1n << 16n) }]]) {
+    fake.channels.get('300').permission_overwrites = overwrites;
+    assert.equal(await d.recent(there), null);
+  }
+  fake.channels.get('300').permission_overwrites = [];
+  const home = fake.guilds.get('400');
+  fake.guilds.delete('400');
+  assert.equal(await d.recent(there), null);
+  fake.guilds.set('400', home);
+  assert.match(await d.recent(there), /the plan/);
   begun({ referenced_message: null });
   assert.equal(await d.recent(there), null);
   // Longer than is read: its beginning is looked up.
