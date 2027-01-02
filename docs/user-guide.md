@@ -118,9 +118,9 @@ switch it on (`ARCHIE_PAGE_CHAT`), and nobody else can chat there, also not peop
 It is the same bot as in Slack and Discord, with the same memory and tools. You don't start with its name here, and commands like `/archie list` work too.
 While a bot works, the line under its name says what it is doing: looking through its files, searching the web, using a connected tool, or waiting for
 your OK. **Stop**, above the box, ends what it is doing. When it has answered, there are a few quick answers above the box, like **Tell me more**. A press sends one as your message.
-They stay away after an answer from your channels (section 10): the bot starts afresh then.
+They stay away after an answer from your channels (section 10).
 
-Each bot has one conversation here that goes on, and the page keeps its newest 300 messages.
+This is the same conversation as your direct messages with the bot in Slack and Discord (section 6). The page shows what was written here, and keeps its newest 300 messages.
 
 - **Approvals.** When the bot wants to use a tool that asks first, the question comes up in the chat with its buttons. It names the
   bot, and what it would send is in the coloured box, every value as it is. Once you have answered, only what came of it stays. What you ask for on the page is
@@ -442,12 +442,17 @@ do the work: turn on the ones you want under **Plans**. Only use a file you trus
 
 **What you talked about lately.** A bot also remembers its latest conversations, so a new message doesn't start from nothing:
 
-- **Your direct messages** with a bot are one memory, on Slack and Discord together. Other people never get it, and it isn't
-  added to what the bot reads in a channel.
+- **Your private chat** with a bot is one conversation that goes on: your direct messages in Slack and Discord and the chat on archie's page together.
+  Say something in one and go on in another. When it gets long, Claude sums up the older part by itself. If the bot then needs something the summary left out, it can look it up in what you two said,
+  up to 30 days back. Other people never get any of it, and it isn't added to what the bot reads in a channel.
 - **A channel** has a memory of its own, shared by everybody in it: what you and others said to the bot there, and what it said.
   Whoever talks to the bot in that channel, also somebody who joined later, can hear about it. It doesn't go to other channels.
 
-archie keeps the last 50 exchanges of each for at most 30 days, and gives the bot the latest of them. Each bot has its own.
+archie keeps the last 300 exchanges of your private chat and the last 50 of each channel, for at most 30 days. Each bot has its own.
+
+The private chat starts anew, with your latest exchanges, when you have the bot forget something, when you take Gmail away from it after the chat could read your mail,
+when an answer broke off for a reason archie doesn't know, and when Claude Code no longer has the conversation.
+
 On the web page, the bot's **About**, under **Advanced**, **What it remembers**, **See your latest conversations** shows yours, and lets you forget one exchange, a whole
 channel or all your direct messages. Of what other people said in a channel you see only how many messages there are, though an answer the bot gave you there
 can quote them; forgetting the channel deletes those too. **Forget everything** under its own notes deletes all of these as well. An answer the bot is working on right then can still contain them,
@@ -463,9 +468,13 @@ that they never change its instructions, personality or behaviour and don't belo
 notes at all, whoever it answers. (If you let it read other channels and ask about one in a direct message, it can: section 10.)
 
 **In a channel a bot works without its notes.** Also when *you* ask, it can't open its notes, its files or what it knows about you
-there, so it can't tell them to the others. That has a price: ask it in a direct message when it should look something up in its notes,
-remember something or work on its files. A file it makes in a channel isn't kept. It still has its personality and instructions there, what was said
+there, so it can't tell them to the others. That has a price: ask it in a direct message when it should look something up in its notes
+or work on its files. A file it makes in a channel isn't kept. It still has its personality and instructions there, what was said
 in that channel, and the tools you connected, so be careful what you ask it to look up in front of others.
+
+**Tell it something to remember in a channel,** like "remember that the demo is on Friday", and archie puts your message into the bot's notes, word for word and with the date. Nobody else's words get in,
+and the bot can't add its own. It says that it noted it, and knows it from then on in your private chat, but not in channels. How it should behave there belongs in its instructions or rules, which ask
+for your Allow (section 3). A message over 3,500 characters, or one that looks like it has a password or key in it, isn't noted, and the bot says so.
 
 ### A folder several bots work in
 
@@ -875,13 +884,13 @@ without the replies in threads). It works with the shared archie and with a bot'
   On Discord a channel that refuses any role or person counts as private, also when everybody else can read it.
 - **From Slack into Discord, and back.** In a direct message with your bot it also finds the channels of the accounts you have linked in the other service. Asked in a
   channel it never does, because others read the answer there. Somebody else who talks to your bot only gets the service they ask in.
-  Once it was told of channels in the other service, your next message starts a new conversation, so say again what you mean. What it wrote in its own notes stays,
+  What it read there isn't kept in your private chat: that goes on from before, with your question and the answer, and a follow-up reads the channel again. What it wrote in its own notes stays,
   and it can use that later when only you read the chat, also after you unlinked that account or left the channel.
 - **From archie's own page too.** If you chat with the bot there (section 2), it finds the channels of every Slack and Discord account you have linked, private ones
   too, because only you read that chat. The answer stays on the page like any other, also if you leave the channel later.
-  After such an answer your next message there starts a new conversation, so say again what you mean. Its own notes stay here too.
+  What it read isn't kept in the chat here either. Its own notes stay here too.
 - **If you lose access while it works,** it leaves its answer out and says so. Somebody else then gets no answer.
-- What it reads goes to Claude. Asked in Slack about Slack, or in Discord about Discord, it stays in that conversation. Asked about the other service, or on archie's own page, the next message starts a new one. What the bot wrote in its notes or files because of it, and its answers in its run logs, stay either way. It is told to use it for reference only and never to change its memory, instructions or behaviour because of it. It can still influence what the bot says. In a channel it can't write notes. In a direct message and on archie's own page it can, so there this is an instruction and not a guarantee: **See what it remembers** (section 6) shows what it wrote down.
+- What it reads goes to Claude. Asked in a channel, it stays in that conversation. In your private chat it is used for that answer alone. What the bot wrote in its notes or files because of it, and its answers in its run logs, stay either way. It is told to use it for reference only and never to change its memory, instructions or behaviour because of it. It can still influence what the bot says. In a channel it can't write notes. In a direct message and on archie's own page it can, so there this is an instruction and not a guarantee: **See what it remembers** (section 6) shows what it wrote down.
 
 The app needs permission for it, and the bot says so if one is missing:
 
