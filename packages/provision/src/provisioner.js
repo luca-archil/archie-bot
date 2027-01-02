@@ -855,6 +855,7 @@ export function createProvisioner({
      * approvedOnly: refuse a sandbox whose image hasn't passed the gate. Set it wherever a real login or key is used.
      * claim: called before each change that wakes the sandbox and right before the bot is started; if it throws, that doesn't happen. signal: ends the run.
      * ready: called last before the start is sent, each time it is; if it throws, the bot isn't started and runBot rejects with that.
+     * What it has to ask after everything here too, it gives back as a function, for which the same holds.
      * grants: for tools at the relay: mint(connectionId) gives this run's grant for one tool, or null; revoke() ends them all. It is called
      * however the run ends, before the lock is released.
      * inChannel: others can read the answer. The bot then works without its notes, files and logs and without the profile, which are closed to it.
@@ -949,7 +950,7 @@ export function createProvisioner({
             ({ exitCode } = await proc.wait());
           // After the caller's question, which may take a while: the folders, unless others can read the run (they are closed to it), and whether it may still search the web.
           // Before each request, as what it sends was packed before. It doesn't start with a search its owner has turned off; the next try is packed without.
-          }, { claim, ready: async () => { await ready?.(); if (!inChannel) await same(); if (!noWeb && (await loadBot(userId, botId)).noWeb) throw new UnresolvedRunError(`searching the web was turned off for bot ${botId} while its run was being prepared`); }, signal: stopped });
+          }, { claim, ready: async () => { const last = await ready?.(); if (!inChannel) await same(); if (!noWeb && (await loadBot(userId, botId)).noWeb) throw new UnresolvedRunError(`searching the web was turned off for bot ${botId} while its run was being prepared`); await last?.(); }, signal: stopped });
         } catch (err) {
           if (err instanceof NotStarted) {
             await store.removeLaunch(handle);
