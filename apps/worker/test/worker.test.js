@@ -2953,7 +2953,7 @@ test('a run that breaks with an error is known to the next message, unless the b
   const { who, id } = await w.person('notes');
   let broken = null;
   await w.work({ provisioner: Object.assign(Object.create(w.provisioner), { runBot: async (user, bot, o) => { if (!broken) return w.provisioner.runBot(user, bot, o); await broken(); throw new Error('secret detail'); } }) });
-  const ask = async (text, ts) => { await w.send(w.fake.dmFrom(who, text, { ts })); await until(async () => (await db.query("SELECT 1 FROM runs WHERE user_id = $1 AND event->>'text' = $2 AND finished_at IS NOT NULL", [id, text])).rows.length, text); await idle(); };
+  const ask = async (text, ts, more) => { await w.send(w.fake.dmFrom(who, text, { ts, ...more })); await until(async () => (await db.query("SELECT 1 FROM runs WHERE user_id = $1 AND event->>'text' = $2 AND finished_at IS NOT NULL", [id, text])).rows.length, text); await idle(); };
   const kept = async () => (await db.query('SELECT place, thread, said, answer FROM talk WHERE user_id = $1 ORDER BY said', [id])).rows;
   broken = async () => {};
   await ask('breaks', '63.1');
@@ -2965,6 +2965,18 @@ test('a run that breaks with an error is known to the next message, unless the b
   broken = null;
   await ask('and now?', '63.2');
   assert.match(w.runs.at(-1).context, /"text":"breaks"[^]*"from":"you","text":"Something went wrong on my side/);
+  // In a conversation that goes on: its session never got to see what broke, so the next message starts a new one and is told.
+  const session = async () => (await db.query("SELECT session_id FROM threads WHERE user_id = $1 AND thread_id = '63.2'", [id])).rows[0].session_id;
+  const again = (text, ts) => ask(text, ts, { thread_ts: '63.2' });
+  assert.ok(await session());
+  broken = async () => {};
+  await again('breaks here', '63.21');
+  assert.equal(await session(), null);
+  broken = null;
+  await again('and here?', '63.22');
+  assert.ok(!w.runs.at(-1).resume);
+  assert.match(w.runs.at(-1).context, /"text":"and now\?"[^]*"text":"breaks here"[^]*"from":"you","text":"Something went wrong on my side/);
+  assert.ok(await session());
   broken = async () => { await db.query('DELETE FROM talk WHERE user_id = $1', [id]); await db.query('UPDATE bots SET forgot_at = now() WHERE user_id = $1', [id]); };
   await ask('breaks again', '63.3');
   assert.deepEqual(await kept(), []);
