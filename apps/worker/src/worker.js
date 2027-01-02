@@ -425,13 +425,14 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     const key = chat ? chatKey({ userId: run.user_id, botId: run.bot_id }) : asked && !practice ? [to.surface, to.via ? `${to.via}#${to.gen}` : to.workspaceId, to.channelId, to.threadId, run.user_id] : [null, null, null, null, run.user_id];
     const THREAD = 'threads.surface = $1 AND threads.workspace_id = $2 AND threads.channel_id = $3 AND threads.thread_id = $4 AND threads.user_id = $5';
     const era = await talk.era(run.bot_id); // before anything is read for it, its session too
-    // Its session may have read mail, and then isn't gone on with once the bot can't any more. That is marked before it starts, so that it holds however this run ends.
-    const [thread] = chat ? await rows(`WITH now AS (SELECT ${readsMailSql({ userId: '$5::uuid', botId: '$6::uuid', runId: '$7::uuid' })} AS mail)
+    // Its session may have read mail, and then isn't gone on with once the bot can't any more. Asked again right before each start (stillItsChat).
+    const READS_MAIL = readsMailSql({ userId: '$5::uuid', botId: '$6::uuid', runId: 'NULL::uuid' }); // as of now: not what this run got at before a retry
+    const [thread] = chat ? await rows(`WITH now AS (SELECT ${READS_MAIL} AS mail)
       INSERT INTO threads (surface, workspace_id, channel_id, thread_id, user_id, bot_id, mail)
         SELECT $1, $2, $3, $4, u.id, $6::uuid, now.mail FROM users u, now WHERE u.id = $5::uuid AND u.deleting_at IS NULL
       ON CONFLICT (surface, workspace_id, channel_id, thread_id, user_id) DO UPDATE SET mail = excluded.mail, updated_at = now(), bot_id = excluded.bot_id,
         session_id = CASE WHEN threads.bot_id = excluded.bot_id AND (excluded.mail OR NOT threads.mail) THEN threads.session_id END
-      RETURNING session_id`, [...key, run.bot_id, run.id]) : await rows(`SELECT session_id FROM threads WHERE ${THREAD} AND bot_id = $6`, [...key, run.bot_id]);
+      RETURNING session_id`, [...key, run.bot_id]) : await rows(`SELECT session_id FROM threads WHERE ${THREAD} AND bot_id = $6`, [...key, run.bot_id]);
 
     // One message that shows what the bot is saying, at most one edit at a time, and the reply in the end.
     let shown = null;
@@ -855,7 +856,21 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     // Asked before each request of a start, and Archil's library sends one again after a no. What it sends was packed before, so a no holds for that whole start.
     let refused = null;
     let fromChat = false; // is it given something read in their direct messages, or does its session have that? They may have it forget that meanwhile.
-    let forgotten = false;
+    let forgotten = false; // the session and what goes along may not be used any more: the next start is without them
+    let asOf = era; // what it is given was read after this
+    /** Right before a start, with what it is given packed: may it still have that? They can have it forget, or turn Gmail off, while its machine starts. */
+    const stillItsChat = async () => {
+      if ((chat || fromChat || session || lately) && await talk.era(run.bot_id) !== asOf) { forgotten = true; throw refuse(); }
+      if (!chat) return;
+      // Marked before it can read any, so that it holds however this run ends.
+      const [now] = await rows(`WITH now AS (SELECT ${READS_MAIL} AS mail)
+        UPDATE threads SET mail = threads.mail OR now.mail OR EXISTS (SELECT 1 FROM runs WHERE id = $7 AND had_mail) FROM now
+        WHERE ${THREAD} AND threads.bot_id = $6 RETURNING threads.mail AND NOT now.mail AS over`, [...key, run.bot_id, run.id]);
+      if (!now?.over || !session) return;
+      await rows(`UPDATE threads SET session_id = NULL, mail = false WHERE ${THREAD} AND bot_id = $6`, [...key, run.bot_id]);
+      forgotten = true;
+      throw refuse();
+    };
     const refuse = (why = new ContextOver()) => { refused = why; return refused; };
     const ready = async () => {
       if (refused) throw refused;
@@ -876,7 +891,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       if (passed && !await passStands({ start: true })) throw refuse(new NewsOver());
       started = true;
       // Asked after everything else, the provisioner's own questions too.
-      return fromChat ? async () => { if (await talk.era(run.bot_id) !== era) { forgotten = true; throw refuse(); } } : undefined;
+      return stillItsChat;
     };
     // The message that started the run can be reacted to, where the surface can.
     const reactable = !!(asked && to.react && surface.react && run.event?.kind === 'message' && typeof run.event.text === 'string');
@@ -1018,6 +1033,8 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
               // Its session may hold what an earlier look found, or what it had to forget, so this start gets a new one, with what was said lately instead.
               reader?.forget();
               session = null;
+              if (forgotten) { chatSession = null; copied = false; asOf = await talk.era(run.bot_id); } // that before the recall
+              forgotten = false;
               before.suggestions.length = 0; // they may hold it too
               lately = await recall(false);
             }

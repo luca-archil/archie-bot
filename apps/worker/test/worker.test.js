@@ -3152,3 +3152,61 @@ test('once Gmail is off for the bot, a chat that had it isn\'t gone on with; one
   assert.equal((await dm('what did it say?', '77.4')).resume, null);
   assert.ok((await dm('ok', '77.5')).resume, 'the new one does');
 });
+
+/** A worker whose bot's machine takes a while: `meanwhile` happens after the worker has asked everything but the last question. */
+async function slowStart(t) {
+  const w = await start(t);
+  const { who, id } = await w.person('notes');
+  const at = { meanwhile: null };
+  const ready = (real) => async () => { const last = await real(); const now = at.meanwhile; at.meanwhile = null; await now?.(); return last; };
+  await w.work({ provisioner: Object.assign(Object.create(w.provisioner), { takesContext: true, runBot: (user, bot, o) => w.provisioner.runBot(user, bot, { ...o, ready: ready(o.ready) }) }) });
+  let n = 0;
+  const dm = async (text, meanwhile = null) => { at.meanwhile = meanwhile; const had = w.runs.length; n += 1; await w.send(w.fake.dmFrom(who, text, { ts: `78.${n}` })); await until(() => w.runs.length > had); await idle(); return w.runs.at(-1); };
+  const gmail = async () => {
+    const { rows: [c] } = await db.query("INSERT INTO connections (user_id, provider, name, url, host, auth, status) VALUES ($1, 'mcp:gmail', 'gmail', 'https://gmailmcp.googleapis.com/mcp/v1', 'gmailmcp.googleapis.com', 'none', 'active') RETURNING id", [id]);
+    await db.query('INSERT INTO bot_connections (user_id, bot_id, connection_id) SELECT user_id, id, $2 FROM bots WHERE user_id = $1', [id, c.id]);
+  };
+  const noGmail = () => db.query('DELETE FROM bot_connections WHERE user_id = $1', [id]);
+  const row = async () => (await db.query("SELECT session_id, mail FROM threads WHERE user_id = $1 AND surface = 'web'", [id])).rows[0];
+  return { w, id, dm, gmail, noGmail, row };
+}
+
+test('the private chat had to be forgotten while the machine starts: Claude gets neither its session nor what was said', async (t) => {
+  const { id, dm, row } = await slowStart(t);
+  await dm('my secret is plum');
+  const run = await dm('hello again', async () => {
+    await db.query('DELETE FROM talk WHERE user_id = $1', [id]);
+    await db.query('UPDATE threads SET session_id = NULL WHERE user_id = $1', [id]);
+    await db.query('UPDATE bots SET forgot_at = clock_timestamp() WHERE user_id = $1', [id]);
+  });
+  assert.equal(run.resume, null);
+  assert.ok(!JSON.stringify(run).includes('plum'));
+  assert.equal((await row()).session_id, null, 'nor is what it started then kept');
+  assert.equal((await dm('and now?')).resume, null);
+  assert.ok((await dm('ok')).resume);
+});
+
+test('Gmail is turned off while the machine starts: the session that may have mail isn\'t gone on with', async (t) => {
+  const { dm, gmail, noGmail, row } = await slowStart(t);
+  await gmail();
+  await dm('any mail?');
+  assert.equal((await row()).mail, true);
+  assert.equal((await dm('what did it say?', noGmail)).resume, null);
+  assert.ok((await dm('ok')).resume, 'the new one is');
+});
+
+test('a chat that gets Gmail while the machine starts is marked before Claude starts, so also when the run never ends', async (t) => {
+  const { w, id, dm, gmail, noGmail, row } = await slowStart(t);
+  await dm('hi');
+  assert.equal((await row()).mail, false);
+  let marked = null;
+  const real = w.provisioner.runBot;
+  w.provisioner.runBot = (user, bot, o) => real.call(w.provisioner, user, bot, { ...o, ready: async () => { const last = await o.ready(); return async () => { await last?.(); marked = (await row()).mail; }; } });
+  await dm('any mail?', gmail);
+  assert.equal(marked, true);
+  // As a worker that stopped halfway leaves it: the session it went on with is still the chat's.
+  w.provisioner.runBot = real;
+  await noGmail();
+  assert.equal((await dm('what did it say?')).resume, null);
+  assert.ok(id);
+});
