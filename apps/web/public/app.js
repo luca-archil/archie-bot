@@ -1233,9 +1233,10 @@ const KNOW = {
   // /archie alone says the same (apps/gateway/src/commands/alone.js).
   alone: ['What you ask it, and what your schedules start, it then does with your tools without asking you first. Before it sends something, or changes what others can see, you get a card with Stop and Send now. If you don’t answer, it goes by itself after about a minute, also while you’re away.',
     'The risk: something it reads, like a message or a web page, can lead it to do what you didn’t want. If you miss the card, it goes out, and a message somebody has read can’t be taken back.',
-    'It still waits for your Allow for what can’t be undone (bans, kicks, deletes), for looking things up where others could read the answer, for what somebody else or another bot asks of it, for what a rule, watch or task starts, for tools archie doesn’t know, and for everything while it has Gmail or may know something from your mail. After 50 such things in a day it asks again too.'],
+    'It still waits for your Allow for what can’t be undone (bans, kicks, deletes), for looking things up where others could read the answer, for what somebody else or another bot asks of it, for what a rule, watch or task starts, for tools archie doesn’t know, and for everything while it has Gmail or may know something from your mail. After 50 such things in a day it asks again too.',
+    'Two sends that can’t be undone don’t wait for it, and go after the minute like the rest: publishing an announcement to the servers that follow it, and a Slack message that only one person sees.'],
 };
-const aloneBrief = (is) => (is === 'mail' ? 'It still asks you each time: it has Gmail, or may know something from your mail.' : is ? 'What it sends is shown to you first, and goes by itself after about a minute unless you stop it. What can’t be undone still waits for you.' : 'It asks you before it uses your tools.');
+const aloneBrief = (is) => (is === 'mail' ? 'It still asks you each time: it has Gmail, or may know something from your mail.' : is ? 'What it sends is shown to you first, and goes by itself after about a minute unless you stop it. Bans, kicks and deletes still wait for you.' : 'It asks you before it uses your tools.');
 /** A link that gives somebody else this bot's job and personality to start from. What they see is what is in the fields here. */
 function shareBox(to, b) {
   const make = (tag, more) => Object.assign(document.createElement(tag), more);

@@ -1688,7 +1688,7 @@ test('working on its own is one choice on the bot\'s page: off at first, with wh
   assert.deepEqual([asked, choiceOf(page, 'alone').value], [[], 'no']);
   await choose(page, 'alone', 'yes', true);
   const said = textOf(page.$('ask-text'));
-  for (const about of [/without asking you first/, /Stop and Send now/, /goes by itself after about a minute/, /The risk:/, /still waits for your Allow for what can’t be undone/, /Gmail/, new RegExp(`After ${ALONE.day} such things`)]) assert.match(said, about);
+  for (const about of [/without asking you first/, /Stop and Send now/, /goes by itself after about a minute/, /The risk:/, /publishing an announcement/, /a Slack message that only one person sees/, /still waits for your Allow for what can’t be undone/, /Gmail/, new RegExp(`After ${ALONE.day} such things`)]) assert.match(said, about);
   assert.equal(ALONE.countMs, 60_000, 'about a minute');
   assert.equal(choiceOf(page, 'alone').value, 'yes');
   await undoOf(page).onclick();

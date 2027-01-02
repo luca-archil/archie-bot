@@ -98,7 +98,7 @@ test('/archie alone: says what it does and the risk first, and only its owner\'s
   assert.match(await say('alone'), /^Which bot\? notes/);
   assert.match(await say('alone notes'), /^notes asks you before it uses your tools/);
   const warned = await say('alone @Notes on');
-  for (const said of [/without asking you first/, /Stop and Send now/, /goes by itself after about a minute/, /The risk:/, /still waits for your Allow for what can't be undone/, /Gmail/, /\/archie alone notes on yes$/]) assert.match(warned, said);
+  for (const said of [/without asking you first/, /Stop and Send now/, /goes by itself after about a minute/, /The risk:/, /publishing an announcement/, /a Slack message that only one person sees/, /still waits for your Allow for what can't be undone/, /Gmail/, /\/archie alone notes on yes$/]) assert.match(warned, said);
   for (const odd of ['alone notes yes', 'alone notes on please', 'alone notes on yes please', 'alone notes off now', 'alone nobody on yes']) assert.match(await say(odd), /Use: \/archie alone/, odd);
   assert.equal(await on(), before, 'nothing was turned on yet');
   assert.match(await say('alone notes on yes', who, 'yes'), /^notes works on its own now/);
