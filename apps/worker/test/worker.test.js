@@ -3157,9 +3157,14 @@ test('once Gmail is off for the bot, a chat that had it isn\'t gone on with; one
 async function slowStart(t) {
   const w = await start(t);
   const { who, id } = await w.person('notes');
-  const at = { meanwhile: null };
+  const at = { meanwhile: null, marking: null };
+  // `marking` happens right before the statement that marks mail: nothing the worker asked before that may be relied on.
+  const slow = Object.create(db, { query: { value: async (sql, params) => {
+    if (at.marking && String(sql).includes('UPDATE threads SET mail = threads.mail OR now.mail')) { const now = at.marking; at.marking = null; await now(); }
+    return db.query(sql, params);
+  } } });
   const ready = (real) => async () => { const last = await real(); const now = at.meanwhile; at.meanwhile = null; await now?.(); return last; };
-  await w.work({ provisioner: Object.assign(Object.create(w.provisioner), { takesContext: true, runBot: (user, bot, o) => w.provisioner.runBot(user, bot, { ...o, ready: ready(o.ready) }) }) });
+  await w.work({ db: slow, provisioner: Object.assign(Object.create(w.provisioner), { takesContext: true, runBot: (user, bot, o) => w.provisioner.runBot(user, bot, { ...o, ready: ready(o.ready) }) }) });
   let n = 0;
   const dm = async (text, meanwhile = null) => { at.meanwhile = meanwhile; const had = w.runs.length; n += 1; await w.send(w.fake.dmFrom(who, text, { ts: `78.${n}` })); await until(() => w.runs.length > had); await idle(); return w.runs.at(-1); };
   const gmail = async () => {
@@ -3168,17 +3173,20 @@ async function slowStart(t) {
   };
   const noGmail = () => db.query('DELETE FROM bot_connections WHERE user_id = $1', [id]);
   const row = async () => (await db.query("SELECT session_id, mail FROM threads WHERE user_id = $1 AND surface = 'web'", [id])).rows[0];
-  return { w, id, dm, gmail, noGmail, row };
+  return { w, id, at, dm, gmail, noGmail, row };
 }
 
-test('the private chat had to be forgotten while the machine starts: Claude gets neither its session nor what was said', async (t) => {
-  const { id, dm, row } = await slowStart(t);
+for (const last of [false, true]) test(`the private chat had to be forgotten while the machine starts${last ? ', right before the last statement' : ''}: Claude gets neither its session nor what was said`, async (t) => {
+  const { id, at, dm, row } = await slowStart(t);
   await dm('my secret is plum');
-  const run = await dm('hello again', async () => {
+  const forget = async () => {
     await db.query('DELETE FROM talk WHERE user_id = $1', [id]);
     await db.query('UPDATE threads SET session_id = NULL WHERE user_id = $1', [id]);
     await db.query('UPDATE bots SET forgot_at = clock_timestamp() WHERE user_id = $1', [id]);
-  });
+  };
+  if (last) at.marking = forget;
+  const run = await dm('hello again', last ? null : forget);
+  assert.equal(at.marking, null);
   assert.equal(run.resume, null);
   assert.ok(!JSON.stringify(run).includes('plum'));
   assert.equal((await row()).session_id, null, 'nor is what it started then kept');

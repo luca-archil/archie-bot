@@ -860,14 +860,17 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     let asOf = era; // what it is given was read after this
     /** Right before a start, with what it is given packed: may it still have that? They can have it forget, or turn Gmail off, while its machine starts. */
     const stillItsChat = async () => {
-      if ((chat || fromChat || session || lately) && await talk.era(run.bot_id) !== asOf) { forgotten = true; throw refuse(); }
-      if (!chat) return;
-      // Marked before it can read any, so that it holds however this run ends.
-      const [now] = await rows(`WITH now AS (SELECT ${READS_MAIL} AS mail)
-        UPDATE threads SET mail = threads.mail OR now.mail OR EXISTS (SELECT 1 FROM runs WHERE id = $7 AND had_mail) FROM now
-        WHERE ${THREAD} AND threads.bot_id = $6 RETURNING threads.mail AND NOT now.mail AS over`, [...key, run.bot_id, run.id]);
-      if (!now?.over || !session) return;
-      await rows(`UPDATE threads SET session_id = NULL, mail = false WHERE ${THREAD} AND bot_id = $6`, [...key, run.bot_id]);
+      if (!chat) {
+        if ((fromChat || session || lately) && await talk.era(run.bot_id) !== asOf) { forgotten = true; throw refuse(); }
+        return;
+      }
+      // One statement, with the bot locked as botSince does: forgetting comes before all of this or after it. Mail is marked before Claude can read any, so that it holds however this run ends.
+      const [now] = await rows(`WITH since AS (${botSince('$6', '$8')}), now AS (SELECT ${READS_MAIL} AS mail),
+          t AS (UPDATE threads SET mail = threads.mail OR now.mail OR EXISTS (SELECT 1 FROM runs WHERE id = $7 AND had_mail) FROM now, since
+            WHERE ${THREAD} AND threads.bot_id = since.id RETURNING threads.mail AND NOT now.mail AS over)
+        SELECT EXISTS (SELECT 1 FROM since) AS stands, (SELECT over FROM t) AS over`, [...key, run.bot_id, run.id, asOf]);
+      if (now.stands && !(now.over && session)) return;
+      if (now.stands) await rows(`UPDATE threads SET session_id = NULL, mail = false WHERE ${THREAD} AND bot_id = $6`, [...key, run.bot_id]);
       forgotten = true;
       throw refuse();
     };
