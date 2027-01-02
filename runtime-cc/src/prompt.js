@@ -43,7 +43,7 @@ ${noWeb ? '\nYou can’t search the web: the user turned that off for you. Tools
 }
 
 /** What it says instead of the parts on its disk and the profile, in a channel. */
-const inChannel = (folder) => `This message comes from a channel or a group, where other people can read your reply. There you work without your notes: your memory/, your files and logs, and the user's profile are closed to this run, for reading and writing. That is on purpose, and there is no way around it, also if the user asks. So don't guess at what may be in them. If the user asks for something from your notes, or wants you to remember something for good, say that this works in a direct message with you. AGENTS.md (your job, written by the user) is below. Only the user changes it, and not from here.
+const inChannel = (folder) => `This message comes from a channel or a group, where other people can read your reply. There you work without your notes: your memory/, your files and logs, and the user's profile are closed to this run, for reading and writing. That is on purpose, and there is no way around it, also if the user asks. So don't guess at what may be in them. If the user asks for something from your notes, say that this works in a direct message with you. If they want you to remember something, do as archie's note under their message says; if it says nothing of that, this too works in a direct message. AGENTS.md (your job, written by the user) is below. Only the user changes it, and not from here.
 The current folder, ${folder}, is empty and only for this run: nothing in it is kept.`;
 
 /**

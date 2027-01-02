@@ -14,6 +14,7 @@ import { ImageNotApprovedError, MachineLimitError, UnresolvedRunError } from '@a
 import { fitsReminder, isPlain, plainKept, plainMessage, reminderButtons, reminderSource, reminderText, passedOn, passText, ruleKept, ruleMessage, ruleReminder, saysNothing } from '@archie/triggers';
 import { Refused } from '@archie/web';
 import { createConnectLink, isInvited, isTheirs } from '@archie/web/access';
+import { channelNote, createChannelNotes, previewWithoutNote, takeNote } from './channel-note.js';
 import { createAskedMemory, memoryNote, previewWithoutMemory, takeMemory } from './asked-memory.js';
 import { createHandOffs, previewWithoutHandOffs, takeHandOffs, UNASKED } from './hand-offs.js';
 import { createAskedWakes, previewWithoutWakes, takeWakes, wakesNote } from './asked-wakes.js';
@@ -173,6 +174,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
   const askedWakes = createAskedWakes({ rows, provisioner, log, events, closes });
   const eventAnswers = createEventAnswers({ rows, provisioner, events, log });
   const askedMemory = createAskedMemory({ rows, provisioner, talk, log });
+  const channelNotes = createChannelNotes({ rows, provisioner, log });
   // Without the relay a tool is in the sandbox itself, for all of a person's bots, and nobody is asked about its calls.
   const unasked = async (userId) => !!await tools?.direct(userId);
   const openHandOffs = createHandOffs({ rows, unasked, log });
@@ -444,7 +446,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     let maybe = null; // the last edit Slack gave no clear answer to: { text, err }
     const show = (text) => {
       if (reader?.looked) return; // made from other channels: only the answer is shown, and asked about right before
-      const preview = previewText((hands ? previewWithoutHandOffs : String)(previewWithoutMemory(previewWithoutWakes(reader ? previewWithoutRequests(text) : text)))); // a reaction line, [wakes] or [memory] isn't shown, nor half of one, nor what it asks archie
+      const preview = previewText((hands ? previewWithoutHandOffs : String)(previewWithoutNote(previewWithoutMemory(previewWithoutWakes(reader ? previewWithoutRequests(text) : text))))); // a reaction line, [wakes] or [memory] isn't shown, nor half of one, nor what it asks archie
       if (!preview) return;
       wanted = surface.parts(preview)[0];
       editing ??= (async () => {
@@ -943,7 +945,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     // Only where nobody else reads the answer.
     // Not for what came in at a link, or something new in a tool: others wrote that, so the run has no tools, and the bot it hands work to would have them.
     if (!inChannel && typeof run.event?.text === 'string') hands = await openHandOffs(run);
-    const notes = `${reactable ? reactionNote({ list: custom, tell: emojis?.tell }, run.event.text) : ''}${mayAsk ? `${wakesNote(!!events)}${memoryNote()}` : ''}${hands?.note ?? ''}`; // with every start: only the last reply counts for them
+    const notes = `${reactable ? reactionNote({ list: custom, tell: emojis?.tell }, run.event.text) : ''}${mayAsk ? `${wakesNote(!!events)}${memoryNote()}${inChannel ? channelNote() : ''}` : ''}${hands?.note ?? ''}`; // with every start: only the last reply counts for them
     const bare = { ...run.event, ...(written && { text: wrote }), ...(practice && { kind: 'schedule', text: `${run.event.prompt}${PRACTICE_NOTE}`, prompt: undefined }), ...(passed && { text: passedOn(run.event.text, passed), passed: undefined, news: undefined }), files: undefined };
     let said = notes || reader ? { ...bare, text: `${bare.text}${notes}${reader?.note ?? ''}` } : bare; // without what was read
     // And what was said with the bot there lately: every message starts from that, a new conversation too. In one that goes on, only what its session doesn't have.
@@ -1123,7 +1125,8 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     // [react: name] lines at the start of the reply: reacted to if the run worked, and never part of what is posted.
     const wakes = takeWakes(reader && result?.reply ? reader.take(result.reply).text : result?.reply);
     const memory = takeMemory(wakes.text);
-    const jobs = hands ? takeHandOffs(memory.text) : { jobs: [], text: memory.text };
+    const toKeep = takeNote(memory.text);
+    const jobs = hands ? takeHandOffs(toKeep.text) : { jobs: [], text: toKeep.text };
     const taken = short ? { names: [], text: '' } : takeReactions(jobs.text, custom);
     const ownEmoji = (name) => custom.find((e) => e.name === name);
     // Made from other channels: before each request, a second try and an edit too, whoever asked must still be able to read them. The claim is asked last.
@@ -1141,6 +1144,8 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     const changed = mayAsk && wakes.asked && result?.status === 'succeeded' ? await askedWakes.handle(run, claim, async () => surface.fence?.(), { learn: wakes.learn, stays: staysThere }) : '';
     // What is remembered and what was forgotten too. That is only ever in this answer: neither is kept as something that was said.
     const recalled = mayAsk && memory.asked && result?.status === 'succeeded' ? await askedMemory.handle(run, claim, async () => surface.fence?.()) : null;
+    // What its owner told it in a channel goes into its notes, in their words.
+    const noted = mayAsk && inChannel && toKeep.asked && ok ? await channelNotes.keep(run, claim, async () => surface.fence?.()) : '';
     // Like the answer, asked before each one: not if it was made from channels that may not be read any more.
     let handed = '';
     if (jobs.jobs.length && ok) {
@@ -1150,7 +1155,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     // A watch that found nothing its owner waits for: nothing is sent but what it did without asking, now or with the digest, and it isn't kept as something that was said. Unless it handed something over: they are told of that too.
     const empty = ['watch', 'event'].includes(run.trigger_kind) && ok && saysNothing(taken.text);
     const quiet = empty && !handed;
-    const spoken = [empty ? '' : taken.text, handed, changed].filter(Boolean).join('\n\n') || (mayAsk && wakes.learn && ok ? SAY.heard : '');
+    const spoken = [empty ? '' : taken.text, handed, changed, noted].filter(Boolean).join('\n\n') || (mayAsk && wakes.learn && ok ? SAY.heard : '');
     const words = [spoken, recalled?.says].filter(Boolean).join('\n\n') || (reactable && result?.status === 'succeeded' && taken.names.length ? taken.names.map((name) => ownEmoji(name)?.shown ?? emojiOf(name)).join(' ') : '');
     // For the morning digest: kept here instead of sent, and sent by steps/digest.js. What came from other channels goes by itself: whether they may still be read is asked as it is sent.
     const nothing = reader && ok && result.reply ? SAY.no_answer : SAY.failed;
@@ -1166,7 +1171,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       gone = true;
       log('answer from other channels left out', { run: run.id });
       result = { ...result, suggestions: [] };
-      await tell(await withSent(run, [SAY.channels_over, changed, recalled?.says].filter(Boolean).join('\n\n'))); // what was set or cancelled comes from the owner's message alone
+      await tell(await withSent(run, [SAY.channels_over, changed, noted, recalled?.says].filter(Boolean).join('\n\n'))); // what was set or cancelled comes from the owner's message alone
       undelivered = 'channels not readable any more';
     }
     if ((practice || recalled?.forgot || reader?.apart) && result) result = { ...result, suggestions: [] };
