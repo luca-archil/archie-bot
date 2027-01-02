@@ -555,7 +555,7 @@ the bot's **About** and pick it under **Its tools** at **Add a tool**. It is onl
 What to know:
 
 - **Only you can ask**, in your own message or with a schedule of yours. What somebody else writes, a mail, a watch, a rule, a link or another bot can't start it.
-- **Every change waits for your Allow.** The card says in plain words what happens and where, with the names archie looked up itself, and below that exactly what is sent. Read it: a page or a
+- **Every change waits for your Allow,** unless you let the bot work on its own (section 7). The card says in plain words what happens and where, with the names archie looked up itself, and below that exactly what is sent. Read it: a page or a
   message the bot has read can still talk it into asking for something you didn't want.
 - **One card can hold up to 5 changes**, numbered, each in full. One **Allow** is for all of them. They are done in that order, and the first that doesn't work is the last. Where a change needs
   something the one before it makes, such as giving a role that doesn't exist yet, you get a second card.
@@ -597,7 +597,7 @@ something it needs isn't working and that you can ask it in a direct message. Ot
 sandbox version, a direct message doesn't give the reason either and only sends you to **Tools**.
 
 **Approve a tool call.** This works once your operator has turned approvals on. From then on archie asks you before
-**every** call a bot makes with a tool, even one that only reads, unless you chose **Don't ask again** for that kind of call (below). Otherwise only the everyday look-ups above, and some looking up in Discord or Slack (above), don't ask, except a bot that wants to open a web page and has Gmail or works with a bot that has it. That goes for every tool you connect:
+**every** call a bot makes with a tool, even one that only reads, unless you chose **Don't ask again** for that kind of call or let the bot work on its own (both below). Otherwise only the everyday look-ups above, and some looking up in Discord or Slack (above), don't ask, except a bot that wants to open a web page and has Gmail or works with a bot that has it. That goes for every tool you connect:
 Linear, GitHub and Notion, others such as Exa and Honeycomb, and your own MCP server. A new tool is off for all your bots until you turn it on for one. If you
 connected a tool other than Linear, GitHub or Notion earlier, it is off too: add it again on the page of each bot that may use it. An address with a ? in it can't
 be connected, because the card can't show it safely. Until approvals are on, bots use tools without
@@ -625,11 +625,11 @@ What the card covers, exactly:
   starts at midnight UTC). It first says what will no longer be asked, and does nothing until you confirm; that also allows the call that waits.
   It covers one bot, one tool and one kind of call. For the look-ups of GitHub, Notion and Google Calendar that is the call with whatever it asks for.
   For anything else, everything stays as on the card, and only the text that **Edit** could change may differ; where there is no **Edit**, only the
-  identical call is covered. Gmail can't be allowed this way, and neither can anything in Discord or Slack: every change there, and every look-up whose answer others can read, has its own card each time.
+  identical call is covered. Gmail can't be allowed this way, and neither can anything in Discord or Slack: every change there, and every look-up whose answer others can read, has its own card each time. Letting the bot work on its own (below) changes that for the changes, not for those look-ups.
   You still get a card when somebody else asked, when others can read the answer, when another bot handed the work over, and when the days or the 20 times are used up. Signing in to the tool again, moving it, or taking it from the bot ends it.
   Each answer says what was sent without asking. To see or stop these, open the bot's settings on archie's page: **Without asking**.
   Know the risk: something the bot reads, such as a web page, can talk it into a call you allowed this way.
-- **Decline** sends nothing. If you do nothing for 10 minutes, nothing is sent.
+- **Decline** sends nothing. If you do nothing for 10 minutes, nothing is sent. Only for a bot that works on its own does no answer mean yes (below).
 - Turning a tool on for a bot is your OK for archie's own requests to it: archie contacts it with your key or sign-in,
   without a card, to start up, list what it offers, and finish. The card guards the calls a bot makes with it.
 - The card shows the tool's whole address, in Slack or Discord. Don't connect a tool whose address has a key inside it.
@@ -638,6 +638,33 @@ What the card covers, exactly:
 
 After you press Allow the card says whether it was sent once, whether the tool answered with an error, or that archie
 can't tell if it went through. In that last case, check the tool before you try again.
+
+### Let a bot work on its own
+
+You can let one bot use its tools without asking you each time. It is off for every bot until you turn it on, and only you can: type `/archie alone <bot> on`, read what it says and then type
+`/archie alone <bot> on yes`, or on the web page press the bot, **About**, **Works on its own**, **Yes**. `/archie alone <bot>` says how it is now, and `/archie alone <bot> off` turns it off. Turning
+it off also holds for what is counting down at that moment, unless it is already being sent.
+
+Know the risk: something the bot reads, such as a message or a web page, can lead it to do what you didn't want. If you miss the card, it goes out, and a message somebody has read can't be taken back.
+
+**Before it sends something you get about a minute.** That goes for what sends something, changes what others can see or gives somebody access, unless it is in the list below of what still waits for your Allow. You get the card as always, with **Stop**
+and **Send now**. If you do nothing, it goes by itself about a minute after the first card was sent, also when you are away or asleep. On the web page the card counts the seconds; in Slack and Discord it only
+says "in about a minute". If no card could be delivered, nothing is sent. If the card came so late that the 10 minutes for the request end first, it doesn't go by itself either, and only **Send now** sends it.
+
+**What goes at once, without a card:** looking things up where only you read the answer, as far as archie knows that the call only reads, and a few small things nobody else sees, such as marking a
+channel as read. So does what you chose **Don't ask again** for, without the minute.
+
+**What still waits for your Allow:**
+
+- What can't be undone, such as a ban, a kick, anything deleted, or inviting another company to a Slack channel. There are two exceptions, which go after the minute like the rest: publishing a Discord announcement to the servers that follow it, and a Slack message that only one person sees.
+- Looking something up where others could read the answer, wherever it asks without this too.
+- Whatever somebody else asks of the bot, and work another bot handed over.
+- Whatever a rule, a watch or a task starts. What a **schedule** of yours starts is treated as if you had just asked for it: some of it goes at once, some gets the minute, and what is in this list waits. Where it gets the minute, the card comes in your direct messages or on the web page, and it goes if you don't answer.
+- A call to a connected tool when archie doesn't know what it does, whichever way you added the tool. It knows the look-ups of GitHub, Notion, Google Calendar and Linear, and the common ways to add something in Linear, monday.com, Intercom, Sentry and Mem, such as an issue, a comment or a note. Changing an issue in Linear gets the minute too, but asks where others could read the answer.
+- Everything, for a bot that has Gmail or may know something from your mail.
+- After 50 such requests by one bot in a day (from midnight UTC), the rest of that day goes as if this were off: what always goes without asking still does, and everything else asks. Every request that went at once or was to get the minute counts, also one you stopped or whose card never reached you.
+
+While all your bots are paused, nothing goes by itself.
 
 ### Where you can answer a card
 
@@ -658,7 +685,7 @@ If you asked in a channel, you can answer there too, without the others seeing w
   told that there is nothing for them to answer.
 - **Slack** shows you the card in the channel right away, and the others see nothing. Slack doesn't promise to deliver such a message, and archie can't change it afterwards: if you
   answered somewhere else, it stays until you press it, and then says what became of it.
-- It has **Allow once** and **Decline** for a tool, and **Allow** and **Decline** for a schedule, a task or a watch. For **Edit**, **Don't ask again** and **Try it now**, use the card in
+- It has **Allow once** and **Decline** for a tool (**Send now** and **Stop** when it goes by itself), and **Allow** and **Decline** for a schedule, a task or a watch. For **Edit**, **Don't ask again** and **Try it now**, use the card in
   your direct messages or on the page.
 - The card in the channel stops working when the bot's app gets a new token, or when you make the bot silent there. The other cards go on.
 - If a bot's own Slack app was made before cards came in channels, switch **Interactivity** on once, at api.slack.com/apps, under **Interactivity & Shortcuts**. Until then the card there
