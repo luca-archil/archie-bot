@@ -23,6 +23,12 @@ function cardNumber(s) {
   });
 }
 
+// Look-alikes (full-width letters, dots and colons) are judged as what they look like.
+const looks = (text) => [text, text.normalize('NFKC').replace(/[。․]/g, '.')];
+const secret = (s) => SECRETS.some((re) => re.test(s)) || keyLike(s) || cardNumber(s);
+/** Does it look like there is a password, key or card number in it? */
+export const holdsSecret = (text) => looks(text).some(secret);
+
 /**
  * @param {unknown} input
  * @returns {{ text: string }|{ refused: 'not_text'|'empty'|'too_long'|'hidden'|'markup'|'link'|'secret' }}
@@ -34,10 +40,9 @@ export function checkFact(input) {
   if (!text) return { refused: 'empty' };
   if ([...text].length > FACT_MAX) return { refused: 'too_long' };
   if (HIDDEN.test(text.replaceAll('️', ''))) return { refused: 'hidden' };
-  // Look-alikes (full-width letters, dots and colons) are judged as what they look like.
-  for (const s of [text, text.normalize('NFKC').replace(/[。․]/g, '.')]) {
+  for (const s of looks(text)) {
     if (MARKUP.test(s)) return { refused: 'markup' };
-    if (SECRETS.some((re) => re.test(s)) || keyLike(s) || cardNumber(s)) return { refused: 'secret' };
+    if (secret(s)) return { refused: 'secret' };
     if (LINK.test(s)) return { refused: 'link' };
   }
   return { text };
