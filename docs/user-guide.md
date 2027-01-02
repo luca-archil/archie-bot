@@ -482,7 +482,7 @@ The private chat starts anew, with your latest exchanges, when you have the bot 
 when an answer broke off for a reason archie doesn't know, and when Claude Code no longer has the conversation.
 
 On the web page, the bot's **About**, under **Advanced**, **What it remembers**, **See your latest conversations** shows yours, and lets you forget one exchange, a whole
-channel or all your direct messages. Telling the bot in a direct message to forget something also covers what you wrote to it in channels, with its answers to that. Of what other people said in a channel you see only how many messages there are, though an answer the bot gave you there
+channel or all your direct messages. When you tell the bot in a direct message to forget something, it also looks through what you wrote to it in channels, but not through its answers there. What it forgets goes from archie's list with the bot's answer to it. Something that stands only in an answer in a channel you can forget here. Of what other people said in a channel you see only how many messages there are, though an answer the bot gave you there
 can quote them; forgetting the channel deletes those too. **Forget everything** under its own notes deletes all of these as well. An answer the bot is working on right then can still contain them,
 and the messages in Slack and Discord stay where they are.
 

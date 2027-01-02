@@ -104,8 +104,8 @@ The worker hard-kills at the wall-clock limit too, records the run and usage, an
     has the session (`sessionGone`: the worker starts again at once without it). The new one gets the latest exchanges. Forgetting and Gmail are asked about right before each start.
   - **Channels read for an answer** go to a copy of the session (`--fork-session`), and the chat goes on from before it. An image that can't copy loses the session then, as before.
   - **Looking back** (`apps/worker/src/look-back.js`): the bot may answer with `[look back: words]`. The worker takes the line out, finds up to 12 exchanges by those words in `private` and in what
-    the owner wrote in channels, and starts the bot again with them as background: of a long text the 4,000 characters with the most of the words. Never in a channel.
-  - **What the owner wrote in channels** (`withChannels`, `apps/worker/src/talk.js`) is told to this chat too, each once, as background; one that starts anew gets the last 10, 4,000 characters at most.
+    the owner wrote in channels, and starts the bot again with them as background: of a long text an excerpt of up to 4,000 characters around matches, 16,000 characters in all. Never in a channel.
+  - **What the owner wrote in channels** (`withChannels`, `apps/worker/src/talk.js`) is told to this chat too, as background: the latest, up to 10 exchanges and 4,000 characters in all, and in a session that goes on only those newer than what it was last told (an exchange saved just then can come twice).
     The bot's answers there are left out in the query, as they can repeat what others wrote. Nothing goes the other way. "Forget …" in chat looks through these exchanges as well.
 - **Memory:** `memory/index.md` + `memory/facts/`, and the user's `profile/index.md`, loaded into the appended
   system prompt each run. Claude Code's own auto-memory under `~/.claude` is turned off.
