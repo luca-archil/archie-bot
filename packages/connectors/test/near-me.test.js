@@ -40,7 +40,7 @@ async function start({ kind = 'message', to = DM, handed = false, answer = CAFE,
   // before: as the last look is on its way to the database, so after everything that was looked at earlier
   let looks = 0;
   const grants = createGrants({ lists, db: { ...db, transaction: (...a) => db.transaction(...a), query: async (sql, p) => { if (/where_i_am/.test(sql)) await before(looks += 1, w); return db.query(sql, p); } } });
-  const everyday = createEveryday({ contact, sleep, fetch: async (url, o) => { w.asked.push({ url, o }); await during(w); return { status: 200, headers: { expires: new Date(Date.now() + 3_600_000).toUTCString() }, text: JSON.stringify(answer) }; } });
+  const everyday = createEveryday({ contact, sleep, page: 'https://archie.example', fetch: async (url, o) => { w.asked.push({ url, o }); await during(w); return { status: 200, headers: { expires: new Date(Date.now() + 3_600_000).toUTCString() }, text: JSON.stringify(answer) }; } });
   const relay = createRelay({ grants, key: async () => assert.fail('no key'), post: async () => assert.fail('no tool server'), approve: async () => assert.fail('no card'), everyday: { ...everyday, on: () => true }, log: (...x) => w.logs.push(x) });
   const { token } = await grants.mint({ userId: sam, botId: bot, runId: run.id, connectionId: connection, claimId: run.claim_id });
   w.say = async (method, params = {}) => { const r = await relay.handle({ token, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) }); return r.status === 401 ? r : r.json.result ?? r.json.error; };
@@ -98,17 +98,34 @@ test('only in an answer its owner alone reads, and only for their own message or
   assert.equal((await plan.call('places', { kind: 'cafe' })).wrong, false);
 });
 
-test('nothing shared, or not any more: nothing is asked, also when it is deleted or changed while the look-up waits its turn', async () => {
+test('nothing shared, or not any more: nothing is asked, also when it is deleted while the look-up waits its turn; a new place takes over', async () => {
   await where.forget(sam);
   const none = await start();
-  assert.match((await none.call('places', { kind: 'cafe' })).text, /hasn't shared where they are/);
+  assert.match((await none.call('places', { kind: 'cafe' })).text, /hasn't shared where they are\..*https:\/\/archie\.example\/#where/);
   assert.equal(none.asked.length, 0);
-  for (const [change, says] of [[() => where.forget(sam), /hasn't shared/], [() => where.share(sam, { lat: 1, lon: 1 }), /just shared another place/]]) {
-    await where.share(sam, HERE);
-    const w = await start({ sleep: async () => { await change(); } });
-    assert.equal((await w.call('places', { kind: 'cafe' })).wrong, false);
-    assert.match((await w.call('places', { kind: 'cafe' })).text, says, 'the second has to wait');
-    assert.equal(w.asked.length, 1);
+  await where.share(sam, HERE);
+  const w = await start({ sleep: () => where.forget(sam) });
+  assert.equal((await w.call('places', { kind: 'cafe' })).wrong, false);
+  assert.match((await w.call('places', { kind: 'cafe' })).text, /hasn't shared/, 'the second has to wait');
+  assert.equal(w.asked.length, 1);
+  await where.share(sam, HERE);
+  const moved = await start({ sleep: () => where.again(sam, { lat: 52.517, lon: 13.378 }) });
+  await moved.call('places', { kind: 'cafe' });
+  assert.equal((await moved.call('places', { kind: 'cafe' })).wrong, false);
+  assert.deepEqual(moved.asked.map(({ url }) => new URL(url).searchParams.get('lat')), ['52.516', '52.517'], 'the old place is not sent any more');
+  let n = 1;
+  const moving = await start({ sleep: () => where.again(sam, { lat: n += 1, lon: 2 }) });
+  await moving.call('places', { kind: 'cafe' });
+  assert.match((await moving.call('places', { kind: 'cafe' })).text, /on the move/);
+  assert.equal(moving.asked.length, 1);
+});
+
+test('a place that is not fresh is still used, and the bot is told how old it is', async () => {
+  for (const [ago, says] of [['59 minutes', null], ['61 minutes', /1 hour ago/], ['5 hours', /5 hours ago/], ['10 days', /10 days ago.*Say how old it is.*https:\/\/archie\.example\/#where/]]) {
+    await db.query('UPDATE where_i_am SET shared_at = now() - $2::interval WHERE user_id = $1', [sam, ago]);
+    const { wrong, text } = await (await start()).call('places', { kind: 'cafe' });
+    assert.equal(wrong, false);
+    if (says) assert.match(text, says); else assert.doesNotMatch(text, / ago/);
   }
 });
 

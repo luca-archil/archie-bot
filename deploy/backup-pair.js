@@ -28,7 +28,7 @@ export async function capturePair({ databaseUrl, readVault, output, signal }) {
       throw new HostingRefusal('BACKUP_CREDENTIALS', {}, 'Sealed credential state changed during backup');
     }
     // What is in a file sent on archie's page is there only until its message is answered (page_files_sweep), so no backup has it. Nor where somebody is:
-    // that is kept for a day at most, and what they deleted must not come back (where_i_am).
+    // what they deleted must not come back (where_i_am).
     await step('PG_DUMP', () => postgresTool('pg_dump', ['--format=custom', '--no-password', '--exclude-schema', 'archie_restore', '--exclude-table-data', '*.page_files', '--exclude-table-data', '*.where_i_am', '--snapshot', snapshot], databaseUrl, { output: output(), signal }));
     const after = await step('BACKUP_VAULT_READ', readVault);
     if (!!vault !== !!after || (vault && !Buffer.from(vault).equals(Buffer.from(after)))) {

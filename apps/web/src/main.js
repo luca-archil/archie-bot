@@ -71,7 +71,7 @@ const server = createWeb({
 const sweepApps = () => discordApps?.sweep().catch((err) => log('discord token sweep failed', dbError(err)));
 sweepApps();
 setInterval(sweepApps, 10 * 60_000).unref();
-// Where somebody said they were isn't used after a day; this takes it out.
+// Where somebody said they were before it could stay isn't used after a day; this takes it out.
 const sweepWhere = () => where.sweep().catch((err) => log('deleting old places failed', dbError(err)));
 sweepWhere();
 setInterval(sweepWhere, 10 * 60_000).unref();
