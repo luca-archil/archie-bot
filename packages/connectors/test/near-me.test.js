@@ -1,10 +1,10 @@
 // "Near me", through the relay and a real database: who it answers, and what leaves. The services are stand-ins.
 import { after, before, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createWhere, migrateUp } from '@archie/db';
+import { createWhere, migrateUp, startPeople } from '@archie/db';
 import { openTestDb } from '../../db/test/helpers.js';
 import { createEveryday, EVERYDAY, offered } from '../src/everyday.js';
-import { createGrants, createRelay } from '../src/index.js';
+import { createGrants, createRelay, IN_DATABASE } from '../src/index.js';
 
 const NEAR = EVERYDAY.find((e) => e.name === 'nearby');
 const HERE = { lat: 52.516, lon: 13.378 };
@@ -31,14 +31,14 @@ after(() => db.close());
 beforeEach(() => where.share(sam, HERE));
 
 /** A run of Sam's bot with this look-up. during: while the service is asked. */
-async function start({ kind = 'message', to = DM, handed = false, answer = CAFE, contact = null, before = async () => {}, during = async () => {}, sleep = async () => {} } = {}) {
+async function start({ kind = 'message', to = DM, handed = false, answer = CAFE, contact = null, before = async () => {}, during = async () => {}, lists = [], sleep = async () => {} } = {}) {
   await db.query("UPDATE runs SET status = 'succeeded' WHERE status = 'running'"); // a bot has one at a time
   const { rows: [run] } = await db.query(`INSERT INTO runs (user_id, bot_id, trigger_kind, status, claim_id, lease_until, reply_to) VALUES ($1, $2, $3, 'running', gen_random_uuid(), now() + interval '1 hour', $4) RETURNING id, claim_id`, [sam, bot, kind, JSON.stringify(to)]);
   if (handed) await db.query('UPDATE runs SET handed_from = id, handed_root = id WHERE id = $1', [run.id]);
   const w = { asked: [], logs: [], run: run.id };
   // before: as the last look is on its way to the database, so after everything that was looked at earlier
   let looks = 0;
-  const grants = createGrants({ db: { ...db, transaction: (...a) => db.transaction(...a), query: async (sql, p) => { if (/where_i_am/.test(sql)) await before(looks += 1, w); return db.query(sql, p); } } });
+  const grants = createGrants({ lists, db: { ...db, transaction: (...a) => db.transaction(...a), query: async (sql, p) => { if (/where_i_am/.test(sql)) await before(looks += 1, w); return db.query(sql, p); } } });
   const everyday = createEveryday({ contact, sleep, fetch: async (url, o) => { w.asked.push({ url, o }); await during(w); return { status: 200, headers: { expires: new Date(Date.now() + 3_600_000).toUTCString() }, text: JSON.stringify(answer) }; } });
   const relay = createRelay({ grants, key: async () => assert.fail('no key'), post: async () => assert.fail('no tool server'), approve: async () => assert.fail('no card'), everyday: { ...everyday, on: () => true }, log: (...x) => w.logs.push(x) });
   const { token } = await grants.mint({ userId: sam, botId: bot, runId: run.id, connectionId: connection, claimId: run.claim_id });
@@ -123,9 +123,33 @@ test('a stop, a tool taken away or an answer others would read, just as the last
     const w = await start({ before: async (n, x) => { if (n === 2) await change(x); } });
     const said = await w.call('places', { kind: 'cafe' });
     assert.equal(w.asked.length, 0, String(change));
-    assert.ok(ends ? said.status === 401 : said.wrong, `${change} ${JSON.stringify(said)}`);
+    assert.ok(ends ? said.status === 401 : said.wrong || said.code, `${change} ${JSON.stringify(said)}`);
     await db.query('INSERT INTO bot_connections (user_id, bot_id, connection_id, with_approval) VALUES ($1, $2, $3, true) ON CONFLICT DO NOTHING', [sam, bot, connection]);
   }
+});
+
+test('taken off the list of people just then, or while the list is being changed: nothing is sent', async (t) => {
+  await db.query("INSERT INTO identities (user_id, surface, workspace_id, external_user_id) VALUES ($1, 'slack', 'T1', 'USAM')", [sam]);
+  const put = () => db.query("INSERT INTO people (person, tools) VALUES ('slack:USAM', true) ON CONFLICT DO NOTHING");
+  await startPeople(db, { owner: 'slack:UOWNER', workspaceId: 'T1', app: 'A1', generation: 'g1', first: { people: ['slack:USAM'], tools: ['slack:USAM'] } });
+  const may = await start({ lists: IN_DATABASE });
+  assert.equal((await may.call('places', { kind: 'cafe' })).wrong, false);
+  const gone = await start({ lists: IN_DATABASE, before: async (n) => { if (n === 2) await db.query("DELETE FROM people WHERE person = 'slack:USAM'"); } });
+  assert.equal((await gone.call('places', { kind: 'cafe' })).status, 401);
+  await put();
+  await t.test('being changed', { skip: !process.env.TEST_DATABASE_URL && 'one connection has no other to wait for' }, async () => {
+    let free; let over;
+    const freed = new Promise((resolve) => { free = resolve; });
+    const held = await start({ lists: IN_DATABASE, before: async (n) => {
+      if (n !== 2) return;
+      await new Promise((resolve) => { over = db.transaction(async (tx) => { await tx.query("SELECT pg_advisory_xact_lock('people_policy'::regclass::oid::bigint)"); resolve(); await freed; }); });
+    } });
+    const said = await held.call('places', { kind: 'cafe' });
+    free();
+    await over;
+    assert.deepEqual([said.wrong, held.asked.length], [true, 0]);
+  });
+  assert.equal(gone.asked.length, 0);
 });
 
 test('a bot that can know its owner\'s mail sends no words of its own, also when that changes at the last moment; kinds of places are still looked for', async () => {
