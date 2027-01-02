@@ -118,7 +118,6 @@ switch it on (`ARCHIE_PAGE_CHAT`), and nobody else can chat there, also not peop
 It is the same bot as in Slack and Discord, with the same memory and tools. You don't start with its name here, and commands like `/archie list` work too.
 While a bot works, the line under its name says what it is doing: looking through its files, searching the web, using a connected tool, or waiting for
 your OK. **Stop**, above the box, ends what it is doing. When it has answered, there are a few quick answers above the box, like **Tell me more**. A press sends one as your message.
-They stay away after an answer from your channels (section 10).
 
 This is the same conversation as your direct messages with the bot in Slack and Discord (section 6). The page shows what was written here, and keeps its newest 300 messages.
 
@@ -448,7 +447,8 @@ do the work: turn on the ones you want under **Plans**. Only use a file you trus
 - **A channel** has a memory of its own, shared by everybody in it: what you and others said to the bot there, and what it said.
   Whoever talks to the bot in that channel, also somebody who joined later, can hear about it. It doesn't go to other channels.
 
-archie keeps the last 300 exchanges of your private chat and the last 50 of each channel, for at most 30 days. Each bot has its own.
+archie also keeps its own list of what was said: the last 300 exchanges of your private chat and the last 50 of each channel, for at most 30 days. Each bot has its own. That list is what the bot looks things up in, and
+what a chat that starts anew begins with. It isn't how long the private chat itself goes back: that conversation goes on, and the summary Claude makes of it can hold older things.
 
 The private chat starts anew, with your latest exchanges, when you have the bot forget something, when you take Gmail away from it after the chat could read your mail,
 when an answer broke off for a reason archie doesn't know, and when Claude Code no longer has the conversation.
@@ -885,7 +885,7 @@ without the replies in threads). It works with the shared archie and with a bot'
   On Discord a channel that refuses any role or person counts as private, also when everybody else can read it.
 - **From Slack into Discord, and back.** In a direct message with your bot it also finds the channels of the accounts you have linked in the other service. Asked in a
   channel it never does, because others read the answer there. Somebody else who talks to your bot only gets the service they ask in.
-  What it read there isn't kept in your private chat: that goes on from before, with your question and the answer, and a follow-up reads the channel again. What it wrote in its own notes stays,
+  What it read there isn't kept in your private chat: that goes on from before, with your question and a note that the bot answered from your channels, but not the answer. So for a follow-up it may have to read the channel again. What it wrote in its own notes stays,
   and it can use that later when only you read the chat, also after you unlinked that account or left the channel.
 - **From archie's own page too.** If you chat with the bot there (section 2), it finds the channels of every Slack and Discord account you have linked, private ones
   too, because only you read that chat. The answer stays on the page like any other, also if you leave the channel later.
