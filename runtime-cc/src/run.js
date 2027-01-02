@@ -1,10 +1,10 @@
 // One bot run on the user's own Claude login, through the unmodified Claude Code CLI (`claude -p`).
 // Runs inside the user's sandbox as the user's uid: cwd is the bot's disk, HOME is the user's home disk
-// (where Claude Code keeps its login). This module never opens anything under HOME itself: it only
-// passes HOME to Claude Code and names ~/.claude in deny rules. It never logs Claude Code's stderr,
+// (where Claude Code keeps its login). This module never opens a file under HOME itself: it only
+// passes HOME to Claude Code, names ~/.claude in deny rules, and looks whether a session's file is there. It never logs Claude Code's stderr,
 // and it persists child output only through transcriptEntry()'s allowlist.
 import { randomUUID } from 'node:crypto';
-import { access, mkdir, realpath, rm, stat } from 'node:fs/promises';
+import { access, mkdir, readdir, realpath, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { TRIGGER_KINDS } from '@archie/core';
@@ -21,6 +21,8 @@ export const DEFAULT_LIMITS = Object.freeze({
   maxMs: 10 * 60_000, // wall clock; the process group is killed at the limit
 });
 
+/** In tokens, the smallest Claude Code takes: it sums up what was said at about 67,000 of them (2.1.346). */
+const CHAT_WINDOW = 100_000;
 const VERSION_TRIES = 3;
 export const HOOK_PATH = fileURLToPath(new URL('./guard-hook.js', import.meta.url));
 /** How long a Bash command may take when tools ask first: longer than a card waits and than mcpfs does (11 minutes, sandbox/Dockerfile). */
@@ -79,6 +81,7 @@ const SESSION_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
  * @param {{ kind: string, text?: string }} o.event
  * @param {string} [o.runId]
  * @param {string|null} [o.resumeSessionId] the thread's Claude Code session: --resume it; else a new one
+ * @param {boolean} [o.fork]                 go on with a copy of that session, under an id of its own, and leave the session itself as it is
  * @param {Partial<typeof DEFAULT_LIMITS>} [o.limits]
  * @param {string[]} [o.allow]              tools this bot may use (Claude Code rule syntax)
  * @param {string} [o.claudeBin]
@@ -106,6 +109,7 @@ export async function runClaudeCode({
   event,
   runId = randomUUID(),
   resumeSessionId = null,
+  fork = false,
   limits: limitsIn = {},
   allow = DEFAULT_ALLOW,
   claudeBin = 'claude',
@@ -160,6 +164,9 @@ export async function runClaudeCode({
   const cwd = channel?.work ?? real.botDir;
   // Claude Code goes on with a session from any folder (2.1.346), and one made elsewhere can hold the notes. So in a channel only one made there.
   if (channel && resumeSessionId && !await madeIn(home, cwd, resumeSessionId)) resumeSessionId = null;
+  // Anywhere else one that is there at all: Claude Code removes them after 30 days without use, and fails when it is to go on with one that is gone.
+  if (!channel && resumeSessionId && !await kept(home, resumeSessionId)) resumeSessionId = null;
+  const forks = fork && resumeSessionId !== null;
 
   const sessionId = resumeSessionId ?? randomUUID();
   const startedAt = now().toISOString();
@@ -173,6 +180,7 @@ export async function runClaudeCode({
     usage: usageOf(null),
     error: null,
     limitHit: null,
+    canFork: true, // this runner knows `fork`: an older one, in an image from before it, doesn't say so
     loginWarning: null,
     loginExpired: false,
     permissionDenials: [],
@@ -224,6 +232,8 @@ export async function runClaudeCode({
       CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1',
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
       DISABLE_AUTOUPDATER: '1',
+      // A chat that goes on is read again with every message, so it is summed up long before it is as long as the model can take.
+      ...(!channel && resumeSessionId ? { CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(CHAT_WINDOW) } : {}),
       // For the `archie` command, which suggests facts about the user: not from a channel, where others have a say. Nor does a
       // file named as @path in what was written there go along. Temporary files of other runs are out of reach.
       ...(channel ? { CLAUDE_CODE_DISABLE_ATTACHMENTS: '1', CLAUDE_CODE_TMPDIR: channel.tmp, CLAUDE_TMPDIR: channel.tmp, TMPDIR: channel.tmp } : { ARCHIE_BOT_DIR: real.botDir }),
@@ -243,7 +253,7 @@ export async function runClaudeCode({
       '--output-format',
       'stream-json',
       '--verbose',
-      ...(resumeSessionId ? ['--resume', resumeSessionId] : ['--session-id', sessionId]),
+      ...(resumeSessionId ? ['--resume', resumeSessionId, ...(forks ? ['--fork-session'] : [])] : ['--session-id', sessionId]),
       '--max-turns',
       String(limits.maxTurns),
       '--permission-mode',
@@ -254,6 +264,9 @@ export async function runClaudeCode({
       '', // none: not the bot-writable disk, not the home disk's user settings (see settings.js)
       '--strict-mcp-config',
       '--disable-slash-commands',
+      // Else a conversation that goes on keeps the job, notes and rules it began with, whatever was changed since.
+      '--system-prompt-snapshot',
+      'off',
       '--append-system-prompt',
       await buildAppendedPrompt(scope, { ...real, toolsDir: tools, toolsDown, toolsAsk, noWeb, channel: channel?.work ?? null }),
       // The profile is a working directory so native Read/Grep/Glob reach it; writes to it are denied by
@@ -322,6 +335,14 @@ const wentHow = ({ runId, sessionId, status, reason, turns, usage, loginExpired 
 
 /** Was the session made by a run in that folder? No too if Claude Code should ever keep them elsewhere: then a conversation starts anew. */
 const madeIn = (home, folder, id) => access(path.join(home, '.claude', 'projects', folder.replace(/[^a-zA-Z0-9]/g, '-'), `${id}.jsonl`)).then(() => true, () => false);
+
+/** Is that session still there? No too if Claude Code should ever keep them elsewhere. */
+const kept = async (home, id) => {
+  for (const folder of await readdir(path.join(home, '.claude', 'projects')).catch(() => [])) {
+    if (await access(path.join(home, '.claude', 'projects', folder, `${id}.jsonl`)).then(() => true, () => false)) return true;
+  }
+  return false;
+};
 
 /**
  * An empty folder for this run on none of the disks, with these folders in it: { dir, <name>: its path }. For a run in a channel always at the same path

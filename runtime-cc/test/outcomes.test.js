@@ -5,7 +5,7 @@ import path from 'node:path';
 import { readdir, writeFile } from 'node:fs/promises';
 import { STEPS } from '@archie/core';
 import { stepOf } from '../src/stream.js';
-import { makeEnv, fakeClaude, runFixture, readJson, readLines } from './helpers.js';
+import { makeEnv, fakeClaude, keptSession, runFixture, readJson, readLines } from './helpers.js';
 import { classify, createStreamState, REPLIES, runProcess, PROC_LIMITS } from '../src/index.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -51,6 +51,7 @@ test('a new thread gets --session-id with a fresh UUID; a follow-up in the threa
     assert.equal(a1[a1.indexOf('--session-id') + 1], first.result.sessionId);
     assert.ok(!a1.includes('--resume'));
 
+    await keptSession(env, first.result.sessionId);
     const second = await runFixture(env, 'success', { runId: 'r2', resumeSessionId: first.result.sessionId });
     const a2 = (await second.fake.args()).argv;
     assert.equal(a2[a2.indexOf('--resume') + 1], first.result.sessionId);
@@ -59,6 +60,32 @@ test('a new thread gets --session-id with a fresh UUID; a follow-up in the threa
     assert.equal((await readJson(path.join(env.botDir, 'runs', 'r2', 'event.json'))).resumed, true);
 
     await assert.rejects(runFixture(env, 'success', { resumeSessionId: '--dangerously-skip-permissions' }), /session UUID/);
+  }));
+
+test('a chat that goes on has its job and notes as they are now, and is summed up early', () =>
+  withEnv(async (env) => {
+    const id = '22222222-2222-4222-8222-222222222222';
+    await keptSession(env, id);
+    for (const resumeSessionId of [null, id]) {
+      const { argv, env: given } = await (await runFixture(env, 'success', { resumeSessionId })).fake.args();
+      assert.equal(argv[argv.indexOf('--system-prompt-snapshot') + 1], 'off');
+      assert.equal(given.CLAUDE_CODE_AUTO_COMPACT_WINDOW, resumeSessionId ? '100000' : undefined);
+      assert.ok(!argv.includes('--fork-session'));
+    }
+  }));
+
+test('a session can go on as a copy, and one that is gone makes way for a new one', () =>
+  withEnv(async (env) => {
+    const id = '33333333-3333-4333-8333-333333333333';
+    const gone = await runFixture(env, 'success', { resumeSessionId: id, fork: true, runId: 'gone' });
+    const { argv } = await gone.fake.args();
+    for (const x of ['--resume', '--fork-session', id]) assert.ok(!argv.includes(x), x);
+    assert.ok(argv.includes('--session-id'));
+    assert.equal((await readJson(path.join(env.botDir, 'runs', 'gone', 'event.json'))).resumed, false);
+    await keptSession(env, id);
+    const copy = (await (await runFixture(env, 'success', { resumeSessionId: id, fork: true })).fake.args()).argv;
+    assert.deepEqual(copy.slice(copy.indexOf('--resume'), copy.indexOf('--resume') + 3), ['--resume', id, '--fork-session']);
+    assert.equal(gone.result.canFork, true);
   }));
 
 test('max turns: --max-turns is passed and error_max_turns maps to max_turns', () =>
