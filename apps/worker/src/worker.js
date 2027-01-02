@@ -9,7 +9,7 @@ import { createApprovals } from '@archie/connectors';
 // Making or deleting a bot is safe to repeat, so that is.
 import { randomUUID } from 'node:crypto';
 import { botIdentity, customEmoji, emojiOf, FILE_LIMITS, previewText, previewWithoutRequests, reactionNote, renderAgents, SIGN_IN_SURFACES, takeReactions } from '@archie/core';
-import { noteMail } from '@archie/connectors';
+import { noteMail, readsMailSql } from '@archie/connectors';
 import { ImageNotApprovedError, MachineLimitError, UnresolvedRunError } from '@archie/provision';
 import { fitsReminder, isPlain, plainKept, plainMessage, reminderButtons, reminderSource, reminderText, passedOn, passText, ruleKept, ruleMessage, ruleReminder, saysNothing } from '@archie/triggers';
 import { Refused } from '@archie/web';
@@ -29,7 +29,7 @@ import { createGuests } from './guests.js';
 import { createJoins } from './joins.js';
 import { ownSurfaces, sourceLook } from './own-surfaces.js';
 import { createDeleteAccount } from './steps/delete-account.js';
-import { botSince, createTalk, keep as forTalk, placeOf, sessionSince, PRIVATE, RECALL, talkContext, threadOf } from './talk.js';
+import { botSince, chatKey, createTalk, keep as forTalk, placeOf, sessionSince, PRIVATE, RECALL, talkContext, threadOf } from './talk.js';
 import { STEPS } from './steps/index.js';
 import { quotaReset } from './steps/limits.js';
 
@@ -420,10 +420,19 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
         WHERE id = $1 AND claim_id = $2 AND status = 'running'`, [run.id, claim.id, at, decision.quotaEpoch ?? null]);
       return;
     }
-    const key = asked && !practice ? [to.surface, to.via ? `${to.via}#${to.gen}` : to.workspaceId, to.channelId, to.threadId, run.user_id] : [null, null, null, null, run.user_id];
+    // What its owner writes where only they read the answer is one chat, on whatever service: one session. Anywhere else each thread has its own.
+    const chat = asked && !practice && run.event?.kind === 'message' && placeOf(to) === PRIVATE;
+    const key = chat ? chatKey({ userId: run.user_id, botId: run.bot_id }) : asked && !practice ? [to.surface, to.via ? `${to.via}#${to.gen}` : to.workspaceId, to.channelId, to.threadId, run.user_id] : [null, null, null, null, run.user_id];
     const THREAD = 'threads.surface = $1 AND threads.workspace_id = $2 AND threads.channel_id = $3 AND threads.thread_id = $4 AND threads.user_id = $5';
     const era = await talk.era(run.bot_id); // before anything is read for it, its session too
-    const [thread] = await rows(`SELECT session_id FROM threads WHERE ${THREAD} AND bot_id = $6`, [...key, run.bot_id]);
+    // Its session may have read mail, and then isn't gone on with once the bot can't any more. Asked again right before each start (stillItsChat).
+    const READS_MAIL = readsMailSql({ userId: '$5::uuid', botId: '$6::uuid', runId: 'NULL::uuid' }); // as of now: not what this run got at before a retry
+    const [thread] = chat ? await rows(`WITH now AS (SELECT ${READS_MAIL} AS mail)
+      INSERT INTO threads (surface, workspace_id, channel_id, thread_id, user_id, bot_id, mail)
+        SELECT $1, $2, $3, $4, u.id, $6::uuid, now.mail FROM users u, now WHERE u.id = $5::uuid AND u.deleting_at IS NULL
+      ON CONFLICT (surface, workspace_id, channel_id, thread_id, user_id) DO UPDATE SET mail = excluded.mail, updated_at = now(), bot_id = excluded.bot_id,
+        session_id = CASE WHEN threads.bot_id = excluded.bot_id AND (excluded.mail OR NOT threads.mail) THEN threads.session_id END
+      RETURNING session_id, told`, [...key, run.bot_id]) : await rows(`SELECT session_id FROM threads WHERE ${THREAD} AND bot_id = $6`, [...key, run.bot_id]);
 
     // One message that shows what the bot is saying, at most one edit at a time, and the reply in the end.
     let shown = null;
@@ -847,7 +856,37 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     // Asked before each request of a start, and Archil's library sends one again after a no. What it sends was packed before, so a no holds for that whole start.
     let refused = null;
     let fromChat = false; // is it given something read in their direct messages, or does its session have that? They may have it forget that meanwhile.
-    let forgotten = false;
+    let forgotten = false; // the session and what goes along may not be used any more: the next start is without them
+    let asOf = era; // what it is given was read after this
+    /** Right before a start, with what it is given packed: may it still have that? They can have it forget, or turn Gmail off, while its machine starts. */
+    const stillItsChat = async () => {
+      if (!chat) {
+        if ((fromChat || session || lately) && await talk.era(run.bot_id) !== asOf) { forgotten = true; throw refuse(); }
+        return;
+      }
+      for (let n = 0; n < 5; n++) {
+        // Marked before Claude can read any mail, so that it holds however this run ends. This may have to wait for somebody who holds the row, so nothing is decided by it.
+        await rows(`WITH now AS (SELECT ${READS_MAIL} AS mail)
+          UPDATE threads SET mail = true FROM now WHERE ${THREAD} AND threads.bot_id = $6 AND NOT threads.mail AND (now.mail OR EXISTS (SELECT 1 FROM runs WHERE id = $7 AND had_mail))`, [...key, run.bot_id, run.id]);
+        // Everything that counts as of one moment, after that: this waits for nobody. The start is sent next.
+        const [now] = await rows(`SELECT (SELECT forgot_at FROM bots WHERE id = $6) IS NOT DISTINCT FROM $8::timestamptz AS stands, m.reads,
+            (SELECT mail FROM threads WHERE ${THREAD} AND bot_id = $6) AS mail,
+            EXISTS (SELECT 1 FROM runs WHERE id = $7 AND had_mail) AS had,
+            EXISTS (SELECT 1 FROM runs WHERE id = $7 AND claim_id = $9 AND status = 'running' AND lease_until > now()) AS ours,
+            EXISTS (SELECT 1 FROM runs WHERE id = $7 AND claim_id = $9 AND stop_asked_at IS NOT NULL) AS stopping
+          FROM (SELECT ${READS_MAIL} AS reads) m`, [...key, run.bot_id, run.id, asOf, claim.id]);
+        if (now.stopping) { await marked(); throw new Stopped(); }
+        stop.throwIfAborted();
+        if (!now.ours) throw new ClaimLost();
+        if (!now.stands) { forgotten = true; throw refuse(); }
+        if (now.mail === false && (now.reads || now.had)) continue; // it got at mail only just now: marked first
+        if (!now.mail || now.reads || !session) return;
+        await rows(`UPDATE threads SET session_id = NULL, mail = false WHERE ${THREAD} AND bot_id = $6`, [...key, run.bot_id]);
+        forgotten = true;
+        throw refuse();
+      }
+      throw new UnresolvedRunError('the chat could not be marked for mail'); // tried again later, as any start that has to wait
+    };
     const refuse = (why = new ContextOver()) => { refused = why; return refused; };
     const ready = async () => {
       if (refused) throw refused;
@@ -868,7 +907,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       if (passed && !await passStands({ start: true })) throw refuse(new NewsOver());
       started = true;
       // Asked after everything else, the provisioner's own questions too.
-      return fromChat ? async () => { if (await talk.era(run.bot_id) !== era) { forgotten = true; throw refuse(); } } : undefined;
+      return stillItsChat;
     };
     // The message that started the run can be reacted to, where the surface can.
     const reactable = !!(asked && to.react && surface.react && run.event?.kind === 'message' && typeof run.event.text === 'string');
@@ -909,12 +948,18 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     let said = notes || reader ? { ...bare, text: `${bare.text}${notes}${reader?.note ?? ''}` } : bare; // without what was read
     // And what was said with the bot there lately: every message starts from that, a new conversation too. In one that goes on, only what its session doesn't have.
     const remembers = asked && provisioner.takesContext && run.event?.kind === 'message' && place;
-    let lately = remembers ? talkContext(place, await talk.recall({ botId: run.bot_id, place, since: thread?.session_id ? threadOf(to) : null }, RECALL.owner), to.surface) : '';
+    const recall = async (goesOn) => (remembers ? talkContext(place, await talk.recall({ botId: run.bot_id, place, ...(goesOn && (chat ? { told: thread?.told ?? 0 } : { since: threadOf(to) })) }, RECALL.owner), to.surface) : '');
+    const seen = chat ? await talk.last({ botId: run.bot_id, place }) : null; // before the recall: what comes in between is told twice sooner than never
+    let lately = await recall(!!thread?.session_id);
     const withContext = (...parts) => { const all = parts.filter((p) => typeof p === 'string' && p).join('\n\n'); return all ? { ...said, context: all } : said; };
     let readThere = typeof context === 'string' && !!context;
+    let found = context;
     fromChat = readThere && place === PRIVATE;
     let event = withContext(lately, context);
     let session = thread?.session_id ?? null;
+    // Once it is told of channels, that is in a copy of the chat's session. The chat goes on from before that, so it never holds what was read: `chatSession`.
+    let copied = false;
+    let chatSession = null;
     const before = { tokens: 0, weight: 0, suggestions: [] }; // of the starts that only asked for channels
     let again = {}; // for a start after the first
     // What it is doing, for a surface that shows it: the newest step, one write at a time. Nothing waits for it, and nothing fails with it.
@@ -934,7 +979,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       refused = null;
       doing?.(null);
       if (isNew) return eventAnswers.answer(run, { claim: going, ready });
-      return provisioner.runBot(run.user_id, run.bot_id, { event, ...(typeof run.event?.text === 'string' && { last: `${voiceNote()}${run.trigger_kind === 'watch' ? quietNote() : ''}` }), ...(files.length ? { files } : {}), runId: run.id, approvedOnly: true, inChannel, othersRead: practice || place !== PRIVATE, ...((practice || cameIn) && { noTools: true }), ...(passed && { noWeb: true }), waited, onText: show, ...(doing && { onStep: doing }), claim: going.check, ready, signal: going.signal, ...(own ? { grants: own } : {}), ...(session ? { resumeSessionId: session } : {}), ...again });
+      return provisioner.runBot(run.user_id, run.bot_id, { event, ...(typeof run.event?.text === 'string' && { last: `${voiceNote()}${run.trigger_kind === 'watch' ? quietNote() : ''}` }), ...(files.length ? { files } : {}), runId: run.id, approvedOnly: true, inChannel, othersRead: practice || place !== PRIVATE, ...((practice || cameIn) && { noTools: true }), ...(passed && { noWeb: true }), waited, onText: show, ...(doing && { onStep: doing }), claim: going.check, ready, signal: going.signal, ...(own ? { grants: own } : {}), ...(session ? { resumeSessionId: session, ...(copied && session === chatSession && { fork: true }) } : {}), ...again });
     };
     // For tools at the relay (grants: it is on): good for this run, this bot and one tool, only while we hold this claim.
     // None for what came in at a link: even looking up which tools there are asks the service, and the everyday ones never ask the owner.
@@ -952,6 +997,18 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
           await writeSaved(run, claim);
           out = await launch();
           if (!out.result) stop.throwIfAborted();
+          // Claude Code doesn't keep a session for ever. Nothing was started: a new one is, with what was said lately.
+          if (out.result?.sessionGone && session) {
+            log('session gone', { run: run.id });
+            out = null;
+            if (session === chatSession) chatSession = null;
+            session = null;
+            lately = await recall(false);
+            event = { ...event, context: [lately, readThere ? found : ''].filter(Boolean).join('\n\n') || undefined };
+            again = { ...again, logId: `${run.id}-${round}-new` };
+            i -= 1;
+            continue;
+          }
           const wants = reader && round < ROUNDS && out.result?.status === 'succeeded' ? reader.take(out.result.reply) : null;
           if (!wants?.list && !wants?.read.length) break;
           // It asked for channels instead of answering: look, and start it again in the same session.
@@ -960,12 +1017,14 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
           // Its session holds what it is told from now on, so whatever it says later is marked as with a tool (talk.js).
           await rows('UPDATE bots SET had_tools = true WHERE id = $1 AND user_id = $2 AND NOT had_tools', [run.bot_id, run.user_id]);
           // Once it is told of another service's channels, that session isn't for a later message either (see keep), also when this worker stops before it says so: let go of before anything is read.
-          if (reader.elsewhere && asked) {
+          // The private chat's own session isn't told at all where the runner can go on with a copy.
+          if (chat && !reader.looked && result.canFork === true) { copied = true; chatSession = result.sessionId ?? null; }
+          if (chat ? !copied : reader.elsewhere && asked) {
             await rows(`UPDATE threads SET session_id = NULL WHERE ${THREAD} AND bot_id = $6
               AND EXISTS (SELECT 1 FROM runs WHERE id = $7 AND claim_id = $8 AND status = 'running' AND lease_until > now())`, [...key, run.bot_id, run.id, claim.id]);
             await claim.check();
           }
-          const context = await reader.look(wants);
+          const context = found = await reader.look(wants);
           const text = `${bare.text}${notes}`;
           round += 1;
           said = { ...bare, text: `${text}${reader.next({ over: true })}` };
@@ -990,8 +1049,10 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
               // Its session may hold what an earlier look found, or what it had to forget, so this start gets a new one, with what was said lately instead.
               reader?.forget();
               session = null;
+              if (forgotten) { chatSession = null; copied = false; asOf = await talk.era(run.bot_id); } // that before the recall
+              forgotten = false;
               before.suggestions.length = 0; // they may hold it too
-              if (remembers) lately = talkContext(place, await talk.recall({ botId: run.bot_id, place, since: null }, RECALL.owner), to.surface);
+              lately = await recall(false);
             }
             event = withContext(lately);
             i -= 1;
@@ -1048,7 +1109,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       const text = !link ? SAY[why] : `I can't work right now. ${sent ? "I've sent you a direct message about it." : 'Open archie\'s page to see what your machine needs.'}`; // said only when it was sent
       const undelivered = await tell(await withSent(run, text));
       const at = keptAt(undelivered);
-      await end(run, claim, { status: 'failed', reason: why, kept: { place: at, text: forTalk(text), era, ...asking, over: key } });
+      await end(run, claim, { status: 'failed', reason: why, kept: { place: at, text: forTalk(text), era, ...asking, over: chat && link ? null : key } }); // nothing was started then, and the private chat is told of it all the same (in_chat)
       return;
     }
     let result = out.result && before.suggestions.length ? { ...out.result, suggestions: [...before.suggestions, ...(Array.isArray(out.result.suggestions) ? out.result.suggestions : [])] } : out.result;
@@ -1121,7 +1182,11 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     // A session that led to an unexplained error may be what's broken. The next message starts a new one. So it does after
     // an answer that was left out: that session holds what may not be read any more. And so it does once it was told of channels in another service: that account may be
     // unlinked, or reading switched off, before the next message, which would go on with everything that was read.
-    const keep = result && !gone && !reader?.apart && !recalled?.forgot && result.reason !== 'error' ? result.sessionId ?? null : null;
+    // The private chat isn't told of channels at all: it goes on from before that, whatever came of it. What was asked and that it was answered goes along with the next message.
+    const apart = chat && reader?.looked;
+    const keep = recalled?.forgot ? null : apart ? chatSession
+      : result && !gone && !reader?.apart && result.reason !== 'error' ? result.sessionId ?? null : null;
+    const given = chat && remembers && keep ? seen : null; // its first start was given that, also when it then looked in channels
     const tokens = before.tokens + tokensOf(result?.usage);
     // What the next message is told was said: also when it didn't work out, with what they were told then. Not what came from elsewhere, only that it did.
     const wasSaid = () => {
@@ -1138,16 +1203,16 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       ), mine AS (
         UPDATE runs SET status = $7, error = $8, finished_at = now(), lease_until = NULL
         WHERE id = $9 AND claim_id = $10 AND status = 'running' AND lease_until > now()
-          AND EXISTS (SELECT 1 FROM owner) RETURNING id, user_id, bot_id, started_at),
+          AND EXISTS (SELECT 1 FROM owner) RETURNING id, user_id, bot_id, started_at, had_mail),
       since AS (${botSince('(SELECT bot_id FROM mine)', '$21')}),
-      t AS (UPDATE threads SET session_id = ${sessionSince('$6')}, updated_at = now() FROM mine WHERE ${THREAD} AND threads.bot_id = mine.bot_id),
-      k AS (INSERT INTO talk (user_id, bot_id, place, thread, said, answer, tools) SELECT user_id, bot_id, $17, $18, $19, $20, since.tooled
+      t AS (UPDATE threads SET session_id = ${sessionSince('$6')}, mail = threads.mail OR mine.had_mail, told = coalesce($23::bigint, threads.told), updated_at = now() FROM mine WHERE ${THREAD} AND threads.bot_id = mine.bot_id),
+      k AS (INSERT INTO talk (user_id, bot_id, place, thread, said, answer, tools, in_chat) SELECT user_id, bot_id, $17, $18, $19, $20, since.tooled, $24::boolean
           FROM mine JOIN since ON since.id = mine.bot_id WHERE $17::text IS NOT NULL AND $20::text <> ''),
       n AS (INSERT INTO usage_events (user_id, bot_id, run_id, kind, quantity, weight) SELECT user_id, bot_id, id, 'model_tokens', $12::bigint, $22::bigint FROM mine WHERE $12::bigint > 0)
       SELECT save_claude_outcome(user_id, started_at, $13, $11, $14, $15, $16) FROM mine`,
     [...key, keep, ok ? 'succeeded' : 'failed', ok ? undelivered : result?.reason ?? 'no result', run.id, claim.id,
       signedOut, tokens, now, quota?.until ?? null, quota?.known ?? false, ok,
-      recalled?.forgot ? null : keptAt(undelivered), asking.thread, asking.said, forTalk(wasSaid()), era, before.weight + weightOf(result?.usage)]);
+      recalled?.forgot ? null : keptAt(undelivered), asking.thread, asking.said, forTalk(wasSaid()), era, before.weight + weightOf(result?.usage), given, !!(given !== null && ok && !apart)]);
     if (!saved.length) throw new ClaimLost();
     await each('afterRun', run, result ?? { status: 'failed', reason: 'no result' });
   }
