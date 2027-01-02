@@ -277,3 +277,26 @@ test('notes are written only inside the bot’s memory', (t) => {
   assert.deepEqual(writing([{ ...note('a/b.md'), more: 1 }]), { write: [note('a/b.md')] });
   assert.deepEqual(writing([]), { write: [] });
 });
+
+test('one more note: its file and its line of the index, once, and the rest stays as it was', (t) => {
+  const add = { file: 'facts/told-2027-01-01-ab.md', text: '# Told\n\nThe demo is on Friday\n', line: '- [Told 2027-01-01](facts/told-2027-01-01-ab.md): The demo is on Friday' };
+  const d = disk(t, { ...FILES, 'runs/.undo/1/memory/index.md': 'earlier' });
+  for (let i = 0; i < 2; i++) assert.deepEqual(d.run({ add }).files.find((f) => f.path === add.file), { path: add.file, text: add.text, cut: false, lines: [add.line] });
+  assert.equal(d.text('memory/index.md'), `${INDEX}${add.line}\n`);
+  assert.equal(d.text('memory/facts/pets.md'), 'A cat, Miso.');
+  assert.ok(d.has('runs/.undo/1/memory/index.md'), 'nothing was forgotten, so the earlier states stay');
+  assert.ok(!JSON.stringify(d.run(forgetting({ file: add.file }))).includes('Friday'), 'and it can be forgotten like any other');
+
+  const empty = disk(t);
+  empty.run({ add });
+  assert.equal(empty.text('memory/index.md'), `# Memory\n${add.line}\n`);
+  const full = disk(t, { 'memory/index.md': 'x'.repeat(64 * 1024) });
+  assert.ok(!full.run({ add }).files.some((f) => f.lines.includes(add.line)));
+  assert.ok(!full.has(`memory/${add.file}`), 'no note that nothing leads to');
+  const linked = disk(t);
+  mkdirSync(path.join(linked.top, 'other'));
+  mkdirSync(path.join(linked.root, 'memory'));
+  symlinkSync(path.join(linked.top, 'other'), path.join(linked.root, 'memory/facts'));
+  assert.throws(() => linked.run({ add }));
+  assert.deepEqual(readdirSync(path.join(linked.top, 'other')), []);
+});

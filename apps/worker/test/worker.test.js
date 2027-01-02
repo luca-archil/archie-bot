@@ -1807,6 +1807,31 @@ for (const on of ['slack', 'discord']) {
   });
 }
 
+for (const on of ['slack', 'discord']) {
+  test(`${on}: what its owner tells a bot in a channel goes into its notes as they wrote it, and only the channel's answer says so`, async (t) => {
+    const kept = [];
+    const w = await start(t, { on, bot: async () => ({ reply: 'Will do, EVIL wording.\n[note]' }),
+      notes: (forget) => { kept.push(forget); return { files: [{ path: forget.add.file, text: forget.add.text, cut: false, lines: [forget.add.line] }], lines: [], more: 0 }; } });
+    const { who } = await w.person('notes');
+    await w.work();
+    const talk = TALK[on](w);
+    const open = await talk.mention(who, 'remember that the demo is on Friday');
+    await until(() => talk.texts(open).some((x) => x.includes('Noted.')));
+    await idle();
+    assert.equal(talk.texts(open).at(-1), "Will do, EVIL wording.\n\nNoted. I'll know it in our direct messages, but not in channels.");
+    assert.equal(kept.length, 1);
+    assert.match(kept[0].add.text, /in their words\n\nremember that the demo is on Friday\n$/);
+    assert.ok(!JSON.stringify(kept).includes('EVIL'));
+    assert.match(w.runs[0].raw, /\[note\]/);
+    const at = await talk.dm(who, 'remember my cat');
+    await until(() => talk.texts(at).some((x) => x.includes('EVIL')));
+    await idle();
+    assert.deepEqual([kept.length, talk.texts(at).at(-1)], [1, 'Will do, EVIL wording.\n[note]'], 'in a direct message it writes its notes itself, and such a line is only a line');
+    assert.ok(!w.runs[1].raw.includes('[note]'));
+    assert.ok(!JSON.stringify(talk.texts(open)).includes('[note'));
+  });
+}
+
 test('what is remembered is not looked at for a failed run, or one its owner did not start', async (t) => {
   let n = 0;
   const w = await start(t, { bot: async () => (++n === 1 ? { status: 'failed', reason: 'error', reply: '[memory]\nHm' } : { reply: 'Report\n[memory]' }), plan: () => assert.fail('nobody asked'), notes: () => assert.fail('nobody asked') });

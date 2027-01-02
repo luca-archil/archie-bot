@@ -18,7 +18,8 @@ const WHOLE = Object.freeze({ ...LIMITS, text: LIMITS.total, index: 0 });
  * files into memory/ (or link them there), and those are then shown to its owner, or deleted for them, like any other note.
  *
  * forget: null (only look), { file }, { line }, { parts: [{ file, line }] } (single lines of notes, the index too), { all: true }, or
- * { write: [{ file, text }] }: these files instead of what is there, for a new bot made from a file. Always answers with what is there afterwards.
+ * { write: [{ file, text }] }: these files instead of what is there, for a new bot made from a file, or { add: { file, text, line } }: one more
+ * note and its line of the index, which is made if there is none. Always answers with what is there afterwards.
  */
 /* c8 ignore start */
 function program(fs, root, forget, max) {
@@ -125,19 +126,31 @@ function program(fs, root, forget, max) {
     }
     return { files, lines: left, more };
   };
+  /** Puts a file where nothing is yet, and makes the folders above it. */
+  const put = (memory, file, text) => {
+    const steps = file.split('/');
+    const last = steps.pop();
+    const down = (fd, [next, ...rest]) => {
+      if (next === undefined) { using(fs.openSync(at(fd, last), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600), (out) => { fs.writeFileSync(out, text); fs.fsyncSync(out); }); return; }
+      try { fs.mkdirSync(at(fd, next), 0o700); } catch (err) { if (err.code !== 'EEXIST') throw err; }
+      folder(fd, next, (sub) => down(sub, rest));
+    };
+    down(memory, steps);
+  };
+  const add = (memory, { file, text, line }) => {
+    try { put(memory, 'index.md', '# Memory\n'); } catch (err) { if (err.code !== 'EEXIST') throw err; }
+    const now = index(memory);
+    if (!now || Buffer.byteLength(now.lines.join('\n')) + Buffer.byteLength(line) + 2 > max.index) return; // no index to add to: the answer shows that the line isn't there
+    try { put(memory, file, text); } catch (err) { if (err.code !== 'EEXIST') throw err; } // there from an earlier try
+    if (now.lines.includes(line)) return;
+    while (now.lines.length && !now.lines.at(-1).trim()) now.lines.pop();
+    save(memory, 'index.md', [...now.lines, line, ''], now.mode);
+  };
   const drop = (memory) => {
+    if (forget.add) { add(memory, forget.add); return; }
     if (forget.all || forget.write) {
       walk(memory, '', 1, (fd, name) => unlink(fd, name), (fd, name) => { try { fs.rmdirSync(at(fd, name)); } catch { /* something is still in it: it is listed */ } });
-      for (const { file, text } of forget.write ?? []) {
-        const steps = file.split('/');
-        const last = steps.pop();
-        const down = (fd, [next, ...rest]) => {
-          if (next === undefined) { using(fs.openSync(at(fd, last), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600), (out) => { fs.writeFileSync(out, text); fs.fsyncSync(out); }); return; }
-          try { fs.mkdirSync(at(fd, next), 0o700); } catch (err) { if (err.code !== 'EEXIST') throw err; }
-          folder(fd, next, (sub) => down(sub, rest));
-        };
-        down(memory, steps);
-      }
+      for (const { file, text } of forget.write ?? []) put(memory, file, text);
       return;
     }
     if (forget.parts) {
@@ -212,11 +225,11 @@ function program(fs, root, forget, max) {
   };
   const now = using(fs.openSync(root, O_RDONLY | O_DIRECTORY), (disk) => {
     let memory;
-    if (forget?.write) { try { fs.mkdirSync(at(disk, 'memory'), 0o700); } catch (err) { if (err.code !== 'EEXIST') throw err; } }
+    if (forget?.write || forget?.add) { try { fs.mkdirSync(at(disk, 'memory'), 0o700); } catch (err) { if (err.code !== 'EEXIST') throw err; } }
     try { memory = fs.openSync(at(disk, 'memory'), O_RDONLY | O_DIRECTORY | O_NOFOLLOW); } catch (err) {
       if (err.code === 'ENOENT') return { files: [], lines: [], more: 0 };
       if (!['ELOOP', 'ENOTDIR'].includes(err.code)) throw err;
-      if (forget?.write) throw err;
+      if (forget?.write || forget?.add) throw err;
       if (!forget?.all) return { files: [], lines: [], more: 1 }; // memory itself is a link or a file
       unlink(disk, 'memory');
       return { files: [], lines: [], more: 0 };
@@ -226,7 +239,7 @@ function program(fs, root, forget, max) {
       return list(memory);
     });
   });
-  if (forget) using(fs.openSync(root, O_RDONLY | O_DIRECTORY), dropEarlier);
+  if (forget && !forget.add) using(fs.openSync(root, O_RDONLY | O_DIRECTORY), dropEarlier);
   return now;
 }
 /* c8 ignore stop */
