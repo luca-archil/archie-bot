@@ -80,10 +80,37 @@ test('every command there is runs with the rights the gateway has', async () => 
     await all(`${kind} list notes`, `${kind} pause ${trigger}`, `${kind} resume ${trigger}`, `${kind} delete ${trigger}`);
     for (const [did, said] of [['pause', 'paused'], ['resume', 'resumed'], ['delete', 'deleted']]) assert.match(answers[`${kind} ${did} ${trigger}`], new RegExp(`${said}\\.$`));
   }
-  await all('stop notes', 'delete notes', 'delete notes yes', 'delete-account');
+  await all('alone notes', 'stop notes', 'delete notes', 'delete notes yes', 'delete-account');
   assert.equal(answers['stop notes'], "notes isn't working on anything.");
   const { COMMANDS } = await import('../src/commands/index.js');
   assert.deepEqual([...used].sort(), COMMANDS.map((c) => c.name).sort(), 'a new command is added here');
+});
+
+test('/archie alone: says what it does and the risk first, and only its owner\'s own yes turns it on', async () => {
+  const [who, other] = [id(), id()];
+  await person('discord', who);
+  await person('discord', other);
+  const route = createRouter({ db: asService(db, 'gateway'), surfaces: { discord: fakeDiscord() }, origin: 'https://archie.example.com', botsOn: true, allowed: () => true });
+  let n = 0;
+  const say = async (text, from = who, key = n += 1) => (await route({ kind: 'command', dedupeKey: `d:${from}:alone:${key}`, surface: 'discord', workspaceId: '', externalUserId: from, text })).answer;
+  const on = () => count('bot_alone');
+  const before = await on();
+  assert.match(await say('alone'), /^Which bot\? notes/);
+  assert.match(await say('alone notes'), /^notes asks you before it uses your tools/);
+  const warned = await say('alone @Notes on');
+  for (const said of [/without asking you first/, /Stop and Send now/, /goes by itself after about a minute/, /The risk:/, /publishing an announcement/, /a Slack message that only one person sees/, /still waits for your Allow for what can't be undone/, /Gmail/, /\/archie alone notes on yes$/]) assert.match(warned, said);
+  for (const odd of ['alone notes yes', 'alone notes on please', 'alone notes on yes please', 'alone notes off now', 'alone nobody on yes']) assert.match(await say(odd), /Use: \/archie alone/, odd);
+  assert.equal(await on(), before, 'nothing was turned on yet');
+  assert.match(await say('alone notes on yes', who, 'yes'), /^notes works on its own now/);
+  assert.equal(await on(), before + 1);
+  assert.match(await say('alone notes'), /^It works on its own[^]*off$/);
+  assert.match(await say('alone notes', other), /^notes asks you/, 'their own bot of that name');
+  await say('alone notes off', other);
+  assert.equal(await on(), before + 1);
+  assert.match(await say('alone notes off'), /^notes asks you first again/);
+  assert.equal(await on(), before);
+  assert.match(await say('alone notes on yes', who, 'yes'), /^notes works on its own now/, 'the same delivery, come again');
+  assert.equal(await on(), before, 'doesn\'t turn it back on');
 });
 
 test('a second chat service works with no change to the gateway or the router', async (t) => {

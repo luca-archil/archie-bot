@@ -1253,6 +1253,7 @@ for (const on of ['slack', 'discord']) {
     // In Slack each message begins a new conversation; in Discord it is one, but its session went with the run that failed.
     assert.equal(w.runs.at(-1).resume, null);
     assert.ok(context.includes('"text":"my salary is 5"') && !/lunch|dinner|half a thought|Everybody in this channel/.test(context), context);
+    assert.match(context, /"text":"break"[^]*"from":"you","text":"Something went wrong on my side/, 'also what didn\'t work out, but not the words it broke off with');
     await db.query("INSERT INTO talk (user_id, bot_id, place, thread, said, answer) SELECT user_id, id, 'private', 'elsewhere', 'on the other service', 'ok' FROM bots WHERE user_id = $1", [id]);
     const next = await ask('dm', 'and there?');
     assert.ok(next.includes('on the other service'), 'whatever service it was on');
@@ -2136,6 +2137,7 @@ test('what came in at a private link is worked on without the notes, answered to
   assert.deepEqual(given, [[undefined, true], [true, false], [undefined, true]], 'and none of the owner\'s tools, for that run only');
   assert.match(read[2][4], /just us/, 'the owner\'s own words go along');
   assert.ok(!read[2].join().includes('a form came in'), 'what came in, and what the bot said of it, never do where its notes are open');
+  assert.match(read[2][4], /"from":"you","text":"\(I sent a message here about something that came in from outside/, 'only that it did');
 });
 
 for (const [why, closesNotes, grants] of [['on an approved image that can\'t close the notes', false, relayOn], ['while a run can\'t be kept from connected tools', true, null]]) test(`${why}, nothing that came in at a link starts the bot`, async (t) => {
@@ -2532,7 +2534,8 @@ test('its owner asks: the bot lists the channels both are in, reads one, and ans
   assert.equal((await db.query('SELECT sum(quantity)::int AS n FROM usage_events WHERE user_id = $1', [id])).rows[0].n, 21, 'every start counts');
   assert.ok((await db.query('SELECT sum(weight)::int AS n FROM usage_events WHERE user_id = $1', [id])).rows[0].n > 21, 'also for what it took of the plan');
   assert.ok(!JSON.stringify((await db.query('SELECT * FROM runs WHERE user_id = $1', [id])).rows).includes('friday') && !w.logged.join().includes('friday'), 'not kept');
-  assert.deepEqual((await db.query('SELECT answer FROM talk WHERE user_id = $1', [id])).rows, [], 'nor remembered as said lately');
+  const after = (await db.query('SELECT said, answer FROM talk WHERE user_id = $1', [id])).rows;
+  assert.ok(after.length === 1 && after[0].said && /^\(My answer here came from what I read in chat channels/.test(after[0].answer), 'only that it was asked and answered is remembered');
   assert.equal((await db.query('SELECT had_tools FROM bots WHERE user_id = $1', [id])).rows[0].had_tools, true, 'its session has it, so what it says later is marked');
 });
 
@@ -2674,12 +2677,13 @@ test('asked in a direct message in Slack: it reads a Discord channel too, and th
   assert.equal((await ask('and lunch?', '5.3')).at(-1), 'After lunch.');
   assert.match(w.runs[4].context, /in Slack, id C2\b[^]*plans in Team on Discord, id 30200/);
   assert.match(w.runs[5].context, /lunch at noon/);
-  assert.ok(!JSON.stringify((await db.query('SELECT * FROM talk WHERE user_id = $1', [id])).rows).includes('lunch'), 'not kept as said lately');
+  assert.ok(!JSON.stringify((await db.query('SELECT * FROM talk WHERE user_id = $1', [id])).rows).includes('After lunch'), 'not kept as said lately');
   await db.query("DELETE FROM identities WHERE user_id = $1 AND surface = 'discord'", [id]);
   await ask('who said that?', '5.4');
   assert.equal(w.runs.length, 7);
   assert.equal(w.runs[6].resume, null);
   assert.ok(!/lunch at noon|After lunch/.test(JSON.stringify(w.runs[6])));
+  assert.match(w.runs[6].context, /"text":"and lunch\?"[^]*My answer here came from what I read in chat channels/, 'but it knows that it answered');
 });
 
 test('asked in a channel in Slack, where others read the answer: nothing of Discord is looked up or named', async (t) => {
@@ -2987,4 +2991,68 @@ for (const on of ['slack', 'discord']) test(`${on}: what a schedule finds before
   await until(async () => await kept() === 0);
   await until(() => alone() === before + 2);
   assert.match(TALK[on](w).alone(who).at(-1), /^Your morning digest\./);
+});
+
+test('what didn\'t work out is known to the next message: out of steps, over the plan\'s limit, interrupted', async (t) => {
+  const w = await start(t, { bot: async ({ text }) => ({ steps: { status: 'failed', reason: 'max_turns', reply: 'TOOL-RESULT, and then I ran out of steps.' }, limit: { status: 'failed', reason: 'limit', reply: '', limitHit: {} }, lost: null })[text] ?? {} });
+  const { who, id } = await w.person('notes');
+  await w.work();
+  const ask = async (text, ts) => { await w.send(w.fake.dmFrom(who, text, { ts })); await until(async () => (await db.query("SELECT 1 FROM runs WHERE user_id = $1 AND event->>'text' = $2 AND finished_at IS NOT NULL", [id, text])).rows.length, text); await idle(); };
+  await ask('steps', '61.1');
+  await ask('and now?', '61.2');
+  assert.match(w.runs.at(-1).context, /"text":"steps"[^]*"from":"you","text":"I hit my step limit before finishing this\."/);
+  assert.ok(!w.runs.at(-1).context.includes('TOOL-RESULT') && !JSON.stringify((await db.query('SELECT * FROM talk WHERE user_id = $1', [id])).rows).includes('TOOL-RESULT'), 'never what it may have from a tool');
+  // Cut off: closed by the worker that finds it, with nothing of Claude's.
+  const bot = (await db.query('SELECT bot_id FROM runs WHERE user_id = $1 LIMIT 1', [id])).rows[0].bot_id;
+  await db.query(`INSERT INTO runs (user_id, bot_id, trigger_kind, event, reply_to, status, started_at, claim_id, lease_until, attempts) SELECT user_id, $2, trigger_kind, '{"kind":"message","text":"cut off"}', reply_to, 'running', now(), gen_random_uuid(), now() - interval '1 minute', 1
+    FROM runs WHERE user_id = $1 AND event->>'text' = 'steps'`, [id, bot]);
+  await until(async () => (await db.query("SELECT 1 FROM talk WHERE user_id = $1 AND said = 'cut off' AND answer LIKE 'I was interrupted%'", [id])).rows.length, 'kept with what they were told');
+  await idle();
+  await ask('limit', '61.3');
+  assert.deepEqual((await db.query("SELECT answer FROM talk WHERE user_id = $1 AND said = 'limit'", [id])).rows, [{ answer: 'Your Claude plan reached its usage limit.' }]);
+});
+
+test('a run that breaks with an error is known to the next message, unless the bot had to forget everything meanwhile', async (t) => {
+  const w = await start(t);
+  const { who, id } = await w.person('notes');
+  let broken = null;
+  await w.work({ provisioner: Object.assign(Object.create(w.provisioner), { runBot: async (user, bot, o) => { if (!broken) return w.provisioner.runBot(user, bot, o); await broken(); throw new Error('secret detail'); } }) });
+  const ask = async (text, ts, more) => { await w.send(w.fake.dmFrom(who, text, { ts, ...more })); await until(async () => (await db.query("SELECT 1 FROM runs WHERE user_id = $1 AND event->>'text' = $2 AND finished_at IS NOT NULL", [id, text])).rows.length, text); await idle(); };
+  const kept = async () => (await db.query('SELECT place, thread, said, answer FROM talk WHERE user_id = $1 ORDER BY said', [id])).rows;
+  broken = async () => {};
+  await ask('breaks', '63.1');
+  const [row, ...more] = await kept();
+  assert.deepEqual([row.place, row.said, more], ['private', 'breaks', []]);
+  assert.ok(row.thread);
+  assert.match(row.answer, /^Something went wrong on my side/);
+  assert.ok(w.fake.texts(`D${who}`, '63.1').some((x) => x.startsWith(row.answer)), 'as they were told');
+  broken = null;
+  await ask('and now?', '63.2');
+  assert.match(w.runs.at(-1).context, /"text":"breaks"[^]*"from":"you","text":"Something went wrong on my side/);
+  // In a conversation that goes on: its session never got to see what broke, so the next message starts a new one and is told.
+  const session = async () => (await db.query("SELECT session_id FROM threads WHERE user_id = $1 AND thread_id = '63.2'", [id])).rows[0].session_id;
+  const again = (text, ts) => ask(text, ts, { thread_ts: '63.2' });
+  assert.ok(await session());
+  broken = async () => {};
+  await again('breaks here', '63.21');
+  assert.equal(await session(), null);
+  broken = null;
+  await again('and here?', '63.22');
+  assert.ok(!w.runs.at(-1).resume);
+  assert.match(w.runs.at(-1).context, /"text":"and now\?"[^]*"text":"breaks here"[^]*"from":"you","text":"Something went wrong on my side/);
+  assert.ok(await session());
+  // Also when they couldn't be told: the session is over all the same, and what didn't reach them isn't kept as said.
+  const { edit, reply } = w.surfaces.slack;
+  broken = async () => { w.surfaces.slack.edit = w.surfaces.slack.reply = async () => { throw Object.assign(new Error('x'), { refused: false }); }; };
+  await again('breaks unheard', '63.23');
+  Object.assign(w.surfaces.slack, { edit, reply });
+  assert.equal(await session(), null);
+  assert.ok((await kept()).length && !(await kept()).some((k) => k.said === 'breaks unheard'));
+  broken = null;
+  await again('still there?', '63.24');
+  assert.ok(!w.runs.at(-1).resume);
+  assert.match(w.runs.at(-1).context, /"text":"and here\?"/);
+  broken = async () => { await db.query('DELETE FROM talk WHERE user_id = $1', [id]); await db.query('UPDATE bots SET forgot_at = now() WHERE user_id = $1', [id]); };
+  await ask('breaks again', '63.3');
+  assert.deepEqual(await kept(), []);
 });

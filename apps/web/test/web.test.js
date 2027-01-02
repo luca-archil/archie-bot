@@ -1212,6 +1212,34 @@ test('bots: deleting one from the page frees its place and name at once, and lea
   assert.equal(await remove({ id: second }), 'ok', 'one that was never finished goes too');
 });
 
+test('bots: working on its own is off until its owner turns it on, for that bot only; turned off, what waits to go is stopped', async (t) => {
+  const w = await start(t);
+  const me = await w.signIn();
+  await w.machine(me);
+  for (const name of ['a', 'b']) assert.equal((await w.post('/api/bots', { name, job: 'Keep lists.' }, me)).status, 200);
+  const now = async () => (await w.state(me)).bots.map((b) => b.worksAlone);
+  const set = async (body, who = me) => (await w.post('/api/bots/works-alone', body, who)).status;
+  const [{ id }, { id: other }] = (await w.state(me)).bots;
+  const stranger = await w.signIn();
+  for (const [body, who] of [[{ id, on: true }, stranger], [{ id: 'a', on: true }], [{ id: [id], on: true }], [{ on: true }]]) {
+    const status = await set(body, who);
+    assert.ok(status >= 400 && status < 500, `${JSON.stringify(body)}: ${status}`);
+  }
+  assert.deepEqual(await now(), [undefined, undefined]);
+  assert.equal(await set({ id, on: true }), 200);
+  assert.deepEqual(await now(), ['on', undefined]);
+  const one = async (sql, params) => (await db.query(sql, params)).rows[0];
+  const { user_id: user } = await one('SELECT user_id FROM bots WHERE id = $1', [id]);
+  const run = await one("INSERT INTO runs (user_id, bot_id, trigger_kind, event, status) VALUES ($1, $2, 'message', '{}', 'succeeded') RETURNING id", [user, id]);
+  const tool = await one("INSERT INTO connections (user_id, name, provider, url, host, auth, status) VALUES ($1, 'x', 'mcp:x', 'https://x.example/mcp', 'x.example', 'none', 'active') RETURNING id", [user]);
+  const waits = await one("INSERT INTO tool_approvals (user_id, bot_id, run_id, connection_id, tool, args_json, digest, expires_at, alone_id) SELECT $1, $2, $3, $4, 't', '{}', 'd', now() + interval '5 minutes', id FROM bot_alone WHERE bot_id = $2 RETURNING id", [user, id, run.id, tool.id]);
+  assert.equal(await set({ id, on: 'yes' }), 200);
+  assert.deepEqual([await now(), (await one('SELECT status FROM tool_approvals WHERE id = $1', [waits.id])).status], [[undefined, undefined], 'cancelled'], 'only a true turns it on');
+  await db.query('UPDATE runs SET had_mail = true WHERE id = $1', [run.id]);
+  for (const bot of [id, other]) await set({ id: bot, on: true });
+  assert.deepEqual(await now(), ['mail', 'on'], 'one that may know something from their mail still asks, and the page says so');
+});
+
 test('bots: handing work over is off until its owner turns it on, for that bot only; turned off, what nobody began is dropped', async (t) => {
   const w = await start(t);
   const me = await w.signIn();
@@ -3177,6 +3205,24 @@ test('the page is told what a bot is doing: of a run of this chat that is runnin
   assert.equal(await asked('1 hour', '{}', 'pending'), 'asks');
   assert.equal(await asked('-1 minute', '{}', 'pending'), 'reads', 'too late to answer');
   assert.equal(await asked('1 hour', '{}', 'approved'), 'reads', 'answered');
+  await db.query(`UPDATE tool_approvals SET alone_id = gen_random_uuid(), card_after = now() + interval '1 minute', shown = '{"sends":60000}'`);
+  assert.equal(await asked('1 hour', '{}', 'pending'), 'sends', 'it goes by itself');
+
+  // Of one that goes by itself the page hears how long that is, from when its card was out: not before, and not of any other.
+  const { rows: [{ id: sends }] } = await db.query('SELECT id FROM tool_approvals');
+  const { rows: [going] } = await db.query(`INSERT INTO page_messages (user_id, text, buttons) VALUES ($1, 'goes', $2) RETURNING id::text AS id`, [owner.id, JSON.stringify([{ action: `tool:ok:${sends}`, label: 'Send now' }])]);
+  const left = async (ref, sent, since) => { await db.query("UPDATE tool_approvals SET card_ref = $1, card_surface = 'web', card_after = now() + interval '1 minute' - $2 * interval '1 second'", [ref, sent]); const m = (await owner.open(since)).messages.find((x) => x.id === going.id); return [m.buttons.length, m.goes]; };
+  const out = JSON.stringify({ messageId: going.id });
+  assert.deepEqual(await left(null, 0), [1, undefined], 'no card is known to be out');
+  for (const since of [undefined, (await owner.open()).since]) { const [, ms] = await left(out, 20, since); assert.ok(ms > 35_000 && ms <= 40_000, `${ms}`); }
+  assert.deepEqual(await left(out, 90), [1, 0]);
+  await db.query("UPDATE tool_approvals SET expires_at = now() + interval '30 seconds'");
+  assert.deepEqual([await left(out, 20), (await owner.open()).doing], [[1, false], 'asks'], 'its card came too late: it runs out before it would go');
+  await db.query("UPDATE tool_approvals SET expires_at = now() + interval '1 hour'");
+  await db.query('UPDATE tool_approvals SET alone_id = NULL');
+  assert.deepEqual(await left(out, 20), [1, undefined]);
+  await db.query('DELETE FROM page_messages WHERE id = $1', [going.id]);
+  await db.query("UPDATE tool_approvals SET shown = NULL, card_surface = NULL");
 
   // What a card asks is given to the page only while it can be answered, also when nobody has closed it.
   const { rows: [{ id: approval }] } = await db.query('SELECT id FROM tool_approvals');

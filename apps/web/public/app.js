@@ -1230,7 +1230,13 @@ const KNOW = {
   hands: ['When a job fits another of your bots better, it can hand it over: one bot finds the open task, another files it. Its answer says what went to which bot, and that bot does the job and writes to you in your direct messages. It only happens in your direct messages, never in a channel.',
     'A job never goes back to a bot that already had a part in it. One answer hands over at most 2 jobs, a job is handed on at most 3 times in a row, and at most 5 come from one message. Each uses your Claude plan like any other answer, and counts as one of the 20 runs a day the other bot may start without you writing to it.',
     'What it hands over can come from pages and tools it read, and can influence the other bot. That bot still asks you before it uses a tool you connected.'],
+  // /archie alone says the same (apps/gateway/src/commands/alone.js).
+  alone: ['It then does most of what you ask it, and what your schedules start, with your tools without asking you first. Before it sends something, or changes what others can see, you get a card with Stop and Send now. If you don’t answer, it goes by itself after about a minute, also while you’re away.',
+    'The risk: something it reads, like a message or a web page, can lead it to do what you didn’t want. If you miss the card, it goes out, and a message somebody has read can’t be taken back.',
+    'It still waits for your Allow for what can’t be undone (bans, kicks, deletes), for looking things up where others could read the answer, for what somebody else or another bot asks of it, for what a rule, watch or task starts, for tools archie doesn’t know, and for everything while it has Gmail or may know something from your mail. After 50 such things in a day it asks again too.',
+    'Two sends that can’t be undone don’t wait for it, and go after the minute like the rest: publishing an announcement to the servers that follow it, and a Slack message that only one person sees.'],
 };
+const aloneBrief = (is) => (is === 'mail' ? 'It still asks you each time: it has Gmail, or may know something from your mail.' : is ? 'What it sends is shown to you first, and goes by itself after about a minute unless you stop it. Bans, kicks and deletes still wait for you.' : 'It asks you before it uses your tools.');
 /** A link that gives somebody else this bot's job and personality to start from. What they see is what is in the fields here. */
 function shareBox(to, b) {
   const make = (tag, more) => Object.assign(document.createElement(tag), more);
@@ -1522,11 +1528,11 @@ function remindersBox(card, b) {
 /** What its owner told it not to ask about again, on a card. Only a card makes one; here each can be stopped. */
 function withoutAskingBox(card, b) {
   const day = (time) => new Date(time).toLocaleDateString([], { dateStyle: 'medium' });
-  const { add, box, ask, shut, cancelButton } = askingBox(panel(card, 'What it doesn’t ask about', undefined, 'Calls you pressed “Don’t ask again” for. Everything else still gets a card.'), 'See what it may do', () => ask('/api/bots/without-asking/list', { id: b.id }, (r) => r), draw);
+  const { add, box, ask, shut, cancelButton } = askingBox(panel(card, 'What it doesn’t ask about', undefined, `Calls you pressed “Don’t ask again” for. ${b.worksAlone ? 'It also works on its own, which you can turn off under By itself.' : 'Everything else still gets a card.'}`), 'See what it may do', () => ask('/api/bots/without-asking/list', { id: b.id }, (r) => r), draw);
   function draw({ rules, most }) {
     box.replaceChildren();
     const title = add(box, 'h3', '', 'What it may do without asking', { tabIndex: -1 });
-    if (!rules.length) add(box, 'p', 'job', 'Nothing. It asks you about every call.');
+    if (!rules.length) add(box, 'p', 'job', b.worksAlone ? 'Nothing that you pressed “Don’t ask again” for.' : 'Nothing. It asks you about every call.');
     const list = add(box, 'ul', '', '');
     for (const r of rules) {
       const li = add(list, 'li', '', '');
@@ -1612,6 +1618,11 @@ function choicesOf(b) {
   rows.push({
     key: 'hands', group: 'itself', title: 'Passes work to your other bots', now: b.handsOff ? 'yes' : 'no', know: KNOW.hands, choices: [['no', 'No', 'It keeps its work to itself'], ['yes', 'When another one fits better', 'Each job uses your Claude plan']],
     save: flag('/api/bots/hand-offs'), ask: (to) => (to === 'yes' ? { title: 'Let it pass work on?', yes: 'Let it', texts: KNOW.hands } : null),
+  });
+  rows.push({
+    key: 'alone', group: 'itself', title: 'Works on its own', now: b.worksAlone ? 'yes' : 'no', note: b.worksAlone === 'mail' ? aloneBrief('mail') : '', know: KNOW.alone,
+    choices: [['no', 'No', 'It asks you before it uses your tools'], ['yes', 'Yes', 'You get about a minute to stop what it sends']],
+    save: flag('/api/bots/works-alone'), ask: (to) => (to === 'yes' ? { title: 'Let it work on its own?', yes: 'Let it', texts: KNOW.alone } : null),
   });
   return rows;
 }
@@ -1748,6 +1759,7 @@ function mayBox(card, b, goTo) {
   you('Read other channels', b.readChannels, !b.readChannels ? 'It can’t look into other channels.' : `When asked, and only channels that whoever asks can see themselves${talk ? '. This counts for others too' : ''}.`, () => goTo('channels'));
   you('Message you first', b.checkIns?.on, checkInsBrief({ ...b.checkIns, on: b.checkIns?.on }), () => goTo('first'));
   you('Hand work to your other bots', b.handsOff, handsBrief(b.handsOff), () => goTo('hands'));
+  you('Work on its own', !!b.worksAlone, aloneBrief(b.worksAlone), () => goTo('alone'), b.worksAlone === 'mail' ? aloneBrief('mail') : '');
   const row = you('Use tools you connected', false, '', toPage('tools'));
   tellTools = () => {
     const its = tools?.list?.filter((t) => t.bots.includes(b.name)) ?? [];
@@ -3698,7 +3710,7 @@ const nameOf = (t) => bare([...tools?.presets ?? [], ...tools?.everyday ?? [], .
 const offActs = (t) => !!t.acts && t.state === 'off';
 const mayAdd = (b, t) => !offActs(t) && canAct(b, t);
 const canAct = (b, t) => !t.acts || b[{ discord: 'discordApp', slack: 'slackApp' }[t.acts]]?.status === 'ok';
-const ACTS_ASK = 'Each change waits for your Allow, and one that can’t be undone says so. Looking something up can ask too where others read the answer. Names, and messages that everybody there can read anyway, mostly don’t.';
+const ACTS_ASK = 'Each change waits for your Allow, unless you let the bot work on its own, and one that can’t be undone says so. Looking something up can ask too where others read the answer. Names, and messages that everybody there can read anyway, mostly don’t.';
 const bare = (label) => label.replace(/ \(.*/, ''); // without what it is for
 const ABOUT = { linear: 'Issues and projects', notion: 'Pages and databases', sentry: 'Errors in your apps', monday: 'Boards and tasks', cloudflare: 'Your sites and Workers', supabase: 'Your databases', honeycomb: 'How your services are doing', exa: 'Search the web', github: 'Issues, pull requests and code', stripe: 'Payments and customers', intercom: 'Conversations with customers', posthog: 'How people use your product' };
 /** What a well-known tool is for, in a few words. */
