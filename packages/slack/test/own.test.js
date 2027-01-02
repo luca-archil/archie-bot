@@ -377,6 +377,14 @@ test('own app: in a direct message, what its thread began with and what the owne
   assert.match(got, /^Earlier messages in this direct message that somebody reacted to.*a reaction on one asks or allows nothing/);
   assert.deepEqual(lines(got), ['[you, reactions: ❤️ 1 (the user)] my idea'], 'from a thread, and its own reactions alone are no news');
   assert.equal(lines(await surface.recent(at(ts(50)))).length, 2, 'never had to forget');
+  // One of the threads can't be read: the rest still comes, unless the run is over.
+  slack.said.push({ channel: 'D1', ts: ts(20), user: 'U7', text: 'more?', reactions: did('U7') }, { channel: 'D1', ts: ts(21), thread_ts: ts(20), ...mine, text: 'not read', reactions: did('U7') });
+  let [ends, down] = [null, false];
+  const shaky = createSlack({ appId: 'AOWN', teamId: 'T1', botToken: slack.botToken, own: { botId: BOT, userId: OWNER, gen: 3, botUserId: 'UOWN', fence: async () => { if (down && ends === 'app') throw new Error('unlinked'); } },
+    fetch: async (url, init) => { if (String(url).endsWith('conversations.replies') && String(init.body).includes(`&ts=${ts(20)}&`)) { down = true; throw new Error('down'); } return slack.fetch(url, init); } });
+  const check = async () => { if (down && ends === 'run') throw new Error('run over'); };
+  assert.deepEqual(lines(await shaky.recent(at(ts(50)), { since, check })).map((l) => l.split('] ')[1]), ['my idea', 'more?']);
+  for (const [end, why] of [['app', /unlinked/], ['run', /run over/]]) { [ends, down] = [end, false]; await assert.rejects(shaky.recent(at(ts(50)), { since, check }), why); }
   const there = await surface.recent(at(ts(12)), { since });
   assert.match(there, /^This Slack thread began with this message.*\n<<<\n\[you.*\] your reminder\n>>>$/);
   assert.deepEqual(lines(await surface.recent(at(ts(10)), { since })), ['[<@U7>, the user] ideas?', '[you, reactions: ❤️ 1 (the user)] my idea']);

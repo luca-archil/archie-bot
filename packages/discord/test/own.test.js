@@ -221,6 +221,11 @@ test('in a direct message: what the owner reacted to lately, its own messages to
   assert.equal(reply.split('my idea').length, 2);
   const shaky = createDiscord({ ...fake, publicKey: undefined, own: own(), fetch: async (url, init) => { if (String(url).includes('?before=')) throw new Error('down'); return fake.fetch(url, init); } });
   assert.match(await shaky.recent({ ...dm, answers: at(T + 1000) }), /^The user's message is a reply/);
+  let tries = 0;
+  const busy = createDiscord({ ...fake, publicKey: undefined, own: own(), fetch: async (url, init) => { if (!String(url).endsWith('/messages/5')) return fake.fetch(url, init); tries += 1; return new Response(JSON.stringify({ retry_after: 0, global: false }), { status: 429 }); } });
+  assert.deepEqual(lines(await busy.recent({ ...dm, answers: '5' }, { since: T })), lines(got), 'and the other way round');
+  assert.equal(tries, 1, 'not tried again');
+  await assert.rejects(busy.recent({ ...dm, answers: '5' }, { check: async () => { throw new Error('run over'); } }), /run over/);
   await assert.rejects(shaky.recent(dm, { check: async () => { throw new Error('run over'); } }), /run over/);
   const shared = createDiscord({ ...fake });
   fake.calls.length = 0;

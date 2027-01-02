@@ -434,7 +434,8 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
     if (inThread) got = await thread(threadId, own ? 1000 : 1);
     else {
       const top = (await call('conversations.history', { channel: channelId, latest: at, inclusive: false, limit: REACTED.read }, how)).messages ?? [];
-      const threads = await Promise.all(top.filter((m) => m?.ts && m.thread_ts === m.ts).slice(0, REACTED.threads).map((m) => thread(m.ts)));
+      const threads = await Promise.all(top.filter((m) => m?.ts && m.thread_ts === m.ts).slice(0, REACTED.threads)
+        .map((m) => thread(m.ts).catch(async () => { await o.check?.(); await own.fence(); return []; }))); // the rest still counts, unless the app was unlinked or the run is over
       got = [...new Map([...top, ...threads.flat()].map((m) => [m?.ts, m])).values()].sort((a, b) => (a?.ts < b?.ts ? -1 : 1));
     }
     await own?.fence();
