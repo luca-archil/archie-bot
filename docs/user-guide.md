@@ -647,7 +647,7 @@ it off also holds for what is counting down at that moment, unless it is already
 
 Know the risk: something the bot reads, such as a message or a web page, can lead it to do what you didn't want. If you miss the card, it goes out, and a message somebody has read can't be taken back.
 
-**Before it sends something you get about a minute.** That goes for everything that sends something, changes what others can see or gives somebody access. You get the card as always, with **Stop**
+**Before it sends something you get about a minute.** That goes for what sends something, changes what others can see or gives somebody access, unless it is in the list below of what still waits for your Allow. You get the card as always, with **Stop**
 and **Send now**. If you do nothing, it goes by itself about a minute after the first card was sent, also when you are away or asleep. On the web page the card counts the seconds; in Slack and Discord it only
 says "in about a minute". If no card could be delivered, nothing is sent. If the card came so late that the 10 minutes for the request end first, it doesn't go by itself either, and only **Send now** sends it.
 
@@ -659,10 +659,10 @@ channel as read. So does what you chose **Don't ask again** for, without the min
 - What can't be undone, such as a ban, a kick, anything deleted, or inviting another company to a Slack channel. There are two exceptions, which go after the minute like the rest: publishing a Discord announcement to the servers that follow it, and a Slack message that only one person sees.
 - Looking something up where others could read the answer, wherever it asks without this too.
 - Whatever somebody else asks of the bot, and work another bot handed over.
-- Whatever a rule, a watch or a task starts. What a **schedule** of yours starts doesn't wait: it counts down in your direct messages or on the web page, and goes if you don't answer.
-- A call to a tool when archie doesn't know what it does. That is every call to a tool you added by address, and with Linear, monday.com, Intercom, Sentry and Mem every one except the common ways to add something, such as an issue, a comment or a note, and Linear's look-ups. Changing an issue in Linear counts down too, but asks where others could read the answer.
+- Whatever a rule, a watch or a task starts. What a **schedule** of yours starts is treated as if you had just asked for it: some of it goes at once, some gets the minute, and what is in this list waits. Where it gets the minute, the card comes in your direct messages or on the web page, and it goes if you don't answer.
+- A call to a connected tool when archie doesn't know what it does, whichever way you added the tool. It knows the look-ups of GitHub, Notion, Google Calendar and Linear, and the common ways to add something in Linear, monday.com, Intercom, Sentry and Mem, such as an issue, a comment or a note. Changing an issue in Linear gets the minute too, but asks where others could read the answer.
 - Everything, for a bot that has Gmail or may know something from your mail.
-- Everything else that day, once 50 calls of the bot went this way or were shown with a countdown (a day starts at midnight UTC).
+- After 50 such requests by one bot in a day (from midnight UTC), the rest of that day goes as if this were off: what always goes without asking still does, and everything else asks. Every request that went at once or was to get the minute counts, also one you stopped or whose card never reached you.
 
 While all your bots are paused, nothing goes by itself.
 
