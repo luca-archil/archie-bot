@@ -163,6 +163,8 @@ test('what a suggestion can\'t be', async () => {
     ['schedule', { ...daily(), settings: [{ name: 'instructions', was: null, to: 'x' }] }], ['schedule', { ...daily(), cancel: [] }], ['schedule', { ...daily(), zone: 'Europe/Berlin' }],
     ['schedule', daily(), ' '], ['schedule', daily(), 'x', kim.bot],
     ['rule', rule({ on: 'mention', do: 'reply', reply: 'hi' })], ['rule', rule({ on: 'mention', do: 'pass' })], ['rule', rule({ on: 'mention' })],
+    ...[{ on: 'channel', app: 'discord' }, { on: 'channel' }, { about: 'prices' }, { words: [] }, { words: ['a', 'b', 'c', 'd'] }, { words: undefined }, { words: 'price' }, { words: [' '] }, { words: [1] }, { words: [null] }, { who: 'me' }, { who: undefined }]
+      .map((other) => ['rule', rule({ on: 'mention', who: 'anyone', words: ['price'], do: 'message', ...other })]),
     ['tool:weather', daily()], ['tool:weather', {}], ['tool:weather', null], ['tool:weather', []], ['watch', { add: [] }], ['anything', { add: [] }], [null, { add: [] }],
   ]) assert.equal(await sam.propose(what, changes, says ?? 'x', who), null, JSON.stringify([what, changes]));
   assert.equal(await kim.propose(), 'no_dm');
@@ -186,12 +188,11 @@ test('not while paused, or for an account that is going', async () => {
   assert.equal(await sam.propose(), 'asked');
 });
 
-test('what a bot has to forget is not kept here either; that it was suggested is', async () => {
+test('what a card said is not kept with what was suggested', async () => {
   const sam = await fresh();
-  await sam.propose();
-  await db.query('SELECT bot_talk_forget($1, $2)', [sam.user, sam.bot]);
-  const { says, what } = await one('SELECT says, what FROM suggested WHERE user_id = $1', [sam.user]);
-  assert.deepEqual([says, what], ['', 'schedule']);
+  await sam.propose('schedule', daily(), 'PRIVATE WORDS');
+  const kept = await one('SELECT * FROM suggested WHERE user_id = $1', [sam.user]);
+  assert.deepEqual([Object.keys(kept).sort(), kept.what], [['at', 'bot_id', 'came', 'id', 'user_id', 'what'], 'schedule']);
 });
 
 test('a card that waits is over once its bot has to forget, and a Yes on it sets nothing; of another bot nothing changes', async () => {

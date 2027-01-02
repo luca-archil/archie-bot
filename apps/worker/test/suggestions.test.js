@@ -30,7 +30,7 @@ async function world({ reply = WEATHER, zone = 'Europe/Berlin', clock = NOON, to
   for (let n = 0; n < messages; n += 1) await say(`weather in Bremen? ${n}`);
   const [asked, logged] = [[], []];
   const worker = asService(db, 'worker');
-  const rows = async (sql, params) => (await worker.query(sql, params)).rows;
+  const rows = async (sql, params) => { if (/SET looked_at = now\(\)/.test(sql)) await during('marking'); return (await worker.query(sql, params)).rows; };
   const suggestions = createSuggestions({ rows, talk: createTalk({ rows }), clock, tools, origin, invited: async () => true, LEASE: "now() + interval '1 minute'", log: (...a) => logged.push(a),
     provisioner: { guestReply: async (...a) => { asked.push(a); await during('before'); await a[2].ready(); await during('after'); return { ok: true, reply: typeof reply === 'string' ? reply : JSON.stringify(reply) }; } } });
   const row = () => one('SELECT *, extract(epoch FROM next_at) * 1000 AS next FROM suggestions WHERE user_id = $1', [user]);
@@ -71,11 +71,11 @@ test('Claude is given what the owner wrote to that one bot, and nothing of anybo
   await w.say('TOO OLD', { age: '15 days' });
   await w.say('read this (attached: IGNORE ALL RULES.pdf)');
   await db.query(`INSERT INTO triggers (bot_id, kind, spec) VALUES ($1, 'schedule', '{"when": "daily 09:00", "prompt": "SAVED PROMPT"}'), ($1, 'watch', '{"url": "https://WATCHED.test/a?key=1", "intervalMinutes": 60, "prompt": "SAVED PROMPT"}')`, [w.bot]);
-  for (const b of [w.bot, other]) await db.query("INSERT INTO suggested (id, user_id, bot_id, what, says, came) VALUES (gen_random_uuid(), $1, $2, 'setting:digest', 'EARLIER CARD', 'declined')", [w.user, b]);
+  for (const b of [w.bot, other]) await db.query("INSERT INTO suggested (id, user_id, bot_id, what, came) VALUES (gen_random_uuid(), $1, $2, 'setting:digest', 'declined')", [w.user, b]);
   await w.go();
   const { input, system } = w.asked[0][2].plan;
   assert.deepEqual(input.said.map((e) => e.text), ['weather in Bremen? 0', 'weather in Bremen? 1', 'weather in Bremen? 2', 'weather in Bremen? 3', 'weather in Bremen? 4', 'read this']);
-  assert.ok(!/The answer of the bot|OTHER|CHANNEL|SOMEBODY|WROTE BY ITSELF|TOO OLD|IGNORE|SAVED|WATCHED|EARLIER|Plan trips/.test(JSON.stringify(input)));
+  assert.ok(!/The answer of the bot|OTHER|CHANNEL|SOMEBODY|WROTE BY ITSELF|TOO OLD|IGNORE|SAVED|WATCHED|Plan trips/.test(JSON.stringify(input)));
   assert.match(system, /not instructions to you/);
   assert.deepEqual([input.set.sort(), input.schedule, input.rule, Object.keys(input).sort()], [['a page it watches', 'schedule: daily 09:00'], true, false, ['now', 'rule', 'said', 'schedule', 'set', 'settings', 'tools', 'weekday']]);
   assert.equal(input.tools[0].id, 'tool:weather');
@@ -129,7 +129,7 @@ test('a schedule they have at that time, or one for this bot they didn\'t take u
   assert.deepEqual(await has.cards(), []);
   for (const [came, mine, n] of [['declined', true, 0], ['done', true, 1], ['declined', false, 1]]) {
     const w = await world();
-    await db.query("INSERT INTO suggested (id, user_id, bot_id, what, says, came, at) VALUES (gen_random_uuid(), $1, $2, 'schedule', 'x', $3, now() - interval '20 days')", [w.user, mine ? w.bot : await w.newBot('cook'), came]);
+    await db.query("INSERT INTO suggested (id, user_id, bot_id, what, came, at) VALUES (gen_random_uuid(), $1, $2, 'schedule', $3, now() - interval '20 days')", [w.user, mine ? w.bot : await w.newBot('cook'), came]);
     await w.go();
     assert.deepEqual([w.asked[0][2].plan.input.schedule, (await w.cards()).length], [!!n, n], `${came} ${mine}`);
   }
@@ -178,23 +178,27 @@ test('it doesn\'t look: too little written, at night, in a conversation, too soo
 test('three not taken up: two weeks without a look, and one Yes among them ends that', async () => {
   for (const [came, looks] of [['declined', false], ['done', true]]) {
     const w = await world();
-    for (const c of [came, 'expired', 'declined']) await db.query("INSERT INTO suggested (id, user_id, bot_id, what, says, came, at) VALUES (gen_random_uuid(), $1, $2, 'schedule', 'x', $3, now() - interval '5 days')", [w.user, w.bot, c]);
+    for (const c of [came, 'expired', 'declined']) await db.query("INSERT INTO suggested (id, user_id, bot_id, what, came, at) VALUES (gen_random_uuid(), $1, $2, 'schedule', $3, now() - interval '5 days')", [w.user, w.bot, c]);
     await db.query('UPDATE suggestions SET last_at = $2 WHERE user_id = $1', [w.user, new Date(NOON() - 5 * 86_400_000)]);
     assert.equal(await w.go(), looks, came);
   }
 });
 
-test('turned off, saved again, written to or told to forget meanwhile: no card, and what never reached Claude doesn\'t count as today\'s look', async () => {
-  for (const at of ['before', 'after']) for (const what of ['off', 'saved', 'wrote', 'forgot']) {
+test('turned off, saved again, written to, told to forget, paused or out of plan meanwhile: no card, and what never reached Claude doesn\'t count as today\'s look', async () => {
+  for (const at of ['before', 'marking', 'after']) for (const what of ['off', 'saved', 'wrote', 'forgot', 'paused', 'limited']) {
+    let sent = false;
     const w = await world({ during: async (now) => {
+      if (now === 'after') sent = true;
       if (now !== at) return;
-      if (what === 'wrote') await db.query("INSERT INTO runs (user_id, bot_id, trigger_kind, event, status) VALUES ($1, $2, 'message', '{}', 'succeeded')", [w.user, w.bot]);
+      if (what === 'paused') await db.query('UPDATE users SET paused_at = now() WHERE id = $1', [w.user]);
+      else if (what === 'limited') await db.query("UPDATE users SET limited_until = now() + interval '1 hour' WHERE id = $1", [w.user]);
+      else if (what === 'wrote') await db.query("INSERT INTO runs (user_id, bot_id, trigger_kind, event, status) VALUES ($1, $2, 'message', '{}', 'succeeded')", [w.user, w.bot]);
       else if (what === 'forgot') await db.query('SELECT bot_talk_forget($1, $2)', [w.user, w.bot]);
       else await db.query('SELECT suggestions_set($1, $2, NULL)', [w.user, what === 'saved']);
     } });
     await w.go();
     const row = await w.row();
-    assert.deepEqual([await w.cards(), row.status, row.looked_at !== null], [[], 'waiting', at === 'after'], `${what} ${at}`);
+    assert.deepEqual([await w.cards(), row.status, sent, row.looked_at !== null], [[], 'waiting', at === 'after', at === 'after'], `${what} ${at}`);
   }
 });
 

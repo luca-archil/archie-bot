@@ -31,14 +31,13 @@ CREATE TABLE suggestions (
 );
 CREATE INDEX suggestions_due_idx ON suggestions (next_at) WHERE enabled;
 
--- What was suggested, by the id of its asked_changes, which is gone a day after it was answered. what: schedule, rule, tool:weather, setting:digest. says: what the card
--- said, only to know the very same again; blank once its bot had to forget something. came: null while it waits, then the status it ended with.
+-- What was suggested, by the id of its asked_changes, which is gone a day after it was answered. what: schedule, rule, tool:weather, setting:digest. What the
+-- card said is not kept here. came: null while it waits, then the status it ended with.
 CREATE TABLE suggested (
   id      uuid PRIMARY KEY,
   user_id uuid NOT NULL REFERENCES users (id) ON DELETE CASCADE,
   bot_id  uuid NOT NULL,
   what    text NOT NULL CHECK (what ~ '^(schedule|rule|(tool|setting):[a-z_]{1,40})$'),
-  says    text NOT NULL,
   came    text,
   at      timestamptz NOT NULL DEFAULT now()
 );
@@ -66,11 +65,10 @@ BEGIN
 END
 $f$;
 CREATE TRIGGER asked_changes_suggested AFTER UPDATE OF status ON asked_changes FOR EACH ROW WHEN (NEW.suggests IS NOT NULL AND NEW.status IS DISTINCT FROM OLD.status) EXECUTE FUNCTION suggested_came();
--- What a bot has to forget is not kept here either, and a suggestion made from it that waits for an answer is over: no Yes brings it back. Of one they said Yes to
+-- A suggestion made from what a bot has to forget that waits for an answer is over: no Yes brings it back. Of one they said Yes to
 -- the change itself is kept, so its card keeps its words until it is gone, within a day. This goes from the bot to the change; a press on a suggestion never waits for the bot.
 CREATE FUNCTION suggested_forget() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER AS $f$
 BEGIN
-  UPDATE suggested s SET says = '' WHERE s.user_id = NEW.user_id AND s.bot_id = NEW.id;
   UPDATE asked_changes a SET says = '', changes = '{"add": []}', status = CASE a.status WHEN 'pending' THEN 'expired' ELSE a.status END
     WHERE a.user_id = NEW.user_id AND a.bot_id = NEW.id AND a.suggests IS NOT NULL AND a.status <> 'done';
   RETURN NULL;
@@ -93,7 +91,7 @@ END
 $f$;
 
 -- Puts one on record, for a look that is under way. How often that may be is counted here, whatever the worker thinks. p_changes: one schedule, or one rule that only
--- messages its owner, in their direct messages; nothing for a tool or a setting, which they turn on themselves on the page. p_era: the bot's forgot_at from before its
+-- messages its owner, in their direct messages, for what is written to the bot with one of 1 to 3 words in it; nothing for a tool or a setting, which they turn on themselves on the page. p_era: the bot's forgot_at from before its
 -- messages were read. asked, soon (too early for another),
 -- told (that was suggested lately: of a schedule or a rule, that they didn't take up another one for this bot), no_dm, or null: no such look, or not what a suggestion can be.
 CREATE FUNCTION suggestion_propose(p_id uuid, p_claim uuid, p_bot uuid, p_what text, p_changes jsonb, p_says text, p_era text) RETURNS text LANGUAGE plpgsql SECURITY DEFINER AS $f$
@@ -108,7 +106,9 @@ BEGIN
   IF p_what IN ('schedule', 'rule') THEN
     c := p_changes->'add'->0;
     IF jsonb_array_length(p_changes->'add') <> 1 OR c->>'kind' IS DISTINCT FROM p_what OR jsonb_typeof(c->'spec') IS DISTINCT FROM 'object' OR c->'spec' ? 'to' THEN RETURN NULL; END IF;
-    IF p_what = 'rule' AND c->'spec'->>'do' IS DISTINCT FROM 'message' THEN RETURN NULL; END IF;
+    IF p_what = 'rule' AND ((c->'spec') - ARRAY['on', 'who', 'words', 'do'] = '{}' AND c->'spec'->>'on' = 'mention' AND c->'spec'->>'do' = 'message' AND c->'spec'->>'who' IN ('anyone', 'others')
+      AND (CASE WHEN jsonb_typeof(c->'spec'->'words') = 'array' THEN jsonb_array_length(c->'spec'->'words') BETWEEN 1 AND 3
+        AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(c->'spec'->'words') w WHERE jsonb_typeof(w) <> 'string' OR btrim(w #>> '{}') = '') END)) IS NOT TRUE THEN RETURN NULL; END IF;
     IF p_what = 'schedule' THEN
       -- Its first time is on record: a Yes after that would start it at once, so the card is over before.
       IF ((c->>'next')::timestamptz < now() + interval '2 hours') IS NOT FALSE THEN RETURN NULL; END IF;
@@ -119,10 +119,10 @@ BEGIN
   IF EXISTS (SELECT 1 FROM asked_changes a WHERE a.user_id = o.user_id AND a.suggests IS NOT NULL AND a.status = 'pending') OR o.last_at > now() - (CASE
       WHEN (SELECT count(*) = 3 AND bool_and(l.came IS DISTINCT FROM 'done') FROM (SELECT s.came FROM suggested s WHERE s.user_id = o.user_id ORDER BY s.at DESC, s.id LIMIT 3) l)
       THEN interval '14 days' ELSE interval '3 days' END) THEN RETURN 'soon'; END IF;
-  IF EXISTS (SELECT 1 FROM suggested s WHERE s.user_id = o.user_id AND s.what = p_what AND s.at > now() - interval '90 days' AND (p_what LIKE '%:%' OR s.bot_id = p_bot AND (s.came IS DISTINCT FROM 'done' OR s.says = p_says))) THEN RETURN 'told'; END IF;
+  IF EXISTS (SELECT 1 FROM suggested s WHERE s.user_id = o.user_id AND s.what = p_what AND s.at > now() - interval '90 days' AND (p_what LIKE '%:%' OR s.bot_id = p_bot AND s.came IS DISTINCT FROM 'done')) THEN RETURN 'told'; END IF;
   IF NOT EXISTS (SELECT 1 FROM owner_dms d WHERE d.user_id = o.user_id) THEN RETURN 'no_dm'; END IF;
   INSERT INTO asked_changes (user_id, bot_id, suggests, changes, says, expires_at) VALUES (o.user_id, p_bot, p_what, p_changes, p_says, until) RETURNING id INTO v_id;
-  INSERT INTO suggested (id, user_id, bot_id, what, says) VALUES (v_id, o.user_id, p_bot, p_what, p_says);
+  INSERT INTO suggested (id, user_id, bot_id, what) VALUES (v_id, o.user_id, p_bot, p_what);
   DELETE FROM suggested s WHERE s.user_id = o.user_id AND s.at < now() - interval '90 days';
   UPDATE suggestions s SET last_at = now() WHERE s.id = o.id;
   RETURN 'asked';

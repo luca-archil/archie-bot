@@ -159,7 +159,7 @@ export function createSuggestions({ rows, provisioner, talk, invited, tools = nu
       era = await talk.era(bot.id);
       const said = await saidTo(bot, c.zone);
       if (said.length < SUGGESTIONS.said) return; // mostly files
-      // What was suggested lately is left out here, not by Claude: what those cards said can come from another bot's messages.
+      // What was suggested lately is left out here, not by Claude.
       const lately = await rows(`SELECT what, came, bot_id AS bot FROM suggested WHERE user_id = $1 AND at > now() - interval '${SUGGESTIONS.again} days'`, [c.user_id]);
       const refused = (what) => lately.some((l) => l.what === what && l.bot === bot.id && l.came !== 'done');
       const offered = await offers(c, bot, lately);
@@ -169,10 +169,15 @@ export function createSuggestions({ rows, provisioner, talk, invited, tools = nu
       const rule = !refused('rule') && settings.some((s) => s.app === 'discord' || (s.app === 'slack' && s.name === 'channels' && s.value === 'true')) && set.filter((w) => w.kind === 'rule').length < RULES_PER_BOT;
       const list = (kind) => [...offered].filter(([id]) => id.startsWith(`${kind}:`)).map(([id, o]) => ({ id, about: o.about }));
       const here = clockAt(clock(), c.zone);
-      // Asked last before Claude gets it. From then on this was today's look, whatever comes of it.
+      // Asked last before Claude gets it, with nothing to wait for after the check. From then on this was today's look, whatever comes of it; one that isn't sent after all is none.
       const ready = async () => {
-        await check();
-        if (!(await rows("UPDATE suggestions SET looked_at = now() WHERE id = $1 AND claim_id = $2 AND status = 'running' RETURNING 1", [c.id, claim.id])).length) throw new Error('no longer the time for it');
+        const [mark] = await rows(`UPDATE suggestions s SET looked_at = now() FROM (SELECT id, looked_at::text AS was FROM suggestions WHERE id = $1) o
+          WHERE s.id = o.id AND s.claim_id = $2 AND s.status = 'running' RETURNING o.was`, [c.id, claim.id]);
+        if (!mark) throw new Error('no longer the time for it');
+        try { await check(); } catch (err) {
+          await rows("UPDATE suggestions SET looked_at = $3 WHERE id = $1 AND claim_id = $2 AND status = 'running'", [c.id, claim.id, mark.was]);
+          throw err;
+        }
         next = clock() + DAY;
       };
       const out = await provisioner.guestReply(c.user_id, bot.id, { id: c.id, usedFor: 'suggest', claim: check, ready, signal: claim.signal, plan: { system: SYSTEM, input: {
