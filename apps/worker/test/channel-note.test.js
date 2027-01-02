@@ -32,10 +32,10 @@ test('kept once its claim stands; a secret, a long text, what was forgotten sinc
   let disk = async (add) => ({ files: [{ path: add.file, text: add.text, lines: [add.line] }], lines: [], more: false });
   const notes = createChannelNotes({ rows: async (sql, params) => (await asService(db, 'worker').query(sql, params)).rows, log: (...a) => logged.push(a),
     provisioner: { botMemory: async (user, bot, { add }, { claim }) => { assert.deepEqual([user, bot], [userId, botId]); await claim(); added.push(add); return disk(add); } } });
-  const say = async (text, { check = async () => {}, before = async () => {} } = {}) => {
+  const say = async (text, { check = async () => {}, before = async () => {}, fence } = {}) => {
     const { rows: [run] } = await db.query("INSERT INTO runs (user_id, bot_id, trigger_kind, event) VALUES ($1, $2, 'message', $3) RETURNING id", [userId, botId, { kind: 'message', text }]);
     await before();
-    return notes.keep({ id: run.id, user_id: userId, bot_id: botId, event: { kind: 'message', text } }, { check });
+    return notes.keep({ id: run.id, user_id: userId, bot_id: botId, event: { kind: 'message', text } }, { check }, fence);
   };
   assert.match(await say(' The demo is on Friday '), /^Noted\./);
   assert.match(added[0].text, /\n\nThe demo is on Friday\n$/);
@@ -48,6 +48,8 @@ test('kept once its claim stands; a secret, a long text, what was forgotten sinc
   n = 0;
   const stops = () => db.query('UPDATE runs SET stop_asked_at = now() WHERE bot_id = $1', [botId]);
   assert.match(await say('my plum', { check: async () => { if (++n === 2) await stops(); } }), /couldn't note/, 'nor once they stopped it');
+  n = 0;
+  await assert.rejects(say('my plum', { fence: async () => { if (++n >= 2) throw new Error('another app'); } }), /another app/, 'nor for an app that was replaced while the machine woke');
   await assert.rejects(say('my plum', { check: async () => { throw new Error('claim lost'); } }), /claim lost/);
   assert.equal(added.length, 1);
   disk = async () => ({ files: [], lines: [], more: true });

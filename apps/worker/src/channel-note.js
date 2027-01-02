@@ -55,7 +55,7 @@ export function createChannelNotes({ rows, provisioner, log }) {
         await claim.check();
         await fence();
         const add = noteOf(text, { id: run.id, day: now.day });
-        const there = await provisioner.botMemory(run.user_id, run.bot_id, { add }, { claim: async () => { await claim.check(); if (!await stands()) throw new Error('forgotten or stopped meanwhile'); } });
+        const there = await provisioner.botMemory(run.user_id, run.bot_id, { add }, { claim: async () => { await claim.check(); await fence(); if (!await stands()) throw new Error('forgotten or stopped meanwhile'); } });
         // The index names it, or the bot would never find it.
         if (there.lines.includes(add.line) || there.files.some((f) => f.lines.includes(add.line))) return SAY.kept;
         log('channel note not in the index', { run: run.id });
