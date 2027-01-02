@@ -403,6 +403,30 @@ part for each bot. After that, everything comes by itself again until midnight.
 - **Turning it off** sends what is waiting right away.
 - **While all your bots are paused** it isn't sent either. What was waiting comes when you turn them back on, unless that is more than 2 days later.
 
+### Let it suggest something now and then
+
+On your archie page, open **Settings**, then **Suggestions**, and press **Turn them on**. Or type `/archie suggestions on` in Slack or Discord. It is off until you do.
+
+Now and then a bot then suggests one thing that could save you work, going by what you wrote to it lately: a schedule, a message to you when somebody mentions
+the bot in a channel and uses a certain word, a tool to connect, or a setting. You get a card with three buttons:
+
+- **Yes** sets the schedule or the rule exactly as the card shows it. For a tool or a setting it only tells you where to turn it on.
+- **Not now** changes nothing.
+- **Stop suggesting** turns all suggestions off.
+
+What to know:
+
+- **It is rare.** There are at least 3 days between two suggestions, and 14 after three in a row you didn't take up. The same tool or setting isn't suggested again for 90 days.
+  Neither is a schedule or a rule for a bot whose last one you didn't take up. Often there is nothing to suggest.
+- **What it takes from your Claude plan:** one short request each time it looks, at most once a day, and only after you wrote to one bot at least 5 times since the last look.
+  It counts as **Suggestions** when you press **See what uses it** in **Settings**. A schedule you say Yes to uses your plan each time it runs, like any other.
+- **What it looks at:** only what you wrote to that bot in the last 14 days, in direct messages and on your page. It doesn't open channels, mail or files for this. Text you
+  pasted into a message yourself is part of it, also when somebody else wrote it.
+- **Where it comes:** in your direct messages in Slack or Discord, or on your page. Write to a bot in one of those first. archie looks between 9:00 and 21:00, and the card waits
+  for up to a day.
+- **Schedules need your time zone.** Tell a bot once, like "my time zone is Europe/Lisbon".
+- **To turn it off:** the same place in **Settings**, or `/archie suggestions off`. One that still waits for your answer is then over.
+
 ## 6. What archie remembers about you
 
 Just ask the bot in a direct message: "what do you remember about me?", or "forget that I have a cat". It shows what all your
@@ -559,6 +583,21 @@ behind it: the place to Wikipedia and MET Norway, articles and films (with the y
 Frankfurter. archie doesn't add your name or account, but whatever is in the words your bot looks up goes along, also a name or something private
 if you put it there. To stop it, remove the look-up on a bot's page, or disconnect it under **Tools**. Weather goes up to 9 days ahead, exchange rates are reference
 rates and not what your bank charges, and your bots can't use look-ups for other people. They don't count towards the 8 tools you can connect.
+
+**Near me.** With this look-up a bot can find places close to you, say how far away something is, and look up the weather in your town (that takes the weather look-up too).
+First add **Near me** to the bot, in the same way as the others. Then open **Settings** on your page, then **Where you are**, and press **Share where you are**. Your browser asks you
+first. Then ask, for example:
+
+- "Is there a pharmacy near me?"
+- "How far is the main station from here?"
+- "What is worth seeing around here?" (if your operator has given a contact)
+
+archie keeps only the latest place, to about 100 m. After 24 hours it isn't used any more, and is deleted soon after. It doesn't follow you: when you are somewhere else, share it again. **Delete it** in the same
+window removes it at once. An answer already on its way can still come, and it doesn't take back what a bot already said or noted, such as the name of your town.
+
+A bot uses it only when you ask it yourself or in a schedule of yours, and only where you alone read the answer, so never in a channel. For a look-up the place goes, to about
+100 m, to Photon, a map search by komoot, or to Wikipedia for sights. The bot gets names and distances, not the spot itself. Places come with a link that opens the way there in Google Maps, sights with a link to Wikipedia. Distances are in a straight line: it can't say how long the
+way takes, or whether a place is open. A bot that can know your mail can't look up the way to a place by its name, but the rest works.
 
 **Do things in Discord and Slack.** A bot with its own Discord or Slack app (sections 8 and 9) can do things there for you. The action has to be on archie's own list, and the app has to have the permission for it. On the list are, for example: pin a message, give somebody a role, make
 or rename a channel, start a thread, plan an event, and so on. It is off for every bot until you turn it on: type `/archie tools <bot>` and pick **Discord** or **Slack**, or on the web page open
