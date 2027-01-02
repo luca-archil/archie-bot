@@ -32,7 +32,7 @@ const STEPS = {
   tool: 'Using a connected tool…',
   command: 'Running a command…',
   asks: 'Waiting for your OK',
-  sends: 'About to send something. You can still stop it',
+  sends: 'About to send something',
 };
 /** Answers to press instead of typing. The bot has no part in what they say. */
 const QUICK = { page: ['Sum this up', 'What matters most here?', 'Explain it simply'], first: ['What can you do?', 'Remind me of something'], question: ['Yes', 'No', 'You choose'], said: ['Tell me more', 'Make it shorter'] };
