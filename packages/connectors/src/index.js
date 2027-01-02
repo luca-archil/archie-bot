@@ -5,7 +5,7 @@ export { ToolError, toolUrl } from './address.js';
 export { PRESETS } from './presets.js';
 export { createEveryday, EVERYDAY, offered, validContact } from './everyday.js';
 export { safeFetch } from './safe-fetch.js';
-export { createGrants, IN_DATABASE, knowsMailSql, noteMail } from './relay/grants.js';
+export { createGrants, IN_DATABASE, knowsMailSql, noteMail, readsMailSql } from './relay/grants.js';
 export { createLook, LOOK_TOOLS, NoLook } from './look.js';
 export { createRelay } from './relay/relay.js';
 export { createPlatform } from './relay/platform.js';

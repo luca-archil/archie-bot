@@ -47,8 +47,11 @@ const unpack = (input) => {
   return JSON.parse(input.subarray(0, end)).map((f) => (f.size === undefined ? f : { ...f, bytes: input.subarray(at, at += f.size).toString() }));
 };
 
+/** The session of the one private chat somebody has with their bot, on whatever service: null when there is none. */
+const chatSession = async (id) => (await db.query("SELECT session_id FROM threads WHERE user_id = $1 AND surface = 'web' AND channel_id = $1::text AND thread_id = bot_id::text", [id])).rows[0]?.session_id ?? null;
+
 /** @param {{ bot?: (x: { text: string, resume: string|null, say: (t: string) => void }) => Promise<object|void>, botsOn?: boolean }} [o] */
-async function start(t, { bot = async () => {}, botsOn = true, approved = true, worker: more = {}, on = 'slack', max = null, scopes = null, takesContext = true, closesNotes = true, takesFiles = true, plan = null, notes = null } = {}) {
+async function start(t, { bot = async () => {}, botsOn = true, approved = true, worker: more = {}, on = 'slack', max = null, scopes = null, takesContext = true, closesNotes = true, takesFiles = true, canFork = true, plan = null, notes = null } = {}) {
   await db.query('DELETE FROM machine_slots');
   await db.query("UPDATE runs SET status = 'cancelled' WHERE status IN ('queued', 'running')"); // left by an earlier test
   const fake = on === 'slack' ? createFakeSlack(scopes ? { scopes } : {}) : await createFakeDiscord().start();
@@ -59,13 +62,14 @@ async function start(t, { bot = async () => {}, botsOn = true, approved = true, 
       if (plan && opt('--system-prompt')) return { stdout: `${JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: JSON.stringify(plan(JSON.parse(opts.input))), session_id: randomUUID(), usage: { input_tokens: 3, output_tokens: 4 } })}\n` };
       if (notes && typeof opts.input === 'string' && opts.input.startsWith('{"forget":')) return { stdout: JSON.stringify(notes(JSON.parse(opts.input).forget)) };
       if (!argv.includes('archie-cc-run')) return {};
-      const r = { files: argv.includes('--files') ? unpack(opts.input) : null, event: JSON.parse(opt('--event')), botId: opt('--bot-dir').split('/').at(-1), raw: JSON.parse(opt('--event')).text, text: JSON.parse(opt('--event')).text?.split('\n\n(archie: ')[0], log: opt('--run-id'), context: JSON.parse(opt('--event')).context ?? null, resume: opt('--resume'), channel: opt('--channel-dir'), from: Date.now() };
+      const r = { files: argv.includes('--files') ? unpack(opts.input) : null, event: JSON.parse(opt('--event')), botId: opt('--bot-dir').split('/').at(-1), raw: JSON.parse(opt('--event')).text, text: JSON.parse(opt('--event')).text?.split('\n\n(archie: ')[0], log: opt('--run-id'), context: JSON.parse(opt('--event')).context ?? null, resume: opt('--resume'), fork: argv.includes('--fork'), channel: opt('--channel-dir'), from: Date.now() };
       runs.push(r);
       const out = [];
       const result = await bot({ ...r, say: (text) => out.push({ type: 'text', text }) });
       r.to = Date.now();
       if (result === null) return { exitCode: 1 };
-      out.push({ type: 'result', status: 'succeeded', reason: null, reply: `did: ${r.text}`, sessionId: r.resume ?? randomUUID(), usage: { inputTokens: 3, outputTokens: 4 }, ...result });
+      out.push({ type: 'result', status: 'succeeded', reason: null, reply: `did: ${r.text}`, sessionId: (!r.fork && r.resume) || randomUUID(), usage: { inputTokens: 3, outputTokens: 4 }, ...(canFork && { canFork }), ...result });
+      r.session = out.at(-1).sessionId;
       return { stdout: `${out.map((x) => JSON.stringify(x)).join('\n')}\n` };
     },
   });
@@ -135,8 +139,8 @@ test('a direct message gets its answer in its thread, streamed into one message,
   await w.send(w.fake.dmFrom(who, 'new topic', { ts: '6.1' }));
   await until(() => w.fake.texts(`D${who}`, '6.1').includes('did: new topic'));
   await idle();
-  const { rows: [{ session_id: session }] } = await db.query("SELECT session_id FROM threads WHERE thread_id = '5.1' AND user_id = $1", [id]);
-  assert.deepEqual(w.runs.map((r) => r.resume), [null, session, null]);
+  const session = await chatSession(id);
+  assert.deepEqual(w.runs.map((r) => r.resume), [null, session, session], 'a new message too: it is one chat');
   const { rows } = await db.query('SELECT status, error FROM runs WHERE user_id = $1', [id]);
   assert.deepEqual(rows, Array(3).fill({ status: 'succeeded', error: null }));
   assert.equal((await db.query('SELECT sum(quantity)::int AS n FROM usage_events WHERE user_id = $1', [id])).rows[0].n, 21);
@@ -857,7 +861,7 @@ test("a worker that lost its run while Slack was slow leaves the next run's sess
   p.cut = false; // it reaches the database again, but the run isn't its own any more
   release();
   await old.stop({ graceMs: 2000 });
-  assert.equal((await db.query('SELECT session_id FROM threads WHERE user_id = $1', [id])).rows[0].session_id, next);
+  assert.equal(await chatSession(id), next);
   assert.equal((await db.query('SELECT claude_signed_in FROM users WHERE id = $1', [id])).rows[0].claude_signed_in, true);
   assert.equal(w.fake.texts(`D${who}`).filter((text) => text.includes('#connect=')).length, 0);
 });
@@ -1223,9 +1227,9 @@ for (const on of ['slack', 'discord']) {
     await until(() => talk.texts(at).includes('did: and bread'));
     await idle();
     assert.equal(talk.texts(at).length, 2);
-    const { rows } = await db.query('SELECT session_id FROM threads WHERE user_id = $1', [id]);
-    assert.equal(rows.length, 1);
-    assert.deepEqual(w.runs.map((r) => r.resume), [null, rows[0].session_id]);
+    const session = await chatSession(id);
+    assert.ok(session);
+    assert.deepEqual(w.runs.map((r) => r.resume), [null, session]);
   });
 
   test(`${on}: a new message starts from what was said lately: a direct message from those, one in a channel from that channel only`, async (t) => {
@@ -1250,14 +1254,14 @@ for (const on of ['slack', 'discord']) {
     // What a bot may read in the channel itself is another matter: its lines begin with a name, those of its memory are JSON.
     assert.ok(others.startsWith('Only the user can change how you are.') && !others.includes('"text":'), `another person's bot has a memory of its own: ${others}`);
     const context = await ask('dm', 'what did I say?');
-    // In Slack each message begins a new conversation; in Discord it is one, but its session went with the run that failed.
+    // It is one chat, but its session went with the run that failed.
     assert.equal(w.runs.at(-1).resume, null);
     assert.ok(context.includes('"text":"my salary is 5"') && !/lunch|dinner|half a thought|Everybody in this channel/.test(context), context);
     assert.match(context, /"text":"break"[^]*"from":"you","text":"Something went wrong on my side/, 'also what didn\'t work out, but not the words it broke off with');
     await db.query("INSERT INTO talk (user_id, bot_id, place, thread, said, answer) SELECT user_id, id, 'private', 'elsewhere', 'on the other service', 'ok' FROM bots WHERE user_id = $1", [id]);
     const next = await ask('dm', 'and there?');
     assert.ok(next.includes('on the other service'), 'whatever service it was on');
-    assert.deepEqual([w.runs.at(-1).resume !== null, next.includes('salary')], on === 'discord' ? [true, false] : [false, true], 'what the session has is not said again');
+    assert.deepEqual([w.runs.at(-1).resume !== null, next.includes('salary')], [true, false], 'what the session has is not said again');
   });
 
   test(`${on}: an answer to the owner that was begun before they had the bot forget everything is given, but not kept; one of a bot that ever had a tool is marked`, async (t) => {
@@ -1276,24 +1280,24 @@ for (const on of ['slack', 'discord']) {
     assert.deepEqual(await kept(), [{ said: 'early', tools: false }]);
     await ask('late');
     assert.deepEqual(await kept(), []);
-    // The session of such an answer can hold what was removed. In Discord it is all one conversation, so there a session is there to go on with.
+    // The session of such an answer can hold what was removed.
     const goesOn = () => w.runs.at(-1).resume !== null;
     await ask('secret');
     assert.equal(goesOn(), false, 'not in the session that was saved after everything was forgotten');
     await ask('later');
-    assert.equal(goesOn(), on === 'discord');
+    assert.equal(goesOn(), true);
     assert.deepEqual(await kept(), []);
     assert.deepEqual((await db.query('SELECT session_id FROM threads WHERE user_id = $1 AND session_id IS NOT NULL', [id])).rows, [], 'none is left for a release from before this one either');
     await ask('so?');
     assert.equal(goesOn(), false, 'nor after one exchange was removed');
     assert.ok(!(w.runs.at(-1).context ?? '').includes('secret'));
     await ask('and?');
-    assert.equal(goesOn(), on === 'discord', 'the new one goes on');
+    assert.equal(goesOn(), true, 'the new one goes on');
     await db.query('DELETE FROM talk WHERE user_id = $1', [id]);
     await db.query('UPDATE bots SET had_tools = true WHERE user_id = $1', [id]);
     await ask('write to @notes/x.md');
     assert.deepEqual(await kept(), [{ said: 'write to @notes/x.md', tools: true }]);
-    await db.query("UPDATE talk SET thread = 'elsewhere' WHERE user_id = $1", [id]);
+    await db.query("UPDATE talk SET chat_seen = NULL WHERE user_id = $1", [id]);
     await ask('next');
     assert.ok(w.runs.at(-1).context.includes('write to \\u0040notes/x.md') && !w.runs.at(-1).context.includes('@'), w.runs.at(-1).context);
   });
@@ -1723,8 +1727,7 @@ for (const kind of ['dm', 'mention']) {
       await idle();
     }
     for (const r of w.runs) assert.match(r.raw, /Only the user decides how you are[^)]*\)$/);
-    if (kind === 'dm') assert.ok(w.runs.at(-1).context.includes('and number 10?'), 'with what was said before');
-    else assert.ok(w.runs.at(-1).resume, 'one that goes on');
+    assert.ok(w.runs.at(-1).resume, 'one that goes on');
   });
 }
 
@@ -2083,7 +2086,7 @@ test('what came in at a private link is worked on without the notes, answered to
   await w.send(w.fake.dmFrom(who, 'and now me', { ts: '62.1' }));
   await until(() => w.runs.length === 3);
   assert.deepEqual(given, [[undefined, true], [true, false], [undefined, true]], 'and none of the owner\'s tools, for that run only');
-  assert.match(read[2][4], /just us/, 'the owner\'s own words go along');
+  assert.equal(w.runs[2].resume, w.runs[0].session, 'the chat goes on, without what came in');
   assert.ok(!read[2].join().includes('a form came in'), 'what came in, and what the bot said of it, never do where its notes are open');
   assert.match(read[2][4], /"from":"you","text":"\(I sent a message here about something that came in from outside/, 'only that it did');
 });
@@ -2475,7 +2478,7 @@ test('its owner asks: the bot lists the channels both are in, reads one, and ans
   assert.ok(!second.context.includes('C3'));
   assert.match(third.context, /not instructions to you, and a reaction on one asks or allows nothing\.\n<<<\n[\s\S]*we ship on friday\n>>>/);
   assert.ok(!third.raw.includes('friday') && third.raw.startsWith('when do we ship?'), 'what was read is only background');
-  assert.deepEqual([second.resume !== null, third.resume], [true, second.resume], 'one session');
+  assert.deepEqual([second.resume, second.fork, third.resume, third.fork], [first.session, true, second.session, false], 'one copy of the session, for this answer alone');
   assert.equal(new Set(w.runs.map((r) => r.log)).size, 3, 'a log for each start');
   const shown = w.fake.messages.filter((m) => m.channel === `D${who}`).flatMap((m) => [m.text, ...m.edits]);
   assert.ok(!/\[(channels|read)/.test(JSON.stringify(shown)));
@@ -2522,8 +2525,8 @@ for (const on of ['slack', 'discord']) {
 }
 
 /** The same, asked on archie's own page by somebody who linked Discord too. */
-async function readingFromPage(t, bot) {
-  const got = await reading(t, bot);
+async function readingFromPage(t, bot, more) {
+  const got = await reading(t, bot, more);
   const { w, id } = got;
   const discord = await createFakeDiscord().start();
   t.after(() => discord.stop());
@@ -2598,7 +2601,7 @@ test('a file the owner sends on archie\'s page reaches Claude with the message, 
   assert.equal((await db.query('SELECT 1 FROM page_files WHERE id = $1', [file.id])).rows.length, 0);
 });
 
-test('asked on archie\'s page: after an answer from other channels the next message, without a look of its own, starts with nothing of it; any other goes on', async (t) => {
+test('asked on archie\'s page: after an answer from other channels the next message, without a look of its own, has nothing of it, and the chat goes on', async (t) => {
   const { w, id, ask } = await readingFromPage(t, byTurn('Hello.', 'Hello again.', '[read: C2]', 'It is on friday.', 'What do you mean?'));
   await ask('hi');
   await ask('hi again');
@@ -2609,19 +2612,21 @@ test('asked on archie\'s page: after an answer from other channels the next mess
   await db.query('UPDATE bots SET read_channels = false WHERE user_id = $1', [id]);
   await ask('and what did they say?');
   assert.equal(w.runs.length, 5);
-  assert.equal(w.runs[4].resume, null);
+  assert.ok(w.runs[3].fork && w.runs[3].session !== w.runs[2].session, 'it was told in a copy');
+  assert.equal(w.runs[4].resume, w.runs[2].session, 'the chat goes on from before that');
   assert.ok(!JSON.stringify(w.runs[4]).includes('friday'));
-  assert.match(w.runs[4].context, /hi again/, 'what they said before is still there');
+  assert.match(w.runs[4].context, /My answer here came from what I read in chat channels/, 'but it knows that it answered');
 });
 
-test('asked in a direct message in Slack: it reads a Discord channel too, and the next message starts with nothing of it; after Slack alone it goes on', async (t) => {
+test('asked in a direct message in Slack: it reads a Discord channel too, and the next message has nothing of it, also after Slack alone; the chat goes on', async (t) => {
   const { w, who, id } = await readingFromPage(t, byTurn('[read: C2]', 'It is on friday.', 'As I said.', '[channels]', '[read: 30200]', 'After lunch.', 'What do you mean?'));
   const ask = async (text, ts) => { await w.send(w.fake.dmFrom(who, text, { ts, thread_ts: '5.1' })); await until(() => w.runs.length && w.fake.calls.some(([m, b]) => m === 'chat.postMessage' && b.channel === `D${who}`)); await idle(); return w.fake.texts(`D${who}`, '5.1'); };
   await ask('when do we ship?', '5.1');
   assert.match(w.runs[0].raw, /on Slack and Discord, also from here/);
   await ask('sure?', '5.2');
   assert.equal(w.runs.length, 3);
-  assert.ok(w.runs[2].resume, 'only Slack was read: one conversation, as before');
+  assert.equal(w.runs[2].resume, w.runs[0].session);
+  assert.ok(!JSON.stringify(w.runs[2]).includes('friday'));
   assert.equal((await ask('and lunch?', '5.3')).at(-1), 'After lunch.');
   assert.match(w.runs[4].context, /in Slack, id C2\b[^]*plans in Team on Discord, id 30200/);
   assert.match(w.runs[5].context, /lunch at noon/);
@@ -2629,7 +2634,7 @@ test('asked in a direct message in Slack: it reads a Discord channel too, and th
   await db.query("DELETE FROM identities WHERE user_id = $1 AND surface = 'discord'", [id]);
   await ask('who said that?', '5.4');
   assert.equal(w.runs.length, 7);
-  assert.equal(w.runs[6].resume, null);
+  assert.equal(w.runs[6].resume, w.runs[0].session, 'the one from before any look');
   assert.ok(!/lunch at noon|After lunch/.test(JSON.stringify(w.runs[6])));
   assert.match(w.runs[6].context, /"text":"and lunch\?"[^]*My answer here came from what I read in chat channels/, 'but it knows that it answered');
 });
@@ -2680,13 +2685,13 @@ test('asked on archie\'s page: the worker stops while Claude has what was read: 
   await ask('hi');
   assert.ok((await db.query("SELECT session_id FROM threads WHERE user_id = $1 AND surface = 'web'", [id])).rows[0].session_id);
   await ask();
-  assert.ok(w.runs[2].context.includes('friday') && w.runs[2].resume, 'the same session, for this run only');
-  assert.deepEqual(saved, [{ session_id: null }], 'let go of before Claude has it');
+  assert.ok(w.runs[2].context.includes('friday') && w.runs[2].fork, 'told in a copy, for this run only');
+  assert.deepEqual(saved, [{ session_id: w.runs[0].session }]);
   await until(async () => !(await db.query("SELECT 1 FROM runs WHERE user_id = $1 AND status IN ('queued', 'running')", [id])).rows.length);
   await db.query("DELETE FROM identities WHERE user_id = $1 AND surface = 'slack'", [id]);
   const before = w.runs.length;
   await ask('and what did they say?');
-  assert.equal(w.runs[before].resume, null);
+  assert.equal(w.runs[before].resume, w.runs[0].session);
   assert.ok(!JSON.stringify(w.runs[before]).includes('friday'));
 });
 
@@ -2698,7 +2703,7 @@ for (const [what, lose] of [['left the Slack channel', ({ w }) => { w.fake.membe
     const said = await r.ask();
     assert.match(said.at(-1), /can't read one of the channels/);
     assert.ok(!said.join().includes('friday'));
-    assert.deepEqual((await db.query("SELECT session_id FROM threads WHERE user_id = $1 AND surface = 'web'", [r.id])).rows, [{ session_id: null }]);
+    assert.equal(await chatSession(r.id), r.w.runs[0].session, 'from before it was told of any');
   });
 }
 
@@ -2744,7 +2749,7 @@ const meanwhile = (when, ...replies) => { let i = 0; return async ({ say }) => {
 const everShown = (w, who) => JSON.stringify(w.fake.messages.filter((m) => m.channel === `D${who}`).flatMap((m) => [m.text, ...m.edits]));
 
 for (const [what, first] of [['read', '[read: C2]'], ['listed', '[channels]']]) {
-  test(`its owner left a ${what} channel while Claude wrote: the answer is left out, was never shown, and that session is over`, async (t) => {
+  test(`its owner left a ${what} channel while Claude wrote: the answer is left out, was never shown, and the chat has nothing of it`, async (t) => {
     const when = {};
     const { w, who, id, ask } = await reading(t, meanwhile(when, first, 'It is on friday.'));
     when[2] = () => { w.fake.members.C2 = ['UBOT']; };
@@ -2752,7 +2757,8 @@ for (const [what, first] of [['read', '[read: C2]'], ['listed', '[channels]']]) 
     assert.deepEqual([none.length, w.runs.length], [0, 2]);
     assert.match(answer, /can't read one of the channels/);
     assert.ok(!everShown(w, who).includes('friday'));
-    assert.deepEqual((await db.query('SELECT session_id FROM threads WHERE user_id = $1', [id])).rows, [{ session_id: null }]);
+    assert.equal(await chatSession(id), w.runs[0].session);
+    assert.ok(w.runs[1].fork && w.runs[1].session !== w.runs[0].session);
     assert.equal((await db.query('SELECT status FROM runs WHERE user_id = $1', [id])).rows[0].status, 'succeeded');
   });
 }
@@ -2768,7 +2774,7 @@ test('an answer that is left out still says what was set or cancelled: that come
 
 for (const [what, last] of [['asks for a channel again', { reply: '[read: C2]' }], ['says nothing', { reply: '' }], ['hits the limit', { status: 'failed', reason: 'limit', reply: '', limitHit: 'You\'ve hit your limit' }]]) {
   for (const left of [true, false]) {
-    test(`the last start ${what}, ${left ? 'and its owner left the channel meanwhile: no suggestion and no session is kept' : 'its owner still reads the channel: what it suggests is kept'}`, async (t) => {
+    test(`the last start ${what}, ${left ? 'and its owner left the channel meanwhile: no suggestion is kept' : 'its owner still reads the channel: what it suggests is kept'}`, async (t) => {
       let n = 0;
       const { w, id, ask } = await reading(t, async () => {
         n += 1;
@@ -2783,7 +2789,8 @@ for (const [what, last] of [['asks for a channel again', { reply: '[read: C2]' }
       if (left) assert.ok(w.logged.some((l) => /from other channels left out/.test(l)));
       else await until(async () => (await kept()).length, 'the suggestion is saved'); // right after the run is marked as done
       assert.deepEqual(await kept(), left ? [] : ['Ships on friday']);
-      assert.equal((await db.query('SELECT session_id FROM threads WHERE user_id = $1', [id])).rows[0].session_id === null, left);
+      assert.equal(await chatSession(id), w.runs[0].session, 'the chat goes on from before the first look');
+      assert.deepEqual(w.runs.map((r) => r.fork), [false, true, false, false], 'one copy for all looks');
     });
   }
 }
@@ -2966,7 +2973,7 @@ test('a run that breaks with an error is known to the next message, unless the b
   await ask('and now?', '63.2');
   assert.match(w.runs.at(-1).context, /"text":"breaks"[^]*"from":"you","text":"Something went wrong on my side/);
   // In a conversation that goes on: its session never got to see what broke, so the next message starts a new one and is told.
-  const session = async () => (await db.query("SELECT session_id FROM threads WHERE user_id = $1 AND thread_id = '63.2'", [id])).rows[0].session_id;
+  const session = () => chatSession(id);
   const again = (text, ts) => ask(text, ts, { thread_ts: '63.2' });
   assert.ok(await session());
   broken = async () => {};
@@ -2991,4 +2998,93 @@ test('a run that breaks with an error is known to the next message, unless the b
   broken = async () => { await db.query('DELETE FROM talk WHERE user_id = $1', [id]); await db.query('UPDATE bots SET forgot_at = now() WHERE user_id = $1', [id]); };
   await ask('breaks again', '63.3');
   assert.deepEqual(await kept(), []);
+});
+
+test('Slack, Discord and archie\'s page are one private chat: each message goes on from the last, wherever it was; a channel has none of it', async (t) => {
+  const { w, who, id, ask, discord, sue } = await readingFromPage(t, async ({ text }) => ({ reply: `re: ${text}` }));
+  const dm = async (text, ts) => { const n = w.runs.length; await w.send(w.fake.dmFrom(who, text, { ts })); await until(() => w.runs.length > n); await idle(); };
+  await dm('my cat is called Miso', '71.1');
+  await ask('and my dog Bo');
+  const { rows: [bot] } = await db.query('SELECT id FROM bots WHERE user_id = $1', [id]);
+  await db.query("INSERT INTO runs (user_id, bot_id, trigger_kind, event, reply_to) VALUES ($1, $2, 'message', $3, $4)", [id, bot.id, JSON.stringify({ kind: 'message', text: 'who are they?' }),
+    JSON.stringify({ surface: 'discord', workspaceId: '', channelId: discord.dmOf(sue), threadId: null, externalUserId: sue, private: true })]);
+  await until(() => w.runs.length === 3);
+  await idle();
+  await dm('thanks', '72.1');
+  const [first] = w.runs;
+  assert.deepEqual(w.runs.map((r) => r.resume), [null, first.session, first.session, first.session]);
+  assert.ok(w.runs.slice(1).every((r) => !/Miso|dog Bo/.test(r.context ?? '')), 'what the session has is not said again');
+  await w.send(w.fake.mention(who, 'what pets do I have?', { ts: '73.1' }));
+  await until(() => w.runs.length === 5);
+  await idle();
+  assert.equal(w.runs[4].resume, null);
+  assert.ok(!/Miso|dog Bo/.test(JSON.stringify(w.runs[4])));
+  await dm('bye', '74.1');
+  assert.equal(w.runs[5].resume, first.session);
+  assert.ok(!/what pets/.test(w.runs[5].context ?? ''), 'nor has the chat what was said in a channel');
+});
+
+test('what the chat\'s session doesn\'t have goes along with the next message, once', async (t) => {
+  let meanwhile = null;
+  const w = await start(t, { bot: async () => { await meanwhile?.(); } });
+  const { who, id } = await w.person('notes');
+  await w.work();
+  const dm = async (text, ts) => { const n = w.runs.length; await w.send(w.fake.dmFrom(who, text, { ts })); await until(() => w.runs.length > n); await idle(); return w.runs.at(-1); };
+  await dm('hello', '75.1');
+  await db.query("INSERT INTO talk (user_id, bot_id, place, answer) SELECT user_id, id, 'private', 'Time to water the plants' FROM bots WHERE user_id = $1", [id]); // a reminder
+  const next = await dm('done', '75.2');
+  assert.ok(next.resume && next.context.includes('Time to water the plants') && !next.context.includes('"hello"'), next.context);
+  // Also what it said unasked while it was answering.
+  meanwhile = () => db.query("INSERT INTO talk (user_id, bot_id, place, answer) SELECT user_id, id, 'private', 'Did the plumber come?' FROM bots WHERE user_id = $1", [id]);
+  assert.ok(!((await dm('what else?', '75.3')).context ?? '').includes('plants'));
+  meanwhile = null;
+  const after = await dm('yes', '75.4');
+  assert.ok(after.context.includes('plumber') && !/plants|what else/.test(after.context), after.context);
+  assert.ok(!((await dm('good', '75.5')).context ?? '').includes('plumber'));
+});
+
+test('a session that Claude Code doesn\'t have any more: a new one is started at once, with what was said lately', async (t) => {
+  let lost = false;
+  const w = await start(t, { bot: async ({ resume }) => (lost && resume ? { status: 'failed', reason: 'error', reply: '', sessionId: null, sessionGone: true } : {}) });
+  const { who, id } = await w.person('notes');
+  await w.work();
+  const dm = async (text, ts) => { await w.send(w.fake.dmFrom(who, text, { ts })); await until(() => w.fake.texts(`D${who}`, ts).includes(`did: ${text}`)); await idle(); };
+  await dm('my cat is called Miso', '76.1');
+  lost = true;
+  await dm('what is my cat called?', '76.2');
+  assert.deepEqual(w.runs.map((r) => r.resume), [null, w.runs[0].session, null]);
+  assert.notEqual(w.runs[2].log, w.runs[1].log);
+  assert.match(w.runs[2].context, /my cat is called Miso/);
+  assert.equal(await chatSession(id), w.runs[2].session);
+});
+
+test('a runner that can\'t go on with a copy: once told of channels the session isn\'t for a later message', async (t) => {
+  const { w, id, ask } = await readingFromPage(t, byTurn('Hello.', '[read: C2]', 'It is on friday.', 'What do you mean?'), { canFork: false });
+  await ask('hi');
+  await ask();
+  assert.ok(w.runs[2].resume && !w.runs[2].fork);
+  assert.equal(await chatSession(id), null);
+  await ask('and what did they say?');
+  assert.equal(w.runs[3].resume, null);
+  assert.ok(!JSON.stringify(w.runs[3]).includes('friday'));
+  assert.match(w.runs[3].context, /"text":"hi"/);
+});
+
+test('once Gmail is off for the bot, a chat that had it isn\'t gone on with; one that never had it is', async (t) => {
+  const w = await start(t);
+  const { who, id } = await w.person('notes');
+  await w.work();
+  const dm = async (text, ts) => { const n = w.runs.length; await w.send(w.fake.dmFrom(who, text, { ts })); await until(() => w.runs.length > n); await idle(); return w.runs.at(-1); };
+  const gmail = async () => {
+    const { rows: [c] } = await db.query("INSERT INTO connections (user_id, provider, name, url, host, auth, status) VALUES ($1, 'mcp:gmail', 'gmail', 'https://gmailmcp.googleapis.com/mcp/v1', 'gmailmcp.googleapis.com', 'none', 'active') RETURNING id", [id]);
+    await db.query('INSERT INTO bot_connections (user_id, bot_id, connection_id) SELECT user_id, id, $2 FROM bots WHERE user_id = $1', [id, c.id]);
+    return c.id;
+  };
+  await dm('hi', '77.1');
+  const c = await gmail();
+  assert.ok((await dm('any mail?', '77.2')).resume);
+  assert.ok((await dm('and now?', '77.3')).resume, 'while it is on, it goes on');
+  await db.query('DELETE FROM bot_connections WHERE connection_id = $1', [c]);
+  assert.equal((await dm('what did it say?', '77.4')).resume, null);
+  assert.ok((await dm('ok', '77.5')).resume, 'the new one does');
 });

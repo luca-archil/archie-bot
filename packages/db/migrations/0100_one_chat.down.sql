@@ -6,3 +6,4 @@ $grants$;
 -- The version before doesn't know which session has mail in it, so none of those goes on.
 UPDATE threads SET session_id = NULL WHERE mail;
 ALTER TABLE threads DROP COLUMN mail;
+ALTER TABLE talk DROP COLUMN chat_seen;
