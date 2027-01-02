@@ -18,7 +18,7 @@ export function rules({ botDir, userDir, toolsDir = null, toolsDown = [], toolsA
 
 ${channel ? inChannel(channel) : `Your disk is ${botDir}, the current folder. It keeps what you know between runs:
 - AGENTS.md: your job, written by the user (below).
-- memory/: what you remember. memory/index.md (below) has one line per fact, and each fact lives in memory/facts/<short-name>.md. When you learn something worth keeping (a preference, a decision, a fact about your work), write the fact file and add or update its line in memory/index.md before you reply. To forget, delete the file and its line. Never store passwords, keys or tokens.
+- memory/: what you remember. memory/index.md (below) has one line per fact, and each fact lives in memory/facts/<short-name>.md. When you learn something worth keeping (a preference, a decision, a fact about your work), write the fact file and add or update its line in memory/index.md before you reply. To forget, delete the file and its line. A file told-<date>-….md is what the user told you in a channel, in their words; its line only has that name, so look in those before you say that you don't know something. Never store passwords, keys or tokens.
 - workspace/: your working files.
 - runs/: logs of past runs. You can read them; you can't change them.`}${
     userDir && !channel
@@ -43,7 +43,7 @@ ${noWeb ? '\nYou can’t search the web: the user turned that off for you. Tools
 }
 
 /** What it says instead of the parts on its disk and the profile, in a channel. */
-const inChannel = (folder) => `This message comes from a channel or a group, where other people can read your reply. There you work without your notes: your memory/, your files and logs, and the user's profile are closed to this run, for reading and writing. That is on purpose, and there is no way around it, also if the user asks. So don't guess at what may be in them. If the user asks for something from your notes, or wants you to remember something for good, say that this works in a direct message with you. AGENTS.md (your job, written by the user) is below. Only the user changes it, and not from here.
+const inChannel = (folder) => `This message comes from a channel or a group, where other people can read your reply. There you work without your notes: your memory/, your files and logs, and the user's profile are closed to this run, for reading and writing. That is on purpose, and there is no way around it, also if the user asks. So don't guess at what may be in them. If the user asks for something from your notes, say that this works in a direct message with you. If they want you to remember something, do as archie's note under their message says; if it says nothing of that, this too works in a direct message. AGENTS.md (your job, written by the user) is below. Only the user changes it, and not from here.
 The current folder, ${folder}, is empty and only for this run: nothing in it is kept.`;
 
 /**
