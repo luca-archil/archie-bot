@@ -1935,6 +1935,38 @@ test('where they are: the browser is asked only on a press, and nothing is share
   assert.deepEqual([sent.at(-1), page.$('where-status').textContent.startsWith('Not shared'), page.$('sheet').open], [['/api/where/forget', {}], true, false]);
 });
 
+test('where they are: an answer of the browser that comes after the window was left, whichever way, shares nothing', async () => {
+  const ways = {
+    'straight back to the first page': (page) => page.walk(-2),
+    'one step back': (page) => page.walk(-1),
+    'closed, while the browser is still going back': (page) => { page.later = true; page.$('sheet-close').onclick(); },
+    'another page of the menu': (page) => page.$('to-home').onclick(),
+    'signed out': (page) => { page.$('logout').onclick(); },
+    'left and opened again': async (page) => { page.$('sheet-close').onclick(); await settle(); page.$('to-where').onclick(); },
+  };
+  for (const [way, leave] of Object.entries(ways)) {
+    const sent = [];
+    let yes;
+    const page = await open({
+      tools: () => ({ body: { open: true, tools: [], everyday: [{ name: 'nearby', label: 'Near me', url: 'https://nearby.archie-look-up/', about: 'x', sends: 'y' }] } }),
+      geolocation: { getCurrentPosition: (fn) => { yes = fn; } },
+      state: () => stateOf('Sam'),
+      other: (path) => { if (path.startsWith('/api/where')) sent.push(path); return {}; },
+    });
+    await settle();
+    page.$('to-account').onclick();
+    await settle();
+    page.$('to-where').onclick();
+    await settle();
+    within(page.$('account-where')).find((el) => el.textContent === 'Share where you are').onclick();
+    await leave(page);
+    if (!page.later) await settle();
+    yes({ coords: { latitude: 52.5163, longitude: 13.3777, accuracy: 30 } });
+    await settle();
+    assert.deepEqual(sent, [], way);
+  }
+});
+
 test('where they are: no row where the look-up isn\'t offered, and a browser that can\'t tell says so', async () => {
   const none = await open({ state: () => stateOf('Sam') });
   await settle();

@@ -684,6 +684,7 @@ function leave() {
 /** Closes that window: back to its page, which is an earlier entry of the browser's history unless the window was opened from elsewhere. */
 function shut() {
   if (working || closing) return; // it is on its way already: a second press would lead further back
+  finding = null; // at once: going back takes the browser a moment
   if (leave()) return;
   placed = null; // the page takes the window's place
   const from = shown === 'tools' && opened === 'new' && goal?.page && botFor(goal); // back to the page it was asked on
@@ -745,6 +746,7 @@ function render() {
     want = bots.length ? 'account' : null;
   }
   const now = screen();
+  if (now !== 'account' || opened !== 'where') finding = null; // whichever way that window was left
   if (goal && !working && !(now === 'tools' && opened === 'new')) goal = null; // that form was left: what is connected later isn't for that bot
   const inside = bots.length > 0 && !['adding', 'step-ready'].includes(now);
   // Before there are bots, what is under Leaving in Settings is around the page
@@ -3299,8 +3301,8 @@ function renderWhere() {
   show('where-row', here);
   $('where-status').textContent = since ? `Shared ${at}` : 'Not shared. For places near you, and the weather there';
   const to = $('account-where');
-  if (opened !== 'where') { finding = null; to.replaceChildren(); delete to.dataset.drawn; return; }
-  if (!here) { if (tools && !working) { opened = null; placed = null; } return; }
+  if (opened !== 'where') { to.replaceChildren(); delete to.dataset.drawn; return; }
+  if (!here) { if (tools && !working) { opened = placed = finding = null; } return; }
   const drawn = JSON.stringify([since]);
   if (to.dataset.drawn === drawn) return;
   to.dataset.drawn = drawn;
@@ -3318,7 +3320,7 @@ function renderWhere() {
     afresh();
     share.textContent = 'Asking your browser…';
     const found = await whereNow();
-    if (!still() || finding !== mine) return; // they closed the window, or signed out: then nothing is shared
+    if (!still() || finding !== mine || closing || shown !== 'account' || opened !== 'where') return; // they left the window, or signed out: then nothing is shared
     finding = null;
     share.textContent = words;
     const rough = found.about > 1000 ? ` Your browser knows it only to about ${Math.round(found.about / 1000)} km.` : '';
