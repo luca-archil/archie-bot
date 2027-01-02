@@ -137,7 +137,8 @@ export function createAskedMemory({ rows, provisioner, talk, log }) {
     const held = async () => { await claim.check(); await fence(); await stands(); };
     const [{ facts }, notes, said] = [await store.list(run.user_id), await provisioner.botMemory(run.user_id, run.bot_id, null, { claim: claim.check }), await talk.withChannels({ botId: run.bot_id })];
     // All the rest the bot can look back for (look-back.js), what they wrote to it in channels too: "forget that" is about that as well.
-    const inFirst = new Set(said.map((e) => String(e.id)));
+    // Of a long one only the beginning is in the first, so it comes again, whole.
+    const inFirst = new Set(said.filter((e) => !e.cut).map((e) => String(e.id)));
     const older = (await talk.withChannels({ botId: run.bot_id }, ALL, ALL)).filter((e) => !inFirst.has(String(e.id))).map(asSaid);
     const all = [
       ...facts.map(({ id, text }) => ({ kind: 'fact', id, text })),
@@ -174,7 +175,8 @@ export function createAskedMemory({ rows, provisioner, talk, log }) {
         gone.push(...of.forget.map((i) => part[i - 1]));
       }
     }
-    const [oldFacts, oldNotes, oldSaid] = ['fact', 'note', 'said'].map((kind) => gone.filter((k) => k.kind === kind));
+    const [oldFacts, oldNotes, picked] = ['fact', 'note', 'said'].map((kind) => gone.filter((k) => k.kind === kind));
+    const oldSaid = [...new Map(picked.map((s) => [String(s.id), s])).values()]; // a long one can be picked twice
     if (oldFacts.length + oldNotes.length > FORGET_MAX) return SAY.many;
     if (!gone.length) return pick.show ? listed(all, more) : SAY.nothing;
 

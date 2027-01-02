@@ -4,8 +4,8 @@
 import { TALK_LIMITS } from '@archie/db';
 import { CHANNELS, spokenLines } from './talk.js';
 
-/** lines: in one reply. exchanges, chars: what one look gives at most. */
-export const LOOK_BACK = Object.freeze({ lines: 3, exchanges: 12, chars: 12_000 });
+/** lines: in one reply. exchanges, chars: what one look gives at most. part: of each side of an exchange, around the words. */
+export const LOOK_BACK = Object.freeze({ lines: 3, exchanges: 12, chars: 16_000, part: 4000 });
 const LINE = /^ {0,3}\[look back:([^\]\n]*)\]\s*$/i;
 const HALF = /^ {0,3}\[(?:l(?:o(?:o(?:k(?: (?:b(?:a(?:c(?:k(?::[^\]\n]*\]?)?)?)?)?)?)?)?)?)?)?$/i;
 
@@ -27,6 +27,25 @@ export const previewWithoutLookBack = (text) => takeLookBack(String(text ?? '').
 const wordsOf = (text) => [...new Set(text.toLowerCase().split(/[^\p{L}\p{M}\p{N}-]+/u).filter((w) => /[\p{L}\p{N}]/u.test(w)))];
 const day = (at) => new Date(at).toISOString().slice(0, 10);
 
+/** Of a long text the part that has the most of the words, the first of equals. Without any, the beginning. */
+function around(text, words, part) {
+  if (!text || text.length <= part) return text;
+  const low = text.toLowerCase();
+  const starts = words.flatMap((w) => {
+    const all = [];
+    for (let i = low.indexOf(w); i >= 0 && all.length < 50; i = low.indexOf(w, i + w.length)) all.push(Math.max(0, i - 200));
+    return all;
+  }).sort((a, b) => a - b);
+  let [best, most] = [0, 0];
+  for (const start of starts) {
+    const there = low.slice(start, start + part);
+    const has = words.filter((w) => there.includes(w)).length;
+    if (has > most) [best, most] = [start, has];
+  }
+  const from = Math.min(best, text.length - part);
+  return `${from > 0 ? '…' : ''}${text.slice(from, from + part).toWellFormed()}${from + part < text.length ? '…' : ''}`;
+}
+
 /**
  * Those that have the most of the words, the rarer ones counting for more; of equals the newest. As many as fit, oldest first.
  * @template {{ said: string|null, answer: string, at: Date }} E
@@ -34,7 +53,7 @@ const day = (at) => new Date(at).toISOString().slice(0, 10);
  * @param {string[]} asked
  * @returns {E[]}
  */
-export function findBack(all, asked, { exchanges, chars } = LOOK_BACK) {
+export function findBack(all, asked, { exchanges, chars, part = LOOK_BACK.part } = LOOK_BACK) {
   const texts = all.map((e) => `${day(e.at)}\n${e.said ?? ''}\n${e.answer ?? ''}`.toLowerCase());
   const found = new Map(); // which one → how well it fits the best of what was asked
   for (const words of asked.map(wordsOf)) {
@@ -43,14 +62,19 @@ export function findBack(all, asked, { exchanges, chars } = LOOK_BACK) {
     const best = Math.max(0, ...scores);
     scores.forEach((s, i) => { if (s > 0 && s >= best / 2) found.set(i, Math.max(found.get(i) ?? 0, s / best)); });
   }
+  const words = [...new Set(asked.flatMap(wordsOf))];
+  const parts = new Map([...found.keys()].map((i) => {
+    const [said, answer] = [around(all[i].said, words, part), around(all[i].answer, words, part)];
+    return [i, said === all[i].said && answer === all[i].answer ? all[i] : { ...all[i], said, answer }];
+  }));
   let left = chars;
   return [...found].sort(([a, x], [b, y]) => y - x || b - a).slice(0, exchanges).map(([i]) => i)
-    .filter((i) => { const size = (all[i].said?.length ?? 0) + (all[i].answer?.length ?? 0); if (size > left) return false; left -= size; return true; })
-    .sort((a, b) => a - b).map((i) => all[i]);
+    .filter((i) => { const { said, answer } = parts.get(i); const size = (said?.length ?? 0) + (answer?.length ?? 0); if (size > left) return false; left -= size; return true; })
+    .sort((a, b) => a - b).map((i) => parts.get(i));
 }
 
-/** Everything that is kept (TALK_LIMITS). */
-export const ALL = Object.freeze({ exchanges: Infinity, chars: Infinity });
+/** Everything that is kept (TALK_LIMITS), whole. */
+export const ALL = Object.freeze({ exchanges: Infinity, chars: Infinity, each: Infinity });
 
 /** The background for the next start. */
 export async function lookBack(talk, botId, asked) {

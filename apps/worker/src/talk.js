@@ -27,12 +27,14 @@ export const threadOf = (to) => (to?.threadId ? [to.via ?? to.surface, to.channe
  */
 export const chatKey = ({ userId, botId }) => ['web', '', userId, botId, userId];
 
-/** As it is kept: short enough, and without what PostgreSQL can't store. */
-export function keep(text) {
+/** As it is kept: short enough, and without what PostgreSQL can't store. What others wrote or were told, and what the bot said in a channel by itself. */
+export function keep(text, max = TALK_LIMITS.part) {
   if (typeof text !== 'string') return null;
   const all = [...text.replaceAll('\0', '')];
-  return all.length > TALK_LIMITS.text ? `${all.slice(0, TALK_LIMITS.text - 1).join('')}…` : all.join('');
+  return all.length > max ? `${all.slice(0, max - 1).join('')}…` : all.join('');
 }
+/** What the owner and the bot said to each other: whole, but for a very long one. */
+export const keepWhole = (text) => keep(text, TALK_LIMITS.text);
 
 /**
  * For the statement that ends a run or an answer: the bot, unless its owner had it forget everything since `era` (createTalk). Locked, so that
@@ -54,7 +56,7 @@ export function createTalk({ rows }) {
     era: async (botId) => (await rows('SELECT forgot_at::text AS at FROM bots WHERE id = $1', [botId]))[0]?.at ?? null,
     /** May tools have helped with something the bot said in that place? Yes too when it isn't known here. */
     async fromTools({ botId, place, answer }) {
-      const [{ no }] = await rows('SELECT bool_and(NOT tools) AS no FROM talk WHERE bot_id = $1 AND place = $2 AND btrim(answer) = btrim($3)', [botId, place, keep(answer)]);
+      const [{ no }] = await rows('SELECT bool_and(NOT tools) AS no FROM talk WHERE bot_id = $1 AND place = $2 AND btrim(answer) IN (btrim($3), btrim($4))', [botId, place, keep(answer), keepWhole(answer)]);
       return no !== true;
     },
     /** Where a place is now: what is kept there after this, a recall from before may not have. */
@@ -66,15 +68,20 @@ export function createTalk({ rows }) {
      * The latest of a place, oldest first. since: a thread whose session goes on. Then only what was said elsewhere in that place since the last time there.
      * told: the session of the one private chat goes on, and was given what was kept up to this id. Then only what it doesn't have: a reminder since then, say, or an answer that broke off.
      * channels: instead of one place, what the owner wrote to the bot in any channel. elsewhere: which one, only then; what it answered is null.
-     * @returns {Promise<{ id: string|number, who: string|null, said: string|null, answer: string|null, tools: boolean, at: Date, elsewhere: string|null }[]>}
+     * each: a longer text than that is cut, and the exchange then has cut: true.
+     * @returns {Promise<{ id: string|number, who: string|null, said: string|null, answer: string|null, tools: boolean, at: Date, elsewhere: string|null, cut?: true }[]>}
      */
-    async recall({ botId, place = null, since = null, told = null, channels = false }, { exchanges, chars }) {
+    async recall({ botId, place = null, since = null, told = null, channels = false }, { exchanges, chars, each = TALK_LIMITS.part }) {
       if (!place && !channels) return [];
-      const found = await rows(`SELECT id, who, said, CASE WHEN NOT $6 THEN answer END AS answer, tools, created_at AS at, CASE WHEN $6 THEN place END AS elsewhere FROM talk
+      const all = await rows(`SELECT id, who, said, CASE WHEN NOT $6 THEN answer END AS answer, tools, created_at AS at, CASE WHEN $6 THEN place END AS elsewhere FROM talk
         WHERE bot_id = $1 AND CASE WHEN $6 THEN ${OWN} ELSE place = $2 END AND created_at > now() - interval '${TALK_LIMITS.days} days'
           AND ($3::text IS NULL OR (thread IS DISTINCT FROM $3 AND id > coalesce((SELECT max(id) FROM talk WHERE bot_id = $1 AND place = $2 AND thread = $3), 0)))
           AND ($5::bigint IS NULL OR (NOT in_chat AND id > $5))
         ORDER BY id DESC LIMIT $4`, [botId, place, since, Number.isFinite(exchanges) ? exchanges : null, told, channels]);
+      const found = all.map((e) => {
+        const [said, answer] = [e.said, e.answer].map((text) => (text?.length > each ? keep(text, each) : text));
+        return { ...e, said, answer, ...((said !== e.said || answer !== e.answer) && { cut: true }) };
+      });
       let left = chars;
       const fits = found.findIndex((e) => { left -= (e.said?.length ?? 0) + (e.answer?.length ?? 0); return left < 0; });
       return (fits < 0 ? found : found.slice(0, fits)).reverse();

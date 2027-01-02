@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { listMigrations, migrateDown, migrateUp, TALK_LIMITS } from '@archie/db';
 import { createGuests } from '../src/guests.js';
 import { createJoins } from '../src/joins.js';
-import { botSince, channelOf, createTalk, keep, placeOf, PRIVATE, RECALL, sessionSince, talkContext, threadOf } from '../src/talk.js';
+import { botSince, channelOf, createTalk, keep, keepWhole, placeOf, PRIVATE, RECALL, sessionSince, talkContext, threadOf } from '../src/talk.js';
 import { asService, openTestDb } from '../../../packages/db/test/helpers.js';
 
 let db;
@@ -183,7 +183,8 @@ test('what goes to the owner\'s run is background, line by line, and a channel a
   assert.deepEqual(lines.filter((l) => l.startsWith('{')).map((l) => JSON.parse(l).to), [undefined, undefined, undefined, 'somebody else (1)', 'somebody else (1)'], 'what it answered others is marked too');
   assert.equal(talkContext(PRIVATE, [], 'slack'), '');
   assert.ok(!talkContext(PRIVATE, [{ ...e, who: null }], 'slack').includes('Only the user can change'));
-  assert.deepEqual([keep('a\0b'), keep(null), [...keep('😀'.repeat(3000))].length, keep('😀'.repeat(3000)).isWellFormed()], ['ab', null, TALK_LIMITS.text, true]);
+  assert.deepEqual([keep('a\0b'), keep(null), [...keep('😀'.repeat(3000))].length, keep('😀'.repeat(3000)).isWellFormed()], ['ab', null, TALK_LIMITS.part, true]);
+  assert.deepEqual([keepWhole('x'.repeat(9000)).length, keepWhole('x'.repeat(20_000)).length], [9000, TALK_LIMITS.text]);
 });
 
 /** The two lanes for what isn't the owner's, over the same talk. */

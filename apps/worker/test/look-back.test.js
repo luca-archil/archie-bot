@@ -22,3 +22,16 @@ test('found by its words: the rare ones count for more, a day too, oldest first 
   assert.deepEqual(findBack(many, ['plumber']).map((e) => e.said), many.slice(-LOOK_BACK.exchanges).map((e) => e.said), 'the newest of equals');
   assert.deepEqual(findBack(many, ['plumber'], { exchanges: 9, chars: 25 }).map((e) => e.said), ['plumber 38', 'plumber 39']);
 });
+
+test('of a long one the part with the words is given, wherever in it that is', () => {
+  const long = `${'hm '.repeat(3000)}the boiler code is 77 ${'so '.repeat(2000)}`;
+  const e = { at: new Date('2026-12-07T10:00:00Z'), said: 'short', answer: long };
+  const [{ said, answer }] = findBack([e], ['boiler code']);
+  assert.ok(said === 'short' && /^….*the boiler code is 77.*…$/.test(answer) && answer.length === LOOK_BACK.part + 2);
+  const [late] = findBack([{ ...e, answer: `boiler ${long} the code 99 of the cellar` }], ['code cellar']);
+  assert.ok(late.answer.startsWith('…') && late.answer.endsWith('code 99 of the cellar'), 'where most of them are');
+  const [day] = findBack([e], ['2026-12-07']);
+  assert.ok(day.answer.startsWith('hm hm') && day.answer.endsWith('…'), 'by its day only: the beginning');
+  const two = [0, 1, 2].map((i) => ({ ...e, said: long, answer: `${long}${i}` }));
+  assert.deepEqual(findBack(two, ['boiler']).length, 1, 'no more than fits');
+});

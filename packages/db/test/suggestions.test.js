@@ -2,7 +2,7 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { migrateDown, migrateUp, suggestionsSql, suggestionsUndoSql } from '@archie/db';
+import { listMigrations, migrateDown, migrateUp, suggestionsSql, suggestionsUndoSql } from '@archie/db';
 import { asService, openTestDb } from './helpers.js';
 
 let db;
@@ -51,7 +51,7 @@ test('0102 is what packages/db builds, and can be undone and done again', async 
   const sam = await fresh();
   await sam.propose();
   await db.query("INSERT INTO usage_events (user_id, bot_id, kind, quantity, weight, used_for) VALUES ($1, $2, 'model_tokens', 5, 5, 'suggest')", [sam.user, sam.bot]);
-  await migrateDown(db, { steps: 1 });
+  await migrateDown(db, { steps: (await listMigrations()).filter((m) => m.version >= '0102').length });
   assert.deepEqual([(await one('SELECT count(*)::int AS n FROM asked_changes')).n, (await one('SELECT used_for FROM usage_events WHERE user_id = $1', [sam.user])).used_for], [0, 'check_in']);
   await assert.rejects(db.query("INSERT INTO asked_changes (user_id, bot_id, changes, says, expires_at) VALUES ($1, $2, '{}', 'x', now())", [sam.user, sam.bot]), { code: '23502' });
   await migrateUp(db);

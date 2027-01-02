@@ -7,20 +7,23 @@ import { Refused } from '../onboarding.js';
 /** How long what is looked for may be, how many words, how many finds are shown, and how much of a long text comes with one. */
 export const SEARCH = Object.freeze({ text: 100, words: 10, shown: 50, part: 2000 });
 
+/** Of a long text the part around the first of the words. */
+const part = (text) => `(SELECT CASE WHEN o.start > 1 THEN '…' ELSE '' END || substr(${text}, o.start, ${SEARCH.part}) || CASE WHEN char_length(${text}) >= o.start + ${SEARCH.part} THEN '…' ELSE '' END
+      FROM (SELECT greatest(1, strpos(lower(${text}), lower(($2::text[])[1])) - 200) AS start) o)`;
+
 // $3: they may chat on this page. If not, nothing that was said there is found, neither the chat's own messages nor what the bot remembers of it.
 // If so, an exchange that was found and was said there is in both, and its messages are left out: the last ones before it was kept that say just the same.
-// One as long as is ever kept may have been cut short (keep in apps/worker/src/talk.js). Which message it was can't be told then, so both are found.
+// One as long as is ever kept, now or before long ones were, may have been cut short (keep in apps/worker/src/talk.js). Which message it was can't be told then, so both are found.
 const FOUND = `WITH talks AS MATERIALIZED (SELECT * FROM bot_talk_search($1, $2::text[]) WHERE $3 OR NOT page),
   copies AS MATERIALIZED (SELECT (SELECT max(m.id) FROM page_messages m WHERE m.user_id = $1 AND m.bot_id = t.bot AND m.mine = o.mine
-      AND m.created_at BETWEEN t.at - interval '1 day' AND t.at + interval '1 minute' AND char_length(o.text) < ${TALK_LIMITS.text} AND btrim(m.text) = btrim(o.text)) AS id
+      AND m.created_at BETWEEN t.at - interval '1 day' AND t.at + interval '1 minute' AND char_length(o.text) NOT IN (${TALK_LIMITS.part}, ${TALK_LIMITS.text}) AND btrim(m.text) = btrim(o.text)) AS id
     FROM talks t, LATERAL (VALUES (true, t.said), (false, t.answer)) o (mine, text) WHERE t.page),
   chats AS (SELECT m.bot_id AS bot, m.created_at AS at, m.mine,
-      CASE WHEN o.start > 1 THEN '…' ELSE '' END || substr(m.text, o.start, ${SEARCH.part}) || CASE WHEN char_length(m.text) >= o.start + ${SEARCH.part} THEN '…' ELSE '' END AS text
-    FROM page_messages m JOIN bots b ON b.id = m.bot_id AND b.user_id = $1 AND b.deleted_at IS NULL,
-      LATERAL (SELECT greatest(1, strpos(lower(m.text), lower(($2::text[])[1])) - 200) AS start) o
+      ${part('m.text')} AS text
+    FROM page_messages m JOIN bots b ON b.id = m.bot_id AND b.user_id = $1 AND b.deleted_at IS NULL
     WHERE $3 AND m.user_id = $1 AND m.buttons = '[]' AND NOT EXISTS (SELECT 1 FROM unnest($2::text[]) w WHERE strpos(lower(m.text), lower(w)) = 0)
       AND NOT EXISTS (SELECT 1 FROM copies c WHERE c.id = m.id))
-  SELECT bot, at, split_part(NULLIF(place, 'private'), ':', 1) AS channel, page AS here, said, answer FROM talks
+  SELECT bot, at, split_part(NULLIF(place, 'private'), ':', 1) AS channel, page AS here, ${part('said')} AS said, ${part('answer')} AS answer FROM talks
   UNION ALL SELECT bot, at, NULL, true, CASE WHEN mine THEN text END, CASE WHEN NOT mine THEN text END FROM chats
   ORDER BY at DESC LIMIT ${SEARCH.shown + 1}`;
 
