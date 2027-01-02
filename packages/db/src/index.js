@@ -35,7 +35,7 @@ export { ALONE, ALONE_ROUTINES, aloneStands, FINAL_SENDS, worksAloneSql, worksAl
 export { SUGGESTION_ROUTINES, SUGGESTIONS, suggestionsSql, suggestionsUndoSql } from './suggestions.js';
 export { createWhere, WHERE_HOURS, WHERE_STILL, whereIAmSql, whereIAmUndoSql } from './where-i-am.js';
 export { ASKS_EACH_TIME, covered, FOR_GOOD, MAY_STAND_ROUTINES, mayStand, mayStandSql, READING, ruleStands, STANDING, STANDING_ROUTINES, standingSql } from './standing-approvals.js';
-export { talkPageSql, talkSearchSql, talkSql, TALK_LIMITS, TALK_PAGE_ROUTINES, TALK_SEARCH_ROUTINES, TALK_SHOWN } from './talk.js';
+export { talkLongSql, talkLongUndoSql, talkPageSql, talkSearchSql, talkSql, TALK_LIMITS, TALK_PAGE_ROUTINES, TALK_SEARCH_ROUTINES, TALK_SHOWN } from './talk.js';
 export { guestRemindersSql, REMINDER_LIMITS, REMINDER_STANDS, reminderApp } from './guest-reminders.js';
 export { askedFewLooksSql, askedFewRulesSql, askedOwnerFirstSql, askedPersonaSql, askedPersonaUndoSql, askedPressBeforeSettingsSql, askedSettingsSql, askedWakesSql, botNamesLock, LOOKS_PER_BOT, RULES_KEPT } from './asked-wakes.js';
 export { ASKED_PRACTICE_ROUTINES, askedPracticeSql, askedPracticeUndoSql, canPractise } from './asked-practice.js';

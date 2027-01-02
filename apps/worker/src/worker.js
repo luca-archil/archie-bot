@@ -32,7 +32,7 @@ import { createJoins } from './joins.js';
 import { ownSurfaces, sourceLook } from './own-surfaces.js';
 import { createDeleteAccount } from './steps/delete-account.js';
 import { lookBack, lookBackNote, lookedBack, previewWithoutLookBack, takeLookBack } from './look-back.js';
-import { botSince, chatKey, createTalk, keep as forTalk, placeOf, sessionSince, PRIVATE, RECALL, talkContext, threadOf } from './talk.js';
+import { botSince, chatKey, createTalk, keepWhole as forTalk, placeOf, sessionSince, PRIVATE, RECALL, talkContext, threadOf } from './talk.js';
 import { STEPS } from './steps/index.js';
 import { quotaReset } from './steps/limits.js';
 

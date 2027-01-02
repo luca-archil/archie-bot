@@ -7,7 +7,7 @@ import { split } from '@archie/core';
 import { CHECK_INS, dbError } from '@archie/db';
 import { clockAt, RUNS_PER_DAY } from '@archie/triggers';
 import { inWords } from './asked-wakes.js';
-import { botSince, keep, PRIVATE, RECALL } from './talk.js';
+import { botSince, keepWhole, PRIVATE, RECALL } from './talk.js';
 
 const [MINUTE, HOUR, DAY] = [60_000, 3_600_000, 86_400_000];
 const CHATTING_MS = 30 * MINUTE; // not in the middle of a conversation
@@ -182,7 +182,7 @@ export function createCheckIns({ rows, provisioner, surfaceOf, invited, reaches,
       // Kept like all that was said with the owner, so that the bot knows what they answer to. Whether or not it was switched off since: it was sent.
       if (await send(c, text, claim, check)) {
         await rows(`WITH since AS (${botSince('$2', '$5')}) INSERT INTO talk (user_id, bot_id, place, answer, tools) SELECT $1, since.id, $3, $4, since.tooled FROM since`,
-          [c.user_id, c.bot_id, PRIVATE, keep(text), era]);
+          [c.user_id, c.bot_id, PRIVATE, keepWhole(text), era]);
       }
     } catch (err) {
       log('check-in ended', { bot: c.bot_id, ...dbError(err) });

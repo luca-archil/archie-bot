@@ -3,8 +3,9 @@
 // and only the worker reads and writes it. The gateway and the page have no right on it: other people's messages are in it. The page reaches the
 // owner's own exchanges through the routines at the end.
 
-/** days: how long an exchange is kept. perPlace: the newest ones kept of each channel; own: of the owner's direct messages, where the bot can look back for them. text: of each side, in characters. */
-export const TALK_LIMITS = Object.freeze({ days: 30, perPlace: 50, own: 300, text: 2000 });
+/** days: how long an exchange is kept. perPlace: the newest ones kept of each channel; own: of the owner's direct messages, where the bot can look back for them.
+ * text: of each side of what the owner and the bot said, in characters. part: as much of it goes along with a new message, and no more is kept of what others wrote or were told. */
+export const TALK_LIMITS = Object.freeze({ days: 30, perPlace: 50, own: 300, text: 16_000, part: 2000 });
 
 /** Migration 0040. */
 export function talkSql() {
@@ -17,8 +18,8 @@ CREATE TABLE talk (
   place      text NOT NULL,
   thread     text,
   who        text,
-  said       text CHECK (char_length(said) <= ${TALK_LIMITS.text}),
-  answer     text NOT NULL CHECK (char_length(answer) <= ${TALK_LIMITS.text}),
+  said       text CHECK (char_length(said) <= 2000),
+  answer     text NOT NULL CHECK (char_length(answer) <= 2000),
   tools      boolean NOT NULL DEFAULT false,
   created_at timestamptz NOT NULL DEFAULT now(),
   CONSTRAINT talk_private_is_the_owners CHECK (place <> 'private' OR who IS NULL),
@@ -43,6 +44,19 @@ CREATE FUNCTION bot_talk_forget(p_user uuid, p_bot uuid) RETURNS void LANGUAGE s
 $f$;
 `;
 }
+
+/** Migration 0103. */
+export const talkLongSql = () => `-- Long messages are kept whole, so that the bot can look back for any part of them and the page shows and finds all of it.
+ALTER TABLE talk DROP CONSTRAINT talk_said_check, DROP CONSTRAINT talk_answer_check,
+  ADD CONSTRAINT talk_said_check CHECK (char_length(said) <= ${TALK_LIMITS.text}), ADD CONSTRAINT talk_answer_check CHECK (char_length(answer) <= ${TALK_LIMITS.text});
+`;
+export const talkLongUndoSql = () => `-- As the version before keeps them: the beginning. Locked first, so that no other long one comes in between.
+LOCK TABLE talk IN ACCESS EXCLUSIVE MODE;
+UPDATE talk SET said = CASE WHEN char_length(said) > 2000 THEN left(said, 1999) || '…' ELSE said END, answer = CASE WHEN char_length(answer) > 2000 THEN left(answer, 1999) || '…' ELSE answer END
+  WHERE char_length(said) > 2000 OR char_length(answer) > 2000;
+ALTER TABLE talk DROP CONSTRAINT talk_said_check, DROP CONSTRAINT talk_answer_check,
+  ADD CONSTRAINT talk_said_check CHECK (char_length(said) <= 2000), ADD CONSTRAINT talk_answer_check CHECK (char_length(answer) <= 2000);
+`;
 
 /** SHOWN: the most rows the page is given of one bot, the newest first. */
 export const TALK_SHOWN = 300;

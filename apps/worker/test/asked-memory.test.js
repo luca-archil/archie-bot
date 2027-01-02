@@ -195,6 +195,19 @@ test('what was said longer ago is looked through too, as the bot can still look 
   assert.equal(w.given.length, had + 1, 'only to show it, the rest is not looked through');
 });
 
+test('a long one is looked through to its end, goes once, and is never cut in what goes along with a message as if it were all', async () => {
+  const w = await world({ files: [], lines: [] });
+  await w.said('hm', 'ok');
+  await w.said(`my cat ${'x'.repeat(5000)} my cat at the end`, 'ok');
+  await w.said('a story', `${'y'.repeat(9000)} and my cat in it`);
+  const { says } = await w.say('forget my cat', about('my cat'));
+  assert.match(says, /2 exchanges/);
+  assert.deepEqual((await w.talks()).filter((t) => t !== 'hm'), []);
+  const inputs = w.given.map((g) => g[2].plan.input);
+  assert.deepEqual(inputs[0].kept.map((k) => JSON.stringify(k).length < 2200), [true, true, true]);
+  assert.ok(JSON.stringify(inputs.slice(1)).includes('and my cat in it'));
+});
+
 test('what its owner wrote to the bot in a channel is forgotten too, as the private chat is told of it; what others said there, or the bot, is not looked at', async () => {
   const w = await world({ files: [], lines: [] });
   const CHANNEL = 'slack:T1:C1';
