@@ -70,7 +70,7 @@ async function open(answers, browser = new Set()) {
   answers.opened?.({ show, $, been, walk, at: () => at }); // for a test that acts before the page has finished opening
   await new AsyncFunction('createDrop', 'createLinks', 'tidyPage', 'readShared', 'shareLink', 'tidy', 'broughtWords', 'FILE_MAX', 'leftWords', 'planWords', 'readBotFile', 'visible', 'createPhone', 'PERSONALITIES', 'SAMPLES', 'createChat', 'createFeed', 'createSearch', 'window', 'figures', 'requestAnimationFrame', 'document', 'BroadcastChannel', 'location', 'history', 'fetch', 'setTimeout', 'clearTimeout', 'AbortSignal', 'navigator', 'sessionStorage', 'performance', script)(
     createDrop, createLinks, tidyPage, readShared, shareLink, tidy, broughtWords, FILE_MAX, leftWords, planWords, readBotFile, visible, () => ({ look: async () => 'none', on: async () => {}, off: async () => {}, leave() {}, onOpen() {}, ...answers.phone }), PERSONALITIES, SAMPLES, createChat, createFeed, createSearch, window, figures, () => {}, document, BroadcastChannel,
-    { hash: answers.hash ?? '', search: answers.search ?? '', origin: 'https://archie.test', assign: (to) => { went.push(to); } }, history, fetch, (fn, ms, ...args) => { waits.set(++n, { ms, fn: () => fn(...args) }); return n; }, (id) => { waits.delete(id); }, AbortSignal, { locks: { request: async (...args) => args.at(-1)() } }, sessionStorage, { getEntriesByType: () => [{ type: answers.arrived ?? 'navigate' }] });
+    { hash: answers.hash ?? '', search: answers.search ?? '', origin: 'https://archie.test', assign: (to) => { went.push(to); } }, history, fetch, (fn, ms, ...args) => { waits.set(++n, { ms, fn: () => fn(...args) }); return n; }, (id) => { waits.delete(id); }, AbortSignal, { locks: { request: async (...args) => args.at(-1)() }, geolocation: answers.geolocation }, sessionStorage, { getEntriesByType: () => [{ type: answers.arrived ?? 'navigate' }] });
   const due = () => [...waits.values()].map((w) => w.ms);
   const clock = () => { const now = [...waits.values()]; waits.clear(); for (const w of now) w.fn(); };
   return Object.assign(page, { $, window, hear: (data, more = {}) => heard.message({ source: window, origin: 'https://archie.test', data, ...more }), document, went, kept, been, walk, at: () => at, show, due, clock, giveUp: () => giveUp(), shown: () => ['memory', 'memory-facts', 'memory-suggestions'].map((id) => textOf($(id))).join(' ') });
@@ -1876,6 +1876,113 @@ test('the morning digest: a row in Settings, and a window with its time, days, s
   await settle();
   assert.deepEqual(asked.at(-1), { ...saved, on: false });
   assert.match(page.$('digest-status').textContent, /^Off/);
+});
+
+test('where they are: the browser is asked only on a press, and nothing is shared when it says no or the window was closed meanwhile', async () => {
+  const sent = [];
+  const looks = [];
+  let whereSince = null;
+  const page = await open({
+    tools: () => ({ body: { open: true, tools: [], everyday: [{ name: 'nearby', label: 'Near me', url: 'https://nearby.archie-look-up/', about: 'x', sends: 'y' }] } }),
+    geolocation: { getCurrentPosition: (yes, no) => looks.push({ yes, no }) },
+    state: () => { const s = stateOf('Sam'); Object.assign(s.body, { whereSince }); return s; },
+    other: (path, body) => {
+      if (!path.startsWith('/api/where')) return {};
+      sent.push([path, body]);
+      whereSince = path === '/api/where' ? '2027-01-02T10:00:00.000Z' : null;
+      return {};
+    },
+  });
+  await settle();
+  page.$('to-account').onclick();
+  await settle();
+  const button = (text) => within(page.$('account-where')).find((el) => el.textContent === text);
+  const begin = async () => { page.$('to-where').onclick(); await settle(); button(whereSince ? 'Share it again' : 'Share where you are').onclick(); await settle(); };
+  const spot = { coords: { latitude: 52.5163, longitude: 13.3777, accuracy: 30 } };
+  assert.equal(page.$('where-row').hidden, false);
+  assert.match(page.$('where-status').textContent, /^Not shared/);
+  page.$('to-where').onclick();
+  await settle();
+  assert.deepEqual([page.$('sheet').open, page.$('sheet-title').textContent, page.$('account-where').hidden, looks.length], [true, 'Where you are', false, 0], 'opening it asks nothing');
+  assert.ok(!button('Delete it'));
+  button('Share where you are').onclick();
+  button('Asking your browser…').onclick();
+  assert.equal(looks.length, 1, 'once, however often it is pressed');
+  looks[0].no({ code: 1 });
+  await settle();
+  assert.match(page.$('notice').textContent, /didn’t allow it/);
+  assert.ok(button('Share where you are'), 'it can be tried again');
+  button('Share where you are').onclick();
+  looks[1].no({ code: 3 });
+  await settle();
+  assert.match(page.$('notice').textContent, /couldn’t tell where you are/);
+  button('Share where you are').onclick();
+  page.$('sheet-close').onclick();
+  await settle();
+  looks[2].yes(spot);
+  await settle();
+  assert.deepEqual(sent, [], 'a yes after the window was closed shares nothing');
+  await begin();
+  looks[3].yes({ coords: { ...spot.coords, accuracy: 4200 } });
+  await settle();
+  assert.deepEqual(sent, [['/api/where', { lat: 52.5163, lon: 13.3777 }]]);
+  assert.match(page.$('where-status').textContent, /^Shared /);
+  assert.match(textOf(page.$('saved')), /only to about 4 km/);
+  page.$('to-where').onclick();
+  await settle();
+  await button('Delete it').onclick();
+  await settle();
+  assert.deepEqual([sent.at(-1), page.$('where-status').textContent.startsWith('Not shared'), page.$('sheet').open], [['/api/where/forget', {}], true, false]);
+});
+
+test('where they are: an answer of the browser that comes after the window was left, whichever way, shares nothing', async () => {
+  const ways = {
+    'straight back to the first page': (page) => page.walk(-2),
+    'one step back': (page) => page.walk(-1),
+    'closed, while the browser is still going back': (page) => { page.later = true; page.$('sheet-close').onclick(); },
+    'another page of the menu': (page) => page.$('to-home').onclick(),
+    'signed out': (page) => { page.$('logout').onclick(); },
+    'left and opened again': async (page) => { page.$('sheet-close').onclick(); await settle(); page.$('to-where').onclick(); },
+  };
+  for (const [way, leave] of Object.entries(ways)) {
+    const sent = [];
+    let yes;
+    const page = await open({
+      tools: () => ({ body: { open: true, tools: [], everyday: [{ name: 'nearby', label: 'Near me', url: 'https://nearby.archie-look-up/', about: 'x', sends: 'y' }] } }),
+      geolocation: { getCurrentPosition: (fn) => { yes = fn; } },
+      state: () => stateOf('Sam'),
+      other: (path) => { if (path.startsWith('/api/where')) sent.push(path); return {}; },
+    });
+    await settle();
+    page.$('to-account').onclick();
+    await settle();
+    page.$('to-where').onclick();
+    await settle();
+    within(page.$('account-where')).find((el) => el.textContent === 'Share where you are').onclick();
+    await leave(page);
+    if (!page.later) await settle();
+    yes({ coords: { latitude: 52.5163, longitude: 13.3777, accuracy: 30 } });
+    await settle();
+    assert.deepEqual(sent, [], way);
+  }
+});
+
+test('where they are: no row where the look-up isn\'t offered, and a browser that can\'t tell says so', async () => {
+  const none = await open({ state: () => stateOf('Sam') });
+  await settle();
+  none.$('to-account').onclick();
+  await settle();
+  assert.equal(none.$('where-row').hidden, true);
+  // Shared before, and not offered any more: it can still be deleted.
+  const page = await open({ state: () => { const s = stateOf('Sam'); s.body.whereSince = '2027-01-02T10:00:00.000Z'; return s; } });
+  await settle();
+  page.$('to-account').onclick();
+  await settle();
+  page.$('to-where').onclick();
+  await settle();
+  await within(page.$('account-where')).find((el) => el.textContent === 'Share it again').onclick();
+  assert.match(page.$('notice').textContent, /couldn’t tell where you are/);
+  assert.ok(within(page.$('account-where')).some((el) => el.textContent === 'Delete it'));
 });
 
 test('messaging first says what it costs before it goes on, then takes how often and the quiet hours', async () => {

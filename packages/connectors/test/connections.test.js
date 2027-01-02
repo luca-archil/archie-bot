@@ -761,7 +761,7 @@ test('everyday look-ups are there only with the relay and what the service needs
   const all = at(offered('ops@archie.example'));
   const some = at(offered(null));
   const [weather, books] = ['weather', 'books'].map((n) => EVERYDAY.find((e) => e.name === n));
-  assert.deepEqual([all.everyday().length, some.everyday().map((e) => e.name), at(offered(null), null).everyday(), at(offered(null), { url: null }).everyday()], [7, ['books', 'tv', 'currency', 'pages'], [], []]);
+  assert.deepEqual([all.everyday().length, some.everyday().map((e) => e.name), at(offered(null), null).everyday(), at(offered(null), { url: null }).everyday()], [8, ['books', 'tv', 'currency', 'pages', 'nearby'], [], []]);
   assert.ok(all.everyday().every((e) => !('calls' in e)));
   for (const c of [some, at(offered('ops@archie.example'), null)]) await assert.rejects(c.add(w.sam.id, { name: 'weather', url: weather.url }, back), refused('not_yet'));
   await all.add(w.sam.id, { name: 'weather', url: weather.url, key: 'typed-by-mistake' }, back);
