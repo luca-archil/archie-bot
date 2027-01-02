@@ -3510,7 +3510,7 @@ function renderSettings() {
   const rest = add(advanced, 'ul', 'lines');
   row(rest, 'memory', 'What it remembers', 'Its notes and latest conversations', (to) => {
     const notes = panel(to, 'Its own notes', undefined, 'What this bot wrote down for itself. Looking at them wakes its machine.');
-    botMemoryBox(notes, b, talkBox(panel(to, 'Your latest conversations', undefined, 'What it remembers of what you said to each other: up to 50 exchanges in your direct messages and in each channel, for at most 30 days.'), b));
+    botMemoryBox(notes, b, talkBox(panel(to, 'Your latest conversations', undefined, 'What it remembers of what you said to each other: up to 300 exchanges in your direct messages and 50 in each channel, for at most 30 days.'), b));
   }, advanced);
   row(rest, 'undo', 'Undo', 'Put its memory and files back', (to) => undoBox(panel(to, 'Go back to an earlier point', undefined, 'Before it works for you, archie keeps a copy of its memory and work files: the last 10 that differ, for up to 7 days. Looking at them wakes its machine.'), b), advanced);
   row(rest, 'asking', 'Without asking', 'Calls you told it not to ask about', (to) => withoutAskingBox(to, b), advanced);
