@@ -121,7 +121,7 @@ test('/archie suggestions: says what it does and costs, and turns it on and off 
   let n = 0;
   const say = async (text) => (await route({ kind: 'command', dedupeKey: `d:${who}:suggestions:${n += 1}`, surface: 'discord', workspaceId: '', externalUserId: who, text })).answer;
   const on = async () => (await db.query('SELECT user_id FROM suggestions WHERE enabled AND user_id = ANY(SELECT user_id FROM identities WHERE external_user_id = ANY($1))', [[who, other]])).rows.map((r) => r.user_id);
-  for (const text of [/nothing is added without your Yes/, /one short request from your Claude plan, at most once a day/, /at least 3 days/, /suggestions off/]) assert.match(await say('suggestions'), text);
+  for (const text of [/nothing is added without your Yes/, /direct messages in Slack or Discord or on your page/, /Text you pasted/, /one short request from your Claude plan, at most once a day/, /at least 3 days/, /suggestions off/]) assert.match(await say('suggestions'), text);
   for (const odd of ['suggestions yes', 'suggestions on notes', 'suggestions o']) assert.match(await say(odd), /^Use: \/archie suggestions/, odd);
   assert.deepEqual(await on(), [], 'asking turns nothing on');
   assert.match(await say('suggestions ON'), /^Suggestions are on\.[^]*Claude plan[^]*suggestions off$/);

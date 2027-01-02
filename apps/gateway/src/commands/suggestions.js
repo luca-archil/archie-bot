@@ -2,7 +2,7 @@ import { SUGGESTIONS as S } from '@archie/db';
 
 const HELP = '/archie suggestions [on|off]';
 /** The page says the same (renderSuggest in apps/web/public/app.js). */
-const ABOUT = `Now and then one of your bots can suggest one thing, going by what you wrote to it yourself lately: a schedule, a rule, a tool to connect or a setting. It comes as a direct message with Yes, Not now and Stop suggesting, and nothing is added without your Yes.
+const ABOUT = `Now and then one of your bots can suggest one thing, going by what you wrote to it yourself lately: a schedule, a rule, a tool to connect or a setting. It comes as a private card, in your direct messages in Slack or Discord or on your page, with Yes, Not now and Stop suggesting, and nothing is added without your Yes. You need to have written to a bot in one of those places first. Text you pasted into a private message counts as what you wrote.
 There are at least ${S.apart} days between two. Looking takes one short request from your Claude plan, at most once a day, and only after you wrote to one bot at least ${S.said} times since the last look.`;
 
 /** Only for the person who types it. Whether it is on isn't said: the gateway can't read that. @type {import('@archie/core').Command} */

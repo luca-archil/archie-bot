@@ -1904,7 +1904,7 @@ test('suggestions: a row in Settings, off until turned on, and its window says h
   const said = textOf(page.$('account-suggest'));
   const S = SUGGESTIONS;
   for (const text of ['Nothing is added without your Yes', 'one short request from your Claude plan, at most once a day', `at least ${S.said} times`, `at least ${S.apart} days between two`, `${S.quietly} after three in a row`,
-    `between ${S.quiet.to}:00 and ${S.quiet.from}:00`, `in the last ${S.days} days`]) assert.ok(said.includes(text), text);
+    'on this page, with Yes, Not now and Stop suggesting', 'Text you pasted into a message yourself is part of it', 'nowhere to send a suggestion', `between ${S.quiet.to}:00 and ${S.quiet.from}:00`, `in the last ${S.days} days`]) assert.ok(said.includes(text), text);
   assert.deepEqual([S.row, S.wait], [3, 24], 'as the page says: three in a row, and a day');
   fail = 'bad_field';
   await button('Turn them on').onclick();

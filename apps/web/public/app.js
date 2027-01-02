@@ -3352,13 +3352,14 @@ function renderSuggest() {
   to.dataset.drawn = String(on);
   to.replaceChildren();
   const box = panel(to, 'One idea now and then', on, 'A bot looks at what you wrote to it lately and may suggest one thing: a schedule, a rule for a word in a channel, a tool to connect or a setting.');
-  into(box, 'p', 'hint', 'It comes as a direct message with Yes, Not now and Stop suggesting. Nothing is added without your Yes.');
+  into(box, 'p', 'hint', 'It comes as a private card, in your direct messages in Slack or Discord or on this page, with Yes, Not now and Stop suggesting. Nothing is added without your Yes.');
   into(box, 'p', 'hint', 'Looking takes one short request from your Claude plan, at most once a day, and only after you wrote to one bot at least 5 times since the last look.');
   const set = (now) => savedBy(async () => { await call('/api/suggestions', { on: now, zone: zoneHere() }); opened = placed = null; }, now ? 'Suggestions are on.' : 'Suggestions are off.');
   into(into(box, 'div', 'row', ''), 'button', on ? 'quiet' : '', on ? 'Turn them off' : 'Turn them on', { type: 'button', onclick: () => set(!on) });
   const more = fold(box, 'suggest', 'What to know');
-  for (const text of ['There are at least 3 days between two suggestions, and 14 after three in a row you didn’t take up. They come between 9:00 and 21:00, and a card waits for you for a day.',
-    'A bot looks only at what you wrote to it yourself in the last 14 days, in direct messages and on this page. What other people write, channels, mail and files don’t count, and what you told one bot isn’t shown to another.',
+  for (const text of ['There are at least 3 days between two suggestions, and 14 after three in a row you didn’t take up. archie looks only between 9:00 and 21:00, and a card waits for you for up to a day.',
+    'A bot looks only at what you wrote to it yourself in the last 14 days, in direct messages and on this page. archie doesn’t open channels, mail or files for this. Text you pasted into a message yourself is part of it, also when somebody else wrote it.',
+    'What you told one bot isn’t shown to another. Write to a bot in a direct message or on this page first: until then archie has nowhere to send a suggestion.',
     'Yes to a schedule or a rule sets it for that bot, and the card says what it costs. For a tool or a setting, Yes only shows you where to turn it on.',
     'It can suggest a schedule only once archie knows your time zone. Tell a bot once, like “my time zone is Europe/Lisbon”.']) into(more, 'p', 'job', text);
 }
