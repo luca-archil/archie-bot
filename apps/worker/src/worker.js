@@ -304,7 +304,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
 
   /** Close a run without a result, and only then tell the steps: if it is someone else's by now, they do both.
    * kept: { place, text, era, said, thread }, what it said and, if it was asked something, what and where, kept by the statement that ends the run, so with the same time: that is how the page knows they belong together.
-   * over: the key of the conversation it broke in. Its session doesn't have this exchange, and may be what's broken: the next message starts a new one, which is given what is kept.
+   * over: the key of the conversation it broke in. Its session doesn't have this exchange, and may be what's broken: the next message starts a new one, which is given what is kept. Also without a place, when nothing is kept as they weren't told.
    * orStopped: when its owner stopped it up to this very moment, it ends as stopped instead. Says what it ended as. */
   async function end(run, claim, { status, reason, kept = null, orStopped = false }) {
     const as = (n, stopped) => (orStopped ? `CASE WHEN stop_asked_at IS NULL THEN $${n} ELSE '${stopped}' END` : `$${n}`);
@@ -314,7 +314,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       if (kept) {
         try {
           return await rows(`WITH done AS (${END} RETURNING user_id, bot_id, status, error), since AS (${botSince('(SELECT bot_id FROM done)', '$7')}),
-            k AS (INSERT INTO talk (user_id, bot_id, place, thread, said, answer, tools) SELECT done.user_id, done.bot_id, $5, $8, $9, $6, since.tooled FROM done JOIN since ON since.id = done.bot_id),
+            k AS (INSERT INTO talk (user_id, bot_id, place, thread, said, answer, tools) SELECT done.user_id, done.bot_id, $5, $8, $9, $6, since.tooled FROM done JOIN since ON since.id = done.bot_id WHERE $5::text IS NOT NULL),
             t AS (UPDATE threads t SET session_id = NULL, updated_at = now() FROM since WHERE t.surface = $10 AND t.workspace_id = $11 AND t.channel_id = $12 AND t.thread_id = $13 AND t.user_id = $14 AND t.bot_id = since.id)
             SELECT status, error FROM done`, [...ended, kept.place, kept.text, kept.era, kept.thread ?? null, kept.said ?? null, ...(kept.over ?? [null, null, null, null, null])]);
         } catch (err) { log('what was said not kept', { run: run.id, ...dbError(err) }); }
@@ -1041,7 +1041,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       const text = !link ? SAY[why] : `I can't work right now. ${sent ? "I've sent you a direct message about it." : 'Open archie\'s page to see what your machine needs.'}`; // said only when it was sent
       const undelivered = await tell(await withSent(run, text));
       const at = keptAt(undelivered);
-      await end(run, claim, { status: 'failed', reason: why, kept: at && { place: at, text: forTalk(text), era, ...asking, over: key } });
+      await end(run, claim, { status: 'failed', reason: why, kept: { place: at, text: forTalk(text), era, ...asking, over: key } });
       return;
     }
     let result = out.result && before.suggestions.length ? { ...out.result, suggestions: [...before.suggestions, ...(Array.isArray(out.result.suggestions) ? out.result.suggestions : [])] } : out.result;

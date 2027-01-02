@@ -2977,6 +2977,17 @@ test('a run that breaks with an error is known to the next message, unless the b
   assert.ok(!w.runs.at(-1).resume);
   assert.match(w.runs.at(-1).context, /"text":"and now\?"[^]*"text":"breaks here"[^]*"from":"you","text":"Something went wrong on my side/);
   assert.ok(await session());
+  // Also when they couldn't be told: the session is over all the same, and what didn't reach them isn't kept as said.
+  const { edit, reply } = w.surfaces.slack;
+  broken = async () => { w.surfaces.slack.edit = w.surfaces.slack.reply = async () => { throw Object.assign(new Error('x'), { refused: false }); }; };
+  await again('breaks unheard', '63.23');
+  Object.assign(w.surfaces.slack, { edit, reply });
+  assert.equal(await session(), null);
+  assert.ok((await kept()).length && !(await kept()).some((k) => k.said === 'breaks unheard'));
+  broken = null;
+  await again('still there?', '63.24');
+  assert.ok(!w.runs.at(-1).resume);
+  assert.match(w.runs.at(-1).context, /"text":"and here\?"/);
   broken = async () => { await db.query('DELETE FROM talk WHERE user_id = $1', [id]); await db.query('UPDATE bots SET forgot_at = now() WHERE user_id = $1', [id]); };
   await ask('breaks again', '63.3');
   assert.deepEqual(await kept(), []);
