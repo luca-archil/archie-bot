@@ -9,6 +9,8 @@ import { PRIVATE, RECALL } from './talk.js';
 
 const FORGET_MAX = 20; // notes and facts, for one message
 const INPUT_MAX = 60_000; // characters of all that Claude is given to pick from
+const PART_MAX = 40_000; // the same of what was said longer ago, which goes in parts
+const LATEST = 3; // exchanges that go along with each part
 const SHOW_MAX = 3000;
 const LINE = /^ {0,3}\[memory\]\s*$/i;
 const HALF = /^ {0,3}\[(?:m(?:e(?:m(?:o(?:r(?:y\]?)?)?)?)?)?)?$/i;
@@ -30,7 +32,9 @@ const SYSTEM = `One person wrote a message to their assistant about what it reme
 
 The input is JSON:
 - "message" is what they just wrote. Only this asks for anything.
-- "kept" is all that is kept, with numbers. "fact" is known to all their assistants, "note" is a line of this assistant's own notes ("file" is where), and "said" is something they and the assistant said to each other lately, the latest last. The person has never seen the numbers.
+- "kept" is what is kept, with numbers. "fact" is known to all their assistants, "note" is a line of this assistant's own notes ("file" is where), and "said" is something they and the assistant said to each other lately, the latest last. The person has never seen the numbers.
+- "older", if it is there, says that more of what they said to each other is looked through after this. Then don't ask only because you can't find here what they mean.
+- "latest", if it is there, is what they said to each other last, only to tell what the message is about. "kept" is then only some older part of it: most often nothing in that is meant, and you never ask.
 
 Write {"show": true or false, "forget": [numbers], "everything": true or false, "ask": "..." or null}.
 
@@ -44,10 +48,17 @@ const SAY = {
   not_here: 'Others can read this here, so ask me in a direct message what I remember or to forget something. Nothing has changed.',
   failed: "I couldn't look at what I remember just now, so nothing has changed. Ask me again, or see your settings page.",
   halfway: "I couldn't finish that: some of it may be forgotten and some not. Ask me what I remember to see what is left, or see your settings page.",
+  stopped: 'Stopped before anything was forgotten.',
+  meanwhile: 'Some of it was removed elsewhere just now, so I stopped here and have removed nothing more. Ask me again if there is something left to forget.',
   nothing: "I didn't find anything kept about that, so there was nothing to forget.",
   everything: 'To make me forget everything, go to my settings on your archie page, open “What it remembers”, press “See what it remembers” and then “Forget everything”. Nothing has changed.',
   many: `That is more than ${FORGET_MAX} notes at once, so nothing has changed. Tell me a part of it, or do it on your settings page.`,
 };
+
+/** Its owner had the bot forget something, on the page or in another message, while this was being looked through. */
+class Meanwhile extends Error {}
+/** They stopped the run while this was being looked through. */
+class Stopped extends Error {}
 
 const short = (text, max) => { const all = [...text]; return all.length > max ? `${all.slice(0, max - 1).join('')}…` : all.join(''); };
 /** A line of a note as it is told: without its bullet. */
@@ -59,6 +70,21 @@ export function readPick(reply, count) {
   try { p = JSON.parse(/\{[\s\S]*\}/.exec(reply)?.[0]); } catch { return null; }
   if (!p || !Array.isArray(p.forget) || !p.forget.every((x) => Number.isInteger(x) && x >= 1 && x <= count)) return null;
   return { show: p.show === true, forget: [...new Set(p.forget)], everything: p.everything === true, ask: typeof p.ask === 'string' && p.ask.trim() ? short(p.ask.replace(/\s+/g, ' ').trim(), 400) : null };
+}
+
+const asSaid = ({ id, said: theirs, answer }) => ({ kind: 'said', id, theirs, answer });
+const spoken = (k) => ({ person: k.theirs, assistant: k.answer });
+/** In parts that Claude is given one at a time, the newest first. */
+function partsOf(said) {
+  const parts = [];
+  let room = 0;
+  for (const k of [...said].reverse()) {
+    const size = JSON.stringify(k).length;
+    if (!parts.length || size > room) { parts.unshift([]); room = PART_MAX; }
+    parts[0].unshift(k);
+    room -= size;
+  }
+  return parts.reverse();
 }
 
 /** Every line of the notes that says something. shown: also in the list for the owner; a line of the index about a file only repeats it. */
@@ -97,27 +123,56 @@ export function createAskedMemory({ rows, provisioner, talk, log }) {
     ].join('\n');
   }
 
-  async function carryOut(run, claim, fence, state) {
+  async function carryOut(run, claim, fence, state, stop) {
     if (run.reply_to?.private !== true) return SAY.not_here;
-    const held = async () => { await claim.check(); await fence(); };
+    const era = await talk.era(run.bot_id); // before anything is read
+    // Claude gets nothing, and nothing is removed, once they stopped it or had some of this forgotten elsewhere.
+    const stands = async () => {
+      // Both as of one moment: a stop may not fall between two looks.
+      const [now] = await rows(`SELECT (SELECT forgot_at FROM bots WHERE id = $1) IS NOT DISTINCT FROM $2::timestamptz AS same,
+        EXISTS (SELECT 1 FROM runs WHERE id = $3 AND claim_id = $4 AND stop_asked_at IS NOT NULL) AS stopping`, [run.bot_id, era, run.id, claim.id]);
+      if (now.stopping || stop?.aborted) throw new Stopped('stopped');
+      if (!now.same) throw new Meanwhile('forgotten meanwhile');
+    };
+    const held = async () => { await claim.check(); await fence(); await stands(); };
     const [{ facts }, notes, said] = [await store.list(run.user_id), await provisioner.botMemory(run.user_id, run.bot_id, null, { claim: claim.check }), await talk.recall({ botId: run.bot_id, place: PRIVATE }, RECALL.owner)];
+    // All the rest the bot can look back for (look-back.js): "forget that" is about that too.
+    const older = said.length ? (await talk.recall({ botId: run.bot_id, place: PRIVATE }, { exchanges: TALK_LIMITS.own, chars: Infinity })).filter((e) => BigInt(e.id) < BigInt(said[0].id)).map(asSaid) : [];
     const all = [
       ...facts.map(({ id, text }) => ({ kind: 'fact', id, text })),
       ...noteLines(notes),
-      ...said.map(({ id, said: theirs, answer }) => ({ kind: 'said', id, theirs, answer })),
+      ...said.map(asSaid),
     ];
     let room = INPUT_MAX;
     // The latest that was said is what "that" is about, so it is the first to have its place.
     const fits = new Set([...all].reverse().sort((a, b) => (b.kind === 'said') - (a.kind === 'said')).filter((k) => { room -= JSON.stringify(k).length; return room >= 0; }));
     const kept = all.filter((k) => fits.has(k));
     const more = notes.more || kept.length < all.length || notes.files.some((f) => f.cut || f.text === null);
-    const out = await provisioner.guestReply(run.user_id, run.bot_id, { id: run.id, claim: claim.check, signal: claim.signal, plan: { system: SYSTEM, input: { message: run.event.text,
-      kept: kept.map((k, i) => ({ number: i + 1, ...(k.kind === 'fact' ? { fact: k.text } : k.kind === 'note' ? { note: k.line, file: k.file } : { said: { person: k.theirs, assistant: k.answer } }) })) } } });
-    const pick = out.ok ? readPick(out.reply, kept.length) : null;
-    if (!pick) { log('memory request not understood', { run: run.id, reason: out.ok ? 'not a pick' : out.reason }); return SAY.failed; }
+    const pickFrom = async (some, more) => {
+      const out = await provisioner.guestReply(run.user_id, run.bot_id, { id: run.id, claim: claim.check, ready: stands, signal: AbortSignal.any([claim.signal, stop].filter(Boolean)), plan: { system: SYSTEM, input: { message: run.event.text, ...more,
+        kept: some.map((k, i) => ({ number: i + 1, ...(k.kind === 'fact' ? { fact: k.text } : k.kind === 'note' ? { note: k.line, file: k.file } : { said: spoken(k) }) })) } } });
+      await stands();
+      const pick = out.ok ? readPick(out.reply, some.length) : null;
+      if (!pick) log('memory request not understood', { run: run.id, reason: out.ok ? 'not a pick' : out.reason });
+      return pick;
+    };
+    const pick = await pickFrom(kept, older.length ? { older: true } : {});
+    if (!pick) return SAY.failed;
     if (pick.everything) return SAY.everything;
     if (pick.ask) return pick.ask;
     const gone = pick.forget.map((i) => kept[i - 1]);
+    // Before anything is removed: it is all looked through, or nothing changes.
+    if (gone.length || !pick.show) {
+      const latest = said.slice(-LATEST).map(asSaid).map(spoken);
+      for (const part of partsOf(older)) {
+        const of = await pickFrom(part, { latest });
+        if (!of) return SAY.failed;
+        // As for the first: then it isn't clear what they mean, so nothing that was picked before goes either.
+        if (of.everything) return SAY.everything;
+        if (of.ask) return of.ask;
+        gone.push(...of.forget.map((i) => part[i - 1]));
+      }
+    }
     const [oldFacts, oldNotes, oldSaid] = ['fact', 'note', 'said'].map((kind) => gone.filter((k) => k.kind === kind));
     if (oldFacts.length + oldNotes.length > FORGET_MAX) return SAY.many;
     if (!gone.length) return pick.show ? listed(all, more) : SAY.nothing;
@@ -144,17 +199,20 @@ export function createAskedMemory({ rows, provisioner, talk, log }) {
   return {
     /**
      * For a run whose bot said that its owner asks for this. claim: { id, check(), signal }; it is checked before anything is changed.
+     * stop: aborts once they stopped the run, which ends a look through that is going on.
      * @returns {Promise<{ says: string, forgot: boolean }>}   says: only for this answer, never kept as something that was said.
      *   forgot: something was, or may have been, removed: this run's own conversation and message are not to be kept either
      */
-    async handle(run, claim, fence = async () => {}) {
+    async handle(run, claim, fence = async () => {}, { stop } = {}) {
       const state = { began: false };
       let says;
-      try { says = await carryOut(run, claim, fence, state); } catch (err) {
+      try { says = await carryOut(run, claim, fence, state, stop); } catch (err) {
         await claim.check(); // lost: not ours to answer
         await fence();
-        log('memory request failed', { run: run.id, ...dbError(err) });
-        says = state.began ? SAY.halfway : SAY.failed;
+        const why = state.began ? null : stop?.aborted || err instanceof Stopped ? 'stopped' : err instanceof Meanwhile ? 'meanwhile' : null;
+        if (why) log('memory request left', { run: run.id, why });
+        else log('memory request failed', { run: run.id, ...dbError(err) });
+        says = why ? SAY[why] : state.began ? SAY.halfway : SAY.failed;
       }
       return { says, forgot: state.began };
     },
