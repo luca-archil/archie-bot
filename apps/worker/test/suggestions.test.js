@@ -30,7 +30,7 @@ async function world({ reply = WEATHER, zone = 'Europe/Berlin', clock = NOON, to
   for (let n = 0; n < messages; n += 1) await say(`weather in Bremen? ${n}`);
   const [asked, logged] = [[], []];
   const worker = asService(db, 'worker');
-  const rows = async (sql, params) => { if (/SET looked_at = now\(\)/.test(sql)) await during('marking'); return (await worker.query(sql, params)).rows; };
+  const rows = async (sql, params) => { const marks = /SET looked_at = now\(\)/.test(sql); if (marks) await during('marking'); const found = (await worker.query(sql, params)).rows; if (marks) await during('marked'); return found; };
   const suggestions = createSuggestions({ rows, talk: createTalk({ rows }), clock, tools, origin, invited: async () => true, LEASE: "now() + interval '1 minute'", log: (...a) => logged.push(a),
     provisioner: { guestReply: async (...a) => { asked.push(a); await during('before'); await a[2].ready(); await during('after'); return { ok: true, reply: typeof reply === 'string' ? reply : JSON.stringify(reply) }; } } });
   const row = () => one('SELECT *, extract(epoch FROM next_at) * 1000 AS next FROM suggestions WHERE user_id = $1', [user]);
@@ -185,7 +185,7 @@ test('three not taken up: two weeks without a look, and one Yes among them ends 
 });
 
 test('turned off, saved again, written to, told to forget, paused or out of plan meanwhile: no card, and what never reached Claude doesn\'t count as today\'s look', async () => {
-  for (const at of ['before', 'marking', 'after']) for (const what of ['off', 'saved', 'wrote', 'forgot', 'paused', 'limited']) {
+  for (const at of ['before', 'marking', 'marked', 'after']) for (const what of ['off', 'saved', 'wrote', 'forgot', 'paused', 'limited']) {
     let sent = false;
     const w = await world({ during: async (now) => {
       if (now === 'after') sent = true;

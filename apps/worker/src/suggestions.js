@@ -172,10 +172,11 @@ export function createSuggestions({ rows, provisioner, talk, invited, tools = nu
       // Asked last before Claude gets it, with nothing to wait for after the check. From then on this was today's look, whatever comes of it; one that isn't sent after all is none.
       const ready = async () => {
         const [mark] = await rows(`UPDATE suggestions s SET looked_at = now() FROM (SELECT id, looked_at::text AS was FROM suggestions WHERE id = $1) o
-          WHERE s.id = o.id AND s.claim_id = $2 AND s.status = 'running' RETURNING o.was`, [c.id, claim.id]);
+          WHERE s.id = o.id AND s.claim_id = $2 AND s.status = 'running' RETURNING o.was, s.looked_at::text AS mark`, [c.id, claim.id]);
         if (!mark) throw new Error('no longer the time for it');
         try { await check(); } catch (err) {
-          await rows("UPDATE suggestions SET looked_at = $3 WHERE id = $1 AND claim_id = $2 AND status = 'running'", [c.id, claim.id, mark.was]);
+          // By the mark, not the claim: saving the switch takes the claim away.
+          await rows('UPDATE suggestions SET looked_at = $3 WHERE id = $1 AND looked_at = $2::timestamptz', [c.id, mark.mark, mark.was]);
           throw err;
         }
         next = clock() + DAY;
