@@ -73,6 +73,9 @@ const SAY = {
   failed: 'Something went wrong on my side and I could not finish this. Try again in a few minutes.',
   heard: 'Got it.',
   old_machine: 'Your machine needs an update before I can work. Open this and press the button:',
+  // Kept instead of an answer that isn't: the next message must not find that nothing was said, and their page shows it too.
+  from_channels: '(My answer here came from what I read in chat channels, so it isn\'t kept. I can look there again.)',
+  from_outside: '(I sent a message here about something that came in from outside. What was in it isn\'t kept.)',
   no_answer: "I couldn't finish looking through the channels for this. Ask me again, maybe about one channel.",
   channels_over: "I can't read one of the channels I looked at any more, so I left out my answer. Ask me again.",
   no_links: 'Something arrived at a private link of mine, but I can’t work on those right now, so I left it.',
@@ -1105,6 +1108,14 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     // unlinked, or reading switched off, before the next message, which would go on with everything that was read.
     const keep = result && !gone && !reader?.apart && !recalled?.forgot && result.reason !== 'error' ? result.sessionId ?? null : null;
     const tokens = before.tokens + tokensOf(result?.usage);
+    // What the next message is told was said: also when it didn't work out, with what they were told then. Not what came from elsewhere, only that it did.
+    const wasSaid = () => {
+      if (quiet) return '';
+      if (!ok) return short ? (asked ? short : '') : reader?.looked || cameIn ? SAY.failed : words || SAY.failed;
+      if (reader?.looked) return SAY.from_channels;
+      if (cameIn) return SAY.from_outside;
+      return recalled ? spoken : words || SAY.no_answer;
+    };
     // All of it or nothing: once the run is someone else's, its thread and its owner's sign-in may have moved on.
     // Deletion locks the owner before cancelling runs. Save in the same order.
     const saved = await rows(`WITH owner AS (
@@ -1121,14 +1132,14 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       SELECT save_claude_outcome(user_id, started_at, $13, $11, $14, $15, $16) FROM mine`,
     [...key, keep, ok ? 'succeeded' : 'failed', ok ? undelivered : result?.reason ?? 'no result', run.id, claim.id,
       signedOut, tokens, now, quota?.until ?? null, quota?.known ?? false, ok,
-      ok && !practice && !undelivered && !reader?.looked && !recalled?.forgot && !cameIn ? saidAt() : null, asked ? threadOf(to) : null, asked && run.event?.kind === 'message' ? forTalk(saidWith(run.event)) : null, quiet ? '' : forTalk(recalled ? spoken : words), era, before.weight + weightOf(result?.usage)]);
+      !practice && !undelivered && !recalled?.forgot && !(cameIn && place !== PRIVATE) ? saidAt() : null, asked ? threadOf(to) : null, asked && run.event?.kind === 'message' ? forTalk(saidWith(run.event)) : null, forTalk(wasSaid()), era, before.weight + weightOf(result?.usage)]);
     if (!saved.length) throw new ClaimLost();
     await each('afterRun', run, result ?? { status: 'failed', reason: 'no result' });
   }
 
   /**
    * Close a run that has no result: stopped, if that was asked by now, or else interrupted. → which, or undefined once it is someone else's.
-   * Of a stopped one, what they had asked is kept with `text`, unless the bot was to forget everything since. The conversation's session stays, with what the bot
+   * What they had asked is kept with what they are told of it, `text` if it was stopped, unless the bot was to forget everything since. The conversation's session stays, with what the bot
    * had done of it as far as Claude Code wrote it down: this tells the bot that it isn't to go on with that.
    */
   const closeCut = async (run, claim, place, text) => (await rows(`WITH mine AS (
@@ -1136,9 +1147,9 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
         finished_at = now(), lease_until = NULL
       WHERE id = $1 AND claim_id = $2 AND status = 'running' AND lease_until > now() RETURNING user_id, bot_id, started_at, error),
     since AS (${botSince('(SELECT bot_id FROM mine)', '(SELECT CASE WHEN forgot_at < (SELECT started_at FROM mine) THEN forgot_at END FROM bots WHERE id = (SELECT bot_id FROM mine))')}),
-    k AS (INSERT INTO talk (user_id, bot_id, place, said, answer, tools) SELECT user_id, bot_id, $3, $4, $5, since.tooled
-        FROM mine JOIN since ON since.id = mine.bot_id WHERE mine.error = 'stopped' AND $3::text IS NOT NULL AND $4::text IS NOT NULL)
-    SELECT error FROM mine`, [run.id, claim.id, place, run.reply_to && run.event?.kind === 'message' ? forTalk(saidWith(run.event)) : null, text]))[0]?.error;
+    k AS (INSERT INTO talk (user_id, bot_id, place, said, answer, tools) SELECT user_id, bot_id, $3, $4, CASE mine.error WHEN 'stopped' THEN $5 ELSE $6 END, since.tooled
+        FROM mine JOIN since ON since.id = mine.bot_id WHERE $3::text IS NOT NULL AND $4::text IS NOT NULL)
+    SELECT error FROM mine`, [run.id, claim.id, place, run.reply_to && run.event?.kind === 'message' ? forTalk(saidWith(run.event)) : null, text, SAY.interrupted]))[0]?.error;
 
   /** Give a run up to lostRun, in ms from now. */
   const release = (id, claimId, ms) => rows("UPDATE runs SET claim_id = NULL, lease_until = now() + $3 * interval '1 millisecond' WHERE id = $1 AND claim_id = $2 AND status = 'running'", [id, claimId, ms]);
