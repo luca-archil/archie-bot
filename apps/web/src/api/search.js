@@ -7,9 +7,9 @@ import { Refused } from '../onboarding.js';
 /** How long what is looked for may be, how many words, how many finds are shown, and how much of a long text comes with one. */
 export const SEARCH = Object.freeze({ text: 100, words: 10, shown: 50, part: 2000 });
 
-/** Of a long text the part around the first of the words. */
+/** Of a long text the part around the first of the words that it has: of an exchange, one side can have some and the other the rest. */
 const part = (text) => `(SELECT CASE WHEN o.start > 1 THEN '…' ELSE '' END || substr(${text}, o.start, ${SEARCH.part}) || CASE WHEN char_length(${text}) >= o.start + ${SEARCH.part} THEN '…' ELSE '' END
-      FROM (SELECT greatest(1, strpos(lower(${text}), lower(($2::text[])[1])) - 200) AS start) o)`;
+      FROM (SELECT greatest(1, (SELECT strpos(lower(${text}), lower(w)) FROM unnest($2::text[]) WITH ORDINALITY x (w, n) WHERE strpos(lower(${text}), lower(w)) > 0 ORDER BY n LIMIT 1) - 200) AS start) o)`;
 
 // $3: they may chat on this page. If not, nothing that was said there is found, neither the chat's own messages nor what the bot remembers of it.
 // If so, an exchange that was found and was said there is in both, and its messages are left out: the last ones before it was kept that say just the same.

@@ -30,6 +30,9 @@ test('of a long one the part with the words is given, wherever in it that is', (
   assert.ok(said === 'short' && /^….*the boiler code is 77.*…$/.test(answer) && answer.length === LOOK_BACK.part + 2);
   const [late] = findBack([{ ...e, answer: `boiler ${long} the code 99 of the cellar` }], ['code cellar']);
   assert.ok(late.answer.startsWith('…') && late.answer.endsWith('code 99 of the cellar'), 'where most of them are');
+  const early = `${'apple '.repeat(300)}${'hm '.repeat(2000)}${'pear '.repeat(300)}${'hm '.repeat(2000)}`;
+  const [both] = findBack([{ ...e, answer: `${early}an apple and a pear at last` }], ['apple pear']);
+  assert.ok(both.answer.endsWith('an apple and a pear at last'), 'however often each stands alone before');
   const [day] = findBack([e], ['2026-12-07']);
   assert.ok(day.answer.startsWith('hm hm') && day.answer.endsWith('…'), 'by its day only: the beginning');
   const two = [0, 1, 2].map((i) => ({ ...e, said: long, answer: `${long}${i}` }));

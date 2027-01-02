@@ -2657,6 +2657,8 @@ test('search finds only what someone said with their own bots and is still kept,
   await talk(owner, 'a lot', `${'v'.repeat(9000)} walrus ${'w'.repeat(3000)}`);
   const [whole] = (await ask('walrus')).found;
   assert.ok(whole.said === 'a lot' && whole.answer.length < 2010 && /^…v+ walrus w+…$/.test(whole.answer), 'a long one is found anywhere in it, and comes as the part around that');
+  const [split] = (await ask('lot walrus')).found;
+  assert.ok(split.said === 'a lot' && / walrus /.test(split.answer), 'each side shows the word that it has');
   await talk(owner, 'same words', 'yes', { ago: '2 hours' });
   await page(owner, true, 'same words', { ago: '121 minutes' });
   assert.deepEqual(await found('same'), ['same words > yes', 'same words']);

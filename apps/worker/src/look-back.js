@@ -31,15 +31,18 @@ const day = (at) => new Date(at).toISOString().slice(0, 10);
 function around(text, words, part) {
   if (!text || text.length <= part) return text;
   const low = text.toLowerCase();
-  const starts = words.flatMap((w) => {
+  const hits = words.flatMap((w) => {
     const all = [];
-    for (let i = low.indexOf(w); i >= 0 && all.length < 50; i = low.indexOf(w, i + w.length)) all.push(Math.max(0, i - 200));
+    for (let i = low.indexOf(w); i >= 0; i = low.indexOf(w, i + w.length)) all.push({ w, i, end: i + w.length });
     return all;
-  }).sort((a, b) => a - b);
-  let [best, most] = [0, 0];
-  for (const start of starts) {
-    const there = low.slice(start, start + part);
-    const has = words.filter((w) => there.includes(w)).length;
+  }).sort((a, b) => a.end - b.end);
+  // Every place a part could begin, just before one of them, from the first to the last: which words are in it is counted along the way.
+  const inside = new Map();
+  let [best, most, first, next] = [0, 0, 0, 0];
+  for (const start of hits.map((h) => Math.max(0, h.i - 200)).sort((a, b) => a - b)) {
+    for (; next < hits.length && hits[next].end <= start + part; next++) inside.set(hits[next].w, (inside.get(hits[next].w) ?? 0) + 1);
+    for (; first < next && hits[first].i < start; first++) inside.set(hits[first].w, inside.get(hits[first].w) - 1);
+    const has = [...inside.values()].filter((n) => n > 0).length;
     if (has > most) [best, most] = [start, has];
   }
   const from = Math.min(best, text.length - part);
@@ -63,14 +66,11 @@ export function findBack(all, asked, { exchanges, chars, part = LOOK_BACK.part }
     scores.forEach((s, i) => { if (s > 0 && s >= best / 2) found.set(i, Math.max(found.get(i) ?? 0, s / best)); });
   }
   const words = [...new Set(asked.flatMap(wordsOf))];
-  const parts = new Map([...found.keys()].map((i) => {
-    const [said, answer] = [around(all[i].said, words, part), around(all[i].answer, words, part)];
-    return [i, said === all[i].said && answer === all[i].answer ? all[i] : { ...all[i], said, answer }];
-  }));
   let left = chars;
-  return [...found].sort(([a, x], [b, y]) => y - x || b - a).slice(0, exchanges).map(([i]) => i)
-    .filter((i) => { const { said, answer } = parts.get(i); const size = (said?.length ?? 0) + (answer?.length ?? 0); if (size > left) return false; left -= size; return true; })
-    .sort((a, b) => a - b).map((i) => parts.get(i));
+  return [...found].sort(([a, x], [b, y]) => y - x || b - a).slice(0, exchanges).map(([i]) => {
+    const [said, answer] = [around(all[i].said, words, part), around(all[i].answer, words, part)];
+    return { i, size: (said?.length ?? 0) + (answer?.length ?? 0), e: said === all[i].said && answer === all[i].answer ? all[i] : { ...all[i], said, answer } };
+  }).filter(({ size }) => { if (size > left) return false; left -= size; return true; }).sort((a, b) => a.i - b.i).map(({ e }) => e);
 }
 
 /** Everything that is kept (TALK_LIMITS), whole. */
