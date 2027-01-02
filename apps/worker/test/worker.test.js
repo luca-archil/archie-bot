@@ -3249,6 +3249,17 @@ test('Gmail is turned off by somebody the last check has to wait for: the sessio
   assert.equal(run.resume, null);
 });
 
+test('a chat that gets Gmail right after the mark for mail was looked at is marked all the same before Claude starts', async (t) => {
+  const { w, at, dm, gmail, row } = await slowStart(t);
+  await dm('hi');
+  let marked = null;
+  const real = w.provisioner.runBot;
+  w.provisioner.runBot = (user, bot, o) => real.call(w.provisioner, user, bot, { ...o, ready: async () => { const last = await o.ready(); return async () => { await last(); marked = (await row()).mail; }; } });
+  at.marking = gmail;
+  await dm('any mail?');
+  assert.deepEqual([at.marking, marked], [null, true]);
+});
+
 test('its owner stops it while the mark for mail has to wait: Claude is not started', async (t) => {
   const { w, id, at, dm } = await slowStart(t);
   await dm('hi');

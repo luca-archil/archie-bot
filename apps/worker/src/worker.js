@@ -864,21 +864,28 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
         if ((fromChat || session || lately) && await talk.era(run.bot_id) !== asOf) { forgotten = true; throw refuse(); }
         return;
       }
-      // Marked before Claude can read any mail, so that it holds however this run ends. This may have to wait for somebody who holds the row, so nothing is decided by it.
-      await rows(`WITH now AS (SELECT ${READS_MAIL} AS mail)
-        UPDATE threads SET mail = true FROM now WHERE ${THREAD} AND threads.bot_id = $6 AND NOT threads.mail AND (now.mail OR EXISTS (SELECT 1 FROM runs WHERE id = $7 AND had_mail))`, [...key, run.bot_id, run.id]);
-      // Everything that counts as of one moment, after that: this waits for nobody. The start is sent next.
-      const [now] = await rows(`SELECT (SELECT forgot_at FROM bots WHERE id = $6) IS NOT DISTINCT FROM $8::timestamptz AS stands,
-          EXISTS (SELECT 1 FROM threads WHERE ${THREAD} AND bot_id = $6 AND mail) AND NOT ${READS_MAIL} AS over,
-          EXISTS (SELECT 1 FROM runs WHERE id = $7 AND claim_id = $9 AND status = 'running' AND lease_until > now()) AS ours,
-          EXISTS (SELECT 1 FROM runs WHERE id = $7 AND claim_id = $9 AND stop_asked_at IS NOT NULL) AS stopping`, [...key, run.bot_id, run.id, asOf, claim.id]);
-      if (now.stopping) await marked();
-      stop.throwIfAborted();
-      if (!now.ours) throw new ClaimLost();
-      if (now.stands && !(now.over && session)) return;
-      if (now.stands) await rows(`UPDATE threads SET session_id = NULL, mail = false WHERE ${THREAD} AND bot_id = $6`, [...key, run.bot_id]);
-      forgotten = true;
-      throw refuse();
+      for (let n = 0; n < 5; n++) {
+        // Marked before Claude can read any mail, so that it holds however this run ends. This may have to wait for somebody who holds the row, so nothing is decided by it.
+        await rows(`WITH now AS (SELECT ${READS_MAIL} AS mail)
+          UPDATE threads SET mail = true FROM now WHERE ${THREAD} AND threads.bot_id = $6 AND NOT threads.mail AND (now.mail OR EXISTS (SELECT 1 FROM runs WHERE id = $7 AND had_mail))`, [...key, run.bot_id, run.id]);
+        // Everything that counts as of one moment, after that: this waits for nobody. The start is sent next.
+        const [now] = await rows(`SELECT (SELECT forgot_at FROM bots WHERE id = $6) IS NOT DISTINCT FROM $8::timestamptz AS stands, m.reads,
+            (SELECT mail FROM threads WHERE ${THREAD} AND bot_id = $6) AS mail,
+            EXISTS (SELECT 1 FROM runs WHERE id = $7 AND had_mail) AS had,
+            EXISTS (SELECT 1 FROM runs WHERE id = $7 AND claim_id = $9 AND status = 'running' AND lease_until > now()) AS ours,
+            EXISTS (SELECT 1 FROM runs WHERE id = $7 AND claim_id = $9 AND stop_asked_at IS NOT NULL) AS stopping
+          FROM (SELECT ${READS_MAIL} AS reads) m`, [...key, run.bot_id, run.id, asOf, claim.id]);
+        if (now.stopping) { await marked(); throw new Stopped(); }
+        stop.throwIfAborted();
+        if (!now.ours) throw new ClaimLost();
+        if (!now.stands) { forgotten = true; throw refuse(); }
+        if (now.mail === false && (now.reads || now.had)) continue; // it got at mail only just now: marked first
+        if (!now.mail || now.reads || !session) return;
+        await rows(`UPDATE threads SET session_id = NULL, mail = false WHERE ${THREAD} AND bot_id = $6`, [...key, run.bot_id]);
+        forgotten = true;
+        throw refuse();
+      }
+      throw new UnresolvedRunError('the chat could not be marked for mail'); // tried again later, as any start that has to wait
     };
     const refuse = (why = new ContextOver()) => { refused = why; return refused; };
     const ready = async () => {
