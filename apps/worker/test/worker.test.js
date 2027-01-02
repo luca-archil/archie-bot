@@ -2567,6 +2567,18 @@ test('access that is lost while the saved personality is looked up right before 
   assert.ok(w.runs.length >= 3 && !JSON.stringify(w.runs).includes('friday'));
 });
 
+test('it looks back and reads a channel in one go, and its session is gone: the new one gets both, next to what was said lately', async (t) => {
+  let turn = 0;
+  const { w, id, ask } = await reading(t, async ({ resume }) => (resume ? { status: 'failed', reason: 'error', reply: '', sessionId: null, sessionGone: true }
+    : { reply: turn++ ? 'Olga, on friday.' : '[look back: plumber]\n[read: C2]' }));
+  await db.query(`INSERT INTO talk (user_id, bot_id, place, said, answer) SELECT user_id, id, 'private', CASE n WHEN 1 THEN 'the plumber is Olga' ELSE 'hm' END, 'ok' FROM bots, generate_series(1, 30) n WHERE user_id = $1 ORDER BY n`, [id]);
+  assert.deepEqual(await ask('who was it, and when?'), ['Olga, on friday.']);
+  const [first, , last, ...none] = w.runs;
+  assert.equal(none.length, 0);
+  assert.ok(!first.context.includes('Olga') && !last.resume);
+  for (const told of ['the plumber is Olga', 'we ship on friday', 'hm']) assert.ok(last.context.includes(told), told);
+});
+
 test('its owner asks: the bot lists the channels both are in, reads one, and answers; nobody sees the steps', async (t) => {
   const { w, who, id, ask } = await reading(t, byTurn('[channels]', '[read: C2]', 'On friday.'));
   assert.deepEqual(await ask(), ['On friday.']);
