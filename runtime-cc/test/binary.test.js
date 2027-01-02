@@ -401,3 +401,31 @@ test('real claude: a picture somebody sent is seen, in a direct message and in a
   }
   assert.equal(await readFile(path.join(others, '1.txt'), 'utf8'), 'OTHER-SECRET\n');
 });
+
+test('real claude: a chat goes on with the job as it is now, leaves no trace of a copy, and is summed up when it gets long', { skip: !on && 'set ARCHIE_CC_BINARY=1 (needs claude, bubblewrap, socat)', timeout: 5 * 60_000 }, async (t) => {
+  const env = await makeEnv();
+  t.after(env.cleanup);
+  const api = await startMockApi([{ text: 'one' }, { text: 'two' }, { text: 'three', tokens: 90_000 }, { text: 'SUMMED-UP' }]);
+  t.after(() => api.close());
+  const say = async (text, more) => {
+    const from = api.requests.length;
+    const result = await runClaudeCode({ botDir: env.botDir, homeDir: env.homeDir, limits: { maxTurns: 5, maxMs: 60_000 }, apiEnv: { ANTHROPIC_API_KEY: 'mock-key-not-real', ANTHROPIC_BASE_URL: api.url }, allowSharedFilesystem: true, event: { kind: 'message', text }, ...more });
+    assert.equal(result.status, 'succeeded', JSON.stringify(result));
+    return { id: result.sessionId, sent: api.requests.slice(from).filter((r) => r.tools).map((r) => JSON.stringify(r.body)) };
+  };
+  await writeFile(path.join(env.botDir, 'AGENTS.md'), 'You are JOB-BEFORE.');
+  const first = await say('FIRST-WORDS');
+  assert.match(first.sent.at(-1), /JOB-BEFORE/);
+  await writeFile(path.join(env.botDir, 'AGENTS.md'), 'You are JOB-AFTER.');
+  const second = await say('SECOND-WORDS', { resumeSessionId: first.id });
+  assert.equal(second.id, first.id);
+  assert.ok(second.sent.at(-1).includes('FIRST-WORDS') && second.sent.at(-1).includes('JOB-AFTER') && !second.sent.at(-1).includes('JOB-BEFORE'));
+  const copy = await say('COPY-WORDS', { resumeSessionId: first.id, fork: true });
+  assert.notEqual(copy.id, first.id);
+  assert.ok(copy.sent.at(-1).includes('SECOND-WORDS'));
+  const third = await say('THIRD-WORDS', { resumeSessionId: first.id });
+  assert.ok(third.sent.at(-1).includes('SECOND-WORDS') && !third.sent.at(-1).includes('COPY-WORDS'));
+  const fourth = await say('FOURTH-WORDS', { resumeSessionId: first.id });
+  assert.equal(fourth.id, first.id);
+  assert.ok(fourth.sent.at(-1).includes('SUMMED-UP') && fourth.sent.at(-1).includes('FOURTH-WORDS') && !fourth.sent.at(-1).includes('FIRST-WORDS'), fourth.sent.map((s) => s.length).join());
+});

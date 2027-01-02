@@ -2,6 +2,7 @@
 // or a real model: point it here with ANTHROPIC_BASE_URL and a dummy ANTHROPIC_API_KEY.
 //   startMockApi(script) -> { url, requests, auth, toolResults, close }
 // `script` is a list of turns; each is either { tool: name, input } (a tool call) or { text } (the end).
+// tokens: how long the request is said to have been, for what Claude Code does about a long one.
 // The turn played is the number of assistant messages already in the request. Requests without tools
 // (side requests such as titles) get a short text reply. Every tool_result the binary sends back is
 // recorded in toolResults as { tool_use_id, is_error, text }.
@@ -38,7 +39,7 @@ export function startMockApi(script) {
         ? { type: 'tool_use', id: `toolu_mock_${turn}`, name: step.tool, input: step.input }
         : { type: 'text', text: step.text };
       const stop = step.tool ? 'tool_use' : 'end_turn';
-      const usage = { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 };
+      const usage = { input_tokens: step.tokens ?? 10, output_tokens: 5, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 };
       const message = { id: `msg_mock_${requests.length}`, type: 'message', role: 'assistant', model: r.model ?? 'mock', content: [block], stop_reason: stop, stop_sequence: null, usage };
       if (!r.stream) {
         res.writeHead(200, { 'content-type': 'application/json' });

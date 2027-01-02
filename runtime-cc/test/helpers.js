@@ -51,6 +51,13 @@ export async function fakeClaude(env, name) {
   return { bin, argsFile: argsOut, args: async () => JSON.parse(await readFile(argsOut, 'utf8')) };
 }
 
+/** What Claude Code leaves on the home disk of a session with the bot, as far as the runner looks. */
+export async function keptSession(env, id) {
+  const dir = path.join(env.homeDir, '.claude', 'projects', 'bot');
+  await mkdir(dir, { recursive: true });
+  await writeFile(path.join(dir, `${id}.jsonl`), '');
+}
+
 /** Run one event through the runner with the fake claude replaying `fixture`. */
 export async function runFixture(env, fixture, opts = {}) {
   const fake = await fakeClaude(env, fixture);

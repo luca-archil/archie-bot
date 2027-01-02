@@ -114,6 +114,15 @@ test('runBot: wakes the sandbox, execs archie-cc-run as the run user with quoted
   assert.equal(opts.timeoutSeconds, 660);
 });
 
+test('runBot: a session goes on, or a copy of it does', async () => {
+  const seen = [];
+  const { userId, botIds, prov } = await setup({ onRun: async ({ argv }) => { if (argv.includes('archie-cc-run')) seen.push(argv); return { stdout: lines({ type: 'result', status: 'succeeded', reply: 'ok', sessionId: 's1' }) }; } });
+  await prov.provisionUser(userId);
+  await prov.addBot(userId, botIds[0]);
+  for (const o of [{}, { fork: true }, { resumeSessionId: 's1' }, { resumeSessionId: 's1', fork: true }]) await prov.runBot(userId, botIds[0], { event: { kind: 'message', text: 'hi' }, runId: 'r1', ...o });
+  assert.deepEqual(seen.map((argv) => argv.filter((x) => ['--resume', 's1', '--fork'].includes(x))), [[], [], ['--resume', 's1'], ['--resume', 's1', '--fork']]);
+});
+
 test('runBot: a bot kept from the web is started that way, as it is once the machine is awake, and never on an image that can\'t do it', async () => {
   const seen = [];
   const { api, store, userId, botIds, prov } = await setup({ onRun: async ({ argv }) => { if (argv.includes('archie-cc-run')) seen.push(argv); return { stdout: lines({ type: 'result', status: 'succeeded', reply: 'ok', sessionId: 's1' }) }; } });
