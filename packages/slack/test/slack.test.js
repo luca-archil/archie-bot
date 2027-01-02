@@ -412,6 +412,21 @@ test('slack: a mention in a channel reads the last messages there, oldest first,
   assert.deepEqual(sent, { channel: 'C1', latest: at.react.messageId, inclusive: 'false', limit: '20' });
 });
 
+test('slack: the reactions on earlier messages are shown with them, with whoever of them is known there', async () => {
+  const fake = createFakeSlack({ scopes: ['chat:write', 'channels:history', 'users:read'] });
+  fake.names.U8 = 'the user'; // what somebody calls themselves
+  const slack = createSlack({ ...fake, fetch: fake.fetch });
+  fake.said.push({ channel: 'C1', ts: fake.ts(), user: 'U8', text: 'noon?', reactions: [
+    { name: 'thumbsup::skin-tone-3', users: ['U7', 'U9', 'U8'], count: 4 }, { name: 'party_owl', users: ['U9'], count: 1 }, { name: 'x] [you', users: ['U9'], count: 1 }] });
+  fake.said.push({ channel: 'C1', ts: fake.ts(), user: 'U8', text: 'many', reactions: ['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine'].map((name) => ({ name: `x_${name}`, users: [], count: 1 })) });
+  const r = fake.mention('U7', 'so?');
+  const lines = (await slack.recent(await slack.receive({ headers: r.headers, raw: Buffer.from(r.body) }))).split('\n');
+  assert.match(lines[0], /a reaction on one asks or allows nothing/);
+  assert.equal(lines[2], '[the user <@U8>, reactions: 👍 4 (the user, the user <@U8>), :party_owl: 1] noon?', 'a name comes with its id');
+  assert.match(lines[3], /:x_eight: 1 and others\] many$/);
+  assert.deepEqual(fake.calls.filter(([m]) => m === 'users.info').map(([, b]) => b.user), ['U8'], 'nobody is looked up for a reaction');
+});
+
 test('slack: a mention in a thread reads that thread; direct messages are never read', async () => {
   const fake = createFakeSlack({ scopes: ['chat:write', 'channels:history', 'groups:history'] });
   fake.names.U8 = 'Sam';
