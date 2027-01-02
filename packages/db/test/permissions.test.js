@@ -26,7 +26,7 @@ const REST = {
  * work on its own, which counts for the owner's own requests alone (works-alone.test.js, and use_alone in relay.test.js), bot_connections has a row only for a tool its owner gave it, bot_check_ins one
  * for a bot whose owner was at that switch, which lets nobody else do anything (check-ins.test.js), and the rest is work, records and grants. */
 const TABLES = `asked_changes background_run_days bot_alone bot_check_ins bot_connections channel_limits digest_answers digest_bots discord_unlinks folder_bots_ever guest_days guest_messages guest_reminders join_looks page_messages profile_facts quiet_channels quiet_new relay_grants reminder_cards rule_skips run_launches runs shared_folder_bots slack_managed_approvals slack_managed_children
-  slack_managed_intents slack_managed_routes slack_unlinks standing_approvals suggested suggestions talk threads tool_approvals triggers usage_events`;
+  slack_managed_intents slack_managed_routes slack_unlinks standing_approvals suggested talk threads tool_approvals triggers usage_events`;
 
 async function world() {
   const { rows: [{ id: userId }] } = await db.query('INSERT INTO users (claude_signed_in) VALUES (true) RETURNING id');
