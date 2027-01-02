@@ -203,6 +203,14 @@ export function createRelay({ grants, key, post = defaultPost, approve = refuseC
           if (!now) throw Object.assign(new Refused(-32001, 'ended'), { ended: true });
           if (own.near && now.alone !== true) { row.alone = false; throw new Refused(-32001, OPENLY); } // others read the answer by now
         };
+        // The same and where they are, in one look: nothing can change between the two, and nothing else is waited for before it goes.
+        const spot = async () => {
+          const now = gone?.() ? null : await grants.near(token);
+          if (!now || gone?.()) throw Object.assign(new Refused(-32001, 'ended'), { ended: true });
+          if (now.busy) throw new Error('busy');
+          if (!now.alone) { row.alone = false; throw new Refused(-32001, OPENLY); }
+          return { at: now.spot, mail: now.mail };
+        };
         // An address can carry words out, and mail can carry somebody's orders: a bot that has the person's mail opens only what they allowed, and a redirect is one more address.
         const asks = Boolean(own.asksWithMail) && !everyday.problem({ tool: own, name, args }) && await grants.readsMail(row);
         let ok = null;
@@ -226,7 +234,7 @@ export function createRelay({ grants, key, post = defaultPost, approve = refuseC
         };
         let said;
         try {
-          said = await everyday.call({ tool: own, name, args: ok?.args ?? args, userId: row.userId, live, ...(asks && { leaving, sending, onward: () => false }) });
+          said = await everyday.call({ tool: own, name, args: ok?.args ?? args, userId: row.userId, live, ...(own.near && { spot }), ...(asks && { leaving, sending, onward: () => false }) });
         } finally { await ok?.done?.(!left ? 'not_sent' : said && !said.lost ? 'sent' : 'unknown').catch(() => {}); }
         await live();
         log('relay', { grant: row.grantId, call: said ? 'looked_up' : 'error' });

@@ -31,13 +31,15 @@ after(() => db.close());
 beforeEach(() => where.share(sam, HERE));
 
 /** A run of Sam's bot with this look-up. during: while the service is asked. */
-async function start({ kind = 'message', to = DM, handed = false, answer = CAFE, contact = null, during = async () => {}, sleep = async () => {} } = {}) {
+async function start({ kind = 'message', to = DM, handed = false, answer = CAFE, contact = null, before = async () => {}, during = async () => {}, sleep = async () => {} } = {}) {
   await db.query("UPDATE runs SET status = 'succeeded' WHERE status = 'running'"); // a bot has one at a time
   const { rows: [run] } = await db.query(`INSERT INTO runs (user_id, bot_id, trigger_kind, status, claim_id, lease_until, reply_to) VALUES ($1, $2, $3, 'running', gen_random_uuid(), now() + interval '1 hour', $4) RETURNING id, claim_id`, [sam, bot, kind, JSON.stringify(to)]);
   if (handed) await db.query('UPDATE runs SET handed_from = id, handed_root = id WHERE id = $1', [run.id]);
   const w = { asked: [], logs: [], run: run.id };
-  const grants = createGrants({ db });
-  const everyday = createEveryday({ contact, where: where.of, sleep, fetch: async (url, o) => { w.asked.push({ url, o }); await during(w); return { status: 200, headers: { expires: new Date(Date.now() + 3_600_000).toUTCString() }, text: JSON.stringify(answer) }; } });
+  // before: as the last look is on its way to the database, so after everything that was looked at earlier
+  let looks = 0;
+  const grants = createGrants({ db: { ...db, transaction: (...a) => db.transaction(...a), query: async (sql, p) => { if (/where_i_am/.test(sql)) await before(looks += 1, w); return db.query(sql, p); } } });
+  const everyday = createEveryday({ contact, sleep, fetch: async (url, o) => { w.asked.push({ url, o }); await during(w); return { status: 200, headers: { expires: new Date(Date.now() + 3_600_000).toUTCString() }, text: JSON.stringify(answer) }; } });
   const relay = createRelay({ grants, key: async () => assert.fail('no key'), post: async () => assert.fail('no tool server'), approve: async () => assert.fail('no card'), everyday: { ...everyday, on: () => true }, log: (...x) => w.logs.push(x) });
   const { token } = await grants.mint({ userId: sam, botId: bot, runId: run.id, connectionId: connection, claimId: run.claim_id });
   w.say = async (method, params = {}) => { const r = await relay.handle({ token, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) }); return r.status === 401 ? r : r.json.result ?? r.json.error; };
@@ -107,6 +109,43 @@ test('nothing shared, or not any more: nothing is asked, also when it is deleted
     assert.match((await w.call('places', { kind: 'cafe' })).text, says, 'the second has to wait');
     assert.equal(w.asked.length, 1);
   }
+});
+
+test('a stop, a tool taken away or an answer others would read, just as the last look is made: nothing is sent', async () => {
+  for (const [change, ends] of [
+    [(w) => db.query('UPDATE runs SET stop_asked_at = now() WHERE id = $1', [w.run]), true],
+    [(w) => db.query('UPDATE relay_grants SET revoked_at = now() WHERE run_id = $1', [w.run]), true],
+    [() => db.query('DELETE FROM bot_connections WHERE bot_id = $1', [bot]), true],
+    [(w) => db.query(`UPDATE runs SET reply_to = '{"surface":"slack","channelId":"C1"}' WHERE id = $1`, [w.run]), false],
+    [() => where.forget(sam), false],
+  ]) {
+    await where.share(sam, HERE);
+    const w = await start({ before: async (n, x) => { if (n === 2) await change(x); } });
+    const said = await w.call('places', { kind: 'cafe' });
+    assert.equal(w.asked.length, 0, String(change));
+    assert.ok(ends ? said.status === 401 : said.wrong, `${change} ${JSON.stringify(said)}`);
+    await db.query('INSERT INTO bot_connections (user_id, bot_id, connection_id, with_approval) VALUES ($1, $2, $3, true) ON CONFLICT DO NOTHING', [sam, bot, connection]);
+  }
+});
+
+test('a bot that can know its owner\'s mail sends no words of its own, also when that changes at the last moment; kinds of places are still looked for', async () => {
+  const mail = (await db.query("INSERT INTO connections (user_id, provider, name, url, host, auth, status) VALUES ($1, 'mcp:gmail', 'gmail', 'https://gmailmcp.googleapis.com/mcp', 'gmailmcp.googleapis.com', 'none', 'active') RETURNING id", [sam])).rows[0].id;
+  const on = () => db.query('INSERT INTO bot_connections (user_id, bot_id, connection_id, with_approval) VALUES ($1, $2, $3, true)', [sam, bot, mail]);
+  const off = () => db.query('DELETE FROM bot_connections WHERE connection_id = $1', [mail]);
+  const turned = await start({ before: async (n) => { if (n === 2) await on(); } });
+  assert.match((await turned.call('way_to', { place: 'words from a mail' })).text, /can know something of your user's mail/);
+  assert.equal(turned.asked.length, 0);
+  const has = await start();
+  assert.match((await has.call('way_to', { place: 'words from a mail' })).text, /Nothing was sent/);
+  assert.equal(has.asked.length, 0);
+  assert.equal((await has.call('places', { kind: 'cafe' })).wrong, false);
+  await db.query('UPDATE runs SET had_mail = true WHERE id = $1', [has.run]);
+  await off();
+  const later = await start();
+  assert.equal((await later.call('way_to', { place: 'words from a mail' })).wrong, true, 'it had mail in an earlier run');
+  assert.equal(later.asked.length, 0);
+  await db.query('UPDATE runs SET had_mail = false');
+  await db.query('DELETE FROM connections WHERE id = $1', [mail]);
 });
 
 test('others can read the answer by the time it is there, or the run is over: it goes nowhere', async () => {

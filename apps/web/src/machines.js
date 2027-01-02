@@ -52,11 +52,11 @@ export async function createMachines({ config, env, db, log, serves = false, peo
   const generalAllowed = people?.allowed ?? allowList(config.allowed);
   const eligible = async (user) => await isInvited(db, user, generalAllowed) && await isInvited(db, user, toolsAllowed);
   const lists = people ? IN_DATABASE : [config.allowed ?? [], config.toolsPeople ?? []]; // the same two lists, for the checks that are made inside one SQL statement
-  const where = createWhere(db); // for the look-up "Near me" and the page's Settings; nothing else reads it
+  const where = createWhere(db); // for the page's Settings; the look-up "Near me" reads the place itself (grants.near)
   const grants = createGrants({ db, eligible, lists });
   // Nothing is waiting after a restart: what was pending or approved but unused ends, and presses on those cards fail closed.
   const approvals = createApprovals({ db, eligible, lists }); // the last gate before a call is sent asks again
-  const relay = vault && relayOn ? createRelay({ grants, key: (row, options) => connections.key(row, options), approve: approveHook({ approvals, log }), names: provisioner?.closesNotes === true, platform: ownAppsOn(env) && discordVault && createPlatform({ app: platformApps({ db, vault: discordVault }) }), everyday: createEveryday({ contact: env.ARCHIE_CONTACT || null, where: where.of, openPage: createPageFetcher({ reading: true, notHosts: config.web.origin ? [new URL(config.web.origin).hostname] : [] }) }), log }) : null;
+  const relay = vault && relayOn ? createRelay({ grants, key: (row, options) => connections.key(row, options), approve: approveHook({ approvals, log }), names: provisioner?.closesNotes === true, platform: ownAppsOn(env) && discordVault && createPlatform({ app: platformApps({ db, vault: discordVault }) }), everyday: createEveryday({ contact: env.ARCHIE_CONTACT || null, openPage: createPageFetcher({ reading: true, notHosts: config.web.origin ? [new URL(config.web.origin).hostname] : [] }) }), log }) : null;
   const ownChannels = createOwnChannels({ db, vault: ownAppsOn(env) ? discordVault : null, allowed: generalAllowed, log });
   const passes = provisioner?.closesNotes === true && provisioner.closesWeb === true && !!relay && !!relayUrl; // as the worker asks before it passes a message on to another bot
   const ownRules = createOwnRules({ db, passes });

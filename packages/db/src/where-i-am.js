@@ -31,7 +31,8 @@ export const whereIAmUndoSql = () => `DROP TABLE where_i_am;
 ${botToolsSql({ tools: KEYLESS_81, replace: true })}
 ${routineGrantsSql(BOT_TOOLS_ROUTINES)}`;
 
-const STILL = `shared_at > now() - interval '${WHERE_HOURS} hours'`;
+/** Does it still count? The look-up reads the place itself with the same words, together with whether it may (packages/connectors: grants.near). */
+export const WHERE_STILL = `shared_at > now() - interval '${WHERE_HOURS} hours'`;
 
 /** For the web program. @param {{ query: Function, transaction: Function }} db */
 export function createWhere(db) {
@@ -51,10 +52,8 @@ export function createWhere(db) {
       await claim?.(tx);
     }),
     /** Since when, for the page: never where. Null: nothing is shared. */
-    since: async (userId) => (await db.query(`SELECT shared_at FROM where_i_am WHERE user_id = $1 AND ${STILL}`, [userId])).rows[0]?.shared_at ?? null,
-    /** The place itself: for the look-up alone. @returns {Promise<{ lat: number, lon: number }|null>} */
-    of: async (userId) => (await db.query(`SELECT lat, lon FROM where_i_am WHERE user_id = $1 AND ${STILL}`, [userId])).rows[0] ?? null,
+    since: async (userId) => (await db.query(`SELECT shared_at FROM where_i_am WHERE user_id = $1 AND ${WHERE_STILL}`, [userId])).rows[0]?.shared_at ?? null,
     /** Takes out what isn't used any more. */
-    sweep: async () => { await db.query(`DELETE FROM where_i_am WHERE NOT ${STILL}`); },
+    sweep: async () => { await db.query(`DELETE FROM where_i_am WHERE NOT ${WHERE_STILL}`); },
   };
 }
