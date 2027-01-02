@@ -435,6 +435,19 @@ async function waiting(userId, surface, ref, actor) {
 }
 const status = async (aid) => (await db.query('SELECT status FROM tool_approvals WHERE id = $1', [aid])).rows[0].status;
 
+test('Stop on a call that was let through already says so, and not that it was allowed; in time, it stops it', async () => {
+  const who = id();
+  const user = await person('discord', who);
+  const ref = { channelId: `dm-${who}`, messageId: '7' };
+  const at = { db, user: { id: user }, surface: 'discord', workspaceId: '', actor: who, message: ref };
+  for (const [now, press, says] of [['pending', 'no', /^Declined|Nothing was sent/], ['approved', 'no', /^Too late to stop it/], ['approved', 'ok', /^Allowed/]]) {
+    const aid = await waiting(user, 'discord', ref, who);
+    await db.query('UPDATE tool_approvals SET status = $2 WHERE id = $1', [aid, now]);
+    assert.match(await toolPress.run({ ...at, action: `tool:${press}:${aid}` }), says, `${press} on ${now}`);
+    assert.equal(await status(aid), now === 'pending' ? 'declined' : 'approved');
+  }
+});
+
 test('Allow once on a tool card: only the owner, on that card, on that service; once (Slack and Discord)', async (t) => {
   const w = await start(t, { presses: [toolPress] });
   // Slack

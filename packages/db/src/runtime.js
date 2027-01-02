@@ -59,7 +59,7 @@ const READS = {
 // The other two read everything but these: tables whose rows they have no business seeing. (Secrets tables only hold vault names, never tokens.)
 const NO_READ = {
   web: ['tool_notes', 'asked_notes', 'push_notices', 'reminder_cards', 'digest_answers', 'guest_messages', 'join_looks', 'page_files', 'talk', 'people', 'people_changes', 'people_policy', 'people_proposals'],
-  worker: ['web_sessions', 'push_devices', 'hooks', 'standing_approvals', 'oauth_states', 'page_inbox', 'people', 'people_changes', 'people_policy', 'people_proposals', 'quiet_channels', 'quiet_new', 'channel_limits', 'rule_skips'],
+  worker: ['web_sessions', 'push_devices', 'hooks', 'standing_approvals', 'oauth_states', 'page_inbox', 'people', 'people_changes', 'people_policy', 'people_proposals', 'quiet_channels', 'quiet_new', 'channel_limits', 'rule_skips', 'bot_alone'],
 };
 // UPDATE on named columns only. The gateway locks the owner row (FOR NO KEY UPDATE, FOR SHARE) to serialise admissions and keep the
 // account-deletion fence, and PostgreSQL needs UPDATE on one column for either lock; created_at is the one column that means nothing.
@@ -172,6 +172,9 @@ export const RUNTIME_ROUTINES = Object.freeze({
   // migration 0074: a call its owner doesn't want to be asked about again, from the card of one; and the one way such a call goes without a card
   'standing_shape(jsonb, text[])': [], 'tool_approval_always(uuid, uuid, text, text, text, text, integer)': ['gateway', 'web'], 'use_standing_approval(uuid, uuid, uuid, uuid, uuid, text, text, text, text)': ['web'],
   'standing_goes(uuid, uuid, uuid, uuid, uuid, uuid, text, timestamp with time zone, timestamp with time zone)': ['web'], 'sweep_standing_approvals()': ['worker'],
+  // migration 0099: a bot that works on its own: its owner's word for it, and the one way a call of such a bot goes without their Allow
+  'bot_alone_set(uuid, uuid, boolean)': ['gateway', 'web'], 'use_alone(uuid, uuid, uuid, uuid, uuid, text, text, text, text, boolean, integer, integer, integer)': ['web'],
+  'alone_goes(uuid, uuid, uuid, uuid, uuid, uuid, timestamp with time zone)': ['web'],
   'people_may(text, boolean)': ['gateway', 'web', 'worker'],
   'people_propose(text, text, text, text, text, text, boolean, text)': ['gateway'],
   'people_open(uuid)': [],

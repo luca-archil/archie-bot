@@ -869,7 +869,7 @@ export function createProvisioner({
      * onText isn't awaited; its first error is returned as textError and the run carries on.
      * @returns {Promise<{ result: object|null, exitCode: number|null, runnerError: string|null, textError: Error|null, unresolved: boolean, wakeMs: number }>}
      */
-    runBot: (userId, botId, { event, last = '', files, runId = randomUUID(), logId = runId, resumeSessionId, maxTurns, maxMs = 10 * 60_000, claudeBin, onText, onStep, approvedOnly = false, inChannel = false, othersRead = true, noTools = false, noWeb: closedWeb = false, claim, ready, signal, waited, grants, clockEveryMs = 5000 } = {}) =>
+    runBot: (userId, botId, { event, last = '', files, runId = randomUUID(), logId = runId, resumeSessionId, fork = false, maxTurns, maxMs = 10 * 60_000, claudeBin, onText, onStep, approvedOnly = false, inChannel = false, othersRead = true, noTools = false, noWeb: closedWeb = false, claim, ready, signal, waited, grants, clockEveryMs = 5000 } = {}) =>
       locks.run(userId, (lease) => endingGrants(lease, botId, { grants, claim }, async (used) => {
         const bot = await loadBot(userId, botId);
         if (bot.deleted || !bot.diskId) throw new Error(`bot ${botId} has no disk`);
@@ -902,7 +902,7 @@ export function createProvisioner({
         const input = files?.length ? packFiles(files) : undefined;
         if (!IMAGES_WITHOUT_FILES.includes(user.sandboxImageId)) argv.push('--files-dir', `${CHANNEL_ROOT}/${botId}`, ...(input ? ['--files'] : []));
         else if (input) throw new TypeError('this sandbox image takes no files');
-        if (resumeSessionId) argv.push('--resume', resumeSessionId);
+        if (resumeSessionId) argv.push('--resume', resumeSessionId, ...(fork ? ['--fork'] : [])); // only for a runner that said it can (canFork)
         if (maxTurns) argv.push('--max-turns', String(maxTurns));
         if (claudeBin) argv.push('--claude', claudeBin);
         if (ownKey) argv.push('--own-api-key', KEY_PLACEHOLDER);
