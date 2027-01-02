@@ -71,7 +71,7 @@ async function onlyOpen(tx, user, messages) {
     tool: await found(ids.tool, `SELECT a.id, ${now('a')}, ${cards('tool_cards', 'approval_id')} AS card, a.outcome, a.changed_to IS NOT NULL AS changed, ${HOW_ALONE},
       CASE WHEN a.alone_id IS NOT NULL AND a.shown ? 'sends' AND a.card_ref IS NOT NULL THEN ${goesAt('a')} < a.expires_at END AS alone, GREATEST(0, extract(epoch FROM ${goesAt('a')} - now()) * 1000)::int AS goes
       FROM tool_approvals a WHERE a.user_id = $1 AND a.id = ANY ($2::uuid[])`),
-    wake: await found(ids.wake, `SELECT a.id, ${now('a')}, ${cards('asked_cards', 'asked_id')} AS card, a.says, b.name AS bot FROM asked_changes a JOIN bots b ON b.id = a.bot_id WHERE a.user_id = $1 AND a.id = ANY ($2::uuid[])`),
+    wake: await found(ids.wake, `SELECT a.id, ${now('a')}, ${cards('asked_cards', 'asked_id')} AS card, a.says, a.suggests, a.suggests IS NOT NULL AND NOT EXISTS (SELECT 1 FROM suggestions g WHERE g.user_id = a.user_id AND g.enabled) AS stopped, b.name AS bot FROM asked_changes a JOIN bots b ON b.id = a.bot_id WHERE a.user_id = $1 AND a.id = ANY ($2::uuid[])`),
   };
   return messages.map((m) => {
     const by = askedBy(m.buttons);

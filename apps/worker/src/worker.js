@@ -20,6 +20,7 @@ import { createAskedWakes, previewWithoutWakes, takeWakes, wakesNote } from './a
 import { quietNote, voiceNote } from './voice.js';
 import { channelReader, linkedSources, ROUND_MS, ROUNDS } from './channels.js';
 import { createCheckIns } from './check-ins.js';
+import { createSuggestions } from './suggestions.js';
 import { createCleanTools } from './clean-tools.js';
 import { cantOpen, dropGone, fetchFiles, saidWith, tooMany, wordsOf } from './files.js';
 import { keepForDigest } from './digest.js';
@@ -170,6 +171,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
   const withSent = async (run, text) => [text, await calls.withoutAsking(run.id).catch((err) => { log('not said what was sent without asking', { run: run.id, ...dbError(err) }); return ''; })].filter(Boolean).join('\n\n');
   const [guests, joins] = [createGuests({ ...others, talk, grants }), createJoins({ ...others, talk })];
   const checkIns = createCheckIns({ ...others, talk, reaches });
+  const suggestions = createSuggestions({ ...others, tools: grants ? tools : null, origin });
   const askedWakes = createAskedWakes({ rows, provisioner, log, events, closes });
   const eventAnswers = createEventAnswers({ rows, provisioner, events, log });
   const askedMemory = createAskedMemory({ rows, provisioner, talk, log });
@@ -1367,7 +1369,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
 
   function start(table, job, from, work) {
     // Settling what a lost run left behind, deleting an account and taking a tool out of a sandbox go on for somebody taken off the list too.
-    const wanted = work === doRun ? async () => await hears(job) && await keepsTools(job) : work === doChore && !goesOn(job) ? (tx) => askerInvited(job, tx) : work === guests.answer ? () => guests.wanted(job) : work === joins.look ? () => joins.wanted(job) : work === checkIns.look ? () => checkIns.wanted(job) : undefined;
+    const wanted = work === doRun ? async () => await hears(job) && await keepsTools(job) : work === doChore && !goesOn(job) ? (tx) => askerInvited(job, tx) : work === guests.answer ? () => guests.wanted(job) : work === joins.look ? () => joins.wanted(job) : work === checkIns.look ? () => checkIns.wanted(job) : work === suggestions.look ? () => suggestions.wanted(job) : undefined;
     const p = claimed(table, job, from, (claim) => work(job, claim), wanted)
       .catch((err) => log(err instanceof NotInvited ? `${table} stopped: not invited` : err instanceof ClaimLost ? `${table} claim lost` : `${table} job broke`, { id: job.id, ...dbError(err) })) // its claim runs out, and it is dealt with then
       .finally(() => { busy.delete(p); if (running) wake(0); });
@@ -1405,8 +1407,9 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     await guests.tidy(); // whatever is switched off: what others wrote is kept for a day only
     await joins.tidy();
     await checkIns.tidy();
+    await suggestions.tidy();
     await talk.tidy();
-    for (const [take, table, work] of botsOn ? [...(ownApps ? [[guests.take, 'guest_messages', guests.answer], [joins.take, 'join_looks', joins.look]] : []), [checkIns.take, 'bot_check_ins', checkIns.look]] : []) {
+    for (const [take, table, work] of botsOn ? [...(ownApps ? [[guests.take, 'guest_messages', guests.answer], [joins.take, 'join_looks', joins.look]] : []), [checkIns.take, 'bot_check_ins', checkIns.look], [suggestions.take, 'suggestions', suggestions.look]] : []) {
       while (running && busy.size < slots - 1) {
         const from = Date.now();
         const job = await take();
