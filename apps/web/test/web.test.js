@@ -1457,6 +1457,22 @@ test('where somebody is: only they share it and delete it, and the page is told 
   assert.equal(await since(me), null);
 });
 
+test('suggestions are off until their person turns them on, for that person only', async (t) => {
+  const w = await start(t);
+  const [me, other] = [await w.signIn(), await w.signIn()];
+  for (const who of [me, other]) await w.machine(who);
+  const on = async () => [(await w.state(me)).suggests, (await w.state(other)).suggests];
+  assert.deepEqual(await on(), [false, false]);
+  for (const bad of [{}, { on: 'yes', zone: 'UTC' }, { on: true }, { on: true, zone: 'Nowhere/Land' }]) assert.notEqual((await w.post('/api/suggestions', bad, me)).status, 200, JSON.stringify(bad));
+  assert.deepEqual(await on(), [false, false]);
+  assert.equal((await w.post('/api/suggestions', { on: true, zone: 'Europe/Lisbon' }, me)).status, 200);
+  assert.deepEqual(await on(), [true, false]);
+  assert.equal((await w.post('/api/suggestions', { on: false, zone: 'Europe/Lisbon' }, other)).status, 200);
+  assert.deepEqual(await on(), [true, false]);
+  assert.equal((await w.post('/api/suggestions', { on: false, zone: 'Europe/Lisbon' }, me)).status, 200);
+  assert.deepEqual(await on(), [false, false]);
+});
+
 test('the morning digest is off until its person turns it on, with their own bots and chats only', async (t) => {
   const w = await start(t);
   const me = await w.signIn();

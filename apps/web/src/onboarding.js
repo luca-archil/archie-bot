@@ -192,6 +192,15 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, relay
     ...morning,
     shareWhere: where.share,
     forgetWhere: where.forget,
+    /** Turns suggestions on or off. zone: the browser's, for somebody who hasn't told archie theirs. Off also ends the one that waits for them. Throws Refused: bad_field. */
+    setSuggestions: (userId, { on, zone: name }, { claim } = {}) => {
+      const zone = zoneOf(name);
+      if (typeof on !== 'boolean' || !zone) throw new Refused('bad_field');
+      return db.transaction(async (tx) => {
+        if (!(await tx.query('SELECT suggestions_set($1, $2, $3) AS done', [userId, on, zone])).rows[0].done) throw new Refused('bad_field');
+        await claim?.(tx);
+      });
+    },
     async state(userId) {
       const doing = busy.get(userId) ?? null; // before the rows: work that ends while they are read still counts, so the page looks again
       const u = await userRow(userId);
@@ -212,6 +221,7 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, relay
         bots: rows,
         folders: await shared.folders(userId),
         digest: await morning.digest(userId),
+        suggests: (await db.query('SELECT enabled FROM suggestions WHERE user_id = $1', [userId])).rows[0]?.enabled ?? false,
         whereSince: await where.since(userId), // since when archie knows where they are: never where
         paused: u.paused_at, // since when all of them are
         chats,

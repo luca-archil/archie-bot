@@ -10,6 +10,7 @@ import { channels } from './channels.js';
 import { chat } from './chat.js';
 import { digest } from './digest.js';
 import { where } from './where.js';
+import { suggestions } from './suggestions.js';
 import { feed } from './feed.js';
 import { folders } from './folders.js';
 import { rules } from './rules.js';
@@ -18,4 +19,4 @@ import { phone } from './phone.js';
 import { planUse } from './plan-use.js';
 
 /** @type {Record<string, import('@archie/core').ApiHandler>} */
-export const API = { ...setup, ...claude, ...connections, ...triggers, ...hooks, ...memory, ...accountRoutes, ...channels, ...chat, ...digest, ...where, ...feed, ...folders, ...rules, ...search, ...phone, ...planUse };
+export const API = { ...setup, ...claude, ...connections, ...triggers, ...hooks, ...memory, ...accountRoutes, ...channels, ...chat, ...digest, ...where, ...suggestions, ...feed, ...folders, ...rules, ...search, ...phone, ...planUse };

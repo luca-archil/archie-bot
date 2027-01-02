@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { STEPS } from '@archie/core';
-import { ALONE, GUEST_LEVELS, HAND_OFFS, JOIN_LEVELS, WHY } from '@archie/db';
+import { ALONE, GUEST_LEVELS, HAND_OFFS, JOIN_LEVELS, SUGGESTIONS, WHY } from '@archie/db';
 import { readFile } from 'node:fs/promises';
 import { PERSONALITIES, SAMPLES } from '../public/personalities.js';
 import { createChat, PAGE_MOST, tidyPage, written } from '../public/chat.js';
@@ -1876,6 +1876,51 @@ test('the morning digest: a row in Settings, and a window with its time, days, s
   await settle();
   assert.deepEqual(asked.at(-1), { ...saved, on: false });
   assert.match(page.$('digest-status').textContent, /^Off/);
+});
+
+test('suggestions: a row in Settings, off until turned on, and its window says how often and what it costs', async () => {
+  const sent = [];
+  let suggests = false;
+  let fail = null;
+  const page = await open({
+    state: () => { const s = stateOf('Sam'); Object.assign(s.body, { suggests }); return s; },
+    other: (path, body) => {
+      if (path !== '/api/suggestions') return {};
+      sent.push(body);
+      if (fail) return { status: 400, body: { error: fail } };
+      suggests = body.on;
+      return {};
+    },
+  });
+  await settle();
+  page.$('to-account').onclick();
+  await settle();
+  const button = (text) => within(page.$('account-suggest')).find((el) => el.textContent === text);
+  const begin = async () => { page.$('to-suggest').onclick(); await settle(); };
+  assert.equal(page.$('suggest-row').hidden, false);
+  assert.match(page.$('suggest-status').textContent, /^Off/);
+  await begin();
+  assert.deepEqual([page.$('sheet').open, page.$('sheet-title').textContent, page.$('account-suggest').hidden, sent.length], [true, 'Suggestions', false, 0], 'opening it changes nothing');
+  const said = textOf(page.$('account-suggest'));
+  const S = SUGGESTIONS;
+  for (const text of ['Nothing is added without your Yes', 'one short request from your Claude plan, at most once a day', `at least ${S.said} times`, `at least ${S.apart} days between two`, `${S.quietly} after three in a row`,
+    `between ${S.quiet.to}:00 and ${S.quiet.from}:00`, `in the last ${S.days} days`]) assert.ok(said.includes(text), text);
+  assert.deepEqual([S.row, S.wait], [3, 24], 'as the page says: three in a row, and a day');
+  fail = 'bad_field';
+  await button('Turn them on').onclick();
+  await settle();
+  assert.deepEqual([page.$('notice').hidden, /^Off/.test(page.$('suggest-status').textContent)], [false, true], 'not saved, and it says so');
+  fail = null;
+  await button('Turn them on').onclick();
+  await settle();
+  assert.deepEqual([sent.at(-1).on, typeof sent.at(-1).zone, page.$('sheet').open], [true, 'string', false]);
+  assert.match(page.$('suggest-status').textContent, /^On/);
+  await begin();
+  assert.equal(button('Turn them on'), undefined);
+  await button('Turn them off').onclick();
+  await settle();
+  assert.equal(sent.at(-1).on, false);
+  assert.match(page.$('suggest-status').textContent, /^Off/);
 });
 
 test('where they are: the browser is asked only on a press, and nothing is shared when it says no or the window was closed meanwhile', async () => {
