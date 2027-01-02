@@ -443,13 +443,14 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     let wanted = null;
     let editing = null;
     let nextAt = 0;
+    let notable = false; // may what its owner wrote go into its notes from here (channel-note.js)?
     let hands = null; // for a bot that may hand work to its owner's other bots (hand-offs.js)
     let reader = null; // for a bot that may read other channels for its owner (channels.js)
     let maybe = null; // the last edit Slack gave no clear answer to: { text, err }
     const show = (text) => {
       const back = chat ? previewWithoutLookBack : String;
       if (reader?.looked) return; // made from other channels: only the answer is shown, and asked about right before
-      const preview = previewText((hands ? previewWithoutHandOffs : String)(previewWithoutNote(previewWithoutMemory(previewWithoutWakes(reader ? previewWithoutRequests(back(text)) : back(text)))))); // a reaction line, [wakes] or [memory] isn't shown, nor half of one, nor what it asks archie
+      const preview = previewText((hands ? previewWithoutHandOffs : String)((notable ? previewWithoutNote : String)(previewWithoutMemory(previewWithoutWakes(reader ? previewWithoutRequests(back(text)) : back(text)))))); // a reaction line, [wakes] or [memory] isn't shown, nor half of one, nor what it asks archie
       if (!preview) return;
       wanted = surface.parts(preview)[0];
       editing ??= (async () => {
@@ -948,7 +949,8 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     // Only where nobody else reads the answer.
     // Not for what came in at a link, or something new in a tool: others wrote that, so the run has no tools, and the bot it hands work to would have them.
     if (!inChannel && typeof run.event?.text === 'string') hands = await openHandOffs(run);
-    const notes = `${reactable ? reactionNote({ list: custom, tell: emojis?.tell }, run.event.text) : ''}${mayAsk ? `${wakesNote(!!events)}${memoryNote()}${inChannel ? channelNote() : ''}` : ''}${hands?.note ?? ''}`; // with every start: only the last reply counts for them
+    notable = mayAsk && inChannel;
+    const notes = `${reactable ? reactionNote({ list: custom, tell: emojis?.tell }, run.event.text) : ''}${mayAsk ? `${wakesNote(!!events)}${memoryNote()}${notable ? channelNote() : ''}` : ''}${hands?.note ?? ''}`; // with every start: only the last reply counts for them
     const bare = { ...run.event, ...(written && { text: wrote }), ...(practice && { kind: 'schedule', text: `${run.event.prompt}${PRACTICE_NOTE}`, prompt: undefined }), ...(passed && { text: passedOn(run.event.text, passed), passed: undefined, news: undefined }), files: undefined };
     // And what was said with the bot there lately: every message starts from that, a new conversation too. In one that goes on, only what its session doesn't have.
     const remembers = asked && provisioner.takesContext && run.event?.kind === 'message' && place;
@@ -1143,7 +1145,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     const replied = looksBack ? takeLookBack(result?.reply).text : result?.reply;
     const wakes = takeWakes(reader && replied ? reader.take(replied).text : replied);
     const memory = takeMemory(wakes.text);
-    const toKeep = takeNote(memory.text);
+    const toKeep = notable ? takeNote(memory.text) : { asked: false, text: memory.text };
     const jobs = hands ? takeHandOffs(toKeep.text) : { jobs: [], text: toKeep.text };
     const taken = short ? { names: [], text: '' } : takeReactions(jobs.text, custom);
     const ownEmoji = (name) => custom.find((e) => e.name === name);
@@ -1163,7 +1165,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     // What is remembered and what was forgotten too. That is only ever in this answer: neither is kept as something that was said.
     const recalled = mayAsk && memory.asked && result?.status === 'succeeded' ? await askedMemory.handle(run, claim, async () => surface.fence?.(), { stop }) : null;
     // What its owner told it in a channel goes into its notes, in their words.
-    const noted = mayAsk && inChannel && toKeep.asked && ok ? await channelNotes.keep(run, claim, async () => surface.fence?.()) : '';
+    const noted = toKeep.asked && ok ? await channelNotes.keep(run, claim, to, async () => surface.fence?.()) : '';
     // Like the answer, asked before each one: not if it was made from channels that may not be read any more.
     let handed = '';
     if (jobs.jobs.length && ok) {

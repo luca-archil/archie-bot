@@ -18,7 +18,7 @@ export function rules({ botDir, userDir, toolsDir = null, toolsDown = [], toolsA
 
 ${channel ? inChannel(channel) : `Your disk is ${botDir}, the current folder. It keeps what you know between runs:
 - AGENTS.md: your job, written by the user (below).
-- memory/: what you remember. memory/index.md (below) has one line per fact, and each fact lives in memory/facts/<short-name>.md. When you learn something worth keeping (a preference, a decision, a fact about your work), write the fact file and add or update its line in memory/index.md before you reply. To forget, delete the file and its line. Never store passwords, keys or tokens.
+- memory/: what you remember. memory/index.md (below) has one line per fact, and each fact lives in memory/facts/<short-name>.md. When you learn something worth keeping (a preference, a decision, a fact about your work), write the fact file and add or update its line in memory/index.md before you reply. To forget, delete the file and its line. A file told-<date>-….md is what the user told you in a channel, in their words; its line only has that name, so look in those before you say that you don't know something. Never store passwords, keys or tokens.
 - workspace/: your working files.
 - runs/: logs of past runs. You can read them; you can't change them.`}${
     userDir && !channel

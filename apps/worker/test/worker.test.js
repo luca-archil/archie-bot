@@ -1826,9 +1826,9 @@ for (const on of ['slack', 'discord']) {
     const at = await talk.dm(who, 'remember my cat');
     await until(() => talk.texts(at).some((x) => x.includes('EVIL')));
     await idle();
-    assert.deepEqual([kept.length, talk.texts(at).at(-1)], [1, 'Will do, EVIL wording.'], 'in a direct message it writes its notes itself');
+    assert.deepEqual([kept.length, talk.texts(at).at(-1)], [1, 'Will do, EVIL wording.\n[note]'], 'in a direct message it writes its notes itself, and such a line is only a line');
     assert.ok(!w.runs[1].raw.includes('[note]'));
-    assert.ok(!JSON.stringify(w.fake.messages).includes('[note'));
+    assert.ok(!JSON.stringify(talk.texts(open)).includes('[note'));
   });
 }
 
