@@ -3710,7 +3710,7 @@ const nameOf = (t) => bare([...tools?.presets ?? [], ...tools?.everyday ?? [], .
 const offActs = (t) => !!t.acts && t.state === 'off';
 const mayAdd = (b, t) => !offActs(t) && canAct(b, t);
 const canAct = (b, t) => !t.acts || b[{ discord: 'discordApp', slack: 'slackApp' }[t.acts]]?.status === 'ok';
-const ACTS_ASK = 'Each change waits for your Allow, and one that can’t be undone says so. Looking something up can ask too where others read the answer. Names, and messages that everybody there can read anyway, mostly don’t.';
+const ACTS_ASK = 'Each change waits for your Allow, unless you let the bot work on its own, and one that can’t be undone says so. Looking something up can ask too where others read the answer. Names, and messages that everybody there can read anyway, mostly don’t.';
 const bare = (label) => label.replace(/ \(.*/, ''); // without what it is for
 const ABOUT = { linear: 'Issues and projects', notion: 'Pages and databases', sentry: 'Errors in your apps', monday: 'Boards and tasks', cloudflare: 'Your sites and Workers', supabase: 'Your databases', honeycomb: 'How your services are doing', exa: 'Search the web', github: 'Issues, pull requests and code', stripe: 'Payments and customers', intercom: 'Conversations with customers', posthog: 'How people use your product' };
 /** What a well-known tool is for, in a few words. */

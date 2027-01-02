@@ -285,7 +285,7 @@ test('what a bot does in Discord or Slack itself is offered only for one with it
   await db.query("INSERT INTO bot_discord_apps (bot_id, user_id, app_id, bot_user_id, app_name, version) VALUES ($1, $2, $3, $3, 'App', 1)", [bot, user, app]);
   form = await open();
   assert.deepEqual(acts(form), [['Discord', false]], 'not Slack, where it has none');
-  assert.match(note(form), /\n\nThe bot does these with its own app\. Each change waits for your Allow\. Looking something up there asks you only where others can read the answer:\nDiscord: .*Each change waits for your Allow\./);
+  assert.match(note(form), /\n\nThe bot does these with its own app\. Each change waits for your Allow, unless you let the bot work on its own\. Looking something up there asks you only where others can read the answer:\nDiscord: .*Each change waits for your Allow\./);
   assert.doesNotMatch(note(form).split('The bot does these')[0], /Discord:/);
   assert.ok(optionsOf(form).find((o) => o.label === 'Discord').description.endsWith('.'), 'not cut off');
   assert.deepEqual(acts(await open(await start(t))), [], 'no own apps here');
