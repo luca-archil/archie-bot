@@ -335,7 +335,7 @@ test('own app: in a thread the thread is read and the message it was made from, 
   begun({ referenced_message: said(9, '2', 'the plan') });
   assert.match(await d.recent(there), /^This Discord thread began .*\n<<<\n\[user2 <@2>\] the plan\n>>>$/);
   // The app can read the channel, but not everybody who reads the answer may: then it is left out, and so is it when that can't be told.
-  for (const overwrites of [[{ id: '400', allow: '0', deny: String(1n << 16n) }, { id: fake.self, allow: String(sees), deny: '0' }], [{ id: '400', allow: '0', deny: String(1n << 10n) }], [{ id: '2', allow: '0', deny: String(1n << 16n) }]]) {
+  for (const overwrites of [[{ id: '400', allow: '0', deny: String(1n << 16n) }, { id: fake.self, allow: String(sees), deny: '0' }], [{ id: '400', allow: '0', deny: String(1n << 10n) }], [{ id: '2', allow: '0', deny: String(1n << 16n) }], null, undefined]) { // the last two: Discord didn't say
     fake.channels.get('300').permission_overwrites = overwrites;
     assert.equal(await d.recent(there), null);
   }

@@ -389,7 +389,7 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
       const channel = await get(`/channels/${id(channelId)}`);
       const server = channel?.guild_id ? await get(`/guilds/${id(channel.guild_id)}`) : null;
       await own.fence();
-      if (channel?.id !== channelId || !server || server.id !== channel.guild_id || !everybodyReads(server, channel)) return null;
+      if (channel?.id !== channelId || !server || server.id !== channel.guild_id || !Array.isArray(channel.permission_overwrites) || !everybodyReads(server, channel)) return null;
       first = first.referenced_message;
     } else if (first?.id !== where || read.some((m) => m?.id === first.id)) return null;
     return first ? linesOf([first], externalUserId)[0] ?? null : null;
