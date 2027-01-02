@@ -50,6 +50,9 @@ test('kept once its claim stands; a secret, a long text, what was forgotten sinc
   assert.match(await say('my plum', { check: async () => { if (++n === 2) await stops(); } }), /couldn't note/, 'nor once they stopped it');
   n = 0;
   await assert.rejects(say('my plum', { fence: async () => { if (++n >= 2) throw new Error('another app'); } }), /another app/, 'nor for an app that was replaced while the machine woke');
+  await db.query("INSERT INTO bot_discord_apps (bot_id, user_id, app_id, bot_user_id, app_name, version) VALUES ($1, $2, '77', '77', 'App', 1)", [botId, userId]);
+  n = 0;
+  assert.match(await say('my plum', { fence: async () => { if (++n === 2) await db.query('UPDATE bot_discord_apps SET version = 2 WHERE bot_id = $1', [botId]); } }), /couldn't note/, 'also when it is replaced right after it was asked about');
   await assert.rejects(say('my plum', { check: async () => { throw new Error('claim lost'); } }), /claim lost/);
   assert.equal(added.length, 1);
   disk = async () => ({ files: [], lines: [], more: true });
