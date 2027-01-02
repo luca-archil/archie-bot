@@ -167,6 +167,28 @@ test('runBot: searching the web turned off as late as the caller\'s last questio
   assert.ok(started.pop().includes('--no-web'));
 });
 
+test('runBot: what the caller has to ask after everything else is asked last, each time, and its no holds', async () => {
+  const order = [];
+  let sent = 0;
+  const { store, userId, botIds: [a], prov } = await setup({ onRun: async ({ argv }) => {
+    if (argv[1] !== 'start') return { exitCode: 0 };
+    await sending.getStore().check();
+    sent += 1;
+    return { stdout: lines({ type: 'result', status: 'succeeded' }) };
+  } });
+  await prov.provisionUser(userId);
+  await prov.addBot(userId, a);
+  const { getBot } = store;
+  store.getBot = async (...x) => { order.push('bot'); return getBot.apply(store, x); };
+  for (const no of [1, 2]) {
+    let asked = 0;
+    const last = async () => { order.push('last'); asked += 1; if (asked === no) throw new Error('forgotten'); };
+    await assert.rejects(prov.runBot(userId, a, { event: { kind: 'message', text: 'hi' }, ready: async () => { order.push('ready'); return last; } }), /forgotten/);
+    assert.deepEqual([asked, sent], [no, 0]);
+    assert.deepEqual(order.splice(0).slice(-3), ['ready', 'bot', 'last']);
+  }
+});
+
 test('runBot: files go to the input of the run, never into its arguments', async () => {
   const seen = [];
   const { store, userId, botIds, prov } = await setup({ onRun: async ({ argv, opts }) => { seen.push({ argv, opts }); return { stdout: lines({ type: 'result', status: 'succeeded', reply: 'ok', sessionId: 's1' }) }; } });

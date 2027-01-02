@@ -837,7 +837,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     if (run.trigger_id) await dispatch();
     // Asked before each request of a start, and Archil's library sends one again after a no. What it sends was packed before, so a no holds for that whole start.
     let refused = null;
-    let fromChat = false; // is it given something read in their direct messages, which they may have it forget meanwhile?
+    let fromChat = false; // is it given something read in their direct messages, or does its session have that? They may have it forget that meanwhile.
     let forgotten = false;
     const refuse = (why = new ContextOver()) => { refused = why; return refused; };
     const ready = async () => {
@@ -851,7 +851,6 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       if (files.some((f) => f.bytes) && await dropGone({ surface, to, files: attached, got: files, claim, over: (err) => err instanceof ClaimLost })) throw refuse();
       // One that may not read there any more: Claude gets nothing of what it read.
       if (readThere && still) await still().catch((err) => { throw err instanceof ClaimLost ? err : refuse(); });
-      if (fromChat && await talk.era(run.bot_id) !== era) { forgotten = true; throw refuse(); }
       if (isNew && !await eventAnswers.stands(run)) throw refuse(new NewsOver());
       // Last of all: whatever is asked above can take a while, and its owner can switch it off meanwhile. (Such a run has nothing it read there.)
       if (run.handed_path && !passed && (await rows('SELECT 1 FROM runs WHERE id = $1 AND handed_stopped', [run.id])).length) throw new SwitchedOff();
@@ -859,6 +858,8 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       stop.throwIfAborted();
       if (passed && !await passStands({ start: true })) throw refuse(new NewsOver());
       started = true;
+      // Asked after everything else, the provisioner's own questions too.
+      return fromChat ? async () => { if (await talk.era(run.bot_id) !== era) { forgotten = true; throw refuse(); } } : undefined;
     };
     // The message that started the run can be reacted to, where the surface can.
     const reactable = !!(asked && to.react && surface.react && run.event?.kind === 'message' && typeof run.event.text === 'string');
@@ -962,7 +963,6 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
           event = { ...bare, text: `${text}${reader.next({ last: round === ROUNDS })}`, context };
           still = () => reader.still();
           readThere = true;
-          fromChat = false; // that start had it
           lately = ''; // the session has it already
           session = result.sessionId ?? session;
           before.tokens += tokensOf(result.usage);
