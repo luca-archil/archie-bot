@@ -2533,6 +2533,54 @@ test('files: more than fit, by number or together, are named and not given', asy
   await assert.rejects(fetchFiles({ ...o, files: [{ name: 'c' }], over: () => true, surface: { file: async () => { throw new Error('claim lost'); } } }), /claim lost/);
 });
 
+test('a bot looks back in its one private chat for what its session no longer has: the same session goes on, and nobody sees the step', async (t) => {
+  const w = await start(t, { bot: (...a) => turns(...a) });
+  const turns = byTurn('Hello.', '[look back: plumber]', 'It was Olga.', '[look back: plumber]', 'I may not here.');
+  const { who, id } = await w.person('notes');
+  await db.query(`INSERT INTO talk (user_id, bot_id, place, said, answer, in_chat) SELECT user_id, id, x.place, x.said, 'noted', true FROM bots,
+    (VALUES ('private', 'the plumber is Olga'), ('private', 'something else'), ('slack:T1:C1', 'a CHANNEL plumber')) x (place, said) WHERE user_id = $1`, [id]);
+  await w.work();
+  const dm = async (text, ts) => { await w.send(w.fake.dmFrom(who, text, { ts })); await until(() => w.fake.texts(`D${who}`, ts).some((x) => !/On it/.test(x))); await idle(); return w.fake.texts(`D${who}`, ts); };
+  await dm('hi', '80.1');
+  assert.deepEqual(await dm('who was the plumber?', '80.2'), ['It was Olga.']);
+  const [first, second, third, ...none] = w.runs;
+  assert.equal(none.length, 0);
+  assert.match(second.raw, /\[look back: words\]/);
+  assert.deepEqual([second.resume, third.resume, !!third.fork], [first.session, second.session, false]);
+  assert.match(third.context, /the plumber is Olga/);
+  assert.ok(!/something else|CHANNEL/.test(third.context));
+  assert.match(third.raw, /^who was the plumber\?[\s\S]*is above, as background/);
+  const shown = w.fake.messages.filter((m) => m.channel === `D${who}`).flatMap((m) => [m.text, ...m.edits]);
+  assert.ok(!/look back/.test(JSON.stringify(shown)));
+  assert.equal((await db.query('SELECT session_id FROM threads WHERE user_id = $1 AND surface = $2', [id, 'web'])).rows[0].session_id, third.session, 'the chat goes on from there');
+  assert.deepEqual((await db.query("SELECT answer, in_chat FROM talk WHERE user_id = $1 AND said LIKE 'who was%'", [id])).rows, [{ answer: 'It was Olga.', in_chat: true }]);
+});
+
+test('its session is gone when it goes on with what it looked back for: the new one gets that too', async (t) => {
+  const w = await start(t, { bot: async ({ resume, context }) => (resume ? { status: 'failed', reason: 'error', reply: '', sessionId: null, sessionGone: true }
+    : w.runs.length === 1 ? { reply: '[look back: plumber]' } : { reply: context?.includes('the plumber is Olga') ? 'It was Olga.' : 'I do not know.' }) });
+  const { who, id } = await w.person('notes');
+  // So long ago that it isn't among what goes along with a new session.
+  await db.query(`INSERT INTO talk (user_id, bot_id, place, said, answer) SELECT user_id, id, 'private', CASE n WHEN 1 THEN 'the plumber is Olga' ELSE 'hm' END, 'ok' FROM bots, generate_series(1, 30) n WHERE user_id = $1 ORDER BY n`, [id]);
+  await w.work();
+  await w.send(w.fake.dmFrom(who, 'who was it?', { ts: '81.1' }));
+  await until(() => w.fake.texts(`D${who}`, '81.1').includes('It was Olga.'));
+  await idle();
+  assert.deepEqual(w.runs.map((r) => !!r.resume), [false, true, false]);
+  assert.ok(!w.runs[0].context.includes('Olga') && w.runs[2].context.includes('hm'), 'next to what was said lately');
+});
+
+test('what it looked back for had to be forgotten before it was started again: it gets neither that nor the session', async (t) => {
+  const { w, id, at, dm } = await slowStart(t, byTurn('[look back: secret]', 'I do not know.'));
+  await db.query("INSERT INTO talk (user_id, bot_id, place, said, answer) SELECT user_id, id, 'private', 'my secret is plum', 'ok' FROM bots WHERE user_id = $1", [id]);
+  at.second = async () => { await db.query('DELETE FROM talk WHERE user_id = $1', [id]); await db.query('UPDATE bots SET forgot_at = clock_timestamp() WHERE user_id = $1', [id]); };
+  await dm('what is my secret?');
+  await until(() => w.runs.length === 2);
+  await idle();
+  assert.equal(at.second, null);
+  assert.ok(w.runs[1].resume === null && !JSON.stringify(w.runs[1]).includes('plum'));
+});
+
 /** The shared archie in Slack, a bot whose owner lets it read channels, and what is said in them. */
 async function reading(t, bot, more) {
   const w = await start(t, { bot, scopes: ['chat:write', 'channels:read', 'groups:read', 'channels:history', 'groups:history', 'reactions:write'], ...more });
@@ -2560,6 +2608,18 @@ test('access that is lost while the saved personality is looked up right before 
   await ask();
   assert.ok(looks >= 2 && !w.fake.members.C2.includes(who));
   assert.ok(w.runs.length >= 3 && !JSON.stringify(w.runs).includes('friday'));
+});
+
+test('it looks back and reads a channel in one go, and its session is gone: the new one gets both, next to what was said lately', async (t) => {
+  let turn = 0;
+  const { w, id, ask } = await reading(t, async ({ resume }) => (resume ? { status: 'failed', reason: 'error', reply: '', sessionId: null, sessionGone: true }
+    : { reply: turn++ ? 'Olga, on friday.' : '[look back: plumber]\n[read: C2]' }));
+  await db.query(`INSERT INTO talk (user_id, bot_id, place, said, answer) SELECT user_id, id, 'private', CASE n WHEN 1 THEN 'the plumber is Olga' ELSE 'hm' END, 'ok' FROM bots, generate_series(1, 30) n WHERE user_id = $1 ORDER BY n`, [id]);
+  assert.deepEqual(await ask('who was it, and when?'), ['Olga, on friday.']);
+  const [first, , last, ...none] = w.runs;
+  assert.equal(none.length, 0);
+  assert.ok(!first.context.includes('Olga') && !last.resume);
+  for (const told of ['the plumber is Olga', 'we ship on friday', 'hm']) assert.ok(last.context.includes(told), told);
 });
 
 test('its owner asks: the bot lists the channels both are in, reads one, and answers; nobody sees the steps', async (t) => {
@@ -3198,17 +3258,17 @@ test('once Gmail is off for the bot, a chat that had it isn\'t gone on with; one
 });
 
 /** A worker whose bot's machine takes a while: `meanwhile` happens after the worker has asked everything but the last question. */
-async function slowStart(t) {
-  const w = await start(t);
+async function slowStart(t, bot) {
+  const w = await start(t, bot && { bot });
   const { who, id } = await w.person('notes');
-  const at = { meanwhile: null, marking: null };
+  const at = { meanwhile: null, marking: null, second: null }; // second: before the start after the first
   // `marking` happens while the statement that marks mail has to wait: nothing the worker read before, or with that, may be relied on.
   const slow = Object.create(db, { query: { value: async (sql, params) => {
     const got = await db.query(sql, params);
     if (at.marking && String(sql).includes('UPDATE threads SET mail = true')) { const now = at.marking; at.marking = null; await now(); }
     return got;
   } } });
-  const ready = (real) => async () => { const last = await real(); const now = at.meanwhile; at.meanwhile = null; await now?.(); return last; };
+  const ready = (real) => async () => { const last = await real(); const now = at.meanwhile ?? (w.runs.length === 1 ? at.second : null); if (at.meanwhile) at.meanwhile = null; else if (now) at.second = null; await now?.(); return last; };
   await w.work({ db: slow, provisioner: Object.assign(Object.create(w.provisioner), { takesContext: true, runBot: (user, bot, o) => w.provisioner.runBot(user, bot, { ...o, ready: ready(o.ready) }) }) });
   let n = 0;
   const dm = async (text, meanwhile = null) => { at.meanwhile = meanwhile; const had = w.runs.length; n += 1; await w.send(w.fake.dmFrom(who, text, { ts: `78.${n}` })); await until(() => w.runs.length > had); await idle(); return w.runs.at(-1); };
