@@ -3335,7 +3335,7 @@ function renderWhere() {
   const add = (into, tag, className, textContent = '', o = {}) => into.appendChild(Object.assign(document.createElement(tag), { className, textContent, ...o }));
   const box = panel(to, 'For Near me', undefined, 'With it a bot can find a pharmacy or a café close by, say how far away something is, and look up the weather in your town.');
   add(box, 'p', 'hint', since && !state.whereStays ? `Shared ${at}. archie forgets this one 24 hours after you shared it. Share it again and it stays up to date by itself.`
-    : `${since ? `Last updated ${at}.` : 'You share it once, and your browser asks you first.'} After that archie looks again by itself whenever this page is open in a browser that allows it. It keeps only the latest place, to about 100 m, until you delete it.`);
+    : `${since ? `Last updated ${at}. archie` : 'You share it once, and your browser asks you first. After that archie'} looks again by itself whenever this page is open in a browser that allows it. It keeps only the latest place, to about 100 m, until you delete it.`);
   const row = add(box, 'div', 'row');
   const words = since ? 'Share it again' : 'Share where you are';
   const share = add(row, 'button', '', words, { type: 'button' });
@@ -3351,11 +3351,11 @@ function renderWhere() {
     share.textContent = words;
     const rough = found.about > 1000 ? ` Your browser knows it only to about ${Math.round(found.about / 1000)} km.` : '';
     await savedBy(async () => {
+      lookedWhere = Date.now(); // this was the look
       if (found.problem) throw Object.assign(new Error(), { code: found.problem });
       await call('/api/where', { lat: found.lat, lon: found.lon });
       opened = placed = null;
     }, `Shared.${rough}`);
-    lookedWhere = Date.now();
   };
   if (since) add(row, 'button', 'quiet', 'Delete it', { type: 'button', onclick: () => savedBy(async () => { await call('/api/where/forget', {}); opened = placed = null; }, 'Deleted. archie doesn’t know where you are any more.') });
   const more = fold(box, 'where', 'What to know');
