@@ -1440,6 +1440,23 @@ test('bots: while the approved machine can\'t keep a bot from the web, turning i
   assert.equal((await w.state(me)).bots[0].noWeb, false);
 });
 
+test('where somebody is: only they share it and delete it, and the page is told since when, never where', async (t) => {
+  const w = await start(t);
+  const [me, other] = [await w.signIn(), await w.signIn()];
+  for (const who of [me, other]) await w.machine(who);
+  const since = async (who) => (await w.state(who)).whereSince;
+  assert.equal(await since(me), null);
+  for (const bad of [{}, { lat: 91, lon: 1 }, { lat: '52', lon: 13 }, { lat: 52, lon: null }]) assert.deepEqual([(await w.post('/api/where', bad, me)).status === 200, await since(me)], [false, null], JSON.stringify(bad));
+  assert.equal((await w.post('/api/where', { lat: 52.5162746, lon: 13.3777041 }, me)).status, 200);
+  assert.ok(Date.parse(await since(me)) <= Date.now());
+  assert.ok(!/52\.51|13\.37/.test(JSON.stringify(await w.state(me))));
+  assert.equal(await since(other), null);
+  assert.equal((await w.post('/api/where/forget', {}, other)).status, 200);
+  assert.ok(await since(me), 'somebody else deleted only their own');
+  assert.equal((await w.post('/api/where/forget', {}, me)).status, 200);
+  assert.equal(await since(me), null);
+});
+
 test('the morning digest is off until its person turns it on, with their own bots and chats only', async (t) => {
   const w = await start(t);
   const me = await w.signIn();

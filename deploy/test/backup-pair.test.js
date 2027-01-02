@@ -101,6 +101,8 @@ test('matching vault and SQL capture restores atomically and rejects vault chang
       INSERT INTO connection_secrets VALUES ('tools/retired');
       CREATE TABLE page_files (id int, bytes text);
       INSERT INTO page_files VALUES (1, 'what-is-in-a-file');
+      CREATE TABLE where_i_am (user_id int, lat double precision, lon double precision);
+      INSERT INTO where_i_am VALUES (1, 52.516, -13.378);
       INSERT INTO connections VALUES ('mcp:open', 'active', NULL, 'none'),
         ('mcp:removed', 'revoked', 'tools/removed', 'key'),
         ('mcp:pending', 'error', 'tools/pending', 'sign_in'),
@@ -122,10 +124,23 @@ test('matching vault and SQL capture restores atomically and rejects vault chang
   assert.equal((await readFile(decodedSql, 'utf8')).includes(toolKey), false);
   assert.match(await readFile(decodedSql, 'utf8'), /CREATE TABLE public\.page_files/);
   assert.equal((await readFile(decodedSql, 'utf8')).includes('what-is-in-a-file'), false, 'the files sent on the page stay out of every backup');
+  assert.match(await readFile(decodedSql, 'utf8'), /CREATE TABLE public\.where_i_am/);
+  assert.equal(/52\.516|13\.378/.test(await readFile(decodedSql, 'utf8')), false, 'nor is where somebody is');
   assert.equal(Buffer.from(toolsVault).includes(toolKey), false);
   const archivedVault = join(workspace, 'tools-vault.json');
   await writeFile(archivedVault, toolsVault, { mode: 0o600 });
   assert.deepEqual(JSON.parse(await openVault({ file: archivedVault, key }).get(toolRef)), { access: toolKey });
+  const toolsDestination = await emptyDatabase();
+  const toolsRestored = join(workspace, 'tools-restored.json');
+  await restorePair({
+    databaseUrl: toolsDestination, backup: 'tools-archive', dump: await readFile(toolsArchive), vault: toolsVault,
+    readVault: () => readFile(toolsRestored).catch((error) => { if (error.code === 'ENOENT') return null; throw error; }),
+    writeVault: (value) => writeFile(toolsRestored, value, { mode: 0o600 }),
+  });
+  const withTools = await connect(toolsDestination);
+  try {
+    for (const table of ['page_files', 'where_i_am']) assert.equal((await withTools.query(`SELECT count(*)::int AS count FROM ${table}`)).rows[0].count, 0, `${table} is there and empty`);
+  } finally { await withTools.close(); }
 });
 
 
