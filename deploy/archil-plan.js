@@ -41,17 +41,19 @@ export function toolsPeopleProblem(env) {
   const allowed = new Set(peopleOf(env.ARCHIE_ALLOWED_PEOPLE).filter((p) => PERSON.test(p)));
   return !tools.every((p) => PERSON.test(p) && allowed.has(p)) || new Set(tools).size !== tools.length;
 }
-// The sandbox images that passed the hard gate. The first is the newest (gate run 339915ee2b4d282c, on main ebad3a9;
-// notes/plan/gate-ebad3a92-3399.md) and the first whose bots can react with any emoji, the server's or workspace's own too; the
-// second (gate run 8a51d85ac037ecc3) is the first whose bots can be kept from searching the web; the third (gate run
-// 159287691bc7c94a) is the first that tells what a bot is doing while it works and reads a long job whole; the fourth (gate run
-// c670d591f7d5196a) is the first whose bots can open the files people send; the fifth (gate run 1bd55db72de43caf) is the first
-// that keeps a bot's notes, files and profile closed while it works in a channel; the sixth (gate run 7c858cc2b75b5e16) also passed
-// the clean-up before the relay; the seventh (gate run 67ecd746a417b3d9) is the first that can take the tool relay; the
-// older ones (gate runs 876f8088a99a32ed and d0e4e7847a3fe671, security run 2) stay so that settings for a rollback are still
-// accepted. Bots run on one of these only, and both image variables must be the same one; another image needs a new gate run and a
-// reviewed line here.
+// The sandbox images that passed the hard gate. The first is the newest (gate run 4e8c1d405214a9d9, on main 8b6b30e;
+// notes/plan/gate-8b6b30e1-4e8c.md) and the first whose bots see what earlier messages replied to, can keep one long private chat
+// and note what they are told in a channel to remember; the second (gate run 339915ee2b4d282c) is the first whose bots can react
+// with any emoji, the server's or workspace's own too; the third (gate run 8a51d85ac037ecc3) is the first whose bots can be kept
+// from searching the web; the fourth (gate run 159287691bc7c94a) is the first that tells what a bot is doing while it works and
+// reads a long job whole; the fifth (gate run c670d591f7d5196a) is the first whose bots can open the files people send; the sixth
+// (gate run 1bd55db72de43caf) is the first that keeps a bot's notes, files and profile closed while it works in a channel; the
+// seventh (gate run 7c858cc2b75b5e16) also passed the clean-up before the relay; the eighth (gate run 67ecd746a417b3d9) is the
+// first that can take the tool relay; the older ones (gate runs 876f8088a99a32ed and d0e4e7847a3fe671, security run 2) stay so
+// that settings for a rollback are still accepted. Bots run on one of these only, and both image variables must be the same one;
+// another image needs a new gate run and a reviewed line here.
 export const GATE_PASSED_IMAGE_IDS = Object.freeze([
+  'c6af311347c789c6782583167024c59768c51e33a981a99707b24b57376bb7a0',
   '90b5f7263f2fa4af96d258d4c2fc9f9d34d86464bac35788cb8b25b9d64f6a2f',
   '4549980602b67afdb1f4177d2fd546ec8bf8b8365361b221678ccd1da9947596',
   '28a9577273553afad784761132a584f8dea6d9115b9f4e2e07a820997874eb23',
