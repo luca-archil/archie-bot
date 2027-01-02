@@ -5,8 +5,12 @@ const SERVICES = { slack: 'Slack', discord: 'Discord' };
 const TOOL = {
   sent: 'with your OK', failed: 'with your OK, but it didn’t work', unknown: 'with your OK, but it isn’t clear whether it went through', not_sent: 'you said yes, but it stopped before it went out',
   approved: 'you said yes, it is about to go out', pending: 'waiting for your OK', declined: 'you said no, so nothing was sent', expired: 'you didn’t answer in time, so nothing was sent',
+  // Of a bot that works on its own.
+  alone_sent: 'by itself', alone_failed: 'by itself, but it didn’t work', alone_unknown: 'by itself, but it isn’t clear whether it went through', alone_not_sent: 'nobody stopped it, but it ended before it went out',
+  alone_waiting: 'it goes only once you’ve been shown it',
+  alone_approved: 'by itself, it is about to go out', alone_pending: 'it goes by itself in a moment, unless you stop it', alone_declined: 'you stopped it, so nothing was sent', alone_expired: 'it ran out of time, so nothing was sent',
 };
-const USED = ['sent', 'failed', 'unknown'];
+const USED = ['sent', 'failed', 'unknown', 'alone_sent', 'alone_failed', 'alone_unknown'];
 const ANSWER_MS = 10_000;
 const MANY = 3; // so many answers in a row are one line
 

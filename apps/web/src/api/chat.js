@@ -2,7 +2,7 @@
 // Only for whoever this archie belongs to, and only while ARCHIE_PAGE_CHAT is on.
 import { randomUUID } from 'node:crypto';
 import { tidyPage } from '../../public/chat.js';
-import { changeCall, changesOf, closedText, HOW_ALONE, HOW_LONG, openCall, openStanding, standFor } from '@archie/connectors';
+import { changeCall, changesOf, closedText, goesAt, HOW_ALONE, HOW_LONG, openCall, openStanding, standFor } from '@archie/connectors';
 import { FILE_LIMITS, sentFiles } from '@archie/core';
 import { askedBy, ASKED_AGAIN, askStop, PAGE_CHAT } from '@archie/db';
 import { askedCardOver } from '@archie/triggers';
@@ -54,7 +54,10 @@ async function botOf(tx, user, id) {
   return bot.id;
 }
 
-/** The page gets what a card asks only as long as it can be answered: after that how it ended, also while the worker has yet to write that on it. */
+/**
+ * The page gets what a card asks only as long as it can be answered: after that how it ended, also while the worker has yet to write that on it.
+ * goes: of a request that goes by itself, once a card of it is out: in how many milliseconds (goesAt in packages/connectors/src/relay/approvals.js). false: it won't any more, as its card came too late, but can still be answered.
+ */
 async function onlyOpen(tx, user, messages) {
   const ids = { tool: [], wake: [] };
   for (const m of messages) { const by = askedBy(m.buttons); if (by) ids[by.kind].push(by.id); }
@@ -65,14 +68,16 @@ async function onlyOpen(tx, user, messages) {
     THEN ${card} || ARRAY(SELECT concat(c.surface, ':', c.ref->>'messageId') FROM ${others} c WHERE c.${of} = a.id AND c.ref IS NOT NULL) END`;
   const found = async (list, sql) => new Map(list.length ? (await tx.query(sql, [user.id, list])).rows.map((r) => [r.id, r]) : []);
   const asked = {
-    tool: await found(ids.tool, `SELECT a.id, ${now('a')}, ${cards('tool_cards', 'approval_id')} AS card, a.outcome, a.changed_to IS NOT NULL AS changed, ${HOW_ALONE} FROM tool_approvals a WHERE a.user_id = $1 AND a.id = ANY ($2::uuid[])`),
+    tool: await found(ids.tool, `SELECT a.id, ${now('a')}, ${cards('tool_cards', 'approval_id')} AS card, a.outcome, a.changed_to IS NOT NULL AS changed, ${HOW_ALONE},
+      CASE WHEN a.alone_id IS NOT NULL AND a.shown ? 'sends' AND a.card_ref IS NOT NULL THEN ${goesAt('a')} < a.expires_at END AS alone, GREATEST(0, extract(epoch FROM ${goesAt('a')} - now()) * 1000)::int AS goes
+      FROM tool_approvals a WHERE a.user_id = $1 AND a.id = ANY ($2::uuid[])`),
     wake: await found(ids.wake, `SELECT a.id, ${now('a')}, ${cards('asked_cards', 'asked_id')} AS card, a.says, b.name AS bot FROM asked_changes a JOIN bots b ON b.id = a.bot_id WHERE a.user_id = $1 AND a.id = ANY ($2::uuid[])`),
   };
   return messages.map((m) => {
     const by = askedBy(m.buttons);
     const is = by && asked[by.kind].get(by.id);
     const open = is?.status === 'pending';
-    if (!by || open && (is.card === null || is.card.includes(`web:${m.id}`))) return m; // null: it may be in a moment
+    if (!by || open && (is.card === null || is.card.includes(`web:${m.id}`))) return typeof is?.alone === 'boolean' ? { ...m, goes: is.alone && is.goes } : m; // null: it may be in a moment
     return { ...m, text: open ? ASKED_AGAIN : (by.kind === 'tool' ? closedText : askedCardOver)(is ?? {}), buttons: [], look: null };
   });
 }
@@ -100,7 +105,7 @@ export const chat = {
   /**
    * One bot's chat: what was said with it, and what archie itself said (bot: null), oldest first. since: what the last answer gave, for only what is new or has changed.
    * whole: the messages are the newest ones there are, instead of all that the page has: the first time, and when more has changed than fits in one answer.
-   * waiting: something is still to be answered there; not what only starts once their bots are turned back on. paused: they are all paused. doing: what the bot is at just now, one of STEPS (@archie/core), or 'asks': a question of its waits for the owner's yes. null: not known.
+   * waiting: something is still to be answered there; not what only starts once their bots are turned back on. paused: they are all paused. doing: what the bot is at just now, one of STEPS (@archie/core), 'asks': a question of its waits for the owner's yes, or 'sends': it goes by itself unless they stop it. null: not known.
    * run: what it works on, or will next, to stop it. stopping: that was asked already.
    * goesOn: the next message goes on with the conversation. Not after an answer from channels or a practice run, say: the bot then doesn't have what it answered.
    */
@@ -124,7 +129,7 @@ export const chat = {
         EXISTS (SELECT 1 FROM page_inbox i JOIN page_messages m ON m.id = i.message_id WHERE m.user_id = $1 AND (m.bot_id = $2 OR m.bot_id IS NULL))
         OR EXISTS (SELECT 1 FROM runs WHERE user_id = $1 AND bot_id = $2 AND (status = 'running' OR status = 'queued' AND NOT p.paused) AND reply_to->>'surface' = 'web') AS waiting,
         p.paused,
-        (SELECT CASE WHEN EXISTS (SELECT 1 FROM tool_approvals a WHERE a.run_id = r.id AND a.status = 'pending' AND a.expires_at > now() AND a.card_ref IS NOT NULL) THEN 'asks' ELSE r.doing END
+        (SELECT coalesce((SELECT CASE WHEN count(*) = 0 THEN NULL WHEN bool_and(a.alone_id IS NOT NULL AND a.shown ? 'sends' AND ${goesAt('a')} < a.expires_at) THEN 'sends' ELSE 'asks' END FROM tool_approvals a WHERE a.run_id = r.id AND a.status = 'pending' AND a.expires_at > now() AND a.card_ref IS NOT NULL), r.doing)
           FROM runs r WHERE r.user_id = $1 AND r.bot_id = $2 AND r.status = 'running' AND r.reply_to->>'surface' = 'web' ORDER BY r.created_at LIMIT 1) AS doing,
         EXISTS (SELECT 1 FROM threads WHERE surface = 'web' AND workspace_id = '' AND channel_id = $1::text AND thread_id = $2::text AND user_id = $1 AND bot_id = $2 AND session_id IS NOT NULL)
         AND (SELECT r.event->>'kind' FROM runs r WHERE r.user_id = $1 AND r.bot_id = $2 AND r.reply_to->>'surface' = 'web' ORDER BY r.created_at DESC LIMIT 1) IS DISTINCT FROM 'practice' AS "goesOn"
