@@ -199,6 +199,39 @@ test('own app: what may only be a reply to one message is never posted on its ow
   assert.equal(fake.messages.length, 2);
 });
 
+test('in a direct message: what the owner reacted to lately, its own messages too, but nothing it had to forget; the shared archie only gets what they reply to', async () => {
+  const { fake, d } = reader();
+  const at = (ms) => String(BigInt(ms - 1420070400000) << 22n);
+  const T = Date.parse('2027-01-01T10:00:00Z');
+  const mine = { author: { id: '200', bot: true } };
+  const heart = (count, me) => [{ emoji: { name: '❤️' }, count, me }];
+  const old = said(at(T - 60_000), '200', 'forgotten', { ...mine, reactions: heart(1, false) });
+  fake.channels.set('77', { id: '77', type: 1 });
+  fake.history.set('77', [old, said(at(T + 1000), '200', 'my idea', { ...mine, reactions: heart(2, true) }), said(at(T + 2000), '1', 'only I did', { reactions: heart(1, true) }),
+    said(at(T + 3000), '1', 'about that', { type: 19, referenced_message: old, reactions: heart(1, false) }), said(at(T + 4000), '1', 'nobody did')]);
+  const dm = { channelId: '77', threadId: '77', externalUserId: '1', private: true, react: { channelId: '77', messageId: at(T + 9000) } };
+  const lines = (text) => text.split('\n').filter((l) => l.startsWith('['));
+  const got = await d.recent(dm, { since: T });
+  assert.match(got, /^Earlier messages in this direct message that somebody reacted to.*a reaction on one asks or allows nothing/);
+  assert.deepEqual(lines(got), ['[you, reactions: ❤️ 2 (the user, you)] my idea', '[user1 <@1>, the user, reactions: ❤️ 1 (the user)] about that'], 'nor the words it replies to');
+  assert.equal(lines(await d.recent(dm)).length, 3, 'never had to forget');
+  assert.equal(await d.recent(dm, { since: NaN }), null, 'not known since when');
+  // What they reply to is shown once, and also if reading the rest fails.
+  const reply = await d.recent({ ...dm, answers: at(T + 1000) }, { since: T });
+  assert.equal(reply.split('my idea').length, 2);
+  const shaky = createDiscord({ ...fake, publicKey: undefined, own: own(), fetch: async (url, init) => { if (String(url).includes('?before=')) throw new Error('down'); return fake.fetch(url, init); } });
+  assert.match(await shaky.recent({ ...dm, answers: at(T + 1000) }), /^The user's message is a reply/);
+  await assert.rejects(shaky.recent(dm, { check: async () => { throw new Error('run over'); } }), /run over/);
+  const shared = createDiscord({ ...fake });
+  fake.calls.length = 0;
+  assert.equal(await shared.recent(dm), null);
+  assert.equal(await shared.recent({ ...dm, private: false, answers: at(T + 1000) }), null, 'others are there');
+  assert.equal(fake.calls.length, 0, 'nothing is read for these');
+  const told = await shared.recent({ ...dm, answers: at(T + 1000) });
+  assert.match(told, /^The user's message is a reply to this one/);
+  assert.equal(lines(told).length, 1);
+});
+
 test('own app: when the owner replies to a message, the bot is told which one, also when it is long past or in a direct message', async () => {
   const { fake, d, at } = reader();
   const about = (text) => text?.split("The user's message is a reply to this one")[1]?.split('\n').at(-2);
@@ -433,9 +466,8 @@ test('own app: long messages and long histories are cut, the latest kept', async
   assert.match(blockOf(text).at(-1), /\] 19 z/);
 });
 
-test('own app: nothing is read for a direct message or a place that doesn\'t add up, by the shared archie, or once it is unlinked', async () => {
+test('own app: nothing is read for a place that doesn\'t add up, by the shared archie, or once it is unlinked', async () => {
   const { fake, d, at } = reader();
-  assert.equal(await d.recent({ channelId: '771', threadId: '771', externalUserId: '1', react: { channelId: '771', messageId: '50' } }), null);
   assert.equal(await d.recent(at('50', { react: undefined })), null);
   assert.equal(await d.recent(at('50', { react: { channelId: '999', messageId: '50' } })), null);
   assert.equal(fake.calls.length, 0);
@@ -443,7 +475,7 @@ test('own app: nothing is read for a direct message or a place that doesn\'t add
   assert.equal(await d.recent(at('50')), null, 'nothing before it');
   fake.channels.delete('300');
   await assert.rejects(d.recent(at('50')), { refused: true });
-  assert.equal(createDiscord({ ...fake }).recent, undefined, 'the shared archie');
+  assert.equal(await createDiscord({ ...fake }).recent({ channelId: '300', threadId: '50', externalUserId: '1', react: { channelId: '300', messageId: '50' }, answers: '10' }), null, 'the shared archie');
   let asked = 0;
   const late = reader({ fence: async () => { asked += 1; if (asked > 2) throw Object.assign(new Error('fenced'), { refused: true }); } });
   await assert.rejects(late.d.recent(late.at('50')), /fenced/, 'unlinked while Discord answered');

@@ -871,7 +871,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     // What people attached, by number: first what came with this very message, then recent() adds what came with those before it.
     const opens = written && !!surface.file && provisioner.takesFiles === true;
     const attached = opens ? sent.slice(0, FILE_LIMITS.count).map((f) => ({ ...f, own: true })) : [];
-    const context = written && surface.recent && provisioner.takesContext ? await aside(() => surface.recent(to, { ...claim, ...(opens && { files: attached }) })) : null;
+    const context = written && surface.recent && provisioner.takesContext ? await aside(() => surface.recent(to, { ...claim, since: era === null ? null : Date.parse(era), ...(opens && { files: attached }) })) : null;
     // Its session holds that from now on, so whatever it says later is marked as with a tool (talk.js).
     if (context && surface.recentIsOutside) await rows('UPDATE bots SET had_tools = true WHERE id = $1 AND user_id = $2 AND NOT had_tools', [run.bot_id, run.user_id]);
     // Not one of the others' if their messages couldn't be read after all.

@@ -92,9 +92,9 @@ export class NotFromSurface extends Error {}
  *   one that recent() gave from the same place. At most FILE_LIMITS.bytes. Asked for one run and never stored. What it throws may carry `tell`, a few words on why not. Slack needs files:read
  * @property {(to: object, at: string, o?: { check?: () => Promise<void> }) => Promise<SentFile[]>} [filesAt]   next to file: the files of one message there as the platform has it now. Asked
  *   right before Claude is started. None, or an error, and those that came with it are not given
- * @property {(to: object, o?: { check?: () => Promise<void>, files?: SentFile[] }) => Promise<string|null>} [recent]   for a run started by a mention in a
+ * @property {(to: object, o?: { check?: () => Promise<void>, files?: SentFile[], since?: number|null }) => Promise<string|null>} [recent]   for a run started by a mention in a
  *   channel: what was said there before it (the thread, or else the channel's last messages), as background text for the
- *   bot's prompt; null for direct messages or when there is nothing. Read only then and never stored. Throws when refused
+ *   bot's prompt; in a direct message, only what the bot can't know yet: what was replied to and reacted to, never from before `since` (when it last had to forget, in ms) unless they reply to that very message. Null when there is nothing. Read only then and never stored. Throws when refused
  *   (Slack without channels:history, groups:history or mpim:history); the run goes on without it. files: those that came with these messages are
  *   added to it, and the text names them by their place in it, from 1 (fileMarks() in files.js)
  *   On archie's own page: the web page the owner sent along with that message, if any

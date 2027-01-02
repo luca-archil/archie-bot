@@ -359,6 +359,32 @@ for (const [what, held, ms, requests] of [
   });
 }
 
+test('own app: in a direct message, what its thread began with and what the owner reacted to lately, but nothing it had to forget', async (t) => {
+  const { slack, surface } = await start(t, { listen: false }); // channels are off: that is not about direct messages
+  const ts = (n) => `17000000${String(n).padStart(2, '0')}.000001`;
+  const mine = { bot_id: 'BOWN', app_id: 'AOWN', subtype: 'bot_message' };
+  const did = (...users) => [{ name: 'heart', count: users.length, users }];
+  slack.said.push(
+    { channel: 'D1', ts: ts(1), user: 'U7', text: 'forgotten', reactions: did('U7') },
+    { channel: 'D1', ts: ts(10), user: 'U7', text: 'ideas?' },
+    { channel: 'D1', ts: ts(11), thread_ts: ts(10), ...mine, text: 'my idea', reactions: did('U7') },
+    { channel: 'D1', ts: ts(12), ...mine, text: 'your reminder', reactions: did('UOWN') },
+    { channel: 'D1', ts: ts(13), user: 'U7', text: 'nobody did' });
+  const at = (threadId) => ({ channelId: 'D1', threadId, externalUserId: 'U7', private: true, react: { channelId: 'D1', messageId: ts(50) } });
+  const lines = (text) => text.split('\n').filter((l) => l.startsWith('['));
+  const since = 1700000005_000;
+  const got = await surface.recent(at(ts(50)), { since });
+  assert.match(got, /^Earlier messages in this direct message that somebody reacted to.*a reaction on one asks or allows nothing/);
+  assert.deepEqual(lines(got), ['[you, reactions: ❤️ 1 (the user)] my idea'], 'from a thread, and its own reactions alone are no news');
+  assert.equal(lines(await surface.recent(at(ts(50)))).length, 2, 'never had to forget');
+  const there = await surface.recent(at(ts(12)), { since });
+  assert.match(there, /^This Slack thread began with this message.*\n<<<\n\[you.*\] your reminder\n>>>$/);
+  assert.deepEqual(lines(await surface.recent(at(ts(10)), { since })), ['[<@U7>, the user] ideas?', '[you, reactions: ❤️ 1 (the user)] my idea']);
+  assert.equal(await surface.recent(at(ts(1)), { since }), null, 'a thread from before that');
+  assert.equal(await surface.recent(at(ts(10)), { since: NaN }), null, 'not known since when');
+  await surface.current(at(ts(50)));
+});
+
 test('own app: earlier messages say which ones are its own', async (t) => {
   const { slack, surface } = await start(t, { listen: false, own: { channels: async () => true } });
   slack.scopes = READS;

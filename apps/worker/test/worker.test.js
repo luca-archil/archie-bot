@@ -1905,6 +1905,20 @@ test('on an approved image from before event.context nothing is read, and the bo
   assert.deepEqual([read, w.runs.length, w.runs[0].context], [0, 1, null]);
 });
 
+test('a surface is told since when the bot may be given earlier messages: when it last had to forget', async (t) => {
+  const w = await start(t);
+  const { who, id } = await w.person('notes');
+  const asked = [];
+  w.surfaces.slack.recent = async (to, { since }) => { asked.push(since); return null; };
+  await w.work();
+  await w.send(w.fake.mention(who, 'one', { ts: '7.1' }));
+  await until(() => w.fake.texts('C1', '7.1').includes('did: one'));
+  await db.query("UPDATE bots SET forgot_at = '2026-05-04T10:00:00.5Z' WHERE user_id = $1", [id]);
+  await w.send(w.fake.mention(who, 'two', { ts: '7.2' }));
+  await until(() => w.fake.texts('C1', '7.2').includes('did: two'));
+  assert.deepEqual(asked, [null, Date.parse('2026-05-04T10:00:00.5Z')]);
+});
+
 for (const at of [1, 2]) test(`what was read is not given to Claude once the bot's place there is taken away while its machine starts (check ${at})`, async (t) => {
   const w = await start(t);
   const { who } = await w.person('notes');
