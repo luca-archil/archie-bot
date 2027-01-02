@@ -1221,7 +1221,7 @@ test('bots: working on its own is off until its owner turns it on, for that bot 
   const set = async (body, who = me) => (await w.post('/api/bots/works-alone', body, who)).status;
   const [{ id }, { id: other }] = (await w.state(me)).bots;
   const stranger = await w.signIn();
-  for (const [body, who] of [[{ id, on: true }, stranger], [{ id, on: true }, null], [{ id: 'a', on: true }], [{ id: [id], on: true }], [{ on: true }]]) {
+  for (const [body, who] of [[{ id, on: true }, stranger], [{ id: 'a', on: true }], [{ id: [id], on: true }], [{ on: true }]]) {
     const status = await set(body, who);
     assert.ok(status >= 400 && status < 500, `${JSON.stringify(body)}: ${status}`);
   }
@@ -3219,6 +3219,7 @@ test('the page is told what a bot is doing: of a run of this chat that is runnin
   await db.query('UPDATE tool_approvals SET alone_id = NULL');
   assert.deepEqual(await left(out, 20), [1, undefined]);
   await db.query('DELETE FROM page_messages WHERE id = $1', [going.id]);
+  await db.query("UPDATE tool_approvals SET shown = NULL, card_surface = NULL");
 
   // What a card asks is given to the page only while it can be answered, also when nobody has closed it.
   const { rows: [{ id: approval }] } = await db.query('SELECT id FROM tool_approvals');

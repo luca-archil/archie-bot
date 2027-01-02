@@ -90,7 +90,8 @@ test('what the owner had it forget is gone here too, also the words of a plan th
 test('calls to tools: which and how it ended, never what was in them', async () => {
   const user = await newUser();
   const bot = await newBot(user, 'owl');
-  const run = await one("INSERT INTO runs (user_id, bot_id, trigger_kind, status) VALUES ($1, $2, 'message', 'queued') RETURNING id::text", [user, bot]);
+  const newRun = () => one("INSERT INTO runs (user_id, bot_id, trigger_kind, status) VALUES ($1, $2, 'message', 'queued') RETURNING id::text", [user, bot]);
+  let run = await newRun();
   const connection = await one("INSERT INTO connections (user_id, provider, secret_ref) VALUES ($1, 'example', 'x') RETURNING id::text", [user]);
   const ask = (ago, status, outcome = null, late = false) => db.query(`INSERT INTO tool_approvals (user_id, bot_id, run_id, connection_id, tool, args_json, digest, status, outcome, shown, created_at, expires_at)
     VALUES ($1, $2, $3, $4, 'create_issue', '"ARGS"', 'x', $5, $6, '{"name":"Linear","host":"HOST"}', now() - make_interval(mins => $7), now() + make_interval(mins => $8))`, [user, bot, run, connection, status, outcome, ago, late ? -1 : 5]);
@@ -100,7 +101,7 @@ test('calls to tools: which and how it ended, never what was in them', async () 
   await ask(4, 'cancelled');
   await ask(5, 'approved');
   // Of a bot that works on its own: nobody pressed anything, or they pressed Stop or Send now.
-  const alone = async (ago, status, outcome, unasked, sends, late) => { await ask(ago, status, outcome, late); await db.query(`UPDATE tool_approvals SET alone_id = gen_random_uuid(), unasked = $2, shown = shown || $3::jsonb WHERE id = (SELECT id FROM tool_approvals WHERE bot_id = $1 ORDER BY created_at LIMIT 1)`, [bot, unasked, sends ? '{"sends":60000}' : '{}']); };
+  const alone = async (ago, status, outcome, unasked, sends, late) => { if (status === 'pending') run = await newRun(); await ask(ago, status, outcome, late); await db.query(`UPDATE tool_approvals SET alone_id = gen_random_uuid(), unasked = $2, shown = shown || $3::jsonb WHERE id = (SELECT id FROM tool_approvals WHERE bot_id = $1 ORDER BY created_at LIMIT 1)`, [bot, unasked, sends ? '{"sends":60000}' : '{}']); };
   await alone(6, 'consumed', 'sent', true, false);
   await alone(7, 'consumed', 'failed', true, true);
   await alone(8, 'consumed', 'sent', false, true);

@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { STEPS } from '@archie/core';
-import { GUEST_LEVELS, HAND_OFFS, JOIN_LEVELS, WHY } from '@archie/db';
+import { ALONE, GUEST_LEVELS, HAND_OFFS, JOIN_LEVELS, WHY } from '@archie/db';
 import { readFile } from 'node:fs/promises';
 import { PERSONALITIES, SAMPLES } from '../public/personalities.js';
 import { createChat, PAGE_MOST, tidyPage, written } from '../public/chat.js';
@@ -1483,7 +1483,7 @@ test('a bot’s page says how each thing stands, in boxes, and stays where it wa
   assert.deepEqual(heads(), [['Look and personality', 'Name, picture and how it talks'], ['What others can use', 'Web search'], ['Channels', 'Where it is now, and what it does in each'],
     ['Rules', 'When this happens, do that'], ['What it remembers', 'Its notes and latest conversations'], ['Undo', 'Put its memory and files back'], ['Without asking', 'Calls you told it not to ask about'], ['Everything in one list', 'Others can talk to it, it joins in'],
     ['Its own Slack app', 'Its own app'], ['Its own Discord app', 'Its own app, others can talk to it, joins in'], ['Activity', 'How much it’s used, and why it was quiet'], ['Save as a file', 'To keep, or to make another bot from'], ['Share as a template', 'A link to its job and personality'], ['Delete this bot', 'With its memory and files']]);
-  assert.deepEqual(picks(), [['talk-slack', 'Only you'], ['talk-discord', `Others too, up to ${GUEST_LEVELS.normal.perOwnerDay} replies a day`], ['joins-discord', 'When it can help'], ['channels', 'No'], ['first', 'Never'], ['hands', 'No']]);
+  assert.deepEqual(picks(), [['talk-slack', 'Only you'], ['talk-discord', `Others too, up to ${GUEST_LEVELS.normal.perOwnerDay} replies a day`], ['joins-discord', 'When it can help'], ['channels', 'No'], ['first', 'Never'], ['hands', 'No'], ['alone', 'No']]);
   assert.deepEqual(inSight(), [], 'it starts with the page, and nothing over it');
   for (const [i, text] of [[2, 'See its channels'], [4, 'See what it remembers'], [5, 'See earlier points'], [10, 'See how much it’s used'], [10, 'Why has it been quiet?']]) assert.ok(holds(parts()[i], text), text);
   const folds = () => within(page.$('part-list')).filter((el) => el.className === 'more');
@@ -1505,7 +1505,7 @@ test('a bot’s page says how each thing stands, in boxes, and stays where it wa
   delete bot.slackApp;
   bot.discordApp = app({ status: 'broken', permissions: {} });
   await refresh(page);
-  assert.deepEqual(picks(), [['talk-discord', 'Only you'], ['joins-discord', 'Never'], ['channels', 'No'], ['first', 'At most twice a day'], ['from', '22:00'], ['until', '08:00'], ['hands', 'No']]);
+  assert.deepEqual(picks(), [['talk-discord', 'Only you'], ['joins-discord', 'Never'], ['channels', 'No'], ['first', 'At most twice a day'], ['from', '22:00'], ['until', '08:00'], ['hands', 'No'], ['alone', 'No']]);
   assert.match(textOf(boxes()[2]), /Stopped working: needs a new token\./);
   assert.deepEqual(inSight(), [], 'the part that was open is gone, and its window with it');
   within(boxes()[2]).find((el) => el.ariaLabel === 'Fix its Discord app').onclick();
@@ -1735,7 +1735,7 @@ test('a card that goes by itself counts down on the page, and says so when a Sto
   answer = late;
   await stop.onclick();
   await settle();
-  assert.match(textOf(page.$('chat-waiting')) + log(), /That came too late\. The card says how it ended\./);
+  assert.match(page.$('chat-problem').textContent, /That came too late\. The card says how it ended\./);
   say(message('4', 'Nobody pressed Stop, so it was sent, once.', { bot: null }), { waiting: false, doing: null });
   await look();
   assert.deepEqual([line(), /it was sent, once/.test(log())], [undefined, true]);
