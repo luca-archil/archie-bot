@@ -2,7 +2,7 @@
 // Only for whoever this archie belongs to, and only while ARCHIE_PAGE_CHAT is on.
 import { randomUUID } from 'node:crypto';
 import { tidyPage } from '../../public/chat.js';
-import { changeCall, changesOf, closedText, HOW_LONG, openCall, openStanding, standFor } from '@archie/connectors';
+import { changeCall, changesOf, closedText, HOW_ALONE, HOW_LONG, openCall, openStanding, standFor } from '@archie/connectors';
 import { FILE_LIMITS, sentFiles } from '@archie/core';
 import { askedBy, ASKED_AGAIN, askStop, PAGE_CHAT } from '@archie/db';
 import { askedCardOver } from '@archie/triggers';
@@ -65,7 +65,7 @@ async function onlyOpen(tx, user, messages) {
     THEN ${card} || ARRAY(SELECT concat(c.surface, ':', c.ref->>'messageId') FROM ${others} c WHERE c.${of} = a.id AND c.ref IS NOT NULL) END`;
   const found = async (list, sql) => new Map(list.length ? (await tx.query(sql, [user.id, list])).rows.map((r) => [r.id, r]) : []);
   const asked = {
-    tool: await found(ids.tool, `SELECT a.id, ${now('a')}, ${cards('tool_cards', 'approval_id')} AS card, a.outcome, a.changed_to IS NOT NULL AS changed FROM tool_approvals a WHERE a.user_id = $1 AND a.id = ANY ($2::uuid[])`),
+    tool: await found(ids.tool, `SELECT a.id, ${now('a')}, ${cards('tool_cards', 'approval_id')} AS card, a.outcome, a.changed_to IS NOT NULL AS changed, ${HOW_ALONE} FROM tool_approvals a WHERE a.user_id = $1 AND a.id = ANY ($2::uuid[])`),
     wake: await found(ids.wake, `SELECT a.id, ${now('a')}, ${cards('asked_cards', 'asked_id')} AS card, a.says, b.name AS bot FROM asked_changes a JOIN bots b ON b.id = a.bot_id WHERE a.user_id = $1 AND a.id = ANY ($2::uuid[])`),
   };
   return messages.map((m) => {

@@ -5,6 +5,7 @@
 import { answerOf, limitOf, mayCall } from '../limits.js';
 import { post as defaultPost } from './upstream.js';
 import { readAnswer, readRequest, Refused, withoutKey } from './protocol.js';
+import { toolByItself } from './works-alone.js';
 
 const VERSION = '2025-03-26';
 /**
@@ -230,7 +231,7 @@ export function createRelay({ grants, key, post = defaultPost, approve = refuseC
       const opens = limit?.finds?.opens === name;
       const about = opens ? seen.get(row.grantId)?.get(limit.finds.id(args)) : undefined;
       if (opens && !about) { log('relay', { grant: row.grantId, call: 'not_found' }); return reply({ isError: true, content: [{ type: 'text', text: limit.finds.no }] }); }
-      const ok = await approve({ userId: row.userId, botId: row.botId, runId: row.runId, guestId: row.guestId, grantId: row.grantId, connection: row.connection, tool: name, args, ...(about && { about }),
+      const ok = await approve({ userId: row.userId, botId: row.botId, runId: row.runId, guestId: row.guestId, grantId: row.grantId, connection: row.connection, tool: name, args, way: toolByItself(row.connection, name, args, row.alone), ...(about && { about }),
         live: async () => !(gone?.() ?? false) && Boolean(await grants.check(token)) });
       if (!ok.ok || typeof ok.tool !== 'string' || !ok.args) {
         if (!await grants.check(token)) return { status: 401, json: { error: 'no' } };
