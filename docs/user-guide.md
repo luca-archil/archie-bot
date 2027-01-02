@@ -407,8 +407,8 @@ part for each bot. After that, everything comes by itself again until midnight.
 
 On your archie page, open **Settings**, then **Suggestions**, and press **Turn them on**. Or type `/archie suggestions on` in Slack or Discord. It is off until you do.
 
-Now and then a bot then suggests one thing that could save you work, going by what you wrote to it lately: a schedule, a message to you when somebody writes a certain word to
-the bot in a channel, a tool to connect, or a setting. You get a card with three buttons:
+Now and then a bot then suggests one thing that could save you work, going by what you wrote to it lately: a schedule, a message to you when somebody mentions
+the bot in a channel and uses a certain word, a tool to connect, or a setting. You get a card with three buttons:
 
 - **Yes** sets the schedule or the rule exactly as the card shows it. For a tool or a setting it only tells you where to turn it on.
 - **Not now** changes nothing.
@@ -592,11 +592,11 @@ first. Then ask, for example:
 - "How far is the main station from here?"
 - "What is worth seeing around here?" (if your operator has given a contact)
 
-archie keeps only the latest place, to about 100 m, and forgets it after 24 hours. It doesn't follow you: when you are somewhere else, share it again. **Delete it** in the same
+archie keeps only the latest place, to about 100 m. After 24 hours it isn't used any more, and is deleted soon after. It doesn't follow you: when you are somewhere else, share it again. **Delete it** in the same
 window removes it at once. An answer already on its way can still come, and it doesn't take back what a bot already said or noted, such as the name of your town.
 
 A bot uses it only when you ask it yourself or in a schedule of yours, and only where you alone read the answer, so never in a channel. For a look-up the place goes, to about
-100 m, to Photon, a map search by komoot, or to Wikipedia for sights. The bot gets names, distances and links that open the way there in Google Maps, not the spot itself. Distances are in a straight line: it can't say how long the
+100 m, to Photon, a map search by komoot, or to Wikipedia for sights. The bot gets names and distances, not the spot itself. Places come with a link that opens the way there in Google Maps, sights with a link to Wikipedia. Distances are in a straight line: it can't say how long the
 way takes, or whether a place is open. A bot that can know your mail can't look up the way to a place by its name, but the rest works.
 
 **Do things in Discord and Slack.** A bot with its own Discord or Slack app (sections 8 and 9) can do things there for you. The action has to be on archie's own list, and the app has to have the permission for it. On the list are, for example: pin a message, give somebody a role, make
