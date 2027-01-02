@@ -57,6 +57,8 @@ const SAY = {
 
 /** Its owner had the bot forget something, on the page or in another message, while this was being looked through. */
 class Meanwhile extends Error {}
+/** They stopped the run while this was being looked through. */
+class Stopped extends Error {}
 
 const short = (text, max) => { const all = [...text]; return all.length > max ? `${all.slice(0, max - 1).join('')}…` : all.join(''); };
 /** A line of a note as it is told: without its bullet. */
@@ -121,14 +123,16 @@ export function createAskedMemory({ rows, provisioner, talk, log }) {
     ].join('\n');
   }
 
-  async function carryOut(run, claim, fence, state, { stop, marked }) {
+  async function carryOut(run, claim, fence, state, stop) {
     if (run.reply_to?.private !== true) return SAY.not_here;
     const era = await talk.era(run.bot_id); // before anything is read
     // Claude gets nothing, and nothing is removed, once they stopped it or had some of this forgotten elsewhere.
     const stands = async () => {
-      await marked?.();
-      stop?.throwIfAborted();
-      if (await talk.era(run.bot_id) !== era) throw new Meanwhile('forgotten meanwhile');
+      // Both as of one moment: a stop may not fall between two looks.
+      const [now] = await rows(`SELECT (SELECT forgot_at FROM bots WHERE id = $1) IS NOT DISTINCT FROM $2::timestamptz AS same,
+        EXISTS (SELECT 1 FROM runs WHERE id = $3 AND claim_id = $4 AND stop_asked_at IS NOT NULL) AS stopping`, [run.bot_id, era, run.id, claim.id]);
+      if (now.stopping || stop?.aborted) throw new Stopped('stopped');
+      if (!now.same) throw new Meanwhile('forgotten meanwhile');
     };
     const held = async () => { await claim.check(); await fence(); await stands(); };
     const [{ facts }, notes, said] = [await store.list(run.user_id), await provisioner.botMemory(run.user_id, run.bot_id, null, { claim: claim.check }), await talk.recall({ botId: run.bot_id, place: PRIVATE }, RECALL.owner)];
@@ -195,17 +199,17 @@ export function createAskedMemory({ rows, provisioner, talk, log }) {
   return {
     /**
      * For a run whose bot said that its owner asks for this. claim: { id, check(), signal }; it is checked before anything is changed.
-     * stop: aborts once they stopped the run; marked(): looks now whether they did.
+     * stop: aborts once they stopped the run, which ends a look through that is going on.
      * @returns {Promise<{ says: string, forgot: boolean }>}   says: only for this answer, never kept as something that was said.
      *   forgot: something was, or may have been, removed: this run's own conversation and message are not to be kept either
      */
-    async handle(run, claim, fence = async () => {}, { stop, marked } = {}) {
+    async handle(run, claim, fence = async () => {}, { stop } = {}) {
       const state = { began: false };
       let says;
-      try { says = await carryOut(run, claim, fence, state, { stop, marked }); } catch (err) {
+      try { says = await carryOut(run, claim, fence, state, stop); } catch (err) {
         await claim.check(); // lost: not ours to answer
         await fence();
-        const why = state.began ? null : stop?.aborted ? 'stopped' : err instanceof Meanwhile ? 'meanwhile' : null;
+        const why = state.began ? null : stop?.aborted || err instanceof Stopped ? 'stopped' : err instanceof Meanwhile ? 'meanwhile' : null;
         if (why) log('memory request left', { run: run.id, why });
         else log('memory request failed', { run: run.id, ...dbError(err) });
         says = why ? SAY[why] : state.began ? SAY.halfway : SAY.failed;

@@ -23,7 +23,8 @@ async function world({ files = [{ path: 'pets.md', text: '# Pets\n- a cat, Miso\
   const fact = async (text, id = userId) => { await db.query("INSERT INTO profile_facts (user_id, text, fingerprint, status) VALUES ($1, $2, $3, 'saved')", [id, text, randomUUID()]); };
   const said = async (text, answer, { bot = botId, place = 'private' } = {}) => { await db.query('INSERT INTO talk (user_id, bot_id, place, said, answer) SELECT user_id, id, $2, $3, $4 FROM bots WHERE id = $1', [bot, place, text, answer]); };
   const worker = asService(db, 'worker');
-  const rows = async (sql, params) => (await worker.query(sql, params)).rows;
+  let before = null; // right before the worker asks the database something
+  const rows = async (sql, params) => { await before?.(sql); return (await worker.query(sql, params)).rows; };
   const disk = { files: structuredClone(files), lines: [...lines], more };
   const [looked, given, logged] = [[], [], []];
   let pick = NONE;
@@ -42,13 +43,15 @@ async function world({ files = [{ path: 'pets.md', text: '# Pets\n- a cat, Miso\
     },
     async guestReply(...a) { await a[2].ready(); given.push(a); const r = typeof pick === 'function' ? await pick(a[2].plan.input) : pick; return r.ok === undefined ? { ok: true, reply: JSON.stringify(r) } : r; },
   } });
-  const say = async (text, p = NONE, { to = DM, check = async () => {}, fence, going } = {}) => {
+  const say = async (text, p = NONE, { to = DM, check = async () => {}, fence, stop } = {}) => {
     pick = p;
-    return asked.handle({ id: randomUUID(), user_id: userId, bot_id: botId, event: { kind: 'message', text }, reply_to: to }, { id: randomUUID(), signal: undefined, check }, fence, going);
+    const [id, claim] = [randomUUID(), randomUUID()];
+    await db.query("INSERT INTO runs (id, user_id, bot_id, trigger_kind, event, claim_id) VALUES ($1, $2, $3, 'message', $4, $5)", [id, userId, botId, { kind: 'message', text }, claim]);
+    return asked.handle({ id, user_id: userId, bot_id: botId, event: { kind: 'message', text }, reply_to: to }, { id: claim, signal: undefined, check }, fence, { stop });
   };
   const facts = async (id = userId) => (await db.query('SELECT text FROM profile_facts WHERE user_id = $1 ORDER BY created_at, id', [id])).rows.map((r) => r.text);
   const talks = async (id = botId) => (await db.query('SELECT said FROM talk WHERE bot_id = $1 ORDER BY id', [id])).rows.map((r) => r.said);
-  return { userId, botId, person, fact, said, disk, looked, given, logged, say, facts, talks, breaks: (f) => { broken = f; }, sticks: () => { stuck = true; } };
+  return { userId, botId, person, fact, said, disk, looked, given, logged, say, facts, talks, stops: () => db.query('UPDATE runs SET stop_asked_at = now() WHERE bot_id = $1', [botId]), before: (f) => { before = f; }, breaks: (f) => { broken = f; }, sticks: () => { stuck = true; } };
 }
 /** Picks what mentions something, as Claude would. */
 const about = (word) => ({ kept }) => ({ ...NONE, forget: kept.filter((k) => JSON.stringify(k).includes(word)).map((k) => k.number) });
@@ -194,18 +197,28 @@ test('stopped, or something forgotten elsewhere, while it is being looked throug
   for (const [when, parts] of [['the first', 1], ['a later', 2]]) for (const how of ['stop', 'forget']) {
     const w = await world({ files: [], lines: [] });
     for (let i = 0; i < 90; i++) await w.said(`my cat ${i}`, 'x'.repeat(1500));
-    const stop = new AbortController();
-    let asked = false;
-    const going = { stop: stop.signal, marked: async () => { if (asked) stop.abort(new Error('stopped')); } };
     const { says, forgot } = await w.say('forget my cat', async (input) => {
       if (w.given.length === parts) {
-        if (how === 'stop') asked = true;
+        if (how === 'stop') await w.stops();
         else await db.query('WITH gone AS (DELETE FROM talk WHERE id = (SELECT min(id) FROM talk WHERE bot_id = $1)) UPDATE bots SET forgot_at = clock_timestamp() WHERE id = $1', [w.botId]);
       }
       return about('my cat')(input);
-    }, { going });
+    });
     assert.match(says, how === 'stop' ? /^Stopped before anything was forgotten/ : /^Some of it was removed elsewhere/, `${when} ${how}`);
     assert.deepEqual([forgot, w.given.length, (await w.talks()).length], [false, parts, how === 'stop' ? 90 : 89], `${when} ${how}`);
+  }
+});
+
+test('stopped in the very moment it is asked about for the last time: that still counts', async () => {
+  // The first is when it begins; then before and after each of the two parts, and before anything is removed.
+  for (const [look, parts] of [[2, 0], [3, 1], [4, 1], [5, 2], [6, 2]]) {
+    const w = await world({ files: [], lines: [] });
+    for (let i = 0; i < 90; i++) await w.said(`my cat ${i}`, 'x'.repeat(1500));
+    let looks = 0;
+    w.before(async (sql) => { if (/SELECT.*forgot_at/.test(sql) && ++looks === look) await w.stops(); });
+    const { says, forgot } = await w.say('forget my cat', about('my cat'));
+    assert.match(says, /^Stopped before anything was forgotten/, `${look}`);
+    assert.deepEqual([looks, forgot, w.given.length, (await w.talks()).length], [look, false, parts, 90], `${look}`);
   }
 });
 

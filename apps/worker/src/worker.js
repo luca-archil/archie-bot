@@ -1158,7 +1158,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     // What was set or cancelled is archie's to say, under the bot's words.
     const changed = mayAsk && wakes.asked && result?.status === 'succeeded' ? await askedWakes.handle(run, claim, async () => surface.fence?.(), { learn: wakes.learn, stays: staysThere }) : '';
     // What is remembered and what was forgotten too. That is only ever in this answer: neither is kept as something that was said.
-    const recalled = mayAsk && memory.asked && result?.status === 'succeeded' ? await askedMemory.handle(run, claim, async () => surface.fence?.(), { stop, marked }) : null;
+    const recalled = mayAsk && memory.asked && result?.status === 'succeeded' ? await askedMemory.handle(run, claim, async () => surface.fence?.(), { stop }) : null;
     // Like the answer, asked before each one: not if it was made from channels that may not be read any more.
     let handed = '';
     if (jobs.jobs.length && ok) {
