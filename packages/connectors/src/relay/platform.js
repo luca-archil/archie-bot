@@ -143,8 +143,8 @@ export function createPlatform({ app, fetch = safeFetch, now = Date.now }) {
     return true;
   }
 
-  /** One request. go: uses the yes, if there is one: its id, or false when it is no longer good. last: the last look, at everything at once (goes in grants.js); null and nothing leaves. leaves: called when it goes out. data comes back without tokens and secret addresses. @returns {Promise<{ ok: boolean, refused: boolean, slow?: number, data: any }>} */
-  async function send(service, own, request, { live, last, go = async () => null, leaves = () => {} }) {
+  /** One request. go: uses the yes, if there is one: its id, or false when it is no longer good. last: the last look, at everything at once (goes in grants.js); null and nothing leaves. take: that yes is only its time being up, so last is what uses it: until then it can be stopped. leaves: called when it goes out. data comes back without tokens and secret addresses. @returns {Promise<{ ok: boolean, refused: boolean, slow?: number, data: any }>} */
+  async function send(service, own, request, { live, last, go = async () => null, take = false, leaves = () => {} }) {
     const token = await own.token();
     if (!token) throw new Say(`The sign-in of this bot's own ${LABEL[service]} app can't be read. The person can link the app again in the bot's settings.`);
     const discord = service === 'discord';
@@ -153,7 +153,7 @@ export function createPlatform({ app, fetch = safeFetch, now = Date.now }) {
     const late = () => new Say('It was not sent: the request ended or ran out of time.');
     const approval = await go();
     if (approval === false) throw late();
-    const at = await last({ gen: own.gen, approval });
+    const at = await last({ gen: own.gen, approval, ...(take && { take }) });
     if (at?.busy) throw Object.assign(new Say('It was not sent: who may use archie was being changed at that very moment. Try again.'), { busy: true });
     if (!at) { await live(); await own.fence(); throw late(); } // these two only say why
     leaves(); // nothing is waited for between that last look and the request
@@ -383,7 +383,7 @@ export function createPlatform({ app, fetch = safeFetch, now = Date.now }) {
           const shut = made.length > 1 && await placesNow().refuses(sent[i]); // looking at the others, and the changes before it, took their time
           if (shut) return i ? ended(shut) : no(`${nth(i)}${shut} Nothing was sent.`);
           // The yes is used up once, for all of them. That it is still good is looked at before each (last).
-          const a = await send(service, own, request, { ...at, go: async () => (!ok ? null : i ? ok.approval : await ok.go() && ok.approval), leaves: () => { left = true; flying = true; } });
+          const a = await send(service, own, request, { ...at, take: Boolean(ok?.due) && !i, go: async () => (!ok ? null : i || ok.due ? ok.approval : await ok.go() && ok.approval), leaves: () => { left = true; flying = true; } });
           flying = !a.ok && !a.refused;
           if (naming && ok) { if (named.size >= MOST_NAMED) named.delete(named.keys().next().value); named.set(grantId, yesFor); }
           // Some done and some not: no word for a card says that, so it says to look. The bot hears which.

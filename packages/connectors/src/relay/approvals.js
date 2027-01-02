@@ -48,7 +48,7 @@ function asideCard({ id, key, tool, args_json: args, bot, connection, left_ms: l
 }
 /**
  * The card has been out long enough (ms) and nobody pressed anything: it may go. By when the card was known to be out, and never without one. Nothing is written down for it: the request waits
- * on, so that Stop still counts, until the one statement that lets it go (dispatch). Only one of that and a press finds it waiting.
+ * on, so that Stop still counts, until the one statement that lets it go (dispatch; for a bot's own app, the last look: goes in grants.js). Only one of that and a press finds it waiting.
  */
 const TIME_UP = (ms) => `(status = 'pending' AND alone_id IS NOT NULL AND card_ref IS NOT NULL AND shown ? 'sends' AND card_after - interval '1 minute' + ${Number(ms)} * interval '1 millisecond' <= now() AND expires_at > now())`;
 export const WAIT_MS = 10 * 60_000;
@@ -232,10 +232,10 @@ export function createApprovals({ db, eligible = async () => true, lists = [], s
       }
     },
 
-    /** Use an approval, once. One that is due is only read: it is used when it goes (dispatch). @returns {Promise<{ tool: string, args: object }|null>} the stored text, parsed; null if it can't be used (again, or now) */
+    /** Use an approval, once. One that goes by itself is only read, due or with Send now pressed (in one look: it can be pressed right now): it is used when it goes (dispatch). @returns {Promise<{ tool: string, args: object }|null>} the stored text, parsed; null if it can't be used (again, or now) */
     async consume(id) {
-      const [r] = [...await rows(`UPDATE tool_approvals SET status = 'consumed', consumed_at = now() WHERE id = $1 AND status = 'approved' AND expires_at > now() AND ${ALLOWED('tool_approvals')} RETURNING tool, args_json, digest`, [id]),
-        ...await rows(`SELECT tool, args_json, digest FROM tool_approvals WHERE id = $1 AND ${TIME_UP(countMs)} AND ${RECIPIENT('tool_approvals')}`, [id])];
+      const counts = await rows(`SELECT tool, args_json, digest FROM tool_approvals WHERE id = $1 AND (${TIME_UP(countMs)} OR (status = 'approved' AND alone_id IS NOT NULL AND shown ? 'sends' AND expires_at > now())) AND ${RECIPIENT('tool_approvals')}`, [id]);
+      const [r] = counts.length ? counts : await rows(`UPDATE tool_approvals SET status = 'consumed', consumed_at = now() WHERE id = $1 AND status = 'approved' AND expires_at > now() AND ${ALLOWED('tool_approvals')} RETURNING tool, args_json, digest`, [id]);
       // The stored text must still be what was approved.
       return r && hashOf(r.tool, r.args_json) === r.digest ? { tool: r.tool, args: JSON.parse(r.args_json) } : null;
     },
@@ -489,6 +489,6 @@ export function approveHook({ approvals, log = () => {} }) {
     if (!await live()) { await (guestId ? approvals.cancel(id) : approvals.cancelRun(runId)); return { ok: false, message: SAID.cancelled }; }
     const used = await approvals.consume(id);
     if (!used && status === 'due') await approvals.cancel(id); // its card must not offer Stop for what isn't sent any more
-    return used ? { ok: true, tool: used.tool, args: used.args, changed: id !== asked.id, approval: id, go: () => approvals.dispatch(id), done: (outcome) => approvals.finish(id, outcome) } : { ok: false, message: SAID.cancelled };
+    return used ? { ok: true, tool: used.tool, args: used.args, changed: id !== asked.id, approval: id, due: status === 'due', go: () => approvals.dispatch(id), done: (outcome) => approvals.finish(id, outcome) } : { ok: false, message: SAID.cancelled };
   };
 }

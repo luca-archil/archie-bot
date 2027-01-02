@@ -3,7 +3,7 @@
 // looks at the live rows every time, so ending the run, taking the tool away from the bot, disconnecting it, signing in again
 // or deleting the bot or the account ends it at once.
 import { createHash, randomBytes } from 'node:crypto';
-import { aloneStands, GUEST_TOOL_HOSTS } from '@archie/db';
+import { ALONE as WORKS_ALONE, aloneStands, GUEST_TOOL_HOSTS } from '@archie/db';
 
 export const GRANT_MS = 45 * 60_000; // a run ends at 40 minutes at the latest (provision/clock.js), waits for cards included; the grant dies with its run, claim and lease long before that in practice
 const hash = (token) => createHash('sha256').update(token).digest('hex');
@@ -48,6 +48,10 @@ export const knowsMailSql = ({ userId, botId }) => `(WITH RECURSIVE kin AS (
         SELECT EXISTS (SELECT 1 FROM kin JOIN runs r ON r.bot_id = kin.bot_id AND r.user_id = ${userId} AND r.had_mail)
           OR EXISTS (SELECT 1 FROM kin JOIN bots b ON b.id = kin.bot_id AND b.mail_unknown)
           OR EXISTS (SELECT 1 FROM kin JOIN bot_connections bc ON bc.bot_id = kin.bot_id AND bc.user_id = ${userId} JOIN connections c ON c.id = bc.connection_id AND c.host = '${MAIL_HOST}'))`;
+/** A call that goes by itself when its time is up (a: tool_approvals): it is, and nobody stopped it. Or Send now was pressed just then. ms: as TIME_UP in approvals.js. */
+const waits = (ms) => `a.alone_id IS NOT NULL AND a.shown ? 'sends' AND a.outcome IS NULL AND a.dispatched_at IS NULL AND a.expires_at > now() AND (a.status = 'approved'
+          OR (a.status = 'pending' AND a.card_ref IS NOT NULL AND a.card_after - interval '1 minute' + ${Number(ms)} * interval '1 millisecond' <= now()))`;
+const HELD_MS = 5000; // somebody else has that row for a moment
 /** Where a bot's own app is, by service. */
 const APPS = Object.freeze({ discord: 'bot_discord_apps', slack: 'bot_slack_apps' });
 
@@ -87,7 +91,8 @@ export const noteMail = (rows, runId) => rows(`UPDATE runs r SET had_mail = true
     JOIN bot_connections bc ON bc.bot_id = other.bot_id JOIN connections c ON c.id = bc.connection_id AND c.host = $2
   WHERE mine.bot_id = r.bot_id)`, [runId, MAIL_HOST]);
 
-export function createGrants({ db, ttlMs = GRANT_MS, eligible = async () => true, lists = [] }) {
+export function createGrants({ db, ttlMs = GRANT_MS, eligible = async () => true, lists = [], countMs = WORKS_ALONE.countMs }) {
+  const WAITS = waits(countMs);
   return {
     /**
      * Every tool this bot may use, for one run under the claim the worker holds: one grant each, tokens returned only here.
@@ -165,12 +170,15 @@ export function createGrants({ db, ttlMs = GRANT_MS, eligible = async () => true
      * The very last look before something goes out with a bot's own app (platform.js): the run and its grant, the app as it was, who reads the answer, and the yes, if one was
      * needed. One statement that waits for nothing, so that none of them can end while another is looked at. The lists of people are in it too, and not asked about beforehand (eligible).
      * In the database, reading them takes a lock: it is only tried for, and while somebody is changing them nothing goes.
-     * @param {{ token: string, userId: string, service: 'discord'|'slack', gen: number, approval?: string|null }} o   approval: already marked as going out
+     * take: nobody pressed anything and its time is up, so it still waits and can still be stopped. Then this same statement is what lets it go, together with all the rest: it marks it, or finds it
+     * stopped. It doesn't wait for a press that is being written down (or anything else that has the row), which would make the rest old: it looks again, at everything.
+     * @param {{ token: string, userId: string, service: 'discord'|'slack', gen: number, approval?: string|null, take?: boolean }} o   approval: already marked as going out, unless take
      * @returns {Promise<{ alone: boolean, to: object|null, silent: string[], known: string[]|null }|{ busy: true }|null>} silent: the channels this bot is silent in; known: the only ones it isn't silent in, if that is so; null: it must not go; busy: nor now, the lists are being changed
      */
-    async goes({ token, userId, service, gen, approval = null }) {
-      if (typeof token !== 'string' || !TOKEN.test(token) || !Object.hasOwn(APPS, service)) return null;
-      const { rows: [r] } = await db.query(`WITH k AS MATERIALIZED (SELECT ${lists === IN_DATABASE ? "pg_try_advisory_xact_lock_shared('people_policy'::regclass::oid::bigint)" : 'true'} AS got)
+    async goes({ token, userId, service, gen, approval = null, take = false }) {
+      if (typeof token !== 'string' || !TOKEN.test(token) || !Object.hasOwn(APPS, service) || (take && !approval)) return null;
+      if (take && !lists.length && !await eligible(userId)) return null;
+      const query = `WITH ${take ? `mine AS MATERIALIZED (SELECT a.* FROM tool_approvals a WHERE a.id = $4 AND ${WAITS} FOR NO KEY UPDATE SKIP LOCKED), ` : ''}k AS MATERIALIZED (SELECT ${lists === IN_DATABASE ? "pg_try_advisory_xact_lock_shared('people_policy'::regclass::oid::bigint)" : 'true'} AS got), look AS MATERIALIZED (
         SELECT ${ALONE} AS alone, ${TO} AS reply_to, k.got,
           ARRAY(SELECT q.channel_id FROM quiet_channels q WHERE q.bot_id = g.bot_id AND q.surface = '${service}' ORDER BY q.channel_id COLLATE "C") AS silent,
           (SELECT n.known FROM quiet_new n WHERE n.bot_id = g.bot_id AND n.surface = '${service}') AS known
@@ -182,9 +190,20 @@ export function createGrants({ db, ttlMs = GRANT_MS, eligible = async () => true
             AND c.secret_ref IS NOT DISTINCT FROM g.secret_ref AND c.url = g.url AND c.conn_gen = g.conn_gen
           JOIN ${APPS[service]} app ON app.bot_id = g.bot_id AND app.user_id = g.user_id AND app.version = $3 AND app.status = 'ok'
         WHERE g.token_hash = $1 AND g.user_id = $2 AND g.revoked_at IS NULL AND g.expires_at > now() AND ${GOING}
-          AND ($4::uuid IS NULL OR EXISTS (SELECT 1 FROM tool_approvals a WHERE a.id = $4 AND a.grant_id = g.id AND a.status = 'consumed' AND a.outcome IS NULL
-            AND a.dispatched_at IS NOT NULL AND a.expires_at > now() AND ${unaskedOr('a', RECIPIENT('a'))}))
-          AND CASE WHEN k.got THEN true${listedSql('g.user_id', 5, lists)} ELSE true END`, [hash(token), userId, gen, approval, ...listParams(lists)]);
+          AND ${take ? `EXISTS (SELECT 1 FROM mine a WHERE a.grant_id = g.id AND ${RECIPIENT('a')} AND (a.status = 'approved' OR alone_goes(a.alone_id, a.grant_id, a.run_id, a.user_id, a.bot_id, a.connection_id, a.expires_at)))`
+    : `($4::uuid IS NULL OR EXISTS (SELECT 1 FROM tool_approvals a WHERE a.id = $4 AND a.grant_id = g.id AND a.status = 'consumed' AND a.outcome IS NULL
+            AND a.dispatched_at IS NOT NULL AND a.expires_at > now() AND ${unaskedOr('a', RECIPIENT('a'))}))`}
+          AND CASE WHEN k.got THEN true${listedSql('g.user_id', 5, lists)} ELSE true END)${take ? `, sent AS (UPDATE tool_approvals a SET dispatched_at = now(), status = 'consumed', unasked = a.status = 'pending', decided_at = coalesce(a.decided_at, now()), consumed_at = now()
+          WHERE a.id = $4 AND EXISTS (SELECT 1 FROM look WHERE look.got) RETURNING 1)
+        SELECT look.*, EXISTS (SELECT 1 FROM sent) AS sent, NOT EXISTS (SELECT 1 FROM mine) AND EXISTS (SELECT 1 FROM tool_approvals a WHERE a.id = $4 AND ${WAITS}) AS held FROM (SELECT 1) one LEFT JOIN look ON true`
+    : ' SELECT * FROM look'}`;
+      let r;
+      for (const end = Date.now() + HELD_MS; ;) {
+        ({ rows: [r] } = await db.query(query, [hash(token), userId, gen, approval, ...listParams(lists)]));
+        if (!take) break;
+        if (!r.held || Date.now() > end) { if (!r.sent && r.got !== false) return null; break; }
+        await new Promise((resolve) => { setTimeout(resolve, 20); });
+      }
       if (r && r.got !== true) return { busy: true };
       return r ? { alone: r.alone === true, to: r.reply_to, silent: r.silent, known: r.known } : null;
     },

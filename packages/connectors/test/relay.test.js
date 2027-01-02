@@ -3248,13 +3248,14 @@ async function withDiscord(t, { lists, there, countMs } = {}) {
     app: async () => ({ botUserId: '1', gen: 7, fence: async () => {}, token: async () => 'the-token', silent: async () => ({ silent: [], known: null }) }),
     fetch: async (url, { method }) => { sentTo.push(`${method} ${new URL(url).pathname.slice('/api/v10'.length)}`); const own = method === 'GET' && there?.(new URL(url).pathname.slice('/api/v10'.length)); if (own) return { status: own.status ?? 200, headers: {}, text: JSON.stringify(own.data ?? {}) }; return method === 'GET' ? { status: 200, headers: {}, text: '{"name":"general","guild_id":"100000000000000001"}' } : { status: 204, headers: {}, text: '' }; },
   });
-  const approvals = createApprovals({ db: web, pollMs: 5, countMs });
-  const { dispatch } = approvals;
+  const approvals = createApprovals({ db: { ...web, query: async (...a) => { await w.query?.(); const r = await web.query(...a); await w.query?.(); return r; } }, pollMs: 5, countMs });
+  const { dispatch, consume } = approvals;
+  approvals.consume = async (id) => { await w.using?.(id); try { return await consume(id); } finally { w.query = null; } };
   approvals.dispatch = async (id) => { await w.before?.(id); return dispatch(id); }; // what happens right before it is let go
   // Who is asked about, as apps/web/src/machines.js has it.
   const people = createPeople(web);
   const [may, tools] = lists === IN_DATABASE ? [people.allowed, people.toolsAllowed] : (lists ?? []).map((l) => allowList(l));
-  const grants = createGrants({ db: web, ...(lists && { lists, eligible: async (user) => await isInvited(web, user, may) && await isInvited(web, user, tools) }) });
+  const grants = createGrants({ db: web, countMs, ...(lists && { lists, eligible: async (user) => await isInvited(web, user, may) && await isInvited(web, user, tools) }) });
   const { goes } = grants;
   grants.goes = async (of) => { await w.pause?.(of); return goes(of); }; // what happens while the last look waits for its turn
   await w.db.query("INSERT INTO bot_discord_apps (bot_id, user_id, app_id, bot_user_id, app_name, version) VALUES ($1, $2, '100', '1', 'App', 7)", [w.sam.bots.scout, w.sam.id]);
@@ -3455,14 +3456,16 @@ test('Discord: somebody taken off a list right before the last look, or while th
   };
   await Promise.all(Object.entries(ends).map(([what, [change, goes, lists = IN_DATABASE]]) => t.test(what, { skip: what === 'the list is being changed' && !process.env.TEST_DATABASE_URL && 'needs two connections' }, async (tt) => {
     const busy = what === 'the list is being changed';
-    for (const when of ['sending', 'looking', ...(busy ? ['naming'] : [])]) { // naming: what the card is to say
+    for (const when of ['sending', 'timed', 'looking', ...(busy ? ['naming'] : [])]) { // timed: its bot works on its own, and nobody pressed anything; naming: what the card is to say
       const act = when !== 'looking';
-      const w = await withDiscord(tt, { lists });
+      const w = await withDiscord(tt, { lists, ...(when === 'timed' && { countMs: 60 }) });
+      if (when === 'timed') await w.db.query('SELECT bot_alone_set($1, $2, true)', [w.sam.id, w.sam.bots.scout]);
       if (lists === IN_DATABASE) await startPeople(w.db, { owner: 'slack:UOWNER', workspaceId: 'T1', app: 'A1', generation: 'g1', first });
       let done = false;
-      w.pause = async ({ approval }) => { if (!done && Boolean(approval) === (when === 'sending')) { done = true; await change(w, tt); } }; // after all that is asked beforehand, right before the statement
+      w.pause = async ({ approval }) => { if (!done && Boolean(approval) === ['sending', 'timed'].includes(when)) { done = true; await change(w, tt); } }; // after all that is asked beforehand, right before the statement
       const said = act ? w.use('act', PIN) : w.use('look', { action: 'get_channel', fields: { channel_id: CHANNEL } });
       if (when === 'sending') await w.press(true);
+      if (when === 'timed') { await w.waitFor(); await w.deliver(); }
       const before = act ? 0 : w.sentTo.length;
       const late = setTimeout(() => w.free?.(), 5000); // had it waited, this would let it go on
       const at = Date.now();
@@ -3774,14 +3777,60 @@ test('a connected tool: until the call is let go, while its session or its key i
   }))));
 });
 
-test('in Discord too: Stop after the minute, before the call is let go, keeps it here', async (t) => {
-  const w = await alone(t, { countMs: 60 });
-  w.before = async (id) => { assert.equal(await w.approvals.decide({ userId: w.sam.id, id, yes: false, message: msg, surface: 'slack', workspaceId: 'T1', actor: 'USAM' }), 'declined'); };
-  const said = w.use('act', SEND);
-  await w.waitFor();
-  await w.deliver();
-  assert.equal((await said).isError, true);
-  assert.deepEqual([w.changed(), await w.over()], [[], ['Stopped. Nothing was sent.']]);
+test('Send now, pressed right as the time is up: it goes, once, as what they pressed', async (t) => {
+  await Promise.all([1, 2, 3, 4].map((at) => t.test(`at moment ${at} of using it`, async (tt) => {
+    const w = await alone(tt, { countMs: 60 });
+    let [n, pressed] = [0, null];
+    w.using = (id) => { w.query = async () => { if ((n += 1) === at) pressed = await w.approvals.decide({ userId: w.sam.id, id, yes: true, message: msg, surface: 'slack', workspaceId: 'T1', actor: 'USAM' }); }; };
+    const said = w.use('act', SEND);
+    await w.waitFor();
+    await w.deliver();
+    assert.equal((await said).isError, undefined);
+    const [row] = await w.rows();
+    assert.deepEqual([w.sends().length, row.status, row.outcome, row.unasked, pressed], [1, 'consumed', 'sent', at > n, at > n ? null : 'approved']);
+    assert.ok(n >= 2, 'looked at');
+  })));
+});
+
+test('in Discord too: until the last look itself lets it go, Stop and switching off keep it here, also for several changes', async (t) => {
+  const decide = (w, id, yes) => w.approvals.decide({ userId: w.sam.id, id, yes, message: msg, surface: 'slack', workspaceId: 'T1', actor: 'USAM' });
+  /** Somebody has the row while the last look comes by, and then writes this. */
+  const held = async (w, id, sql) => {
+    const has = Promise.withResolvers();
+    const through = w.db.transaction(async (tx) => { await tx.query('SELECT 1 FROM tool_approvals WHERE id = $1 FOR UPDATE', [id]); has.resolve(); await pause(150); if (sql) await tx.query(sql, [id]); });
+    await has.promise;
+    return through;
+  };
+  const ways = {
+    Stop: [async (w, id) => assert.equal(await decide(w, id, false), 'declined'), false],
+    'Stop, being written down': [(w, id) => { w.still = held(w, id, "UPDATE tool_approvals SET status = 'declined', decided_at = now() WHERE id = $1"); return pause(50); }, false],
+    'switched off': [(w) => w.turn(false), false],
+    'the run was stopped': [(w) => w.db.query('UPDATE runs SET stop_asked_at = now() WHERE id = $1', [w.runId]), false],
+    'the app was changed': [(w) => w.db.query('UPDATE bot_discord_apps SET version = 8'), false],
+    'everything was paused': [(w) => w.db.query('UPDATE users SET paused_at = now() WHERE id = $1', [w.sam.id]), false],
+    'the row was only held': [(w, id) => { w.still = held(w, id); return pause(50); }, true],
+    'Send now': [async (w, id) => assert.equal(await decide(w, id, true), 'approved'), true],
+    nothing: [async () => {}, true],
+  };
+  await Promise.all(Object.entries(ways).flatMap(([what, [change, goes]]) => [SEND, { steps: [SEND, SEND] }].map((args) => t.test(`${what}${args.steps ? ', two changes' : ''}`, async (tt) => {
+    const w = await alone(tt, { countMs: 60 });
+    let was = null;
+    w.pause = async ({ approval }) => {
+      if (!approval || was) return;
+      was = (await w.rows())[0];
+      await change(w, approval);
+    };
+    const said = w.use('act', args);
+    await w.waitFor();
+    await w.deliver();
+    const isError = ((await said) ?? { isError: true }).isError; // no answer at all once the run was stopped
+    await w.still;
+    assert.deepEqual([was.status, was.dispatched_at], ['pending', null], 'until then it waits');
+    assert.deepEqual([isError, w.changed().length], goes ? [undefined, args.steps?.length ?? 1] : [true, 0]);
+    const [row] = await w.rows();
+    if (goes) assert.deepEqual([row.status, row.outcome, row.unasked, await decide(w, row.id, false)], ['consumed', 'sent', what !== 'Send now', 'sent']);
+    else assert.equal(row.dispatched_at, null);
+  }))));
 });
 
 test('a connected tool: archie lets go only what it knows; what it doesn\'t know asks', () => {
